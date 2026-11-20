@@ -196,6 +196,35 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
 				"sections returned. Read-only.",
 		},
 		{
+			name: "task_events",
+			title: "Task event feed",
+			description:
+				"Read the vault's task events in the order they were recorded: created, taken, released, done, " +
+				"reopened, scope_added / scope_removed (tags, epics, iterations), estimated, deleted, edited " +
+				"(task fields changed), decision (a decision or constraint linked to the task was created, " +
+				"edited, linked, unlinked or deleted) and lane (set_lane / clear_lane). Pass the returned " +
+				"`cursor` back as `since` to get only what happened after it; `hasMore` means another page is " +
+				"ready. `reset: true` means `since` is no longer valid: no events are returned, and `cursor` is " +
+				"the current head. `tags` and `epic` filter by the task. Read-only.",
+		},
+		{
+			name: "set_lane",
+			title: "Set a task's lane",
+			description:
+				"Record where and how a task is being worked: merges `lane` (branch, worktree, runner, machine, " +
+				"terminal, head, review {verdict, sha}, gate {status, sha}) into the task's lane and stamps " +
+				"lane.updatedAt, which serves as the lease heartbeat. `state` (running, review, stuck, pr) sets " +
+				"the tag job-<state> and removes the other job-* tags. Title, body and lifecycle are unchanged. " +
+				"Returns the task.",
+		},
+		{
+			name: "clear_lane",
+			title: "Clear a task's lane",
+			description:
+				"Remove a task's lane and its job-running / job-review / job-stuck / job-pr tags, for example " +
+				"after landing or releasing it. Title, body and lifecycle are unchanged. Returns the task.",
+		},
+		{
 			name: "take_task",
 			title: "Take a task off the pile",
 			description:
