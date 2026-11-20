@@ -163,3 +163,20 @@ describe("PUT|DELETE /api/vaults/:vaultId/tasks/:id/lane", () => {
     expect((await lane.DELETE(event({ path: "tasks/ghost/lane", method: "DELETE", role: "editor", id: "ghost" }))).status).toBe(404);
   });
 });
+
+describe("GET /api/keys/self", () => {
+  it("names the key's vault for a bearer and refuses anything else", async () => {
+    const { apiKeySelfResponseSchema } = await import("@brainz/contracts");
+    const self = await import("../../../keys/self/+server");
+    const ev = event({ path: "x", bearer: true });
+    vaultRows = [
+      { key: { id: "k1", name: "runner" }, vault: { id: "vault-1", slug: "brainz", name: "Brainz" }, ownerExpiresAt: null },
+    ];
+    const res = await self.GET(ev);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(apiKeySelfResponseSchema.safeParse(body).success).toBe(true);
+    expect(body).toEqual({ vaultId: "vault-1", vaultSlug: "brainz", vaultName: "Brainz", keyName: "runner" });
+    expect((await self.GET(event({ path: "x", role: "owner" }))).status).toBe(401);
+  });
+});

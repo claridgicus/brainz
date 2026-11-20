@@ -153,6 +153,28 @@ describe("VaultDO set_lane / clear_lane", () => {
   });
 });
 
+describe("VaultDO lease: the lane heartbeat keeps a claim alive", () => {
+  it("a claim past the TTL is reclaimable only when its lane heartbeat is old too", async () => {
+    const { vault, fake } = await freshVault();
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task" });
+    await vault.takeTask({ id: "t1", takenBy: "herdr:a" });
+    const old = "2026-01-01T00:00:00.000Z";
+    fake.db.prepare(`UPDATE concept SET taken_at = ? WHERE id = 't1'`).run(old);
+    expect(vault.listTasks({}).tasks[0]).toMatchObject({ staleClaim: true });
+    // A heartbeat (any set_lane) renews the lease.
+    await vault.setLane({ id: "t1", lane: { branch: "a" } });
+    expect(vault.listTasks({}).tasks[0]).not.toHaveProperty("staleClaim");
+    await expect(vault.takeTask({ id: "t1", takenBy: "other" })).rejects.toThrow(/already taken/);
+    await expect(vault.takeTask({ takenBy: "other" })).rejects.toThrow(/no open tasks/);
+    // A heartbeat that is old as well: the claim is stale again.
+    fake.db
+      .prepare(`UPDATE concept SET lane_json = ? WHERE id = 't1'`)
+      .run(JSON.stringify({ branch: "a", updatedAt: old }));
+    expect(vault.listTasks({}).tasks[0]).toMatchObject({ staleClaim: true });
+    expect((await vault.takeTask({ takenBy: "other" })).task).toMatchObject({ id: "t1", takenBy: "other" });
+  });
+});
+
 describe("VaultDO schema v12 migration", () => {
   it("adds concept.lane_json and task_event.data to a v11 vault, keeping its rows", async () => {
     const fake = fakeState();

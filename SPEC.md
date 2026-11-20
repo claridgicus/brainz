@@ -47,6 +47,9 @@ status: active                # active | draft | deprecated
 relations:                    # optional TYPED edges (in addition to inline wiki-links)
   depends_on: [jwt-tokens]
   part_of: [auth-system]
+lane:                         # tasks only, optional: orchestration lane (see Orchestration protocol)
+  branch: auth-refresh
+  updatedAt: "2026-11-20T08:30:00.000Z"
 ---
 
 Body is markdown. Inline [[jwt-tokens]] wiki-links create edges of
@@ -137,6 +140,9 @@ Env/arg: vault dir via `--vault <dir>` or `BRAINZ_VAULT` (default cwd). Binary: 
 | `link_concepts` | `{from, to, relation?}` | ok |
 | `list_concepts` | `{product?, type?, tag?}` | metas |
 | `burndown` | `{scope?, from?, to?, bucket?, unit?, staleAfterHours?, metrics?}` | BurndownResult (see Burndown) |
+| `task_events` | `{since?, limit?, tags?, epic?}` | `{events, cursor, hasMore, reset?}` (see Task event feed) |
+| `set_lane` | `{id, lane?, state?}` | `{task}` (see Orchestration protocol) |
+| `clear_lane` | `{id}` | `{task}` |
 | `vault_stats` | `{}` | VaultStats |
 
 Tool descriptions must tell an orchestrator **when** to call them (e.g. get_context: "Call before delegating a coding task; inject result into the subagent prompt."). All responses are JSON text content; get_context returns the markdown directly.
@@ -147,7 +153,7 @@ Every tool in every registry (`MCP_TOOLS`, `PUBLIC_MCP_TOOLS`, `CLOUD_MCP_TOOLS`
 
 | tool | readOnly | destructive | openWorld | why |
 |---|---|---|---|---|
-| `search_concepts`, `get_concept`, `get_related`, `get_context`, `list_concepts`, `vault_stats`, `list_tasks`, `burndown` | ✓ | — | — | pure reads of this vault's index (and, for `burndown`, its task history) |
+| `search_concepts`, `get_concept`, `get_related`, `get_context`, `list_concepts`, `vault_stats`, `list_tasks`, `burndown`, `task_events` | ✓ | — | — | pure reads of this vault's index (and, for `burndown` / `task_events`, its task history) |
 | `session_hook` | ✓ | — | — | returns a playbook text; the caller applies any edits itself |
 | `upsert_concept` | — | ✓ | — | overwrites an existing note's title/body/fields when the id exists |
 | `delete_concept` | — | ✓ | — | permanently removes a concept and its outgoing edges |
@@ -155,6 +161,7 @@ Every tool in every registry (`MCP_TOOLS`, `PUBLIC_MCP_TOOLS`, `CLOUD_MCP_TOOLS`
 | `link_concepts` | — | — | — | adds an edge to frontmatter |
 | `create_task` | — | — | — | creates a new task concept |
 | `take_task`, `complete_task` | — | — | — | task lifecycle transitions; `complete_task` appends an Outcome section |
+| `set_lane`, `clear_lane` | — | — | — | write one task's lane field and its `job-*` tags; title, body and lifecycle untouched |
 | `onboard`, `sync` | — | — | — | `start`/`status` read; `complete` stamps onboarding/sync time and writes or appends the vault's own onboarding-summary note |
 | `signup` | — | — | ✓ | provisions a new workspace; with `email` it sends a claim email |
 | `sign_in` | — | — | ✓ | emails a magic sign-in link |
@@ -172,6 +179,7 @@ brainz link <from> <to> [--relation]
 brainz context (--query <q> | --ids a,b) [--budget N]
 brainz reindex | validate              # validate: broken links, dup ids, bad frontmatter → exit 1 on errors
 brainz burndown [scope] [--from --to --bucket --unit --stale-hours --metrics]  # task burndown/velocity/projection (see Burndown)
+brainz task-events [--since --limit --tags --epic]  # task event feed; prints the cursor (see Task event feed)
 brainz mcp [--vault dir]               # run MCP stdio server
 brainz web [--vault dir --port 4680]   # run graph-view web app
 ```
@@ -190,9 +198,132 @@ Global `--vault <dir>` (default cwd). Human-readable output; `--json` flag for m
 - All ids are slugs: lowercase alnum + dashes; `slugify()` lives in core.
 - Wiki-links to unknown ids are allowed (they're "pending" concepts); `validate` reports them as warnings, not errors.
 
-## Orchestration (`integrations/claude-code/brainz-orchestrate`)
+## Orchestration protocol (runner-agnostic)
 
-A Claude Code plugin that turns one Claude session into an **orchestrator**. It keeps the work pile as Brainz tasks, launches each task as a separate `claude` worker process in its own git worktree, throttles heavy steps, relays workers' questions, and reviews and lands their branches. The engine is the Brainz task lifecycle (`list_tasks` / `take_task` / `complete_task` / `create_task` / `upsert_concept` / `get_concept`), reached over whatever Brainz MCP connection the user already has. The plugin adds **no MCP tool and no new task field**; all local work goes through one zero-dependency script. The directory-listed `/mcp` surface is untouched.
+Per the decision `decision-graph-run-orchestration` (James, 2026-11-20): **the graph is the orchestrator's state.** An orchestrator ("runner") keeps lane state on the Brainz task, reads it back at the start of every loop, and reacts to the task event feed rather than to its own memory, so compaction, a crash or a second runner loses nothing. Brainz defines the protocol and imposes no runner: herdr's `m*` toolkit is the first adapter and the `brainz-orchestrate` plugin (below) is another. Everything here is reachable over MCP (`task_events`, `set_lane`, `clear_lane` plus the task tools) and over REST with an API key, so a bash client with `curl` and `jq` can implement it.
+
+### Task state
+
+| state | encoding | written by |
+|---|---|---|
+| queued | `taskStatus: open`, tag `ready` (`needs-<person>` while blocked on a decision) | anyone (`create_task`, board, `upsert_concept`) |
+| running | `taskStatus: taken`, `takenBy: <runner>:<branch>`, tag `job-running`, `lane` set | worker `take_task`; runner `set_lane {state: "running"}` |
+| awaiting review | tag `job-review` | runner `set_lane {state: "review"}` when the worker reports ready |
+| stuck | tag `job-stuck` (removed when the worker resumes) | runner `set_lane {state: "stuck"}` |
+| PR open | tag `job-pr`, `lane.review` / `lane.gate` as known | runner `set_lane {state: "pr"}` |
+| landed | `taskStatus: done` via `complete_task` whose outcome names the commit (or PR URL) and what was verified; lane and `job-*` tags removed | runner `complete_task`, then `clear_lane` |
+| released | `taskStatus: open`, tag `released`, lane cleared | runner `upsert_concept {taskStatus: "open"}` + `clear_lane` |
+
+`job-running`, `job-review`, `job-stuck` and `job-pr` are mutually exclusive: `set_lane` with `state` removes the other three. They are ordinary tags, so they show in `list_tasks`, filter the feed (`tags=job-stuck`) and are scope events in the history.
+
+### Lane fields
+
+A task's `lane` is a structured field (frontmatter `lane:` map; VaultDO column `lane_json`; `lane` on every concept and task wire shape, contracts `taskLaneSchema`). All values are strings; unknown keys are dropped.
+
+| field | meaning |
+|---|---|
+| `branch` | git branch the work is on |
+| `worktree` | worktree path on the runner's machine |
+| `runner` | which runner drives it (`herdr`, `brainz-orchestrate`, …) |
+| `machine` | host the worker runs on |
+| `terminal` | pane / window handle (tmux pane, herdr pane id) |
+| `head` | latest commit on the branch |
+| `review.verdict`, `review.sha` | latest review verdict (e.g. `approve`, `changes`) and the commit it judged |
+| `gate.status`, `gate.sha` | latest gate run (e.g. `pending`, `pass`, `fail`) and its commit |
+| `updatedAt` | ISO time of the last `set_lane`: **the lease heartbeat**. Brainz stamps it; callers can't set it. |
+
+- **`set_lane {id, lane?, state?}`** (MCP) / **`PUT /api/vaults/:vaultId/tasks/:id/lane`** body `{lane?, state?}`: merges `lane` into the stored lane (a string sets a field, `null` clears it, an absent key is kept; `review` / `gate` merge key by key, `null` drops the whole map), stamps `updatedAt`, and with `state` (`running|review|stuck|pr`, or `null` for none) swaps the `job-*` tag. Title, body, `taskStatus` and the claim are untouched. Only `task`-type concepts (else an error; unknown id ⇒ not found). Returns `{task}` (contracts `laneOutputSchema`, no body).
+- **`clear_lane {id}`** / **`DELETE …/tasks/:id/lane`**: removes the lane and all four `job-*` tags. Returns `{task}`.
+- `upsert_concept` never touches `lane` (it keeps the stored one), so an agent editing a task body can't drop a lane.
+- Annotations: both readOnly —, destructive —, openWorld — (task-state writes on one task).
+
+### Lease and stale rules
+
+- A claim's **heartbeat** is the later of `takenAt` and `lane.updatedAt` (engine `claimHeartbeat`). The cloud's claim TTL (30 min: `staleClaim` on `list_tasks`, reclaimable by `take_task`) is measured from it, so **a runner keeps its lease by calling `set_lane` at least every 30 minutes** while a worker is alive (any call, e.g. `set_lane {id, lane: {head}}` from its watch loop).
+- A runner owns the tasks whose `lane.runner` and `lane.machine` are its own. It never edits another runner's lane. A task `taken` with a fresh heartbeat and someone else's lane is left alone.
+- **Stale** = heartbeat older than the runner's lease (`leaseMinutes`, default 60; never less than the 30-minute claim TTL). The owning runner then checks its worker (peek): alive ⇒ heartbeat; gone ⇒ relaunch, or release the task (`released` row above) once the user agrees. A different runner may release someone else's stale task only after the user agrees.
+- A task re-taken after a stale claim belongs to the new taker: it overwrites the lane with its own `set_lane` (fields it doesn't know it clears with `null`).
+
+### Landing completes the task
+
+Landing is the only path to `done` for orchestrated work: after the gates pass and the branch reaches the main branch (or the PR merges), the runner calls `complete_task {id, outcome}` with the landed commit hash (or PR URL) and what was and wasn't verified, then `clear_lane {id}`. A worker never calls `complete_task`. `complete_task` and the other lifecycle moves go over MCP (the runner's own agent session); the REST task moves (`PATCH …/tasks/:id`) stay session-only board actions, so a bash runner's API key covers the reads, the feed and the lane, not the lifecycle. PR mode keeps `job-pr` (and the lane, with `review`/`gate`) until the merge.
+
+### The loop: reconcile, then react
+
+Every loop iteration (start-up, each wake-up, after compaction) **starts with a reconcile from the graph**, never from local memory:
+1. `list_tasks {taskStatus: "taken"}` and `{taskStatus: "open"}`: rebuild the lane table from `takenBy`, the `job-*` tags and `lane`. Adopt this runner's lanes (match `lane.runner` + `lane.machine`); compare each with the local worktree/pane (missing ⇒ gone; a newer local `head` ⇒ `set_lane`).
+2. Read the feed from the stored cursor (below) and act on what changed: a new `ready` task (scope_added `tag:ready`, or `created` with it), a `needs-*` tag removed (the decision arrived), a `decision` event on a running task (relay it to its worker), a lane another runner changed, a task released or reopened.
+3. Launch, review, land, heartbeat. Write every state change to the task (`set_lane`, tags, `complete_task`) before acting on it locally, so the next reconcile sees it.
+
+### Subscribing through the feed
+
+A runner keeps one opaque cursor (a file such as `~/.cache/<runner>/<repo>.cursor`) and polls `task_events` with it. Contract:
+- Start with `since: "now"` (the head, no events) **after** the first reconcile, or omit `since` to replay the whole log.
+- Each response has `cursor` (send it back as `since`) and `hasMore` (another page is ready: call again at once). Save the cursor only after handling the page, so a crash re-reads it; handlers must be idempotent (events can repeat after a crash, never be skipped).
+- `reset: true` (the cursor is malformed, from another store, ahead of the log, older than the retained log, or the local log was rewritten): no events are returned and `cursor` is the head. Reconcile from `list_tasks`, then continue from that cursor.
+- Filters (`tags`, `epic`) choose what is returned; the cursor still advances past what they skip.
+- There is no push: poll (e.g. every 15–60 s, or on a wake-up). An empty page returns the same cursor.
+
+A bash client, against Brainz Cloud with an API key:
+
+```sh
+ORIGIN=https://brainz.brownmatter.ai
+AUTH="Authorization: Bearer $BRAINZ_KEY"               # a bz_ key for the vault
+VAULT=$(curl -fsS -H "$AUTH" "$ORIGIN/api/keys/self" | jq -r .vaultId)
+CUR_FILE=~/.cache/myrunner/brainz.cursor
+
+# reconcile, then subscribe from the head
+curl -fsS -H "$AUTH" "$ORIGIN/api/vaults/$VAULT/tasks?taskStatus=taken" | jq '.tasks[] | {id, tags, lane}'
+[ -s "$CUR_FILE" ] || curl -fsS -H "$AUTH" "$ORIGIN/api/vaults/$VAULT/task-events?since=now" | jq -r .cursor > "$CUR_FILE"
+
+# one poll: handle each event, then store the cursor
+page=$(curl -fsS -G -H "$AUTH" "$ORIGIN/api/vaults/$VAULT/task-events" \
+  --data-urlencode "since=$(cat "$CUR_FILE")" --data-urlencode "limit=200")
+if [ "$(jq -r '.reset // false' <<<"$page")" = true ]; then echo "reset: reconcile"; fi
+jq -c '.events[]' <<<"$page" | while read -r ev; do
+  case "$(jq -r .kind <<<"$ev")" in
+    scope_added) [ "$(jq -r .scope <<<"$ev")" = tag:ready ] && echo "launch $(jq -r .task <<<"$ev")" ;;
+    decision)    echo "decision $(jq -r '.change + " " + .concept' <<<"$ev") on $(jq -r .task <<<"$ev")" ;;
+  esac
+done
+jq -r .cursor <<<"$page" > "$CUR_FILE"    # hasMore=true ⇒ poll again now
+
+# lane state and heartbeat
+curl -fsS -X PUT -H "$AUTH" -H 'content-type: application/json' \
+  "$ORIGIN/api/vaults/$VAULT/tasks/$TASK/lane" \
+  -d '{"state":"running","lane":{"branch":"task-feed","runner":"herdr","machine":"box","head":"ad422aa"}}'
+curl -fsS -X PUT -H "$AUTH" -H 'content-type: application/json' \
+  "$ORIGIN/api/vaults/$VAULT/tasks/$TASK/lane" -d '{"state":"review","lane":{"review":{"verdict":"approve","sha":"ad422aa"}}}'
+curl -fsS -X DELETE -H "$AUTH" "$ORIGIN/api/vaults/$VAULT/tasks/$TASK/lane"   # after complete_task
+```
+
+Locally: `brainz task-events --since "$(cat "$CUR_FILE")" --json --vault <dir>` returns the same shape (lane writes go through the MCP tools of `brainz mcp`).
+
+## Task event feed
+
+One log, two readers: the feed is burndown's task history ("Task history (events)" below) plus three **feed-only kinds** burndown never replays. Every write path that records the burndown diff also records them, in the same append (lifecycle events first). Shapes: contracts `taskFeedEventSchema` / `taskFeedResultSchema`; engine `task-feed.ts` (pure).
+
+| kind | fields | when |
+|---|---|---|
+| `created`, `taken` (`by`), `released`, `done` (`by`), `reopened`, `deleted` | | lifecycle (see burndown) |
+| `scope_added` / `scope_removed` | `scope`: a container id (epic, feature, iteration, … via `part_of`/`realizes`) or `tag:<tag>` | tag, epic, iteration and other membership changes |
+| `estimated` | `points` (null = cleared) | |
+| `edited` | `fields`: any of `title`, `body`, `type`, `status`, `product`, `codeAreas`, `startDate`, `endDate`, `relations` (non-membership edges, wiki-links included) | a task's other fields changed (complete_task's Outcome is a `body` edit) |
+| `decision` | `concept` (the decision/constraint id), `change`: `created` / `edited` (+ `fields`) / `linked` / `unlinked` / `deleted` | a `decision` or `constraint` linked to the task (an edge either way, typed or wiki-link) was written; one event per linked task. Linking from the task's side gives `linked` / `unlinked` too |
+| `lane` | `lane`: the new lane, or `null` when cleared | `set_lane` / `clear_lane` changed it |
+
+Every event has `at` (ISO) and `task`. Events are returned in **append order** (the order they were recorded), which is the cursor order; `at` normally rises with it. Synthesized pre-log events that burndown persists (`backfilled: true`) never appear in the feed.
+
+- **Input.** MCP `task_events {since?, limit?, tags?, epic?}`; REST `GET /api/vaults/:vaultId/task-events?since=&limit=&tags=a,b&epic=` (session or bearer, viewers allowed); CLI `brainz task-events [--since --limit --tags --epic] [--json]`. `limit` 1–500, default 100. `since` omitted = from the oldest retained event; `since: "now"` = the head, no events.
+- **Output.** `{events, cursor, hasMore, reset?}`. At most 5,000 log entries are scanned per call, so a filtered read over a long gap returns early with `hasMore: true`.
+- **Cursor** (opaque; clients only store and return it): `tf1.do.<seq>` in the cloud (the `task_event.seq` after the last row read) and `tf1.log.<offset>.<check>` locally (the byte offset after the last complete line read, plus a hash of that line). Monotonic within one store. **Reset** when it doesn't decode, names the other store, points past the head, points before the oldest retained row (cloud), or, locally, no longer ends a line whose hash matches (the log was rewritten under it, e.g. a git checkout). A torn last line (a write in progress) is not read until it is complete.
+- **Retention.** Both stores keep the whole log today (burndown needs it); the reset rule covers a future prune.
+- **Filters** (AND-ed). `tags`: the task carries one of them now, or the event adds/removes one (`scope: "tag:<t>"`). `epic` (any container id): the task is in its burndown closure now, or the event moves it in or out. An unknown `epic` is an error (MCP `isError`, REST 404, CLI exit 1). A deleted task's events match only through a scope event.
+- **Annotations.** `task_events`: readOnly ✓, destructive —, openWorld —. It is not in `PUBLIC_VAULT_READ_TOOL_NAMES` (like `list_tasks`).
+
+## brainz-orchestrate plugin (`integrations/claude-code/brainz-orchestrate`)
+
+A Claude Code plugin that turns one Claude session into an **orchestrator**. It keeps the work pile as Brainz tasks, launches each task as a separate `claude` worker process in its own git worktree, throttles heavy steps, relays workers' questions, and reviews and lands their branches. It is one adapter of the "Orchestration protocol" above. The engine is the Brainz task lifecycle (`list_tasks` / `take_task` / `complete_task` / `create_task` / `upsert_concept` / `get_concept`), reached over whatever Brainz MCP connection the user already has. The plugin itself adds no MCP tool; all local work goes through one zero-dependency script. The directory-listed `/mcp` surface is untouched. Today it encodes state with tags only (below); moving it onto `set_lane` / `task_events` is a follow-up.
 
 ### Layout
 
@@ -243,9 +374,9 @@ The brief (`worker-brief.md`, plus the config's `workerExtra`) tells a worker to
 
 `watch` matches the contract line only in the pane's last 15 non-blank lines, and skips lines that contain a backtick or `<why>`, so the echoed brief never counts as a finish.
 
-### Task state (existing fields + tags)
+### Task state (tags)
 
-Orchestration state rides on fields tasks already have, written with the lifecycle tools or with `upsert_concept` (title and body unchanged):
+The plugin writes the protocol's states with the lifecycle tools and `upsert_concept` (title and body unchanged), without the `lane` field yet:
 
 | state | encoding |
 |---|---|
@@ -303,8 +434,8 @@ James (2026-11-01) asked for "a proper burndown mechanism … all of the above �
 
 A transition is a `TaskEvent`: `{at: ISO, task: id, kind, by?, scope?, points?}` with `kind` one of `created`, `taken` (`by` = takenBy label), `released` (taken → open), `done` (`by` = the holder, if any), `reopened` (done → open/taken), `scope_added` / `scope_removed` (`scope` = a concept id or `tag:<tag>`), `estimated` (`points`, null when cleared), `deleted`.
 
-- **One diff, two stores.** `taskSnapshot(meta, edges)` captures a task's status, holder, claim time (`takenAt`), estimate and memberships (direct `part_of`/`realizes` targets + `tag:` entries); `diffTaskEvents(prev, next, at)` turns two snapshots (either may be null) into events. A reclaim is a fresh `taken`, whether the holder changes or the same label (the default "an agent" included) re-takes a stale claim, which shows as a new `takenAt`; `open → done` is just `done`; `done → taken` is `reopened` then `taken`; a concept that stops being a task, or is deleted, gets `deleted`. Every write path snapshots before and after and appends the diff: core's `Vault.upsertConcept` / `link` / `deleteConcept`, and the VaultDO's upsert, link, membership swap, delete, take, complete and reopen. Whenever the diff is non-empty, the store first appends `missingTaskHistory(meta, edges, log)` for the task as it was before the write (what backfill would rebuild from its fields), because the write overwrites or deletes the fields backfill reads (status, claim, memberships, estimate): reopening a task completed before the log would otherwise erase that completion, removing it from a sprint its past membership, deleting it its whole past contribution. Once the log agrees with the fields this appends nothing. Both stores only ever append (the local log has several unlocked writers: the MCP server, the CLI, the web server). The synthesized pre-log events carry `backfilled: true`, so their replay order comes from the data, not from where they were stored (see "Ordering"). Events carry no body text.
-- **Local store:** an append-only JSON-lines log at `<vault>/history/task-events.jsonl` (one event per line; a torn or malformed line is skipped on read). It is vault content, NOT derived state (unlike `.brainz/`): commit it with the vault. Edits made outside Brainz's write API (hand edits, `git pull`, dream file writes) are not diffed; backfill covers what their frontmatter shows, and a task note with no `createdAt` is dated by its file's birth time. Core API: `Vault.taskEvents(): TaskEvent[]` and `Vault.burndown(opts, now?)`. The CLI's `brainz add` gains `--start`, `--end`, `--estimate` and `--part-of`.
+- **One diff, two stores.** `taskSnapshot(meta, edges)` captures a task's status, holder, claim time (`takenAt`), estimate and memberships (direct `part_of`/`realizes` targets + `tag:` entries); `diffTaskEvents(prev, next, at)` turns two snapshots (either may be null) into events. A reclaim is a fresh `taken`, whether the holder changes or the same label (the default "an agent" included) re-takes a stale claim, which shows as a new `takenAt`; `open → done` is just `done`; `done → taken` is `reopened` then `taken`; a concept that stops being a task, or is deleted, gets `deleted`. Every write path snapshots before and after and appends the diff: core's `Vault.upsertConcept` / `link` / `deleteConcept`, and the VaultDO's upsert, link, membership swap, delete, take, complete and reopen. Whenever the diff is non-empty, the store first appends `missingTaskHistory(meta, edges, log)` for the task as it was before the write (what backfill would rebuild from its fields), because the write overwrites or deletes the fields backfill reads (status, claim, memberships, estimate): reopening a task completed before the log would otherwise erase that completion, removing it from a sprint its past membership, deleting it its whole past contribution. Once the log agrees with the fields this appends nothing. Both stores only ever append (the local log has several unlocked writers: the MCP server, the CLI, the web server). The synthesized pre-log events carry `backfilled: true`, so their replay order comes from the data, not from where they were stored (see "Ordering"). Events carry no body text. The same log also holds the feed-only kinds `edited`, `decision` and `lane` (see "Task event feed"), appended after the lifecycle events of the same write; `Vault.taskEvents()`, the VaultDO's `taskEvents()`, backfill and every metric read only the lifecycle kinds above.
+- **Local store:** an append-only JSON-lines log at `<vault>/history/task-events.jsonl` (one event per line; a torn or malformed line is skipped on read). It is vault content, NOT derived state (unlike `.brainz/`): commit it with the vault. Edits made outside Brainz's write API (hand edits, `git pull`, dream file writes) are not diffed; backfill covers what their frontmatter shows, and a task note with no `createdAt` is dated by its file's birth time. Core API: `Vault.taskEvents(): TaskEvent[]` (lifecycle kinds), `Vault.taskFeed(opts)` (the feed), `Vault.setLane(id, patch, state?)` / `Vault.clearLane(id)` and `Vault.burndown(opts, now?)`. The CLI's `brainz add` gains `--start`, `--end`, `--estimate` and `--part-of`.
 - **Ordering.** Events sort by time; equal timestamps keep their recorded order (separate writes in one millisecond — remove then re-add a scope, release then retake — replay as written, never regrouped by kind). Backfill emits a task's synthesized events before its log and its reconciliation after it. The synthesized events (`created`, initial `scope_added` / `estimated`, a pre-log `taken`) are marked `backfilled: true`, and the sort honours the mark: among its task's events at the same instant a backfilled event replays right after the latest `created` there (the re-creation it belongs to), else before all of them; other tasks' events keep their places. So a store can append them after events logged earlier at that instant. Without the mark, a task created already done with an older claim would replay the claim (dated at creation) after the logged `done`, and the next edit would invent a second completion. A `created` that follows a `deleted` starts a fresh lifecycle: replay resets status, holder, claim, estimate and memberships, and lead time is measured from that re-creation, so an id deleted and created again carries nothing of its predecessor (whose recorded completion still counts once); backfill treats only the events after the latest re-creation as the current note's log and places its synthesized events right after it. A first `created` resets nothing, so an event that sorts before it (clock skew) still counts.
 - **Backfill (read time, idempotent):** `backfillTaskEvents(tasks, edges, events, fallbackAt)` adds, for each current task, whatever its frontmatter proves but the log lacks: `created` at `createdAt` (else the earliest of its events/takenAt/doneAt, else `fallbackAt`, the window start), a `scope_added` at creation for each current membership the log has never mentioned, an `estimated` at creation for an estimate the log never recorded, and a `taken` at `takenAt` (by `takenBy`) for a taken or done task whose claim the log never saw (claimed before history was recorded, finished after). It then replays the task and reconciles with the frontmatter: a status, holder, claim time (a `takenAt` newer than the replayed claim), membership or estimate the replay disagrees with gets a closing event (`taken` at `takenAt`, `done` at `doneAt`, `released`/`reopened`, `scope_added`/`scope_removed`, `estimated`), stamped no earlier than the task's last event (`updatedAt` when that is later). A task the log knows that no longer exists gets `deleted` at its last event. So a vault that predates this has a history at once, hand edits still show up, and nothing is written twice. Backfilled events are computed per read and never stored.
 

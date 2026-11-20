@@ -101,6 +101,7 @@ export {
   TASK_FEED_MAX_LIMIT,
   TASK_FEED_MAX_SCAN,
   applyLanePatch,
+  claimHeartbeat,
   decodeFeedCursor,
   diffFeedEvents,
   encodeFeedCursor,

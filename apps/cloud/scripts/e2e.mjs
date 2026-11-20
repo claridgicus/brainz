@@ -49,6 +49,9 @@ import {
   oauthProtectedResourceMetadataSchema,
   oauthTokenResponseSchema,
   apiKeyListResponseSchema,
+  apiKeySelfResponseSchema,
+  laneResponseSchema,
+  taskEventsResponseSchema,
   claimOutputSchema,
   contextResponseSchema,
   getContextOutputSchema,
@@ -1055,6 +1058,85 @@ async function main() {
         completeTaskPayload.reminder.includes("upsert_concept"),
       JSON.stringify(completeTaskPayload.task),
     );
+
+    // 9d. task event feed + lane state (SPEC.md "Orchestration protocol"):
+    // what a bash runner does with only its API key, plus the MCP tools.
+    const self = await api("GET", "/api/keys/self", { cookie: false, bearer });
+    step(
+      "REST GET /api/keys/self names the key's vault (bearer)",
+      self.status === 200 && apiKeySelfResponseSchema.safeParse(self.json).success && self.json.vaultId === vaultId,
+      `status ${self.status}`,
+    );
+    const feedHead = await api("GET", `/api/vaults/${vaultId}/task-events?since=now`, { cookie: false, bearer });
+    step(
+      "REST task-events ?since=now returns the head cursor and no events (bearer)",
+      feedHead.status === 200 && taskEventsResponseSchema.safeParse(feedHead.json).success && feedHead.json.events.length === 0,
+      `status ${feedHead.status}`,
+    );
+    const laneTask = JSON.parse(
+      (await mcp.callTool({ name: "create_task", arguments: { title: "E2E lane task", body: "x", tags: ["ready"] } })).content[0].text,
+    );
+    await mcp.callTool({ name: "take_task", arguments: { id: laneTask.id, takenBy: "e2e:lane" } });
+    const lanePut = await api("PUT", `/api/vaults/${vaultId}/tasks/${laneTask.id}/lane`, {
+      cookie: false,
+      bearer,
+      body: { state: "running", lane: { branch: "e2e-lane", runner: "e2e", head: "abc1234" } },
+    });
+    step(
+      "REST PUT .../lane sets the lane and job-running (bearer)",
+      lanePut.status === 200 &&
+        laneResponseSchema.safeParse(lanePut.json).success &&
+        lanePut.json.task.lane?.branch === "e2e-lane" &&
+        lanePut.json.task.tags.includes("job-running"),
+      `status ${lanePut.status} ${JSON.stringify(lanePut.json?.task?.tags)}`,
+    );
+    const mcpLane = await mcp.callTool({
+      name: "set_lane",
+      arguments: { id: laneTask.id, lane: { gate: { status: "pass", sha: "abc1234" } }, state: "review" },
+    });
+    const mcpLanePayload = JSON.parse(mcpLane.content[0].text);
+    step(
+      "MCP set_lane merges into the lane and swaps the job tag",
+      getMcpTool("set_lane").outputSchema.safeParse(mcpLanePayload).success &&
+        mcpLanePayload.task.lane.branch === "e2e-lane" &&
+        mcpLanePayload.task.lane.gate?.status === "pass" &&
+        mcpLanePayload.task.tags.includes("job-review") &&
+        !mcpLanePayload.task.tags.includes("job-running"),
+      JSON.stringify(mcpLanePayload.task?.tags),
+    );
+    const feed = await api(
+      "GET",
+      `/api/vaults/${vaultId}/task-events?since=${encodeURIComponent(feedHead.json.cursor)}&tags=ready`,
+      { cookie: false, bearer },
+    );
+    const feedKinds = (feed.json?.events ?? []).map((e) => e.kind);
+    step(
+      "REST task-events after the cursor: created, taken, lane changes, in order (tags filter)",
+      feed.status === 200 &&
+        taskEventsResponseSchema.safeParse(feed.json).success &&
+        feedKinds[0] === "created" &&
+        feedKinds.includes("taken") &&
+        feedKinds.filter((k) => k === "lane").length === 2 &&
+        feed.json.events.every((e) => e.task === laneTask.id),
+      JSON.stringify(feedKinds),
+    );
+    const mcpFeed = JSON.parse(
+      (await mcp.callTool({ name: "task_events", arguments: { since: feed.json.cursor } })).content[0].text,
+    );
+    step(
+      "MCP task_events from the REST cursor: nothing new",
+      getMcpTool("task_events").outputSchema.safeParse(mcpFeed).success && mcpFeed.events.length === 0 && mcpFeed.cursor === feed.json.cursor,
+      JSON.stringify(mcpFeed),
+    );
+    const reset = await api("GET", `/api/vaults/${vaultId}/task-events?since=bogus`, { cookie: false, bearer });
+    step("REST task-events with a bad cursor answers reset + the head", reset.json?.reset === true && reset.json?.cursor === feed.json.cursor);
+    const laneDel = await api("DELETE", `/api/vaults/${vaultId}/tasks/${laneTask.id}/lane`, { cookie: false, bearer });
+    step(
+      "REST DELETE .../lane clears the lane and job-* tags",
+      laneDel.status === 200 && laneDel.json?.task?.lane === undefined && !laneDel.json?.task?.tags?.some((t) => t.startsWith("job-")),
+      `status ${laneDel.status}`,
+    );
+    await mcp.callTool({ name: "complete_task", arguments: { id: laneTask.id, outcome: "e2e lane landed" } });
     await mcp.close();
 
     // task REST surface: GET /tasks lists task metas (session cookie)

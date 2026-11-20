@@ -32,6 +32,7 @@ import {
   diffFeedEvents,
   feedSnapshot,
   applyLanePatch,
+  claimHeartbeat,
   decodeFeedCursor,
   encodeFeedCursor,
   feedLimit,
@@ -145,6 +146,9 @@ type EmbeddingsMeta = "ready" | "unavailable" | "rate-limited";
  * longer than this — its holder presumably crashed — is treated as reclaimable
  * so take_task can hand it out again and the pile can be fully drained. Fresh
  * claims are unaffected. Surfaced as a computed `staleClaim` flag on listTasks.
+ * Measured from the claim's heartbeat (engine claimHeartbeat): the later of
+ * takenAt and lane.updatedAt, so a runner that calls set_lane keeps its lease
+ * (SPEC.md "Orchestration protocol", "Lease").
  */
 const CLAIM_TTL_MS = 30 * 60 * 1000;
 
@@ -1237,10 +1241,16 @@ export class VaultDO {
       )
       .map((m) => {
         const compact = compactMeta(m);
-        const stale = m.taskStatus === "taken" && isClaimStale(m.takenAt, now, CLAIM_TTL_MS);
+        const stale =
+          m.taskStatus === "taken" && isClaimStale(claimHeartbeat(m.takenAt, m.lane), now, CLAIM_TTL_MS);
         return stale ? { ...compact, staleClaim: true } : compact;
       });
     return { count: tasks.length, tasks };
+  }
+
+  /** A row's claim heartbeat: the later of taken_at and its lane's updatedAt (engine claimHeartbeat). */
+  #claimHeartbeat(row: ConceptRow): string | undefined {
+    return claimHeartbeat(row.taken_at ?? undefined, this.#rowToMeta(row).lane);
   }
 
   /**
@@ -1268,7 +1278,7 @@ export class VaultDO {
       const status = (row.task_status as TaskStatus | null) ?? "open";
       // Open is always claimable; a `taken` task past the claim TTL is a stale
       // claim (holder likely crashed) and may be reclaimed. `done` never is.
-      const stale = status === "taken" && isClaimStale(row.taken_at, now, CLAIM_TTL_MS);
+      const stale = status === "taken" && isClaimStale(this.#claimHeartbeat(row), now, CLAIM_TTL_MS);
       if (status !== "open" && !stale) {
         throw new Error(`task "${args.id}" is already ${status}` + (row.taken_by ? ` (by ${row.taken_by})` : ""));
       }
@@ -1281,7 +1291,7 @@ export class VaultDO {
         .filter((r) => {
           const status = (r.task_status as TaskStatus | null) ?? "open";
           if (status === "open") return true;
-          return status === "taken" && isClaimStale(r.taken_at, now, CLAIM_TTL_MS);
+          return status === "taken" && isClaimStale(this.#claimHeartbeat(r), now, CLAIM_TTL_MS);
         })
         .sort(
           (a, b) =>

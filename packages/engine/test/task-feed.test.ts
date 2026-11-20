@@ -3,6 +3,7 @@ import { UnknownScopeError, backfillTaskEvents, type TaskEvent } from "../src/bu
 import { parseNote } from "../src/note.js";
 import {
   applyLanePatch,
+  claimHeartbeat,
   decodeFeedCursor,
   diffFeedEvents,
   encodeFeedCursor,
@@ -149,6 +150,17 @@ describe("lane helpers", () => {
       head: "abc1234",
       gate: { status: "pass" },
     });
+  });
+});
+
+describe("claimHeartbeat", () => {
+  it("is the later of takenAt and lane.updatedAt", () => {
+    const old = "2026-11-01T00:00:00.000Z";
+    expect(claimHeartbeat(old, { updatedAt: AT })).toBe(AT);
+    expect(claimHeartbeat(AT, { updatedAt: old })).toBe(AT);
+    expect(claimHeartbeat(old, undefined)).toBe(old);
+    expect(claimHeartbeat(undefined, { updatedAt: AT })).toBe(AT);
+    expect(claimHeartbeat(undefined, undefined)).toBeUndefined();
   });
 });
 

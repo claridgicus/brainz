@@ -177,6 +177,19 @@ export function laneStateOf(tags: readonly string[]): LaneState | null {
   return null;
 }
 
+/**
+ * When a claim last showed life: the later of `takenAt` and the lane's
+ * heartbeat (`lane.updatedAt`, stamped by every set_lane). A claim TTL is
+ * measured from this, so a runner that heartbeats keeps its lease.
+ */
+export function claimHeartbeat(takenAt: string | undefined, lane: TaskLane | undefined): string | undefined {
+  const a = takenAt ? Date.parse(takenAt) : Number.NaN;
+  const b = lane?.updatedAt ? Date.parse(lane.updatedAt) : Number.NaN;
+  if (Number.isNaN(a)) return Number.isNaN(b) ? takenAt : lane!.updatedAt;
+  if (Number.isNaN(b)) return takenAt;
+  return b > a ? lane!.updatedAt : takenAt;
+}
+
 function laneKey(lane: TaskLane | undefined): string {
   if (!lane) return "";
   const n = normalizeLane(lane);

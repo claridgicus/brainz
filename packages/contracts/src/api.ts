@@ -280,6 +280,19 @@ export const apiKeyCreateRequestSchema = z.object({ name: z.string().min(1) });
  */
 export const apiKeyCreateResponseSchema = apiKeySchema.extend({ key: z.string() });
 
+/**
+ * GET /api/keys/self (bearer only): the vault the presented key belongs to,
+ * so a script holding only a key can build `/api/vaults/:vaultId/...` URLs.
+ */
+export const apiKeySelfResponseSchema = z
+  .object({
+    vaultId: z.string(),
+    vaultSlug: z.string(),
+    vaultName: z.string(),
+    keyName: z.string(),
+  })
+  .strict();
+
 /** GET .../keys response — never includes plaintext keys. */
 export const apiKeyListResponseSchema = z.object({ keys: z.array(apiKeySchema) });
 

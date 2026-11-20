@@ -427,6 +427,27 @@ async function themeSteps() {
   }
 }
 
+async function laneJourney(vaultId) {
+  const tasks = await api("GET", `/api/vaults/${vaultId}/tasks`);
+  const task = tasks.json?.tasks?.find((t) => t.title === "Ship the board");
+  step("lane: the board task exists", Boolean(task), JSON.stringify(tasks.json?.tasks?.map((t) => t.title)));
+  if (!task) return;
+  const put = await api("PUT", `/api/vaults/${vaultId}/tasks/${task.id}/lane`, {
+    body: { state: "stuck", lane: { branch: "ui-lane", runner: "e2e", machine: "box" } },
+  });
+  step("lane: PUT .../lane → 200 with job-stuck", put.status === 200 && put.json?.task?.tags?.includes("job-stuck"), `status ${put.status}`);
+  const board = await page("/v/ui-vault/board");
+  step(
+    "board SSR: the card carries the lane badge (state + branch) instead of the job-* tag chip",
+    board.html.includes('data-lane-state="stuck"') && board.html.includes("stuck · ui-lane") && !board.html.includes("#job-stuck"),
+  );
+  step("board SSR: the badge tooltip names the runner and machine", board.html.includes("e2e on box"));
+  const del = await api("DELETE", `/api/vaults/${vaultId}/tasks/${task.id}/lane`);
+  step("lane: DELETE .../lane → 200, no job-* tags", del.status === 200 && !del.json?.task?.tags?.some((t) => t.startsWith("job-")), `status ${del.status}`);
+  const after = await page("/v/ui-vault/board");
+  step("board SSR: no badge once the lane is cleared", !after.html.includes('data-lane-state="stuck"'));
+}
+
 async function featuresJourney() {
   // Runs after epicJourney: checkout-epic (Checkout v2) ← pay-button ← "Epic
   // feature task", plus the earlier domain-linked tasks.
@@ -1177,6 +1198,9 @@ async function main() {
     // 6e. Feature tree: /v/[slug]/features over the same epics and tasks,
     // and the board's ?scope= subtree filter behind "Show on board".
     await featuresJourney();
+
+    // 6f. Lane badge: a runner's set_lane state shows on the board card.
+    await laneJourney(vault.id);
 
     // Dashboard shows the open-task count, linked to the board, now that
     // open tasks exist: the count must be at least one.
