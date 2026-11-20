@@ -57,7 +57,6 @@ Scores leads 0-100. Recomputed on every
 <section class="hero">
 	<div class="container hero-grid">
 		<div class="hero-copy">
-			<span class="kicker">Free &middot; Open source &middot; MCP-native</span>
 			<h1>Give your agent fleet a shared&nbsp;brain</h1>
 			<p class="sub">
 				Brainz is a product-knowledge graph built for agent orchestration. Features, decisions,
@@ -70,13 +69,17 @@ Scores leads 0-100. Recomputed on every
 				<a class="btn btn-primary btn-lg" href={SIGNUP_URL}>Start free</a>
 				<a class="btn btn-lg" href="/docs">Read the docs</a>
 			</div>
+			<p class="facts">Free &middot; Open source &middot; MCP-native</p>
 			<p class="hero-note">
 				Brainz is a Brownmatter product — hosted at <code>brainz.brownmatter.ai</code>, or run it
 				locally from a folder of markdown.
 			</p>
 		</div>
 		<div class="hero-visual" aria-hidden="false">
-			<GraphMotif />
+			<div class="specimen">
+				<div class="specimen-bar"><span>brainz.brownmatter.ai</span><span>/ billing</span></div>
+				<GraphMotif />
+			</div>
 		</div>
 	</div>
 </section>
@@ -84,7 +87,6 @@ Scores leads 0-100. Recomputed on every
 <!-- ============================================================ features -->
 <section class="section" id="features">
 	<div class="container">
-		<span class="kicker">What it is</span>
 		<h2 class="section-title">A knowledge base agents can actually use</h2>
 		<p class="section-lede">
 			Not a wiki that goes stale in a drawer — a queryable graph whose primary consumer is an
@@ -179,7 +181,6 @@ Scores leads 0-100. Recomputed on every
 <!-- ============================================================ how it works -->
 <section class="section how" id="how-it-works">
 	<div class="container">
-		<span class="kicker">How it works</span>
 		<h2 class="section-title">Three steps to briefed subagents</h2>
 		<div class="steps">
 			<div class="step">
@@ -231,62 +232,129 @@ Scores leads 0-100. Recomputed on every
 </section>
 
 <style>
-	/* ---------- hero ---------- */
+	/* ---------- hero: the pink field ---------- */
 	.hero {
-		border-bottom: 1px solid var(--border);
+		background: var(--shell);
+		color: var(--shell-ink);
+		--text: var(--shell-ink);
+		--text-dim: var(--shell-dim);
+		--rule: var(--shell-ink);
+		--accent: var(--shell-ink);
 	}
 	.hero-grid {
 		display: grid;
-		grid-template-columns: minmax(0, 6fr) minmax(0, 5fr);
+		grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
 		align-items: center;
 		gap: 56px;
-		padding-top: 104px;
-		padding-bottom: 104px;
+		padding-top: 88px;
+		padding-bottom: 96px;
 	}
 	h1 {
-		font-size: clamp(38px, 5.4vw, 66px);
-		letter-spacing: -0.04em;
-		margin-bottom: 22px;
+		font-size: clamp(56px, 6.8vw, 104px);
+		font-stretch: 66%;
+		font-weight: 850;
+		line-height: 0.84;
+		margin-bottom: 28px;
+		color: var(--shell-ink);
 	}
 	.sub {
-		color: var(--text-dim);
+		color: var(--shell-ink);
 		font-size: 18px;
 		line-height: 1.55;
 		max-width: 56ch;
 	}
 	.sub code {
-		color: var(--accent);
+		background: rgb(17 17 17 / 0.12);
+		color: var(--shell-ink);
 	}
 	.cta-row {
 		display: flex;
-		gap: 14px;
+		gap: 10px;
 		flex-wrap: wrap;
-		margin-top: 28px;
+		margin-top: 30px;
 	}
 	.cta-row.center {
 		justify-content: center;
 	}
+	.hero .btn-primary {
+		background: var(--ink);
+		border-color: var(--ink);
+		color: var(--shell);
+	}
+	.hero .btn:not(.btn-primary):hover {
+		background: rgb(17 17 17 / 0.1);
+	}
+	.facts {
+		margin: 18px 0 0;
+		font: 500 12px/1.4 var(--font-mono);
+		font-stretch: 85%;
+		color: var(--shell-ink);
+	}
 	.hero-note {
-		margin-top: 18px;
-		color: var(--text-dim);
+		margin-top: 8px;
+		color: var(--shell-dim);
 		font-size: 14px;
+	}
+	.hero-note code {
+		background: rgb(17 17 17 / 0.12);
 	}
 	.hero-visual {
 		min-width: 0;
 	}
+	/* The product specimen: the live graph on an ink panel in both themes. */
+	.specimen {
+		background: #111111;
+		border-radius: 2px;
+		overflow: hidden;
+		--edge: #4a4945;
+		--bg: #111111;
+		--text: #f1f0ec;
+		--text-dim: #a6a39c;
+		--ink: #f1f0ec;
+		--accent: #f27aa3;
+		--live-node: #b5d94a;
+		background-image:
+			linear-gradient(#1b1b1a 1px, transparent 1px),
+			linear-gradient(90deg, #1b1b1a 1px, transparent 1px);
+		background-size: 32px 32px;
+	}
+	.specimen-bar {
+		display: flex;
+		gap: 6px;
+		padding: 10px 14px;
+		border-bottom: 1px solid #2b2a28;
+		background: #111111;
+		font: 500 11px/1.2 var(--font-mono);
+		font-stretch: 85%;
+		color: #a6a39c;
+	}
+	.specimen-bar span:first-child {
+		color: #f1f0ec;
+	}
 
-	/* ---------- features ---------- */
+	/* ---------- features: a tray of specimens ---------- */
 	.feature-grid {
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
-		gap: 22px;
+		gap: 0;
+		border-top: 1px solid var(--border);
+		border-left: 1px solid var(--border);
+	}
+	.feature {
+		border: none;
+		border-right: 1px solid var(--border);
+		border-bottom: 1px solid var(--border);
+		border-radius: 0;
+		padding: 32px 30px;
+		min-width: 0;
 	}
 	.feature h3 {
-		font-size: 19px;
+		font-size: 30px;
+		margin-bottom: 14px;
 	}
 	.feature p {
 		color: var(--text-dim);
-		font-size: 15px;
+		font-size: 15.5px;
 	}
 	.feature p code {
 		color: var(--text);
@@ -294,106 +362,115 @@ Scores leads 0-100. Recomputed on every
 	.feature pre {
 		margin-top: 18px;
 		margin-bottom: 0;
-		font-size: 12.5px;
 	}
 	.feature.wide {
 		grid-column: 1 / -1;
 	}
 
-	/* ---------- how it works ---------- */
-	.how {
-		border-top: 1px solid var(--rule);
-		border-bottom: 1px solid var(--rule);
-	}
+	/* ---------- how it works: a real sequence, so it is numbered ---------- */
 	.steps {
 		display: grid;
 		grid-template-columns: repeat(3, minmax(0, 1fr));
-		gap: 20px;
+		gap: 0;
 		margin-top: 12px;
+		border-top: 1px solid var(--rule);
 	}
 	.step {
-		background: var(--bg-tile);
-		border-radius: var(--radius-card);
-		padding: 28px 26px 30px;
+		padding: 28px 28px 32px 0;
 		display: flex;
 		flex-direction: column;
 	}
+	.step + .step {
+		padding-left: 28px;
+		border-left: 1px solid var(--border);
+	}
 	.step h3 {
-		font-size: 19px;
-		letter-spacing: -0.02em;
+		font-size: 30px;
 	}
 	.step p {
 		color: var(--text-dim);
-		font-size: 15px;
+		font-size: 15.5px;
 		margin-bottom: 0;
 	}
 	.step p code {
 		color: var(--text);
 	}
 	.step-n {
-		font-size: 64px;
-		font-weight: 600;
-		line-height: 1;
-		letter-spacing: -0.04em;
-		color: var(--text);
-		margin-bottom: 48px;
+		font: 500 13px/1 var(--font-mono);
+		font-stretch: 85%;
+		color: var(--accent);
+		margin-bottom: 40px;
+	}
+	.step-n::before {
+		content: "step ";
 	}
 
-	/* ---------- free ---------- */
+	/* ---------- free: the ink band ---------- */
 	.free {
-		background: var(--cobalt);
+		background: #111111;
+		border-top: none;
+		--text: #f1f0ec;
+		--text-dim: #a6a39c;
+		--rule: #f1f0ec;
+		--bg-tile: #242422;
+		--accent: #f27aa3;
 	}
 	.free-inner {
 		text-align: center;
-		max-width: 760px;
+		max-width: 860px;
 	}
 	.free :global(.section-title) {
-		color: #fff;
-		font-size: clamp(36px, 5vw, 60px);
+		color: #f1f0ec;
+		font-size: clamp(52px, 9vw, 120px);
 	}
 	.free-copy {
-		color: rgb(255 255 255 / 0.85);
-		font-size: 17.5px;
-		margin-bottom: 36px;
+		color: #d6d4ce;
+		font-size: 18px;
+		margin: 0 auto 36px;
+		max-width: 60ch;
 	}
 	.free-copy code {
-		color: #fff;
-		background: rgb(255 255 255 / 0.14);
-		border-color: rgb(255 255 255 / 0.25);
+		color: #f1f0ec;
+		background: #242422;
 	}
 	.free :global(.btn) {
-		border-color: rgb(255 255 255 / 0.85);
-		color: #fff;
+		border-color: #f1f0ec;
+		color: #f1f0ec;
 	}
 	.free :global(.btn:hover) {
-		background: rgb(255 255 255 / 0.12);
-		color: #fff;
+		background: #242422;
+		color: #f1f0ec;
 	}
 	.free :global(.btn-primary) {
-		background: #fff;
-		border-color: #fff;
-		color: var(--cobalt);
+		background: var(--shell);
+		border-color: var(--shell);
+		color: #111111;
 	}
 	.free :global(.btn-primary:hover) {
-		background: rgb(255 255 255 / 0.9);
-		color: var(--cobalt);
+		background: #ee6a96;
+		border-color: #ee6a96;
+		color: #111111;
 	}
 
 	/* ---------- responsive ---------- */
 	@media (max-width: 900px) {
 		.hero-grid {
 			grid-template-columns: 1fr;
-			padding-top: 56px;
+			padding-top: 48px;
 			padding-bottom: 56px;
-		}
-		.hero-visual {
-			max-width: 520px;
+			gap: 40px;
 		}
 		.feature-grid {
 			grid-template-columns: 1fr;
 		}
 		.steps {
 			grid-template-columns: 1fr;
+		}
+		.step,
+		.step + .step {
+			padding: 24px 0;
+			border-left: none;
+			border-bottom: 1px solid var(--border);
 		}
 	}
 </style>

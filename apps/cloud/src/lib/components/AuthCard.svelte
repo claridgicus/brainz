@@ -6,45 +6,65 @@
 	let { heading, children }: { heading: string; children: Snippet } = $props();
 </script>
 
-<main>
-	<a href="/" class="home" aria-label="Brainz home"><Wordmark /></a>
-	<div class="card auth-card">
-		<h1>{heading}</h1>
-		{@render children()}
-	</div>
-	<p class="consent muted">
-		By continuing you agree to the
-		<a href="https://brownmatter.ai/terms" rel="noopener">Terms of Service</a> and
-		<a href="https://brownmatter.ai/privacy" rel="noopener">Privacy Policy</a>.
-	</p>
-	<LegalLinks />
-</main>
+<div class="page">
+	<header class="bar">
+		<a href="/" class="home" aria-label="Brainz home"><Wordmark /></a>
+	</header>
+	<main>
+		<div class="card auth-card">
+			<h1>{heading}</h1>
+			{@render children()}
+		</div>
+		<p class="consent muted">
+			By continuing you agree to the
+			<a href="https://brownmatter.ai/terms" rel="noopener">Terms of Service</a> and
+			<a href="https://brownmatter.ai/privacy" rel="noopener">Privacy Policy</a>.
+		</p>
+		<LegalLinks />
+	</main>
+</div>
 
 <style>
-	main {
+	.page {
 		min-height: 100vh;
+		display: flex;
+		flex-direction: column;
+	}
+	.bar {
+		display: flex;
+		align-items: center;
+		height: 52px;
+		padding: 0 12px;
+		background: var(--shell);
+		color: var(--shell-ink);
+	}
+	.home {
+		color: inherit;
+	}
+	.home:hover {
+		text-decoration: none;
+	}
+	main {
+		flex: 1;
 		display: flex;
 		flex-direction: column;
 		align-items: center;
 		justify-content: center;
 		gap: 22px;
-		padding: 24px;
-	}
-	.home:hover {
-		text-decoration: none;
+		padding: 40px 16px;
 	}
 	.auth-card {
 		width: 100%;
-		max-width: 380px;
-		padding: 26px;
+		max-width: 400px;
+		padding: 28px;
 	}
 	.consent {
-		max-width: 380px;
+		max-width: 400px;
 		text-align: center;
 		font-size: 12.5px;
 	}
 	h1 {
-		font-size: 20px;
-		margin-bottom: 18px;
+		font-size: 40px;
+		margin-bottom: 22px;
 	}
 </style>

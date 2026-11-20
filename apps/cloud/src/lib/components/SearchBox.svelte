@@ -1,7 +1,7 @@
 <script lang="ts">
 	// Debounced search box with a results dropdown (keyboard navigable).
 	import type { SearchHit } from "$lib/api";
-	import { TYPE_COLORS } from "$lib/graph-data";
+	import { TYPE_PAINT } from "$lib/graph-data";
 
 	let {
 		search,
@@ -108,7 +108,7 @@
 						}}
 					>
 						<span class="hit-title">
-							<span class="dot" style="background:{TYPE_COLORS[h.type] ?? '#6b7280'}"></span>
+							<span class="dot" style="background:{TYPE_PAINT[h.type] ?? 'var(--node-pending)'}"></span>
 							{h.title}
 							<span class="hit-type">{h.type}</span>
 						</span>
@@ -132,10 +132,10 @@
 		left: 0;
 		right: 0;
 		z-index: 40;
-		background: var(--bg-overlay);
-		border: 1px solid var(--border);
-		border-radius: 10px;
-		box-shadow: 0 12px 32px rgb(0 0 0 / 0.45);
+		background: var(--bg-popover);
+		border: 1px solid var(--border-strong);
+		border-radius: var(--radius);
+		box-shadow: var(--shadow-pop);
 		overflow: hidden;
 		max-height: 60vh;
 		overflow-y: auto;
@@ -178,8 +178,8 @@
 	}
 	.hit-type {
 		color: var(--text-dim);
-		font-size: 11px;
-		font-weight: 400;
+		font: 500 10.5px/1 var(--font-mono);
+		font-stretch: 85%;
 	}
 	.hit-snippet {
 		display: block;

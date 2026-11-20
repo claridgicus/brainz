@@ -34,7 +34,7 @@
 	.backdrop {
 		position: fixed;
 		inset: 0;
-		background: rgb(6 8 12 / 0.72);
+		background: var(--scrim);
 		display: flex;
 		align-items: center;
 		justify-content: center;
@@ -46,7 +46,8 @@
 		max-width: 520px;
 		max-height: 85vh;
 		overflow-y: auto;
-		box-shadow: 0 18px 50px rgb(0 0 0 / 0.5);
+		background: var(--bg-popover);
+		box-shadow: var(--shadow-pop);
 	}
 	.head {
 		display: flex;
@@ -57,6 +58,7 @@
 	}
 	.head h3 {
 		margin: 0;
-		font-size: 16px;
+		font-size: 24px;
+		font-stretch: var(--display-stretch);
 	}
 </style>

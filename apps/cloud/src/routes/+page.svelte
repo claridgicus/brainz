@@ -11,19 +11,23 @@
 </svelte:head>
 
 <main>
-	<div class="mark" aria-hidden="true"><Mark size={64} /></div>
-	<h1>Brainz</h1>
-	<p class="tagline">Give your agent fleet a shared brain — free hosted knowledge graphs, one MCP URL away.</p>
-	<div class="cta">
-		<a href="/login" class="btn">Sign in</a>
-		<a href="/signup" class="btn btn-primary">Sign up</a>
-	</div>
-	<p class="agent-link muted">
-		Or <a href="/skill">let your agent set it up &rarr;</a>
-	</p>
-	<p class="pitch-link muted">
-		New here? <a href="https://brownmatter.ai" rel="noopener">Read the pitch at brownmatter.ai</a>
-	</p>
+	<section class="hero">
+		<div class="hero-inner">
+			<div class="mark" aria-hidden="true"><Mark size={72} /></div>
+			<h1>Brainz</h1>
+			<p class="tagline">Give your agent fleet a shared brain. Free hosted knowledge graphs, one MCP URL away.</p>
+			<div class="cta">
+				<a href="/signup" class="btn btn-ink">Sign up</a>
+				<a href="/login" class="btn btn-line">Sign in</a>
+			</div>
+			<p class="agent-link">
+				Or <a href="/skill">let your agent set it up &rarr;</a>
+			</p>
+			<p class="pitch-link">
+				New here? <a href="https://brownmatter.ai" rel="noopener">Read the pitch at brownmatter.ai</a>
+			</p>
+		</div>
+	</section>
 
 	<section class="mcp" aria-label="MCP endpoint">
 		<p class="mcp-label">
@@ -48,67 +52,100 @@
 		min-height: 100vh;
 		display: flex;
 		flex-direction: column;
-		align-items: center;
-		justify-content: center;
-		text-align: center;
-		padding: 24px;
-		/* quiet violet aurora behind the hero, Obsidian-style */
-		background:
-			radial-gradient(ellipse 62% 46% at 50% 38%, rgb(124 58 237 / 0.12), transparent 70%),
-			var(--bg);
+		align-items: stretch;
+	}
+	/* The pink field: the brand joke at full volume, ink on pink only. */
+	.hero {
+		background: var(--shell);
+		color: var(--shell-ink);
+		padding: 56px 16px 48px;
+	}
+	.hero-inner {
+		max-width: 880px;
+		margin: 0 auto;
 	}
 	.mark {
-		line-height: 1;
-		filter: drop-shadow(0 0 26px rgb(124 58 237 / 0.5)) drop-shadow(0 2px 6px rgb(0 0 0 / 0.45));
-		margin-bottom: 14px;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 96px;
+		height: 96px;
+		background: #111111;
+		border-radius: 2px;
+		margin-bottom: 22px;
 	}
 	h1 {
-		font-size: 52px;
-		letter-spacing: -0.025em;
-		margin-bottom: 10px;
+		font-size: clamp(88px, 18vw, 168px);
+		font-stretch: 68%;
+		font-weight: 850;
+		line-height: 0.82;
+		margin-bottom: 18px;
 	}
 	.tagline {
-		color: var(--text-dim);
-		font-size: 18px;
-		max-width: 480px;
+		font-size: 20px;
+		line-height: 1.4;
+		max-width: 34ch;
 		margin-bottom: 28px;
 	}
 	.cta {
 		display: flex;
-		gap: 12px;
-		margin-bottom: 18px;
+		flex-wrap: wrap;
+		gap: 10px;
+		margin-bottom: 20px;
 	}
-	.agent-link {
-		font-size: 13.5px;
-		margin-bottom: 6px;
+	.btn-ink {
+		background: #111111;
+		border-color: #111111;
+		color: var(--shell);
 	}
+	.btn-ink:hover {
+		background: #2b2b29;
+		border-color: #2b2b29;
+	}
+	.btn-line {
+		border-color: var(--shell-ink);
+		color: var(--shell-ink);
+	}
+	.btn-line:hover {
+		background: rgb(17 17 17 / 0.1);
+		border-color: var(--shell-ink);
+	}
+	.hero a:not(.btn) {
+		color: var(--shell-ink);
+		text-decoration: underline;
+	}
+	.agent-link,
 	.pitch-link {
-		font-size: 13.5px;
+		font-size: 14px;
+		margin-bottom: 4px;
+		color: var(--shell-dim);
 	}
 	.mcp {
-		margin-top: 40px;
-		max-width: 560px;
-		text-align: left;
+		width: 100%;
+		max-width: 880px;
+		margin: 0 auto;
+		padding: 40px 16px 0;
 	}
 	.mcp-label {
-		font-size: 13px;
+		font-size: 13.5px;
 		color: var(--text-dim);
-		margin-bottom: 8px;
+		margin-bottom: 10px;
 	}
 	.mcp pre {
-		background: rgb(255 255 255 / 0.04);
-		border: 1px solid rgb(255 255 255 / 0.08);
-		border-radius: 10px;
-		padding: 14px 16px;
-		overflow-x: auto;
-		font-size: 12.5px;
-		line-height: 1.5;
+		background: #111111;
+		color: #f1f0ec;
+		border: 1px solid var(--border);
+		padding: 16px 18px;
+	}
+	.mcp pre code {
+		color: inherit;
 	}
 	:global(.splash-legal) {
-		margin-top: 36px;
+		margin: 36px auto 32px;
 	}
 	.mcp-note {
-		font-size: 12.5px;
-		margin-top: 8px;
+		font-size: 13px;
+		margin-top: 10px;
+		max-width: 70ch;
 	}
 </style>

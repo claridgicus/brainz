@@ -150,30 +150,40 @@
 </div>
 
 <style>
-	/* Chart tokens. The app is dark-themed: the dark steps are the default,
-	   validated against the panel surface (#16161b); the light steps apply
-	   under an explicit light theme. Slots: 1 blue = remaining, 2 orange =
-	   scope, 3 aqua = done (adjacent and all-pairs CVD ΔE ≥ 9). */
+	/* Chart tokens, light first like the app (src/app.css), dark under the OS
+	   preference unless the user pinned light, or under data-theme="dark".
+	   Slots: 1 blue = remaining, 2 orange = scope, 3 aqua = done (adjacent and
+	   all-pairs CVD ΔE ≥ 9; each step validated against its panel surface). */
 	.bd-root {
-		--bd-surface: var(--bg-raised, #16161b);
-		--bd-grid: #26262d;
-		--bd-axis: #a3a3af;
-		--bd-text: #ececf1;
-		--bd-remaining: #3987e5;
+		--bd-surface: var(--bg-raised);
+		--bd-grid: #e2e2df;
+		--bd-axis: #53524e;
+		--bd-text: #111111;
+		--bd-remaining: #2a78d6;
 		--bd-scope: #d95926;
-		--bd-done: #199e70;
-		--bd-ideal: #8a8a96;
+		--bd-done: #1a9a6c;
+		--bd-ideal: #6b6a65;
 		position: relative;
 	}
-	:global(:root[data-theme="light"]) .bd-root {
-		--bd-surface: #fcfcfb;
-		--bd-grid: #e7e6e2;
-		--bd-axis: #52514e;
-		--bd-text: #0b0b0b;
-		--bd-remaining: #2a78d6;
-		--bd-scope: #eb6834;
-		--bd-done: #1baf7a;
-		--bd-ideal: #6f6e69;
+	@media (prefers-color-scheme: dark) {
+		:global(:root:not([data-theme="light"])) .bd-root {
+			--bd-grid: #2b2a28;
+			--bd-axis: #a6a39c;
+			--bd-text: #f1f0ec;
+			--bd-remaining: #3987e5;
+			--bd-scope: #e2693a;
+			--bd-done: #199e70;
+			--bd-ideal: #8d8a84;
+		}
+	}
+	:global(:root[data-theme="dark"]) .bd-root {
+		--bd-grid: #2b2a28;
+		--bd-axis: #a6a39c;
+		--bd-text: #f1f0ec;
+		--bd-remaining: #3987e5;
+		--bd-scope: #e2693a;
+		--bd-done: #199e70;
+		--bd-ideal: #8d8a84;
 	}
 	.legend {
 		display: flex;
@@ -181,7 +191,9 @@
 		list-style: none;
 		padding: 0;
 		margin: 0 0 8px;
-		font-size: 12px;
+		font: 700 11px/1.2 var(--font-sans);
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
 		color: var(--bd-axis);
 		flex-wrap: wrap;
 	}
@@ -222,7 +234,9 @@
 	}
 	.axis {
 		fill: var(--bd-axis);
-		font-size: 11px;
+		font-family: var(--font-mono);
+		font-stretch: 85%;
+		font-size: 10px;
 	}
 	.done-area {
 		fill: var(--bd-done);
@@ -282,9 +296,10 @@
 		position: absolute;
 		top: 8px;
 		transform: translateX(12px);
-		background: var(--bg-overlay, #1e1e25);
-		border: 1px solid var(--border-strong, #37373f);
-		border-radius: 8px;
+		background: var(--bg-popover);
+		border: 1px solid var(--border-strong);
+		border-radius: var(--radius);
+		box-shadow: var(--shadow-pop);
 		padding: 8px 10px;
 		font-size: 12px;
 		color: var(--bd-text);

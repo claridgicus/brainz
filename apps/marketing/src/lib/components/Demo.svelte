@@ -54,7 +54,7 @@
 		display: block;
 		width: 100%;
 		aspect-ratio: 16 / 9;
-		border-radius: 12px;
+		border-radius: 2px;
 		background: var(--ink);
 	}
 
@@ -64,7 +64,8 @@
 
 	figcaption {
 		margin-top: 0.5rem;
-		font-size: 0.9rem;
+		font: 500 12px/1.4 var(--font-mono);
+		font-stretch: 85%;
 		color: var(--text-dim);
 	}
 </style>

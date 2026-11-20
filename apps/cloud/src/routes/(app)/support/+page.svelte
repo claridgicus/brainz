@@ -64,7 +64,7 @@
 		padding: 36px 24px 60px;
 	}
 	h1 {
-		font-size: 24px;
+		font-size: clamp(40px, 7vw, 64px);
 		margin-bottom: 8px;
 	}
 	.intro {
@@ -77,7 +77,7 @@
 		margin-bottom: 16px;
 	}
 	.draft h2 {
-		font-size: 16px;
+		font-size: 22px;
 		margin: 0;
 	}
 	.meta {
@@ -97,14 +97,14 @@
 	.warn {
 		font-size: 13px;
 		margin: 0;
-		color: var(--warning, #fbbf24);
+		color: var(--warn);
 		overflow-wrap: anywhere;
 	}
 	.notice {
 		margin: 0 0 16px;
 	}
 	.error {
-		color: var(--danger, #f87171);
+		color: var(--danger);
 		margin: 0;
 	}
 	.empty {

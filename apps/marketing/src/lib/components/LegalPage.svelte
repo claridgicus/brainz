@@ -1,21 +1,19 @@
 <script lang="ts">
 	import type { Snippet } from "svelte";
 
-	/** Shared shell for /privacy, /terms and /support: kicker, title, date, prose body. */
+	/** Shared shell for /privacy, /terms and /support: title, date, prose body. */
 	interface Props {
-		kicker: string;
 		heading: string;
 		/** Human-readable "Last updated" date; omit for pages that aren't versioned. */
 		updated?: string;
 		children: Snippet;
 	}
 
-	let { kicker, heading, updated, children }: Props = $props();
+	let { heading, updated, children }: Props = $props();
 </script>
 
 <div class="container prose legal">
 	<header class="legal-head">
-		<span class="kicker">{kicker}</span>
 		<h1>{heading}</h1>
 		{#if updated}<p class="updated">Last updated: {updated}</p>{/if}
 	</header>
@@ -29,11 +27,12 @@
 		max-width: 820px;
 	}
 	.legal-head h1 {
-		font-size: clamp(30px, 4vw, 42px);
+		font-size: clamp(48px, 7vw, 88px);
 	}
 	.updated {
 		color: var(--text-dim);
-		font-size: 14px;
+		font: 500 12px/1.4 var(--font-mono);
+		font-stretch: 85%;
 	}
 	.legal :global(ul) {
 		padding-left: 1.4em;

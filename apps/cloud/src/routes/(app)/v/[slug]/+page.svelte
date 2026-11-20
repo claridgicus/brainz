@@ -466,18 +466,22 @@
 		align-items: center;
 		gap: 14px;
 		flex-wrap: wrap;
-		padding: 10px 20px;
+		padding: 10px 16px;
 		border-bottom: 1px solid var(--border);
 		background: var(--bg-raised);
 	}
 	.left {
 		display: flex;
 		align-items: center;
-		gap: 8px;
+		gap: 4px;
 	}
 	h1 {
-		font-size: 16px;
-		margin: 0;
+		font-size: 24px;
+		margin: 0 10px 0 0;
+		max-width: 26ch;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.right {
 		margin-left: auto;
@@ -493,41 +497,47 @@
 		align-items: center;
 		gap: 6px;
 		font: 500 12px/1 var(--font-sans);
-		padding: 5px 10px;
-		border-radius: 999px;
-		border: 1px solid var(--border-strong);
-		background: var(--bg-overlay);
+		padding: 6px 8px;
+		border-radius: var(--radius);
+		border: 1px solid var(--border);
+		background: var(--bg-deep);
 		color: var(--text);
 		cursor: pointer;
 		transition:
-			border-color 120ms ease,
-			opacity 120ms ease;
+			border-color var(--dur) var(--ease),
+			opacity var(--dur) var(--ease);
 	}
 	.chip .dot {
 		width: 8px;
 		height: 8px;
 		border-radius: 50%;
-		box-shadow: 0 0 6px currentcolor;
 	}
 	.chip.off {
-		opacity: 0.4;
+		opacity: 0.45;
 	}
 	.chip:hover {
-		border-color: var(--accent);
+		border-color: var(--text);
 	}
 	.chip-action {
 		color: var(--text-dim);
-		font-weight: 600;
+		font-weight: 700;
+		font-size: 11px;
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+		background: transparent;
 	}
 
 	/* Auto/LOD mode indicator — reads as a live toggle when active. */
 	.chip-mode {
-		font-weight: 600;
+		font-weight: 700;
+		font-size: 11px;
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
 	}
 	.chip-mode.active {
-		border-color: var(--accent);
-		color: var(--text);
-		background: color-mix(in srgb, var(--accent) 16%, var(--bg-overlay));
+		border-color: var(--text);
+		color: var(--on-accent);
+		background: var(--accent-strong);
 	}
 	.chip-mode .mode-dot {
 		width: 8px;
@@ -536,8 +546,7 @@
 		background: var(--text-dim);
 	}
 	.chip-mode .mode-dot.live {
-		background: var(--accent);
-		box-shadow: 0 0 6px var(--accent);
+		background: var(--shell);
 	}
 	/* In auto mode a chip that's off is LOD-hidden (revealed by zoom), not a manual
 	   filter — show it faded but not fully dimmed so users see it's zoom-gated. */
@@ -577,7 +586,8 @@
 		margin-bottom: 8px;
 	}
 	.graph-empty h2 {
-		font-size: 18px;
+		font-size: 30px;
+		margin-top: 8px;
 	}
 	.graph-empty p {
 		max-width: 420px;
@@ -590,13 +600,14 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		font-size: 12.5px;
+		font: 500 11px/1.2 var(--font-mono);
+		font-stretch: 85%;
+		font-variant-numeric: tabular-nums;
 		color: var(--text-dim);
-		background: rgb(14 14 17 / 0.82);
-		backdrop-filter: blur(8px);
+		background: var(--bg-raised);
 		border: 1px solid var(--border);
-		border-radius: 8px;
-		padding: 6px 12px;
+		border-radius: var(--radius);
+		padding: 6px 10px;
 		pointer-events: auto;
 	}
 	.focus-chip {
@@ -612,6 +623,19 @@
 		.stage.with-panel {
 			grid-template-columns: 1fr;
 			grid-template-rows: 1fr minmax(220px, 45%);
+		}
+	}
+	/* Phone width: the title takes its own line and the view links wrap under it. */
+	@media (max-width: 640px) {
+		.left {
+			flex-wrap: wrap;
+			min-width: 0;
+		}
+		.left h1,
+		.toolbar h1 {
+			flex: 1 0 100%;
+			font-size: 26px;
+			white-space: normal;
 		}
 	}
 </style>

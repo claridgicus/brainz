@@ -2,7 +2,7 @@
 	// Right-hand concept panel: rendered markdown body (sanitized — see
 	// $lib/markdown), meta badges, incoming/outgoing edges, edit/delete.
 	import type { ApiConcept, Edge, GraphNode } from "@brainz/contracts";
-	import { TYPE_COLORS } from "$lib/graph-data";
+	import { TYPE_PAINT } from "$lib/graph-data";
 	import { renderMarkdown } from "$lib/markdown";
 
 	let {
@@ -79,13 +79,13 @@
 
 	<div class="badges">
 		<span class="badge">
-			<span class="dot" style="background:{TYPE_COLORS[node.type] ?? TYPE_COLORS['pending']}"></span>
+			<span class="dot" style="background:{TYPE_PAINT[node.type] ?? TYPE_PAINT['pending']}"></span>
 			{node.pending ? "pending" : node.type}
 		</span>
 		{#if concept?.type === "task"}
 			{@const ts = concept.taskStatus ?? "open"}
 			<span class="badge task-badge task-{ts}">{ts}</span>
-			{#if ts === "taken" && concept.takenBy}<span class="badge">by {concept.takenBy}</span>{/if}
+			{#if ts === "taken" && concept.takenBy}<span class="lane-badge" title="Taken by {concept.takenBy}"><span class="live-dot"></span>{concept.takenBy}</span>{/if}
 		{/if}
 		{#if concept?.product}<span class="badge">{concept.product}</span>{/if}
 		{#if concept && concept.status !== "active"}<span class="badge">{concept.status}</span>{/if}
@@ -146,7 +146,7 @@
 		overflow-y: auto;
 		background: var(--bg-raised);
 		border-left: 1px solid var(--border);
-		padding: 18px 20px;
+		padding: 20px 22px;
 	}
 	.head {
 		display: flex;
@@ -154,21 +154,28 @@
 		justify-content: space-between;
 		gap: 10px;
 	}
+	.head {
+		flex-wrap: wrap-reverse;
+	}
 	.head h2 {
-		font-size: 17px;
-		margin: 0;
+		flex: 1 1 14ch;
+		min-width: 0;
+		font-size: 28px;
+		margin: 2px 0 0;
+		overflow-wrap: break-word;
 	}
 	.actions {
 		display: flex;
 		gap: 2px;
 		flex: none;
+		margin-left: auto;
 	}
 	.danger {
 		color: var(--danger);
 	}
 	.on {
-		color: var(--accent);
-		border-color: var(--accent);
+		color: var(--on-accent);
+		background: var(--accent-strong);
 	}
 	.badges {
 		display: flex;
@@ -177,20 +184,20 @@
 		margin: 10px 0 14px;
 	}
 	.task-badge {
-		font-weight: 600;
-		text-transform: capitalize;
+		font-weight: 700;
+		text-transform: uppercase;
 	}
 	.task-open {
-		color: #f59e0b;
-		border-color: color-mix(in srgb, #f59e0b 45%, transparent);
+		color: var(--st-open);
+		border-color: var(--st-open);
 	}
 	.task-taken {
-		color: #60a5fa;
-		border-color: color-mix(in srgb, #60a5fa 45%, transparent);
+		color: var(--st-taken);
+		border-color: var(--st-taken);
 	}
 	.task-done {
-		color: #34d399;
-		border-color: color-mix(in srgb, #34d399 45%, transparent);
+		color: var(--st-done);
+		border-color: var(--st-done);
 	}
 	.code-areas {
 		display: flex;
@@ -200,12 +207,13 @@
 	}
 	.code-area {
 		font-family: var(--font-mono);
+		font-stretch: 85%;
 		font-size: 11px;
 		color: var(--text);
 		background: var(--bg);
 		border: 1px solid var(--border);
-		border-radius: 6px;
-		padding: 2px 8px;
+		border-radius: var(--radius);
+		padding: 3px 7px;
 		max-width: 100%;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -220,11 +228,11 @@
 		margin-top: 14px;
 	}
 	.edges h3 {
-		font-size: 11.5px;
+		font: 700 11.5px/1.2 var(--font-sans);
 		text-transform: uppercase;
 		letter-spacing: 0.07em;
 		color: var(--text-dim);
-		margin: 10px 0 6px;
+		margin: 12px 0 6px;
 	}
 	.edge-row {
 		display: flex;
@@ -236,7 +244,8 @@
 	.edge-rel {
 		color: var(--text-dim);
 		font-family: var(--font-mono);
-		font-size: 11.5px;
+		font-stretch: 85%;
+		font-size: 11px;
 		flex: none;
 	}
 	.edge-target {

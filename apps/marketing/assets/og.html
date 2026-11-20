@@ -3,16 +3,23 @@
 	Source for static/og.png (1200×630) — the social share card for every page.
 	Rendered with `node scripts/generate-og.mjs` (headless Chrome); re-run only
 	when the card design changes, then commit the regenerated PNG.
+	Autopsy Plate (DESIGN.md): the pink field, condensed caps, ink specimen tile.
 -->
 <html lang="en">
 	<head>
 		<meta charset="utf-8" />
 		<style>
 			@font-face {
-				font-family: "Geist";
-				font-style: normal;
-				font-weight: 400 700;
-				src: url("../static/fonts/geist-latin.woff2") format("woff2");
+				font-family: "Archivo";
+				font-weight: 100 900;
+				font-stretch: 62% 125%;
+				src: url("../static/fonts/archivo-latin.woff2") format("woff2");
+			}
+			@font-face {
+				font-family: "Martian Mono";
+				font-weight: 100 800;
+				font-stretch: 75% 112.5%;
+				src: url("../static/fonts/martian-mono-latin.woff2") format("woff2");
 			}
 			* {
 				margin: 0;
@@ -22,72 +29,61 @@
 				width: 1200px;
 				height: 630px;
 				overflow: hidden;
-				background-color: #efede9;
-				background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='13' height='13'%3E%3Crect width='1.5' height='1.5' fill='%23d6d2cb'/%3E%3C/svg%3E");
-				color: #1e1e24;
-				font-family: "Geist", -apple-system, sans-serif;
-				display: flex;
-				flex-direction: column;
-			}
-			.card {
-				flex: 1;
+				background: #e2457a;
+				color: #111111;
+				font-family: "Archivo", sans-serif;
 				display: flex;
 				flex-direction: column;
 				justify-content: space-between;
-				padding: 64px 72px 56px;
+				padding: 56px 64px 48px;
 			}
 			.wordmark {
 				display: flex;
 				align-items: center;
-				gap: 13px;
-				font-size: 34px;
-				font-weight: 600;
-				letter-spacing: -0.02em;
+				gap: 16px;
+				font-size: 40px;
+				font-weight: 850;
+				font-stretch: 78%;
+				text-transform: uppercase;
 			}
-			.wordmark svg {
+			.tile {
+				width: 64px;
+				height: 64px;
+				background: #111111;
+				border-radius: 2px;
+				display: flex;
+				align-items: center;
+				justify-content: center;
+			}
+			.tile svg {
 				display: block;
 			}
-			.kicker {
-				color: #f05a0a;
-				font-size: 22px;
-				font-weight: 600;
-				text-transform: uppercase;
-				letter-spacing: 0.1em;
-				margin-bottom: 20px;
-			}
 			h1 {
-				font-size: 96px;
-				font-weight: 600;
-				line-height: 1.02;
-				letter-spacing: -0.035em;
-				max-width: 980px;
+				font-size: 150px;
+				font-weight: 850;
+				font-stretch: 64%;
+				line-height: 0.84;
+				text-transform: uppercase;
+				max-width: 1000px;
 			}
 			.foot {
 				display: flex;
 				justify-content: space-between;
 				align-items: baseline;
-				font-size: 24px;
-			}
-			.foot .site {
-				font-weight: 500;
-			}
-			.foot .byline {
-				color: #5f5e59;
-			}
-			/* the accent rule every card on the site carries */
-			.accent {
-				height: 10px;
-				background: #f05a0a;
+				padding-top: 18px;
+				border-top: 2px solid #111111;
+				font: 500 22px/1 "Martian Mono", monospace;
+				font-stretch: 85%;
 			}
 		</style>
 	</head>
 	<body>
-		<div class="card">
-			<!-- The Brainz product mark: the zombie half-eaten brain (kept in sync with
-			     apps/cloud/src/lib/components/Mark.svelte). The 💩 remains Brownmatter's
-			     company mark — see touch-icon.html and the site nav wordmark. -->
-			<div class="wordmark">
-				<svg viewBox="0 0 100 100" width="42" height="42" aria-hidden="true">
+		<!-- The Brainz product mark: the zombie half-eaten brain (kept in sync with
+		     apps/cloud/src/lib/components/Mark.svelte) on its ink tile. The 💩 remains
+		     Brownmatter's company mark — see touch-icon.html and the site nav wordmark. -->
+		<div class="wordmark">
+			<span class="tile">
+				<svg viewBox="0 0 100 100" width="44" height="44" aria-hidden="true">
 					<path fill="#F58EA8" d="M32 20 A13 13 0 0 1 54 13 A13 13 0 0 1 76 20 A12 12 0 0 1 91 33 A10.2 10.2 0 0 0 76 46 A6.1 6.1 0 0 0 76 58 A7.7 7.7 0 0 0 88 67 A14 14 0 0 1 68 86 A13 13 0 0 1 44 88 A13 13 0 0 1 22 80 A13 13 0 0 1 10 60 A12 12 0 0 1 12 38 A15 15 0 0 1 32 20 Z"/>
 					<g fill="none" stroke="#C24D6F" stroke-width="7" stroke-linecap="round">
 						<path d="M55 14 C50 24 57 32 49 44"/>
@@ -97,17 +93,13 @@
 					<circle fill="#A4C93F" cx="92" cy="48" r="3.4"/>
 					<circle fill="#A4C93F" cx="96" cy="59" r="2.4"/>
 				</svg>
-				Brainz
-			</div>
-			<div>
-				<div class="kicker">Free &middot; Open source &middot; MCP-native</div>
-				<h1>Give your agent fleet a shared brain</h1>
-			</div>
-			<div class="foot">
-				<span class="site">brownmatter.ai</span>
-				<span class="byline">Brainz is a Brownmatter product</span>
-			</div>
+			</span>
+			Brainz
 		</div>
-		<div class="accent"></div>
+		<h1>Give your agent fleet a shared brain</h1>
+		<div class="foot">
+			<span>brownmatter.ai</span>
+			<span>free · open source · MCP-native</span>
+		</div>
 	</body>
 </html>

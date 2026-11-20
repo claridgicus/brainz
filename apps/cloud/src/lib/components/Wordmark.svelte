@@ -1,15 +1,19 @@
 <script lang="ts">
 	import Mark from "./Mark.svelte";
+
+	/** `tile` sets the mark on an ink specimen tile: required wherever the
+	 *  wordmark sits on the pink shell bar, where a bare pink brain would vanish. */
+	let { tile = true }: { tile?: boolean } = $props();
 </script>
 
 <!--
-	The Brainz logo mark is the zombie half-eaten brain (see Mark.svelte) — the
-	brand joke, played straight against the dark, sleek chrome. The 💩 pile-of-poo
-	stays Brownmatter's *company* mark over in apps/marketing.
+	The Brainz logo: the zombie half-eaten brain (Mark.svelte) on an ink tile,
+	set beside the condensed-caps "BRAINZ". The 💩 stays Brownmatter's company
+	mark over in apps/marketing.
 -->
 <span class="wordmark">
-	<span class="mark" aria-hidden="true"><Mark size={21} /></span>
-	Brainz
+	<span class="mark" class:tile aria-hidden="true"><Mark size={tile ? 20 : 24} /></span>
+	<span class="name">Brainz</span>
 </span>
 
 <style>
@@ -17,14 +21,26 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 9px;
-		font-size: 19px;
-		font-weight: 750;
-		letter-spacing: -0.02em;
-		color: var(--text);
+		color: inherit;
+	}
+	.name {
+		font-family: var(--font-display);
+		font-stretch: 78%;
+		font-weight: 850;
+		font-size: 21px;
+		line-height: 1;
+		text-transform: uppercase;
+		letter-spacing: 0.01em;
 	}
 	.mark {
 		display: inline-flex;
-		/* keep the mark crisp against the dark chrome */
-		filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.4));
+	}
+	.mark.tile {
+		width: 30px;
+		height: 30px;
+		align-items: center;
+		justify-content: center;
+		background: #111111;
+		border-radius: 2px;
 	}
 </style>

@@ -99,7 +99,8 @@
 
 	.rels text {
 		fill: var(--text-dim);
-		font: 10.5px var(--font-mono);
+		font: 10px var(--font-mono);
+		font-stretch: 85%;
 		opacity: 0.85;
 	}
 
@@ -113,7 +114,8 @@
 	}
 	.node text {
 		fill: var(--text-dim);
-		font: 12px var(--font-mono);
+		font: 11px var(--font-mono);
+		font-stretch: 85%;
 		text-anchor: middle;
 		paint-order: stroke;
 		stroke: var(--bg);
@@ -140,6 +142,7 @@
 	}
 
 	.pulse {
+		fill: var(--live-node, var(--ink));
 		transform-box: fill-box;
 		transform-origin: center;
 		animation: pulse 3.2s ease-in-out infinite;

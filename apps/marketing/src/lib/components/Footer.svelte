@@ -67,9 +67,6 @@
 		gap: 9px;
 	}
 	.col h4 {
-		font-size: 15px;
-		font-weight: 600;
-		letter-spacing: -0.01em;
 		color: var(--text);
 		margin-bottom: 6px;
 	}
@@ -90,6 +87,7 @@
 		padding-top: 20px;
 		border-top: 1px solid var(--border);
 		color: var(--text-dim);
-		font-size: 13px;
+		font: 500 11.5px/1.4 var(--font-mono);
+		font-stretch: 85%;
 	}
 </style>

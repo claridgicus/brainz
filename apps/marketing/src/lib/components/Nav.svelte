@@ -20,15 +20,14 @@
 		position: sticky;
 		top: 0;
 		z-index: 20;
-		background: rgb(239 237 233 / 0.88);
-		backdrop-filter: blur(10px);
-		border-bottom: 1px solid var(--border);
+		background: var(--bg);
+		border-bottom: 1px solid var(--rule);
 	}
 	.inner {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		height: 68px;
+		height: 60px;
 	}
 	.home {
 		text-decoration: none;
@@ -40,8 +39,9 @@
 	}
 	.navlink {
 		color: var(--text);
-		font-size: 15px;
-		font-weight: 500;
+		font: 700 12px/1 var(--font-sans);
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
 		text-decoration: none;
 	}
 	.navlink:hover {
@@ -49,8 +49,8 @@
 		text-decoration: none;
 	}
 	nav .btn {
-		padding: 9px 18px;
-		font-size: 14px;
+		padding: 10px 14px;
+		font-size: 12px;
 	}
 	@media (max-width: 560px) {
 		nav {

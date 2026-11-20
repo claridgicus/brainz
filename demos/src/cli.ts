@@ -501,7 +501,9 @@ try {
         ? await takeOne(rest, flags)
         : command === "render"
           ? await render(rest)
-          : await check(rev),
+          : command === "stack"
+            ? await stackCommand(rest)
+            : await check(rev),
   );
 } catch (error) {
   say(`demos: ${error instanceof Error ? error.message : String(error)}`);

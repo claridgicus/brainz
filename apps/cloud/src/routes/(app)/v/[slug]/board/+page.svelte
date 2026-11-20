@@ -6,7 +6,7 @@
 	// moves issue take/complete/reopen mutations with an optimistic update.
 	import type { ApiConcept, GraphNode, GraphPayload, TaskMeta } from "@brainz/contracts";
 	import { ApiError, createApi, roleOf } from "$lib/api";
-	import { TYPE_COLORS } from "$lib/graph-data";
+	import { TYPE_PAINT } from "$lib/graph-data";
 	import { vaultTabLinks } from "$lib/nav";
 	import ConceptPanel from "$lib/components/ConceptPanel.svelte";
 	import Mark from "$lib/components/Mark.svelte";
@@ -365,7 +365,7 @@
 		onkeydown={(e) => (e.key === "Enter" ? openCard(task.id) : null)}
 	>
 		<div class="card-top">
-			<span class="dot" style="background:{TYPE_COLORS.task}"></span>
+			<span class="dot" style="background:{TYPE_PAINT.task}"></span>
 			<h3>{task.title}</h3>
 		</div>
 		<div class="card-tags">
@@ -373,7 +373,7 @@
 		</div>
 		<div class="card-foot">
 			{#if st === "taken" && task.takenBy}
-				<span class="owner">{task.takenBy}</span>
+				<span class="owner lane-badge" title="Taken by {task.takenBy}"><span class="live-dot"></span>{task.takenBy}</span>
 			{/if}
 			{#if task.codeAreas && task.codeAreas.length > 0}
 				<span class="areas" title={task.codeAreas.join('\n')}>
@@ -523,7 +523,7 @@
 						>
 							<span class="chev" aria-hidden="true">{open ? "▾" : "▸"}</span>
 							{#if lane.id !== NO_EPIC}
-								<span class="dot" style="background:{TYPE_COLORS.epic}"></span>
+								<span class="dot" style="background:{TYPE_PAINT.epic}"></span>
 							{/if}
 							<span class="epic-title">{lane.label}</span>
 						</button>
@@ -633,7 +633,7 @@
 		display: flex;
 		flex-direction: column;
 		height: 100%;
-		padding: 16px 20px 24px;
+		padding: 16px 16px 20px;
 		overflow: hidden;
 	}
 	.toolbar {
@@ -649,8 +649,8 @@
 		gap: 10px;
 	}
 	.left h1 {
-		font-size: 18px;
-		margin: 0;
+		font-size: 30px;
+		margin: 0 6px 0 0;
 	}
 	.group-control {
 		display: flex;
@@ -658,23 +658,31 @@
 		gap: 4px;
 	}
 	.glabel {
-		font-size: 12px;
+		font: 700 11px/1 var(--font-sans);
+		text-transform: uppercase;
+		letter-spacing: 0.07em;
 		color: var(--text-dim);
 		margin-right: 4px;
 	}
 	.chip {
-		font-size: 12.5px;
-		padding: 3px 10px;
-		border-radius: 999px;
+		font: 700 11px/1 var(--font-sans);
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+		padding: 7px 9px;
+		border-radius: var(--radius);
 		border: 1px solid var(--border);
-		background: var(--bg-raised);
+		background: var(--bg-deep);
 		color: var(--text-dim);
 		cursor: pointer;
 	}
-	.chip.on {
+	.chip:hover {
 		color: var(--text);
-		border-color: var(--accent);
-		background: color-mix(in srgb, var(--accent) 16%, transparent);
+		border-color: var(--text);
+	}
+	.chip.on {
+		color: var(--on-accent);
+		border-color: var(--accent-strong);
+		background: var(--accent-strong);
 	}
 	.right {
 		margin-left: auto;
@@ -691,10 +699,11 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 6px;
-		padding: 3px 8px 3px 10px;
+		padding: 4px 8px;
 		border: 1px solid var(--border-strong);
-		border-radius: 999px;
-		font-size: 12px;
+		border-radius: var(--radius);
+		font: 500 11px/1.2 var(--font-mono);
+		font-stretch: 85%;
 		color: var(--text-dim);
 	}
 	.scope-chip strong {
@@ -709,7 +718,7 @@
 		color: var(--text);
 	}
 	.live.on {
-		color: #34d399;
+		color: var(--live);
 	}
 	.banner {
 		margin: 0 0 10px;
@@ -717,7 +726,9 @@
 	.columns {
 		display: grid;
 		grid-template-columns: repeat(3, 1fr);
-		gap: 14px;
+		gap: 0;
+		border: 1px solid var(--border);
+		background: var(--bg-raised);
 		flex: 1;
 		min-height: 0;
 		overflow-y: auto;
@@ -725,48 +736,67 @@
 	.columns.swimlanes {
 		grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
 	}
+	/* Columns share hairlines like a specimen tray. */
 	.column {
 		background: var(--bg-raised);
-		border: 1px solid var(--border);
-		border-radius: 10px;
-		padding: 10px;
+		border-right: 1px solid var(--border);
+		padding: 12px;
 		display: flex;
 		flex-direction: column;
 		min-height: 120px;
+		min-width: 0;
+	}
+	.column:last-child {
+		border-right: none;
+	}
+	.columns.swimlanes .column {
+		border-bottom: 1px solid var(--border);
 	}
 	.column.drop-target {
-		border-color: var(--accent);
-		box-shadow: var(--glow);
+		background: var(--accent-soft);
 	}
 	.col-head {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		margin-bottom: 8px;
-		padding: 0 2px;
+		margin-bottom: 10px;
+		padding: 0 2px 10px;
+		border-bottom: 1px solid var(--border);
 	}
 	.col-title {
-		font-size: 12px;
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		font-family: var(--font-display);
+		font-stretch: 78%;
+		font-size: 17px;
 		text-transform: uppercase;
-		letter-spacing: 0.06em;
-		font-weight: 700;
-		color: var(--text-dim);
+		font-weight: 800;
+		color: var(--text);
 	}
-	.status-open {
-		color: #f59e0b;
+	.col-title.status-open::before,
+	.col-title.status-taken::before,
+	.col-title.status-done::before {
+		content: "";
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		background: currentColor;
 	}
-	.status-taken {
-		color: #60a5fa;
+	.col-title.status-open::before {
+		background: var(--st-open);
 	}
-	.status-done {
-		color: #34d399;
+	.col-title.status-taken::before {
+		background: var(--st-taken);
+	}
+	.col-title.status-done::before {
+		background: var(--st-done);
 	}
 	.col-count {
-		font-size: 11.5px;
+		font: 500 12px/1 var(--font-mono);
+		font-stretch: 85%;
+		font-variant-numeric: tabular-nums;
 		color: var(--text-dim);
-		background: var(--bg);
-		border-radius: 999px;
-		padding: 1px 8px;
 	}
 	.cards {
 		display: flex;
@@ -775,30 +805,24 @@
 		overflow-y: auto;
 	}
 	.task-card {
-		background: var(--bg);
+		background: var(--bg-deep);
 		border: 1px solid var(--border);
-		border-left: 3px solid var(--border);
-		border-radius: 8px;
-		padding: 9px 11px;
+		border-radius: var(--radius-lg);
+		padding: 11px 12px;
 		cursor: pointer;
 		transition:
-			border-color 120ms ease,
-			transform 120ms ease,
-			box-shadow 120ms ease;
+			border-color var(--dur) var(--ease),
+			background var(--dur) var(--ease);
 	}
 	.task-card:hover {
-		border-color: var(--accent);
-		transform: translateY(-1px);
-	}
-	.task-card.status-open {
-		border-left-color: #f59e0b;
-	}
-	.task-card.status-taken {
-		border-left-color: #60a5fa;
+		border-color: var(--text);
 	}
 	.task-card.status-done {
-		border-left-color: #34d399;
-		opacity: 0.78;
+		opacity: 0.72;
+	}
+	.task-card.status-done h3 {
+		text-decoration: line-through;
+		text-decoration-color: var(--text-faint);
 	}
 	.task-card.busy {
 		opacity: 0.5;
@@ -810,10 +834,9 @@
 		gap: 7px;
 	}
 	.card-top h3 {
-		font-size: 13.5px;
-		font-weight: 600;
+		font: 600 14px/1.3 var(--font-sans);
+		text-transform: none;
 		margin: 0;
-		line-height: 1.3;
 	}
 	.dot {
 		width: 8px;
@@ -830,24 +853,22 @@
 		margin-top: 6px;
 	}
 	.tag {
-		font-size: 10.5px;
+		font: 500 10.5px/1.2 var(--font-mono);
+		font-stretch: 85%;
 		color: var(--text-dim);
-		background: var(--bg-raised);
 		border: 1px solid var(--border);
-		border-radius: 5px;
-		padding: 1px 6px;
+		border-radius: var(--radius);
+		padding: 2px 5px;
 	}
 	.card-foot {
 		display: flex;
 		flex-wrap: wrap;
 		gap: 8px;
-		margin-top: 7px;
-		font-size: 11px;
+		align-items: center;
+		margin-top: 8px;
+		font: 500 10.5px/1.2 var(--font-mono);
+		font-stretch: 85%;
 		color: var(--text-dim);
-	}
-	.owner {
-		color: #60a5fa;
-		font-weight: 600;
 	}
 	.card-moves {
 		display: flex;
@@ -856,17 +877,19 @@
 		margin-top: 8px;
 	}
 	.move-btn {
-		font-size: 11px;
+		font: 700 10px/1 var(--font-sans);
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
 		color: var(--text-dim);
 		background: none;
 		border: 1px solid var(--border);
-		border-radius: 6px;
-		padding: 2px 8px;
+		border-radius: var(--radius);
+		padding: 5px 7px;
 		cursor: pointer;
 	}
 	.move-btn:hover {
 		color: var(--text);
-		border-color: var(--accent);
+		border-color: var(--text);
 	}
 	.lane-empty {
 		text-align: center;
@@ -884,7 +907,8 @@
 		margin-bottom: 10px;
 	}
 	.empty h2 {
-		font-size: 18px;
+		font-size: 30px;
+		margin-top: 8px;
 	}
 	.panel-overlay {
 		position: fixed;
@@ -896,7 +920,7 @@
 	.panel-scrim {
 		position: absolute;
 		inset: 0;
-		background: rgba(0, 0, 0, 0.45);
+		background: var(--scrim);
 		border: none;
 		cursor: pointer;
 	}
@@ -911,12 +935,12 @@
 	}
 	.iter-pick select {
 		width: 100%;
-		font-size: 12px;
-		padding: 3px 6px;
-		background: var(--bg-overlay);
+		font: 400 12px/1.3 var(--font-sans);
+		padding: 4px 6px;
+		background: var(--bg-raised);
 		color: var(--text);
 		border: 1px solid var(--border);
-		border-radius: 6px;
+		border-radius: var(--radius);
 	}
 	.epic-lanes {
 		display: flex;
@@ -928,9 +952,9 @@
 	}
 	.epic-lane {
 		border: 1px solid var(--border);
-		border-radius: 12px;
-		padding: 8px 10px 10px;
-		background: color-mix(in srgb, var(--bg-raised) 55%, transparent);
+		border-radius: var(--radius-lg);
+		padding: 10px 12px 12px;
+		background: var(--bg-raised);
 	}
 	.epic-lane.none {
 		border-style: dashed;
@@ -948,9 +972,11 @@
 		background: none;
 		border: none;
 		color: var(--text);
-		font: inherit;
-		font-size: 14px;
-		font-weight: 650;
+		font-family: var(--font-display);
+		font-stretch: 80%;
+		font-size: 17px;
+		font-weight: 800;
+		text-transform: uppercase;
 		cursor: pointer;
 		padding: 2px 0;
 	}
@@ -962,19 +988,21 @@
 		display: flex;
 		width: 140px;
 		height: 6px;
-		border-radius: 999px;
+		border-radius: 1px;
 		background: var(--bg);
 		border: 1px solid var(--border);
 		overflow: hidden;
 	}
 	.epic-progress .bar.done {
-		background: #34d399;
+		background: var(--st-done);
 	}
 	.epic-progress .bar.taken {
-		background: #60a5fa;
+		background: var(--st-taken);
 	}
 	.epic-rollup {
-		font-size: 12px;
+		font: 500 11px/1.2 var(--font-mono);
+		font-stretch: 85%;
+		font-variant-numeric: tabular-nums;
 		color: var(--text-dim);
 	}
 	.epic-columns {
@@ -984,11 +1012,15 @@
 	}
 	.epic-cell {
 		min-height: 80px;
-		background: var(--bg-raised);
 	}
 	@media (max-width: 720px) {
-		.epic-columns {
+		.epic-columns,
+		.columns {
 			grid-template-columns: 1fr;
+		}
+		.column {
+			border-right: none;
+			border-bottom: 1px solid var(--border);
 		}
 	}
 	.sr-only {
@@ -998,5 +1030,18 @@
 		overflow: hidden;
 		clip: rect(0 0 0 0);
 		white-space: nowrap;
+	}
+	/* Phone width: the title takes its own line and the view links wrap under it. */
+	@media (max-width: 640px) {
+		.left {
+			flex-wrap: wrap;
+			min-width: 0;
+		}
+		.left h1,
+		.toolbar h1 {
+			flex: 1 0 100%;
+			font-size: 26px;
+			white-space: normal;
+		}
 	}
 </style>

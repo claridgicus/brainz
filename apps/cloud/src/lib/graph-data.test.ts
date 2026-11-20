@@ -7,7 +7,9 @@ import {
   filterGraph,
   neighborhood,
   radiusFor,
+  paintColor,
   TYPE_COLORS,
+  TYPE_PAINT,
   typeColorsFromRegistry,
 } from "./graph-data";
 
@@ -67,8 +69,8 @@ describe("type registry colors", () => {
   });
 
   it("typeColorsFromRegistry falls back to built-ins when empty", () => {
-    expect(typeColorsFromRegistry([])).toBe(TYPE_COLORS);
-    expect(typeColorsFromRegistry(null)).toBe(TYPE_COLORS);
+    expect(typeColorsFromRegistry([])).toBe(TYPE_PAINT);
+    expect(typeColorsFromRegistry(null)).toBe(TYPE_PAINT);
   });
 
   it("typeColorsFromRegistry uses the registry's colors (incl. custom types)", () => {
@@ -79,12 +81,22 @@ describe("type registry colors", () => {
     const colors = typeColorsFromRegistry(reg);
     expect(colors.domain).toBe("#111111"); // recolored built-in
     expect(colors.risk).toBe("#ff0000"); // custom type
-    expect(colors.pending).toBe(PENDING_TYPE_COLOR); // always present
+    expect(colors.pending).toBe("var(--node-pending)"); // always present
+  });
+
+  it("built-ins still on their seeded colour paint through the theme token", () => {
+    const reg: ConceptTypeEntry[] = [
+      { key: "feature", label: "Feature", color: TYPE_COLORS.feature!.toUpperCase(), weight: 90, order: 0, hidden: false, builtin: true },
+    ];
+    expect(typeColorsFromRegistry(reg).feature).toBe("var(--node-feature)");
+    expect(paintColor("feature", "#123456")).toBe("#123456");
+    expect(paintColor("risk", "#ff0000")).toBe("#ff0000");
+    expect(TYPE_PAINT.domain).toBe("var(--node-domain)");
   });
 
   it("colorForType defaults unknown/custom-absent types to the pending gray", () => {
     const colors = typeColorsFromRegistry([]);
-    expect(colorForType("domain", colors)).toBe("#60a5fa");
-    expect(colorForType("totally-unknown", colors)).toBe(PENDING_TYPE_COLOR);
+    expect(colorForType("domain", colors)).toBe("var(--node-domain)");
+    expect(colorForType("totally-unknown", colors)).toBe("var(--node-pending)");
   });
 });

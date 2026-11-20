@@ -115,32 +115,38 @@
 
 <style>
 	.page {
-		max-width: 860px;
+		max-width: 1120px;
 		margin: 0 auto;
-		padding: 36px 24px 60px;
+		padding: 40px 24px 64px;
 	}
 	h1 {
-		font-size: 24px;
-		margin-bottom: 22px;
-	}
-	.grid {
-		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-		gap: 14px;
+		font-size: clamp(40px, 7vw, 64px);
 		margin-bottom: 28px;
 	}
+	/* The vault tray: tiles share hairlines like specimens in a tray. */
+	.grid {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+		gap: 0;
+		margin-bottom: 32px;
+		border-top: 1px solid var(--border);
+		border-left: 1px solid var(--border);
+	}
 	.vault {
-		display: block;
+		display: flex;
+		flex-direction: column;
+		gap: 14px;
+		min-height: 150px;
 		color: var(--text);
-		transition:
-			border-color 120ms ease,
-			box-shadow 120ms ease;
+		border: none;
+		border-right: 1px solid var(--border);
+		border-bottom: 1px solid var(--border);
+		border-radius: 0;
+		padding: 20px 20px 16px;
+		transition: background var(--dur) var(--ease);
 	}
 	.vault:hover {
-		border-color: var(--accent);
-		box-shadow:
-			var(--surface-ring),
-			var(--glow);
+		background: var(--bg-deep);
 	}
 	.vault-link {
 		display: block;
@@ -149,15 +155,27 @@
 	.vault-link:hover {
 		text-decoration: none;
 	}
+	.vault-link:hover h2 {
+		color: var(--accent);
+	}
 	.vault h2 {
-		font-size: 16px;
-		margin-bottom: 4px;
+		font-size: 26px;
+		margin-bottom: 6px;
+		overflow-wrap: anywhere;
+		transition: color var(--dur) var(--ease);
 	}
 	.slug {
-		margin: 0 0 8px;
+		margin: 0;
+	}
+	.slug code {
+		background: none;
+		padding: 0;
+		font-size: 11.5px;
+		color: var(--text-dim);
 	}
 	.created {
-		font-size: 12.5px;
+		font: 500 10.5px/1.2 var(--font-mono);
+		font-stretch: 85%;
 		margin: 0;
 	}
 	.meta-row {
@@ -165,6 +183,9 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: 8px;
+		margin-top: auto;
+		padding-top: 12px;
+		border-top: 1px solid var(--border);
 	}
 	.chips {
 		display: inline-flex;
@@ -172,39 +193,52 @@
 		gap: 6px;
 	}
 	.task-chip {
-		font-size: 11.5px;
-		font-weight: 600;
-		padding: 2px 8px;
-		border-radius: 999px;
-		background: color-mix(in srgb, var(--node-task, #f59e0b) 20%, transparent);
-		color: var(--node-task, #f59e0b);
-		border: 1px solid color-mix(in srgb, var(--node-task, #f59e0b) 40%, transparent);
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		font: 500 11px/1.2 var(--font-mono);
+		font-stretch: 85%;
+		font-variant-numeric: tabular-nums;
+		padding: 3px 6px;
+		border-radius: var(--radius);
+		color: var(--text);
+		border: 1px solid var(--border-strong);
 		white-space: nowrap;
+	}
+	.task-chip::before {
+		content: "";
+		width: 7px;
+		height: 7px;
+		border-radius: 50%;
+		background: var(--st-open);
 	}
 	.task-chip:hover {
 		text-decoration: none;
-		background: color-mix(in srgb, var(--node-task, #f59e0b) 32%, transparent);
+		border-color: var(--text);
 	}
 	.empty {
 		text-align: center;
-		padding: 40px 26px;
-		margin-bottom: 28px;
+		padding: 48px 26px;
+		margin-bottom: 32px;
 	}
 	.empty .mark {
 		display: flex;
 		justify-content: center;
-		margin-bottom: 10px;
+		margin-bottom: 12px;
 	}
 	.empty h2 {
-		font-size: 18px;
+		font-size: 34px;
 	}
 	.empty p {
 		max-width: 480px;
 		margin: 0 auto;
 	}
+	.create {
+		max-width: 720px;
+	}
 	.create h2 {
-		font-size: 16px;
-		margin-bottom: 14px;
+		font-size: 26px;
+		margin-bottom: 16px;
 	}
 	.row {
 		display: flex;

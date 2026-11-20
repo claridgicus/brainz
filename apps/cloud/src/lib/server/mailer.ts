@@ -102,18 +102,23 @@ function brandedEmail(opts: {
     `— Brainz, a Brownmatter product`,
   ].join("\n");
 
-  // Inline styles only (email clients strip <style>); dark, on-brand.
+  // Inline styles only (email clients strip <style>). The Autopsy Plate look
+  // (DESIGN.md): grey plate, a pink header band with the ink wordmark, a white
+  // card with hairlines, condensed caps heading, an ink button. Ink on pink and
+  // body text on white both clear WCAG AA.
   const html = `<!-- ${escapeHtml(opts.preheader)} -->
-<div style="background:#0f0f11;padding:32px 16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#e7e7ea;">
-  <div style="max-width:440px;margin:0 auto;background:#17171a;border:1px solid #26262b;border-radius:14px;padding:32px;">
-    <div style="font-size:20px;font-weight:700;margin-bottom:24px;letter-spacing:-0.02em;">🧠 Brainz</div>
-    <h1 style="font-size:19px;font-weight:600;margin:0 0 12px;color:#fff;">${escapeHtml(opts.heading)}</h1>
-    <p style="font-size:14.5px;line-height:1.55;margin:0 0 24px;color:#b7b7bd;">${escapeHtml(opts.intro)}</p>
-    <a href="${escapeAttr(opts.url)}" style="display:inline-block;background:#7c5cff;color:#fff;text-decoration:none;font-weight:600;font-size:14.5px;padding:12px 22px;border-radius:9px;">${escapeHtml(opts.buttonLabel)}</a>
-    <p style="font-size:12.5px;line-height:1.5;margin:24px 0 0;color:#7a7a82;">${escapeHtml(opts.footnote)}</p>
-    <p style="font-size:12px;line-height:1.5;margin:16px 0 0;color:#55555c;word-break:break-all;">Or paste this link:<br>${escapeHtml(opts.url)}</p>
+<div style="background:#ebebe8;padding:32px 16px;font-family:Archivo,'Helvetica Neue',Helvetica,Arial,sans-serif;color:#111111;">
+  <div style="max-width:460px;margin:0 auto;background:#f8f8f6;border:1px solid #d0cfcb;border-radius:3px;">
+    <div style="background:#e2457a;color:#111111;padding:14px 24px;font-size:20px;font-weight:800;letter-spacing:0.02em;text-transform:uppercase;font-stretch:condensed;">🧠 Brainz</div>
+    <div style="padding:28px 24px 26px;">
+      <h1 style="font-size:26px;line-height:1.05;font-weight:800;text-transform:uppercase;font-stretch:condensed;margin:0 0 14px;color:#111111;">${escapeHtml(opts.heading)}</h1>
+      <p style="font-size:15px;line-height:1.55;margin:0 0 24px;color:#3a3936;">${escapeHtml(opts.intro)}</p>
+      <a href="${escapeAttr(opts.url)}" style="display:inline-block;background:#111111;color:#f8f8f6;text-decoration:none;font-weight:700;font-size:13px;letter-spacing:0.06em;text-transform:uppercase;padding:13px 20px;border-radius:2px;">${escapeHtml(opts.buttonLabel)}</a>
+      <p style="font-size:13px;line-height:1.5;margin:24px 0 0;color:#53524e;">${escapeHtml(opts.footnote)}</p>
+      <p style="font-size:12px;line-height:1.5;margin:16px 0 0;padding-top:14px;border-top:1px solid #d0cfcb;color:#53524e;word-break:break-all;font-family:Menlo,Consolas,monospace;">Or paste this link:<br>${escapeHtml(opts.url)}</p>
+    </div>
   </div>
-  <p style="max-width:440px;margin:16px auto 0;font-size:11.5px;color:#55555c;text-align:center;">Brainz is a Brownmatter product.</p>
+  <p style="max-width:460px;margin:16px auto 0;font-size:12px;color:#53524e;text-align:center;">Brainz is a Brownmatter product.</p>
 </div>`;
 
   return { subject: opts.subject, text, html };

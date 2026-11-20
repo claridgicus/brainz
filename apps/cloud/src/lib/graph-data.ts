@@ -4,17 +4,9 @@
 import type { ConceptTypeEntry, Edge, GraphNode, GraphPayload } from "@brainz/contracts";
 import { BUILTIN_CONCEPT_TYPES, PENDING_TYPE_COLOR } from "@brainz/contracts";
 
-/** Node fill palette by concept type — Obsidian-inspired, violet-forward.
- *
- * These are the DEFAULT (built-in) colors; the live palette is the vault's
- * per-vault type registry (Wave TR), which seeds from exactly these values.
- * The full TWELVE-category palette lives as CSS custom properties in
- * src/app.css (--node-*); keep these hexes in sync with those tokens and with
- * BUILTIN_CONCEPT_TYPES in @brainz/contracts:
- *   concept #a78bfa · feature #34d399 · decision #fbbf24 ·
- *   constraint #f87171 · pattern #22d3ee · glossary #f472b6 ·
- *   domain #60a5fa · workflow #fb923c · story #a3e635 · spec #2dd4bf ·
- *   task #f59e0b · pending #6b7280 (gray, rendered dashed). */
+/** Built-in type colours as SEEDED into a vault's type registry (the wire
+ * value; @brainz/contracts BUILTIN_CONCEPT_TYPES). Kept as raw hexes: tests and
+ * the settings colour picker read them. */
 export const TYPE_COLORS: Record<string, string> = {
   ...Object.fromEntries(BUILTIN_CONCEPT_TYPES.map((t) => [t.key, t.color])),
   pending: PENDING_TYPE_COLOR,
@@ -22,24 +14,42 @@ export const TYPE_COLORS: Record<string, string> = {
 export const ALL_TYPES = Object.keys(TYPE_COLORS);
 
 /**
- * Resolve a color map (type key → hex) from a vault's type registry, falling
- * back to the built-in palette when no registry is supplied (or a key is
- * absent). Always includes `pending`. The graph, chips, and panels render
- * colors through this so custom types get a color and re-coloring a type in
- * settings takes effect everywhere.
+ * The colour to PAINT a type with. A built-in type still on its seeded colour
+ * renders through its theme token (`var(--node-<key>)` in src/app.css), so the
+ * light and dark themes each get a palette tuned for AA contrast on their
+ * canvas. A colour the user picked in settings (or a custom type) is theirs and
+ * passes through unchanged. Values are CSS colours, so set them as style
+ * properties (`el.style.fill`), not SVG presentation attributes.
+ */
+export function paintColor(key: string, color: string): string {
+  const seeded = TYPE_COLORS[key];
+  return seeded !== undefined && seeded.toLowerCase() === color.toLowerCase() ? `var(--node-${key})` : color;
+}
+
+/** The built-in palette as paint colours (theme tokens). */
+export const TYPE_PAINT: Record<string, string> = Object.fromEntries(
+  Object.entries(TYPE_COLORS).map(([k, c]) => [k, paintColor(k, c)]),
+);
+
+/**
+ * Resolve a paint map (type key → CSS colour) from a vault's type registry,
+ * falling back to the built-in palette when no registry is supplied. Always
+ * includes `pending`. The graph, chips, and panels render colours through this
+ * so custom types get a colour and re-colouring a type in settings takes
+ * effect everywhere.
  */
 export function typeColorsFromRegistry(
   registry?: readonly ConceptTypeEntry[] | null,
 ): Record<string, string> {
-  if (!registry || registry.length === 0) return TYPE_COLORS;
-  const out: Record<string, string> = { pending: PENDING_TYPE_COLOR };
-  for (const t of registry) out[t.key] = t.color;
+  if (!registry || registry.length === 0) return TYPE_PAINT;
+  const out: Record<string, string> = { pending: TYPE_PAINT["pending"]! };
+  for (const t of registry) out[t.key] = paintColor(t.key, t.color);
   return out;
 }
 
 /** Look up a type's color from a resolved map, defaulting to the pending gray. */
 export function colorForType(type: string, colors: Record<string, string>): string {
-  return colors[type] ?? colors["pending"] ?? PENDING_TYPE_COLOR;
+  return colors[type] ?? colors["pending"] ?? "var(--node-pending)";
 }
 
 /**

@@ -319,7 +319,7 @@
 		padding: 12px 14px;
 		background: var(--bg-deep);
 		border: 1px solid var(--border);
-		border-radius: 8px;
+		border-radius: var(--radius-lg);
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
@@ -348,9 +348,9 @@
 		font-size: 12.5px;
 		margin: 0 0 16px;
 		padding: 10px 12px;
-		border: 1px solid var(--border);
-		border-left: 3px solid var(--warn, #c98a2b);
-		border-radius: 6px;
+		border: 1px solid var(--warn);
+		background: color-mix(in srgb, var(--warn) 9%, transparent);
+		border-radius: var(--radius);
 	}
 	.vaults {
 		border: 0;
@@ -385,7 +385,7 @@
 		gap: 10px;
 		padding: 9px 12px;
 		border: 1px solid var(--border);
-		border-radius: 8px;
+		border-radius: var(--radius-lg);
 		cursor: pointer;
 	}
 	.vault[hidden] {
@@ -443,7 +443,7 @@
 		color: var(--text);
 		background: var(--accent-soft);
 		border: 1px solid var(--border-strong);
-		border-radius: 999px;
+		border-radius: var(--radius);
 		cursor: pointer;
 	}
 	.chip span:first-child {

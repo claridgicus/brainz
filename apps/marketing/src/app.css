@@ -1,59 +1,101 @@
 /*
- * Brainz marketing — light "workshop" theme.
+ * Brownmatter / Brainz marketing — "Autopsy Plate" (DESIGN.md is the reference;
+ * the app at apps/cloud/src/app.css shares the same tokens).
  *
- * Design language: warm off-white paper with a subtle dot grid, near-black ink,
- * a single hot orange accent plus a cobalt panel color, flat surfaces with
- * near-square corners and no shadows, oversized tightly-tracked grotesque
- * headlines, and dark ink pill buttons.
+ * A cool grey plate with near-black ink and hairline grids; one loud field of
+ * brain pink (the hero); condensed uppercase headings; uppercase bold controls
+ * with 2px corners; mono only for code, ids and numbers. Light by default,
+ * dark under prefers-color-scheme.
  *
- * Type: Geist (variable, latin subset), self-hosted from /fonts/geist-latin.woff2.
- * Geist is © Vercel, licensed under the SIL Open Font License 1.1 —
- * see static/fonts/GEIST-LICENSE.txt.
+ * Type: Archivo (variable width + weight) and Martian Mono (variable width +
+ * weight), both SIL OFL 1.1, self-hosted from /fonts with their licenses.
  */
 
 @font-face {
-	font-family: "Geist";
+	font-family: "Archivo";
 	font-style: normal;
-	font-weight: 400 700;
+	font-weight: 100 900;
+	font-stretch: 62% 125%;
 	font-display: swap;
-	src: url("/fonts/geist-latin.woff2") format("woff2");
+	src: url("/fonts/archivo-latin.woff2") format("woff2");
+}
+@font-face {
+	font-family: "Martian Mono";
+	font-style: normal;
+	font-weight: 100 800;
+	font-stretch: 75% 112.5%;
+	font-display: swap;
+	src: url("/fonts/martian-mono-latin.woff2") format("woff2");
 }
 
 :root {
-	/* paper + surfaces */
-	--bg: #efede9;
-	--bg-card: #f9f8f5;
-	--bg-tile: #e5e1d8;
+	color-scheme: light;
+
+	/* plate + surfaces */
+	--bg: #ebebe8;
+	--bg-card: #f8f8f6;
+	--bg-tile: #e1e1de;
 	--bg-white: #ffffff;
+	--grid: #e2e2df;
 
 	/* ink */
-	--text: #1e1e24;
-	--text-dim: #5f5e59;
+	--text: #111111;
+	--text-dim: #53524e;
 
 	/* lines */
-	--border: #d9d5ce;
-	--rule: #1e1e24;
+	--border: #d0cfcb;
+	--rule: #111111;
 
-	/* accents */
-	--accent: #f05a0a;
-	--accent-soft: rgb(240 90 10 / 0.1);
-	--cobalt: #3950e6;
+	/* the pink field (hero) and the signal */
+	--shell: #e2457a;
+	--shell-ink: #111111;
+	--shell-dim: #260812;
+	--accent: #b8285a; /* links and emphasis on the plate: AA */
+	--accent-soft: rgb(226 69 122 / 0.14);
+	--live: #3d6b0c;
 
-	/* dark ink used for buttons + code panels */
-	--ink: #232320;
-	--ink-hover: #3b3b36;
-	--on-ink: #f4f3ef;
+	/* dark ink used for buttons + code panels (same in both themes) */
+	--ink: #111111;
+	--ink-hover: #2b2b29;
+	--on-ink: #f1f0ec;
+	/* primary buttons on the plate: ink in light, bone in dark */
+	--btn-primary: #111111;
+	--btn-primary-hover: #2b2b29;
+	--on-btn-primary: #f1f0ec;
 
 	/* graph motif */
-	--edge: #c8c3b8;
+	--edge: #c4c3be;
 
-	/* radii: flat, near-square cards; softly rounded controls */
-	--radius-card: 3px;
-	--radius-btn: 8px;
+	--radius-card: 2px;
+	--radius-btn: 2px;
 
-	--font-sans:
-		"Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-	--font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+	--font-sans: "Archivo", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+	--font-display: var(--font-sans);
+	--font-mono: "Martian Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+	--display-stretch: 70%;
+	--ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+	:root {
+		color-scheme: dark;
+		--bg: #0f0f0e;
+		--bg-card: #181817;
+		--bg-tile: #242422;
+		--bg-white: #1e1e1c;
+		--grid: #171716;
+		--text: #f1f0ec;
+		--text-dim: #a6a39c;
+		--border: #2b2a28;
+		--rule: #f1f0ec;
+		--accent: #f27aa3;
+		--accent-soft: rgb(242 122 163 / 0.16);
+		--live: #b5d94a;
+		--edge: #34322f;
+		--btn-primary: #f1f0ec;
+		--btn-primary-hover: #ffffff;
+		--on-btn-primary: #111111;
+	}
 }
 
 * {
@@ -66,24 +108,36 @@ html {
 
 body {
 	margin: 0;
-	background-color: var(--bg);
-	/* signature dot grid, tiled over the whole page */
-	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='13' height='13'%3E%3Crect width='1.5' height='1.5' fill='%23d6d2cb'/%3E%3C/svg%3E");
+	background: var(--bg);
 	color: var(--text);
-	font: 16px/1.6 var(--font-sans);
+	font: 400 16px/1.6 var(--font-sans);
 	-webkit-font-smoothing: antialiased;
 	text-rendering: optimizeLegibility;
+	accent-color: var(--accent);
 }
 
 h1,
 h2,
-h3,
-h4 {
-	line-height: 1.05;
+h3 {
+	font-family: var(--font-display);
+	font-stretch: var(--display-stretch);
+	font-weight: 800;
+	text-transform: uppercase;
+	line-height: 0.92;
+	letter-spacing: 0;
 	margin: 0 0 0.5em;
-	font-weight: 600;
-	letter-spacing: -0.035em;
 	color: var(--text);
+	text-wrap: balance;
+}
+h3 {
+	font-stretch: 80%;
+	line-height: 1.05;
+}
+h4 {
+	font: 700 13px/1.3 var(--font-sans);
+	text-transform: uppercase;
+	letter-spacing: 0.06em;
+	margin: 0 0 0.5em;
 }
 
 p {
@@ -101,29 +155,34 @@ a:hover {
 	color: var(--accent);
 }
 
+:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+
 code,
 pre {
 	font-family: var(--font-mono);
+	font-stretch: 88%;
 }
 
 code {
-	background: rgb(30 30 36 / 0.06);
-	border: 1px solid var(--border);
-	border-radius: 4px;
-	padding: 0.08em 0.35em;
-	font-size: 0.86em;
+	background: var(--bg-tile);
+	border-radius: 2px;
+	padding: 0.1em 0.35em;
+	font-size: 0.82em;
 }
 
-/* code panels go dark ink — the inverse surface of the light page */
+/* code panels are ink in both themes — the specimen label */
 pre {
 	background: var(--ink);
 	color: var(--on-ink);
-	border: 1px solid var(--ink);
+	border: 1px solid var(--border);
 	border-radius: var(--radius-card);
-	padding: 14px 16px;
+	padding: 16px 18px;
 	overflow-x: auto;
-	font-size: 13.5px;
-	line-height: 1.55;
+	font-size: 12.5px;
+	line-height: 1.65;
 	margin: 0 0 1em;
 }
 pre code {
@@ -135,42 +194,39 @@ pre code {
 }
 
 ::selection {
-	background: rgb(240 90 10 / 0.25);
+	background: rgb(226 69 122 / 0.32);
+	color: var(--text);
+}
+
+table,
+.num {
+	font-variant-numeric: tabular-nums;
 }
 
 /* ---------- layout helpers ---------- */
 
 .container {
-	max-width: 1120px;
+	max-width: 1200px;
 	margin: 0 auto;
-	padding: 0 24px;
+	padding: 0 max(16px, env(safe-area-inset-right, 0px)) 0 max(16px, env(safe-area-inset-left, 0px));
 }
 
 .section {
 	padding: 96px 0;
+	border-top: 1px solid var(--border);
 }
 
 .section-title {
-	font-size: clamp(32px, 4.6vw, 52px);
-	margin-bottom: 12px;
+	font-size: clamp(44px, 7vw, 88px);
+	margin-bottom: 16px;
 }
 
 .section-lede {
 	color: var(--text-dim);
-	font-size: 18px;
-	line-height: 1.55;
-	max-width: 620px;
+	font-size: 19px;
+	line-height: 1.5;
+	max-width: 60ch;
 	margin-bottom: 48px;
-}
-
-.kicker {
-	display: block;
-	color: var(--accent);
-	font-size: 13px;
-	font-weight: 600;
-	text-transform: uppercase;
-	letter-spacing: 0.1em;
-	margin-bottom: 14px;
 }
 
 /* ---------- buttons ---------- */
@@ -180,9 +236,10 @@ pre code {
 	align-items: center;
 	justify-content: center;
 	gap: 8px;
-	font: 500 15px/1 var(--font-sans);
-	letter-spacing: -0.01em;
-	padding: 11px 20px;
+	font: 700 12.5px/1 var(--font-sans);
+	text-transform: uppercase;
+	letter-spacing: 0.06em;
+	padding: 12px 18px;
 	border-radius: var(--radius-btn);
 	border: 1px solid var(--rule);
 	background: transparent;
@@ -191,33 +248,30 @@ pre code {
 	cursor: pointer;
 	white-space: nowrap;
 	transition:
-		border-color 120ms ease,
-		background 120ms ease,
-		color 120ms ease,
-		transform 120ms ease;
+		border-color 140ms var(--ease),
+		background 140ms var(--ease),
+		color 140ms var(--ease);
 }
 .btn:hover {
 	text-decoration: none;
-	background: rgb(30 30 36 / 0.06);
+	background: var(--bg-tile);
 	color: var(--text);
 }
 
 .btn-primary {
-	background: var(--ink);
-	border-color: var(--ink);
-	color: var(--on-ink);
+	background: var(--btn-primary);
+	border-color: var(--btn-primary);
+	color: var(--on-btn-primary);
 }
 .btn-primary:hover {
-	background: var(--ink-hover);
-	border-color: var(--ink-hover);
-	color: var(--on-ink);
-	transform: translateY(-1px);
+	background: var(--btn-primary-hover);
+	border-color: var(--btn-primary-hover);
+	color: var(--on-btn-primary);
 }
 
 .btn-lg {
-	padding: 15px 28px;
-	font-size: 16px;
-	border-radius: 10px;
+	padding: 16px 24px;
+	font-size: 13.5px;
 }
 
 /* ---------- cards ---------- */
@@ -225,7 +279,6 @@ pre code {
 .card {
 	background: var(--bg-card);
 	border: 1px solid var(--border);
-	border-bottom: 4px solid var(--accent);
 	border-radius: var(--radius-card);
 	padding: 28px;
 }
@@ -233,9 +286,9 @@ pre code {
 /* ---------- docs prose ---------- */
 
 .prose h2 {
-	font-size: clamp(26px, 3vw, 34px);
-	margin: 2.2em 0 0.5em;
-	padding-top: 0.7em;
+	font-size: clamp(32px, 4vw, 48px);
+	margin: 2em 0 0.5em;
+	padding-top: 0.8em;
 	border-top: 1px solid var(--rule);
 }
 .prose h2:first-of-type {
@@ -244,8 +297,7 @@ pre code {
 	padding-top: 0;
 }
 .prose h3 {
-	font-size: 19px;
-	letter-spacing: -0.02em;
+	font-size: 22px;
 	margin: 1.6em 0 0.4em;
 }
 .prose p,
@@ -282,9 +334,9 @@ pre code {
 .table-wrap th {
 	background: var(--bg-tile);
 	color: var(--text);
-	font-size: 12px;
+	font: 700 11px/1.2 var(--font-sans);
 	text-transform: uppercase;
-	letter-spacing: 0.06em;
+	letter-spacing: 0.07em;
 	white-space: nowrap;
 }
 .table-wrap td code {

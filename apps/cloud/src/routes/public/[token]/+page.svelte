@@ -6,7 +6,7 @@
 	// from the /api/public/<token>/* endpoints (no session, no bearer).
 	import type { ApiConcept, GraphNode, GraphPayload } from "@brainz/contracts";
 	import { ApiError, createPublicApi, type VaultStats } from "$lib/api";
-	import { ALL_TYPES, TYPE_COLORS } from "$lib/graph-data";
+	import { ALL_TYPES, TYPE_PAINT } from "$lib/graph-data";
 	import {
 		defaultVisibleTypes,
 		type FilterMode,
@@ -114,7 +114,7 @@
 			<div class="legend" role="group" aria-label="Node types">
 				{#each ALL_TYPES as t (t)}
 					<span class="chip" class:off={!isTypeShown(t)} title={t}>
-						<span class="dot" style="background:{TYPE_COLORS[t]}; color:{TYPE_COLORS[t]}"></span>{t}
+						<span class="dot" style="background:{TYPE_PAINT[t]}; color:{TYPE_PAINT[t]}"></span>{t}
 					</span>
 				{/each}
 			</div>
@@ -191,11 +191,13 @@
 		display: flex;
 		align-items: center;
 		gap: 16px;
-		padding: 0 20px;
-		height: 48px;
-		border-bottom: 1px solid var(--border);
-		background: rgb(14 14 17 / 0.88);
-		backdrop-filter: blur(10px);
+		padding: 0 16px 0 12px;
+		height: 52px;
+		background: var(--shell);
+		color: var(--shell-ink);
+	}
+	.home {
+		color: inherit;
 	}
 	.home:hover {
 		text-decoration: none;
@@ -205,19 +207,23 @@
 		align-items: center;
 		gap: 7px;
 		margin-left: auto;
-		font-size: 12.5px;
-		color: var(--text-dim);
-		padding: 4px 10px;
-		border: 1px solid var(--border);
-		border-radius: 999px;
-		background: var(--bg-overlay);
+		font: 700 11px/1.2 var(--font-sans);
+		text-transform: uppercase;
+		letter-spacing: 0.05em;
+		color: var(--shell-ink);
+		padding: 6px 9px;
+		border: 1px solid var(--shell-ink);
+		border-radius: var(--radius);
+	}
+	.banner a {
+		color: inherit;
+		text-decoration: underline;
 	}
 	.banner .dot {
 		width: 7px;
 		height: 7px;
 		border-radius: 50%;
-		background: var(--accent);
-		box-shadow: 0 0 6px var(--accent);
+		background: var(--shell-ink);
 	}
 
 	.workspace {
@@ -232,7 +238,7 @@
 		align-items: center;
 		gap: 14px;
 		flex-wrap: wrap;
-		padding: 10px 20px;
+		padding: 10px 16px;
 		border-bottom: 1px solid var(--border);
 		background: var(--bg-raised);
 	}
@@ -242,8 +248,8 @@
 		gap: 8px;
 	}
 	h1 {
-		font-size: 16px;
-		margin: 0;
+		font-size: 24px;
+		margin: 0 6px 0 0;
 	}
 	.legend {
 		display: flex;
@@ -256,17 +262,16 @@
 		align-items: center;
 		gap: 6px;
 		font: 500 12px/1 var(--font-sans);
-		padding: 5px 10px;
-		border-radius: 999px;
-		border: 1px solid var(--border-strong);
-		background: var(--bg-overlay);
+		padding: 6px 8px;
+		border-radius: var(--radius);
+		border: 1px solid var(--border);
+		background: var(--bg-deep);
 		color: var(--text);
 	}
 	.chip .dot {
 		width: 8px;
 		height: 8px;
 		border-radius: 50%;
-		box-shadow: 0 0 6px currentcolor;
 	}
 	.chip.off {
 		opacity: 0.4;
@@ -301,7 +306,8 @@
 		margin-bottom: 8px;
 	}
 	.graph-empty h2 {
-		font-size: 18px;
+		font-size: 30px;
+		margin-top: 8px;
 	}
 	.statsbar {
 		position: absolute;
@@ -310,13 +316,14 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		font-size: 12.5px;
+		font: 500 11px/1.2 var(--font-mono);
+		font-stretch: 85%;
+		font-variant-numeric: tabular-nums;
 		color: var(--text-dim);
-		background: rgb(14 14 17 / 0.82);
-		backdrop-filter: blur(8px);
+		background: var(--bg-raised);
 		border: 1px solid var(--border);
-		border-radius: 8px;
-		padding: 6px 12px;
+		border-radius: var(--radius);
+		padding: 6px 10px;
 	}
 	.focus-chip {
 		cursor: pointer;

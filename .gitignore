@@ -3,3 +3,9 @@ dist/
 .brainz/
 *.tsbuildinfo
 .claude/
+
+# impeccable working files (mocks, research captures, review screenshots)
+.impeccable/mocks/
+.impeccable/research/
+.impeccable/review/
+.impeccable/build/

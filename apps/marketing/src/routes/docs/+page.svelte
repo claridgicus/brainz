@@ -268,7 +268,6 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
 
 <div class="container prose docs">
 	<header class="docs-head">
-		<span class="kicker">Docs</span>
 		<h1>Getting started</h1>
 		<p class="lede">
 			Two ways to run the same brain: hosted at <code>brainz.brownmatter.ai</code> (free, remote MCP
@@ -547,7 +546,7 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
 		padding-bottom: 80px;
 	}
 	.docs-head h1 {
-		font-size: clamp(30px, 4vw, 42px);
+		font-size: clamp(56px, 9vw, 112px);
 	}
 	.lede {
 		color: var(--text-dim);
@@ -560,7 +559,8 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
 	}
 	.tool-title {
 		color: var(--text-dim);
-		font-size: 12px;
+		font: 500 11px/1.3 var(--font-mono);
+		font-stretch: 85%;
 		margin-top: 4px;
 		white-space: nowrap;
 	}

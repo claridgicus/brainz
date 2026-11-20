@@ -11,7 +11,7 @@
 
 <Seo {title} {description} path="/terms" type="article" />
 
-<LegalPage kicker="Legal" heading="Terms of Service" updated="28 October 2026">
+<LegalPage heading="Terms of Service" updated="28 October 2026">
 	<p>
 		These terms cover your use of Brainz at <code>brainz.brownmatter.ai</code>, run by Plutocracy Pty
 		Ltd ("Brownmatter", "we"). By creating an account, connecting an agent or using an API key, you

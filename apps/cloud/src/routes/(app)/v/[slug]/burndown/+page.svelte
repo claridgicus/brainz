@@ -456,12 +456,12 @@
 		flex-wrap: wrap;
 	}
 	h1 {
-		font-size: 18px;
-		margin: 0 8px 0 0;
+		font-size: 30px;
+		margin: 0 6px 0 0;
 	}
 	h2 {
-		font-size: 14px;
-		margin: 0 0 12px;
+		font-size: 19px;
+		margin: 0 0 14px;
 	}
 	.scope-pick {
 		display: flex;
@@ -474,26 +474,34 @@
 		padding-bottom: 6px;
 	}
 	.glabel {
-		font-size: 12px;
+		font: 700 11px/1 var(--font-sans);
+		text-transform: uppercase;
+		letter-spacing: 0.07em;
 		color: var(--text-dim);
 	}
 	.chip {
-		font-size: 12.5px;
-		padding: 5px 10px;
-		border-radius: 999px;
-		border: 1px solid var(--border-strong);
-		background: transparent;
+		font: 700 11px/1 var(--font-sans);
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+		padding: 7px 9px;
+		border-radius: var(--radius);
+		border: 1px solid var(--border);
+		background: var(--bg-deep);
 		color: var(--text-dim);
 		cursor: pointer;
+	}
+	.chip:hover {
+		color: var(--text);
+		border-color: var(--text);
 	}
 	a.chip {
 		text-decoration: none;
 		display: inline-block;
 	}
 	.chip.on {
-		color: var(--text);
-		background: var(--accent-soft);
-		border-color: var(--accent);
+		color: var(--on-accent);
+		background: var(--accent-strong);
+		border-color: var(--accent-strong);
 	}
 	.banner {
 		margin: 0;
@@ -501,28 +509,36 @@
 	.tiles {
 		display: grid;
 		grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-		gap: 12px;
+		gap: 0;
+		border-top: 1px solid var(--border);
+		border-left: 1px solid var(--border);
 	}
 	.tile {
 		background: var(--bg-raised);
-		border: 1px solid var(--border);
-		border-radius: 12px;
+		border-right: 1px solid var(--border);
+		border-bottom: 1px solid var(--border);
 		padding: 14px 16px;
 		display: flex;
 		flex-direction: column;
-		gap: 2px;
+		gap: 4px;
 	}
 	.tile-label {
-		font-size: 12px;
+		font: 700 11px/1.2 var(--font-sans);
+		text-transform: uppercase;
+		letter-spacing: 0.07em;
 		color: var(--text-dim);
 	}
 	.tile-value {
-		font-size: 26px;
-		font-weight: 600;
+		font-family: var(--font-display);
+		font-stretch: 80%;
+		font-size: 34px;
+		font-weight: 800;
+		line-height: 1;
 		font-variant-numeric: tabular-nums;
 	}
 	.tile-sub {
-		font-size: 12px;
+		font: 500 10.5px/1.3 var(--font-mono);
+		font-stretch: 85%;
 		color: var(--text-dim);
 	}
 	.track {
@@ -532,7 +548,7 @@
 		color: var(--text);
 	}
 	.track.late {
-		color: var(--danger, #f87171);
+		color: var(--danger);
 	}
 	.note {
 		margin: -4px 0 0;
@@ -576,12 +592,16 @@
 		display: block;
 		height: 14px;
 		max-height: 24px;
-		background: #3987e5;
-		border-radius: 0 4px 4px 0;
+		background: var(--bd-remaining, var(--st-done));
+		border-radius: 0 1px 1px 0;
 		min-width: 2px;
 	}
 	.bar.partial {
-		background: repeating-linear-gradient(45deg, #3987e5 0 4px, rgb(57 135 229 / 0.45) 4px 8px);
+		background: repeating-linear-gradient(
+			45deg,
+			var(--st-done) 0 4px,
+			color-mix(in srgb, var(--st-done) 40%, transparent) 4px 8px
+		);
 	}
 	.bar-value {
 		text-align: right;
@@ -594,9 +614,10 @@
 	}
 	.tbl th {
 		text-align: left;
-		font-weight: 500;
+		font: 700 11px/1.2 var(--font-sans);
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
 		color: var(--text-dim);
-		font-size: 12px;
 		padding: 4px 8px;
 		border-bottom: 1px solid var(--border);
 	}
@@ -626,7 +647,7 @@
 		margin: 14px 0;
 		padding: 14px;
 		border: 1px solid var(--border);
-		border-radius: 10px;
+		border-radius: var(--radius-lg);
 		background: var(--bg-deep);
 	}
 	.grid {
@@ -651,19 +672,21 @@
 		flex-wrap: wrap;
 	}
 	.kind {
-		font-size: 11px;
+		font: 700 10.5px/1.2 var(--font-sans);
 		text-transform: uppercase;
-		letter-spacing: 0.05em;
-		padding: 1px 7px;
-		border-radius: 999px;
+		letter-spacing: 0.06em;
+		padding: 3px 6px;
+		border-radius: var(--radius);
 		border: 1px solid var(--border-strong);
 		color: var(--text-dim);
 	}
 	.kind-iteration {
-		border-color: #818cf8;
+		border-color: var(--node-iteration);
+		color: var(--node-iteration);
 	}
 	.kind-milestone {
-		border-color: #e879f9;
+		border-color: var(--node-milestone);
+		color: var(--node-milestone);
 	}
 	.linkish {
 		background: none;
@@ -684,6 +707,19 @@
 		}
 		.bars li {
 			grid-template-columns: 80px 1fr 32px;
+		}
+	}
+	/* Phone width: the title takes its own line and the view links wrap under it. */
+	@media (max-width: 640px) {
+		.left {
+			flex-wrap: wrap;
+			min-width: 0;
+		}
+		.left h1,
+		.toolbar h1 {
+			flex: 1 0 100%;
+			font-size: 26px;
+			white-space: normal;
 		}
 	}
 </style>

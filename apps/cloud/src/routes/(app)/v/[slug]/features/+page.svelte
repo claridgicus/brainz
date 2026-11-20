@@ -6,7 +6,7 @@
 	// on-screen part as SVG, pans/zooms it and polls like the board.
 	import type { ApiConcept, GraphNode, GraphPayload, TaskMeta } from "@brainz/contracts";
 	import { ApiError, createApi } from "$lib/api";
-	import { TYPE_COLORS } from "$lib/graph-data";
+	import { TYPE_PAINT } from "$lib/graph-data";
 	import { vaultTabLinks } from "$lib/nav";
 	import {
 		DEFAULT_LAYOUT,
@@ -287,7 +287,7 @@
 		if (r.blocked > 0) s += ` · ${r.blocked} blocked`;
 		return s;
 	}
-	const typeColor = (type: string): string => TYPE_COLORS[type] ?? "var(--text-dim)";
+	const typeColor = (type: string): string => TYPE_PAINT[type] ?? "var(--text-dim)";
 	const W = DEFAULT_LAYOUT.nodeW;
 	const H = DEFAULT_LAYOUT.nodeH;
 	const BAR = W - 24;
@@ -402,8 +402,8 @@
 							onpointerleave={() => hoverId === n.id && (hoverId = null)}
 						>
 							<title>{n.title}</title>
-							<rect class="box" width={W} height={H} rx="8" />
-							<rect class="stripe" width="4" height={H} rx="2" fill={typeColor(n.type)} />
+							<rect class="box" width={W} height={H} rx="2" />
+							<rect class="stripe" width="4" height={H} rx="1" style:fill={typeColor(n.type)} />
 							{#if k >= LOD_K}
 								<text class="title" x="14" y="22">{clip(n.title, n.task ? 24 : 27)}</text>
 								<text class="meta" x="14" y="40">{clip(metaLine(n), 34)}</text>
@@ -425,7 +425,7 @@
 								{#if n.otherParents.length > 0}
 									<g class="badge" transform="translate({W - 34},{H - 24})">
 										<title>Also under: {n.otherParents.map(titleFor).join(", ")}</title>
-										<rect width="26" height="15" rx="7" />
+										<rect width="26" height="15" rx="2" />
 										<text x="13" y="11">+{n.otherParents.length}</text>
 									</g>
 								{/if}
@@ -486,16 +486,14 @@
 {/if}
 
 <style>
+	/* Node states come from the app tokens (--st-*), tuned for AA in both themes:
+	   not started grey, in progress = live green, done blue, blocked red. */
 	.ft-page {
-		--st-empty: #3f3f46;
-		--st-not-started: #8b8b97;
-		--st-in-progress: #60a5fa;
-		--st-done: #34d399;
-		--st-blocked: #f87171;
+		--st-in-progress: var(--st-taken);
 		display: flex;
 		flex-direction: column;
 		height: 100%;
-		padding: 16px 20px 20px;
+		padding: 16px 16px 20px;
 		overflow: hidden;
 	}
 	.toolbar {
@@ -511,8 +509,8 @@
 		gap: 10px;
 	}
 	.left h1 {
-		font-size: 18px;
-		margin: 0;
+		font-size: 30px;
+		margin: 0 6px 0 0;
 	}
 	.controls {
 		display: flex;
@@ -520,18 +518,24 @@
 		flex-wrap: wrap;
 	}
 	.chip {
-		font-size: 12px;
-		padding: 4px 10px;
-		border-radius: 999px;
-		border: 1px solid var(--border-strong);
-		background: transparent;
+		font: 700 11px/1 var(--font-sans);
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+		padding: 7px 9px;
+		border-radius: var(--radius);
+		border: 1px solid var(--border);
+		background: var(--bg-deep);
 		color: var(--text-dim);
 		cursor: pointer;
 	}
-	.chip.on {
-		background: var(--accent-soft);
-		border-color: var(--accent);
+	.chip:hover:not(:disabled) {
 		color: var(--text);
+		border-color: var(--text);
+	}
+	.chip.on {
+		background: var(--accent-strong);
+		border-color: var(--accent-strong);
+		color: var(--on-accent);
 	}
 	.chip:disabled {
 		opacity: 0.5;
@@ -543,7 +547,9 @@
 		list-style: none;
 		margin: 0;
 		padding: 0;
-		font-size: 12px;
+		font: 700 11px/1.2 var(--font-sans);
+		text-transform: uppercase;
+		letter-spacing: 0.05em;
 		color: var(--text-dim);
 		flex-wrap: wrap;
 	}
@@ -555,7 +561,7 @@
 	.swatch {
 		width: 10px;
 		height: 10px;
-		border-radius: 3px;
+		border-radius: 1px;
 		border: 2px solid var(--st);
 	}
 	.right {
@@ -569,9 +575,13 @@
 		position: relative;
 		flex: 1;
 		min-height: 0;
-		background: var(--bg-deep);
+		background-color: var(--bg-deep);
+		background-image:
+			linear-gradient(var(--grid) 1px, transparent 1px),
+			linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+		background-size: 32px 32px;
 		border: 1px solid var(--border);
-		border-radius: 10px;
+		border-radius: var(--radius-lg);
 		overflow: hidden;
 	}
 	.tree {
@@ -641,11 +651,13 @@
 	.node .title {
 		fill: var(--text);
 		font-size: 13px;
-		font-weight: 600;
+		font-weight: 650;
 	}
 	.node .meta {
 		fill: var(--text-dim);
-		font-size: 11px;
+		font-family: var(--font-mono);
+		font-stretch: 85%;
+		font-size: 10.5px;
 	}
 	.bar-bg {
 		fill: var(--border);
@@ -657,7 +669,7 @@
 		fill: var(--st-in-progress);
 	}
 	.status-dot.s-open {
-		fill: #f59e0b;
+		fill: var(--st-open);
 	}
 	.status-dot.s-taken {
 		fill: var(--st-in-progress);
@@ -709,7 +721,7 @@
 	.panel-scrim {
 		position: absolute;
 		inset: 0;
-		background: rgba(0, 0, 0, 0.45);
+		background: var(--scrim);
 		border: none;
 		cursor: pointer;
 	}
@@ -738,6 +750,19 @@
 		}
 		.legend {
 			display: none;
+		}
+	}
+	/* Phone width: the title takes its own line and the view links wrap under it. */
+	@media (max-width: 640px) {
+		.left {
+			flex-wrap: wrap;
+			min-width: 0;
+		}
+		.left h1,
+		.toolbar h1 {
+			flex: 1 0 100%;
+			font-size: 26px;
+			white-space: normal;
 		}
 	}
 </style>

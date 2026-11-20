@@ -83,7 +83,7 @@
 		padding: 26px;
 	}
 	h1 {
-		font-size: 20px;
+		font-size: 40px;
 		margin-bottom: 10px;
 	}
 	.intro {
@@ -112,7 +112,7 @@
 		padding: 22px;
 		background: var(--bg-deep);
 		border: 1px dashed var(--border-strong);
-		border-radius: 8px;
+		border-radius: var(--radius-lg);
 		text-align: center;
 	}
 	.coming-soon p {

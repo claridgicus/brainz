@@ -1216,17 +1216,17 @@
 		if (anchors[id]) g.classList.add("pinned");
 		g.dataset["id"] = id;
 
-		// Soft halo: a larger translucent disc behind the mark — the Obsidian glow
+		// Soft halo: a larger translucent disc behind the mark (the selection ring when selected)
 		// without a per-node SVG filter (filters made every pan frame re-raster).
 		const halo = document.createElementNS(SVG_NS, "circle");
 		halo.classList.add("halo");
 		halo.setAttribute("r", String(r + 3.5));
-		halo.setAttribute("fill", colorForType(n.type, colors));
+		halo.style.fill = colorForType(n.type, colors);
 
 		const circle = document.createElementNS(SVG_NS, "circle");
 		circle.classList.add("mark");
 		circle.setAttribute("r", String(r));
-		circle.setAttribute("fill", colorForType(n.type, colors));
+		circle.style.fill = colorForType(n.type, colors);
 
 		const label = document.createElementNS(SVG_NS, "text");
 		label.textContent = truncateLabel(n.title);
@@ -1250,8 +1250,8 @@
 		const color = colorForType(c.type, colors);
 		const circle = document.createElementNS(SVG_NS, "circle");
 		circle.setAttribute("r", String(b.r));
-		circle.setAttribute("fill", color);
-		circle.setAttribute("stroke", color);
+		circle.style.fill = color;
+		circle.style.stroke = color;
 		const count = document.createElementNS(SVG_NS, "text");
 		count.classList.add("count");
 		count.textContent = b.residual ? `+${b.count}` : String(b.count);
@@ -1281,7 +1281,7 @@
 		g.dataset["cluster"] = cid;
 		const circle = document.createElementNS(SVG_NS, "circle");
 		circle.setAttribute("r", String(u.R));
-		circle.setAttribute("stroke", colorForType(c.type, colors));
+		circle.style.stroke = colorForType(c.type, colors);
 		const label = document.createElementNS(SVG_NS, "text");
 		label.textContent = truncateLabel(c.title);
 		label.setAttribute("font-size", String(Math.max(12, u.R * 0.035)));
@@ -1899,20 +1899,11 @@
 	// ------------------------------------------------------------ lifecycle
 
 	$effect(() => {
-		// One-time SVG scaffolding (defs + viewport groups). The blur glow filter
-		// is kept for the few emphasised nodes (selected / hovered / focused);
-		// everything else uses the filter-free halo circle. Arrowheads are drawn
-		// into each edge's path (chevron), not as markers.
-		svg.innerHTML = `
-			<defs>
-				<filter id="node-glow-strong" x="-150%" y="-150%" width="400%" height="400%">
-					<feGaussianBlur in="SourceGraphic" stdDeviation="5.5" result="halo"></feGaussianBlur>
-					<feMerge>
-						<feMergeNode in="halo"></feMergeNode>
-						<feMergeNode in="SourceGraphic"></feMergeNode>
-					</feMerge>
-				</filter>
-			</defs>`;
+		// One-time SVG scaffolding (defs + viewport groups). Emphasis (selected /
+		// hovered / focused) is a stroke ring, not a filter, so no pan frame
+		// re-rasters a blur. Arrowheads are drawn into each edge's path
+		// (chevron), not as markers.
+		svg.innerHTML = `<defs></defs>`;
 		viewport = document.createElementNS(SVG_NS, "g");
 		hullsG = document.createElementNS(SVG_NS, "g");
 		edgesG = document.createElementNS(SVG_NS, "g");
@@ -2053,11 +2044,13 @@
 		display: block;
 		cursor: grab;
 		touch-action: none;
-		/* Obsidian graph view: nodes float on a recessed near-black canvas
-		   with the faintest violet breath at the center. */
-		background:
-			radial-gradient(ellipse 90% 70% at 50% 45%, rgb(124 58 237 / 0.05), transparent 70%),
-			var(--bg-deep);
+		/* The specimen plate: nodes sit on a fixed 32px hairline grid. */
+		background-color: var(--bg-deep);
+		background-image:
+			linear-gradient(var(--grid) 1px, transparent 1px),
+			linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+		background-size: 32px 32px;
+		background-position: -1px -1px;
 	}
 	svg:global(.panning) {
 		cursor: grabbing;
@@ -2081,27 +2074,28 @@
 		display: flex;
 		gap: 4px;
 		padding: 3px;
-		background: rgb(10 10 13 / 0.72);
+		background: var(--bg-raised);
 		border: 1px solid var(--border);
-		border-radius: 6px;
+		border-radius: var(--radius);
 	}
 	.expand-ctl button {
-		font: inherit;
-		font-size: 11px;
-		padding: 3px 9px;
+		font: 700 10.5px/1 var(--font-sans);
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+		padding: 5px 8px;
 		color: var(--text-dim);
 		background: transparent;
 		border: 1px solid transparent;
-		border-radius: 4px;
+		border-radius: var(--radius);
 		cursor: pointer;
 	}
 	.expand-ctl button:hover {
 		color: var(--text);
 	}
 	.expand-ctl button[aria-pressed="true"] {
-		color: var(--text);
-		border-color: var(--border);
-		background: rgb(124 58 237 / 0.18);
+		color: var(--on-accent);
+		border-color: var(--accent-strong);
+		background: var(--accent-strong);
 	}
 	.edge-legend {
 		position: absolute;
@@ -2113,11 +2107,12 @@
 		display: flex;
 		flex-direction: column;
 		gap: 3px;
-		font-size: 11px;
+		font: 500 10.5px/1.4 var(--font-mono);
+		font-stretch: 85%;
 		color: var(--text-dim);
-		background: rgb(10 10 13 / 0.72);
+		background: var(--bg-raised);
 		border: 1px solid var(--border);
-		border-radius: 6px;
+		border-radius: var(--radius);
 		pointer-events: none;
 	}
 	.edge-legend li {
@@ -2128,20 +2123,20 @@
 	.edge-legend .swatch {
 		width: 14px;
 		height: 3px;
-		border-radius: 2px;
+		border-radius: 1px;
 	}
 
 	.tooltip {
 		position: fixed;
 		z-index: 50;
-		background: var(--bg-overlay);
+		background: var(--bg-popover);
 		border: 1px solid var(--border-strong);
-		border-radius: 6px;
-		padding: 3px 9px;
+		border-radius: var(--radius);
+		padding: 4px 8px;
 		font-size: 12px;
 		color: var(--text);
 		pointer-events: none;
-		box-shadow: 0 4px 14px rgb(0 0 0 / 0.5);
+		box-shadow: var(--shadow-pop);
 	}
 
 	/* Imperative SVG children need :global selectors. */
@@ -2174,11 +2169,12 @@
 		pointer-events: none;
 	}
 	svg :global(path.tie) {
-		stroke: rgb(10 10 13 / 0.9);
+		stroke: var(--text);
+		stroke-opacity: 0.85;
 		stroke-width: calc(var(--sw, 1px) * 7);
 	}
 	svg :global(path.tie-core) {
-		stroke: #c9d2e3;
+		stroke: var(--bg-deep);
 		stroke-width: calc(var(--sw, 1px) * 3.5);
 	}
 	svg :global(text.weight.trunk) {
@@ -2191,7 +2187,7 @@
 		dominant-baseline: middle;
 		pointer-events: none;
 		paint-order: stroke;
-		stroke: rgb(10 10 13 / 0.9);
+		stroke: var(--bg-deep);
 		stroke-width: 3px;
 	}
 
@@ -2199,17 +2195,17 @@
 		cursor: pointer;
 	}
 	svg :global(g.node circle.mark) {
-		stroke: rgb(255 255 255 / 0.12);
-		stroke-width: 1;
-		transition: opacity 120ms ease;
+		stroke: var(--node-ring);
+		stroke-width: 1.5;
+		transition: opacity var(--dur) var(--ease);
 	}
 	svg :global(g.node circle.halo) {
-		fill-opacity: 0.22;
+		fill-opacity: 0.14;
 		pointer-events: none;
 	}
 	svg :global(g.node.pending circle.mark) {
-		fill-opacity: 0.3;
-		stroke: var(--node-pending, #6b7280);
+		fill-opacity: 0.25;
+		stroke: var(--node-pending);
 		stroke-dasharray: 3 3;
 	}
 	svg :global(g.node.pending circle.halo) {
@@ -2222,7 +2218,8 @@
 		pointer-events: none;
 		user-select: none;
 		paint-order: stroke;
-		stroke: rgb(10 10 13 / 0.8);
+		stroke: var(--bg-deep);
+		stroke-opacity: 0.85;
 		stroke-width: 3px;
 	}
 	svg:global(.labels-hidden) :global(g.node text) {
@@ -2240,11 +2237,18 @@
 	}
 	svg :global(g.node.selected circle.mark) {
 		stroke: var(--accent);
-		stroke-width: 2;
-		filter: url(#node-glow-strong);
+		stroke-width: 2.5;
+	}
+	svg :global(g.node.selected circle.halo) {
+		fill: none;
+		stroke: var(--accent);
+		stroke-width: 1.5;
+		fill-opacity: 0;
+		transform: scale(1.25);
 	}
 	svg :global(g.node.selected text) {
 		fill: var(--text);
+		font-weight: 700;
 	}
 
 	/* Pinned (anchored) nodes read as fixed: a subtle dashed ring in the accent
@@ -2273,12 +2277,15 @@
 		pointer-events: none;
 		user-select: none;
 		paint-order: stroke;
-		stroke: rgb(10 10 13 / 0.85);
+		stroke: var(--bg-deep);
+		stroke-opacity: 0.85;
 		stroke-width: 3px;
 	}
 	svg :global(g.cluster text.count) {
 		fill: var(--text);
-		font-weight: 600;
+		font-weight: 700;
+		font-family: var(--font-mono);
+		font-stretch: 85%;
 	}
 	svg :global(g.cluster text.ctitle) {
 		fill: var(--text-dim);
@@ -2303,8 +2310,8 @@
 
 	/* Hover: halo the hovered node, dim everything outside its neighborhood. */
 	svg :global(g.node.active circle.mark) {
-		stroke: rgb(255 255 255 / 0.35);
-		filter: url(#node-glow-strong);
+		stroke: var(--text);
+		stroke-width: 2;
 	}
 	svg:global(.hovering) :global(g.node) {
 		opacity: 0.2;
@@ -2335,8 +2342,7 @@
 	/* The focused node reads as selected already; give it a touch more presence. */
 	svg:global(.focusing) :global(g.node.focused circle.mark) {
 		stroke: var(--accent);
-		stroke-width: 2;
-		filter: url(#node-glow-strong);
+		stroke-width: 2.5;
 	}
 	svg:global(.focusing) :global(g.node.focused text) {
 		fill: var(--text);

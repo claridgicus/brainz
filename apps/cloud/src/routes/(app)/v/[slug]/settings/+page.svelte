@@ -13,6 +13,7 @@
 	import { ApiError, createApi, roleOf } from "$lib/api";
 	import CopyButton from "$lib/components/CopyButton.svelte";
 	import Modal from "$lib/components/Modal.svelte";
+	import { paintColor } from "$lib/graph-data";
 	import { onMount } from "svelte";
 
 	let { data } = $props();
@@ -671,7 +672,7 @@
 								</td>
 								<td>
 									<span class="color-cell">
-										<span class="dot" style="background:{t.color}"></span>
+										<span class="dot" style="background:{paintColor(t.key, t.color)}"></span>
 										{#if canEditTypes}
 											<input
 												type="color"
@@ -1407,12 +1408,12 @@
 		font-size: 13.5px;
 	}
 	h1 {
-		font-size: 22px;
+		font-size: clamp(40px, 7vw, 64px);
 		margin: 0;
 	}
 	h2 {
-		font-size: 16px;
-		margin-bottom: 10px;
+		font-size: 22px;
+		margin-bottom: 12px;
 	}
 	.row {
 		display: flex;
@@ -1438,7 +1439,7 @@
 	.table-wrap {
 		overflow-x: auto;
 		border: 1px solid var(--border);
-		border-radius: 10px;
+		border-radius: var(--radius-lg);
 		margin-top: 12px;
 	}
 	table {
@@ -1458,9 +1459,10 @@
 	}
 	th {
 		color: var(--text-dim);
-		font-size: 11.5px;
+		font: 700 11px/1.2 var(--font-sans);
 		text-transform: uppercase;
-		letter-spacing: 0.06em;
+		letter-spacing: 0.07em;
+		background: var(--bg-deep);
 	}
 	.ta-right {
 		text-align: right;
@@ -1473,11 +1475,10 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		font-size: 12px;
-		font-weight: 650;
+		font: 700 11px/1.2 var(--font-sans);
 		color: var(--text-dim);
 		text-transform: uppercase;
-		letter-spacing: 0.06em;
+		letter-spacing: 0.07em;
 		margin-bottom: 6px;
 	}
 	.snippet pre {
@@ -1485,7 +1486,7 @@
 	}
 
 	.danger-zone {
-		border-color: rgb(248 113 113 / 0.35);
+		border-color: var(--danger);
 	}
 
 	.role-note {
@@ -1530,12 +1531,15 @@
 	/* -------------------------------------------------- concept types panel */
 	.dream-form fieldset {
 		border: 1px solid var(--border);
-		border-radius: 8px;
+		border-radius: var(--radius-lg);
 		margin: 0 0 0.75rem;
 		padding: 0.5rem 0.75rem 0.75rem;
 	}
 	.dream-form legend {
-		font-weight: 600;
+		font: 700 11px/1.2 var(--font-sans);
+		text-transform: uppercase;
+		letter-spacing: 0.07em;
+		color: var(--text-dim);
 		padding: 0 0.25rem;
 	}
 	.check {
@@ -1557,10 +1561,11 @@
 		margin: 0.25rem 0;
 	}
 	.pill {
-		border-radius: 999px;
+		border-radius: var(--radius);
 		border: 1px solid var(--border);
-		font-size: 0.8em;
-		padding: 0 0.5rem;
+		font: 500 10.5px/1.4 var(--font-mono);
+		font-stretch: 85%;
+		padding: 1px 5px;
 	}
 	.diary-md {
 		white-space: pre-wrap;
@@ -1600,7 +1605,7 @@
 		height: 26px;
 		padding: 0;
 		border: 1px solid var(--border);
-		border-radius: 6px;
+		border-radius: var(--radius);
 		background: var(--bg);
 		cursor: pointer;
 	}

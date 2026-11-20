@@ -156,7 +156,7 @@
 	}
 	.preview {
 		border: 1px solid var(--border);
-		border-radius: 8px;
+		border-radius: var(--radius-lg);
 		padding: 12px 14px;
 		min-height: 180px;
 		background: var(--bg);

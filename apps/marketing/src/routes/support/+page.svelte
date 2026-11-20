@@ -10,7 +10,7 @@
 
 <Seo {title} {description} path="/support" />
 
-<LegalPage kicker="Help" heading="Support">
+<LegalPage heading="Support">
 	<p>
 		Email <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a>. Include your vault slug and, for an
 		API key, only its prefix (<code>bz_…</code>), never the full key.
