@@ -44,6 +44,14 @@ export const TASK_EDIT_FIELDS = [
 export type TaskEditField = (typeof TASK_EDIT_FIELDS)[number];
 
 /**
+ * Fields a `decision` edited event can name: a task's plus `tags`. A task's
+ * tag changes are already scope events; a decision has no lifecycle, so a
+ * tag flip (`pending` → `approved`) is an edit its linked tasks must see.
+ */
+export const DECISION_EDIT_FIELDS = [...TASK_EDIT_FIELDS, "tags"] as const;
+export type DecisionEditField = (typeof DECISION_EDIT_FIELDS)[number];
+
+/**
  * One feed event. Lifecycle kinds carry burndown's {@link TaskEvent} fields;
  * `edited` names the changed `fields`; `decision` names the decision
  * (`concept`), what happened to it (`change`) and, for `edited`, its `fields`;
@@ -214,6 +222,8 @@ export interface FeedSnapshot {
   status: string;
   product?: string;
   codeAreas: string[];
+  /** Sorted tags (compared for decisions only; a task's are scope events). */
+  tags: string[];
   startDate?: string;
   endDate?: string;
   /** Outgoing non-membership edges as `relation>to`, sorted (memberships are scope events). */
@@ -230,6 +240,7 @@ export interface FeedConcept {
   title: string;
   status: string;
   product?: string;
+  tags?: string[];
   codeAreas?: string[];
   startDate?: string;
   endDate?: string;
@@ -271,6 +282,7 @@ export function feedSnapshot(
     body,
     status: concept.status,
     codeAreas: [...(concept.codeAreas ?? [])],
+    tags: [...(concept.tags ?? [])].sort(),
     relations: [...relations].sort(),
     links: [...links].sort(),
   };
@@ -281,10 +293,14 @@ export function feedSnapshot(
   return snap;
 }
 
-function changedFields(prev: FeedSnapshot, next: FeedSnapshot): TaskEditField[] {
-  const out: TaskEditField[] = [];
+function changedFields(
+  prev: FeedSnapshot,
+  next: FeedSnapshot,
+  fields: readonly DecisionEditField[] = TASK_EDIT_FIELDS,
+): DecisionEditField[] {
+  const out: DecisionEditField[] = [];
   const same = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-  for (const f of TASK_EDIT_FIELDS) {
+  for (const f of fields) {
     if (!same(prev[f], next[f])) out.push(f);
   }
   return out;
@@ -332,7 +348,7 @@ export function diffFeedEvents(
     const concept = (nextDec ?? prevDec)!.id;
     const before = new Set(prevDec?.links ?? []);
     const after = new Set(nextDec?.links ?? []);
-    const fields = prevDec && nextDec ? changedFields(prevDec, nextDec) : [];
+    const fields = prevDec && nextDec ? changedFields(prevDec, nextDec, DECISION_EDIT_FIELDS) : [];
     for (const task of nextDec?.links ?? []) {
       if (!before.has(task)) {
         out.push({ at, task, kind: "decision", concept, change: prevDec ? "linked" : "created" });
@@ -378,7 +394,12 @@ export function decodeFeedCursor(raw: string): FeedCursor | null {
   if (!m) return null;
   const pos = Number.parseInt(m[2]!, 36);
   if (!Number.isSafeInteger(pos) || pos < 0) return null;
-  return { store: m[1] as FeedCursor["store"], pos, ...(m[3] ? { check: m[3] } : {}) };
+  const store = m[1] as FeedCursor["store"];
+  // Each store's own shape only, exactly as encodeFeedCursor writes it: a
+  // VaultDO cursor never has a check; a log cursor has one at every position
+  // but 0. Anything else (tf1.do.1.extra) is not a cursor and answers reset.
+  if (store === "do" ? m[3] !== undefined : (pos === 0) !== (m[3] === undefined)) return null;
+  return { store, pos, ...(m[3] ? { check: m[3] } : {}) };
 }
 
 /** FNV-1a 32-bit of a log line, base 36: the `log` cursor's rewrite check. */

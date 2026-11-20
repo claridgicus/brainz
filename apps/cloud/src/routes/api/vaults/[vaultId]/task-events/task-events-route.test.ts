@@ -12,6 +12,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 let vaultRows: unknown[] = [];
 let lastQuery: Record<string, unknown> | null = null;
 let lastLane: Record<string, unknown> | null = null;
+/** Every vault-client call, so a test can assert none happened. */
+let clientCalls = 0;
 
 vi.mock("$lib/server/db", () => {
   const chain: Record<string, unknown> = {};
@@ -48,7 +50,9 @@ vi.mock("$lib/server/vault-client", async () => {
   );
   return {
     ...actual,
-    vaultClient: () => ({
+    vaultClient: () => {
+      clientCalls++;
+      return {
       taskFeed: async (q: Record<string, unknown>) => {
         lastQuery = q;
         if (q.epic === "ghost") throw new actual.VaultDoError('unknown epic: "ghost"', 404);
@@ -69,7 +73,8 @@ vi.mock("$lib/server/vault-client", async () => {
         const { lane: _lane, ...rest } = TASK;
         return { task: { ...rest, tags: [] } };
       },
-    }),
+      };
+    },
   };
 });
 
@@ -85,11 +90,13 @@ function event(opts: {
   role?: string | null;
   bearer?: boolean;
   id?: string;
+  /** The vault the bearer key belongs to (default the requested vault-1). */
+  keyVault?: string;
 }): RequestEvent {
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (opts.bearer) {
     headers.authorization = `Bearer ${BEARER}`;
-    vaultRows = [{ key: { id: "k1" }, vault: { id: "vault-1", ownerId: "user-9" }, ownerExpiresAt: null }];
+    vaultRows = [{ key: { id: "k1" }, vault: { id: opts.keyVault ?? "vault-1", ownerId: "user-9" }, ownerExpiresAt: null }];
   } else {
     vaultRows = opts.role ? [{ vault: { id: "vault-1", ownerId: "user-9" }, role: opts.role }] : [];
   }
@@ -178,5 +185,18 @@ describe("GET /api/keys/self", () => {
     expect(apiKeySelfResponseSchema.safeParse(body).success).toBe(true);
     expect(body).toEqual({ vaultId: "vault-1", vaultSlug: "brainz", vaultName: "Brainz", keyName: "runner" });
     expect((await self.GET(event({ path: "x", role: "owner" }))).status).toBe(401);
+  });
+});
+
+describe("a key for another vault", () => {
+  it("gets 404 on the feed and both lane routes, before any vault call", async () => {
+    clientCalls = 0;
+    const foreign = { bearer: true, keyVault: "vault-2" };
+    expect((await GET(event({ path: "task-events", ...foreign }))).status).toBe(404);
+    expect(
+      (await lane.PUT(event({ path: "tasks/task-a/lane", method: "PUT", body: { state: "running" }, ...foreign }))).status,
+    ).toBe(404);
+    expect((await lane.DELETE(event({ path: "tasks/task-a/lane", method: "DELETE", ...foreign }))).status).toBe(404);
+    expect(clientCalls).toBe(0);
   });
 });

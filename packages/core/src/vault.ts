@@ -72,6 +72,7 @@ import type {
   TaskFeedEvent,
   TaskFeedOptions,
   TaskFeedResult,
+  TaskLane,
   TaskLanePatch,
   TaskSnapshot,
   UpsertInput,
@@ -83,6 +84,7 @@ import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import { openDb } from "./db.js";
+import { withNoteLock } from "./note-lock.js";
 import { serializeDreamConcept, type LocalDreamOp, type LocalDreamRecord } from "./dream.js";
 import { createEmbedder, type Embedder, type EmbeddingConfig } from "./embeddings.js";
 
@@ -630,7 +632,12 @@ export class Vault {
     if (!title) throw new Error("upsertConcept requires a non-empty title");
     const id = input.id?.trim() || slugify(title);
     if (!id) throw new Error(`could not derive an id from title: ${JSON.stringify(input.title)}`);
+    const target = this.getConcept(id)?.filePath ?? path.join(this.dir, "concepts", `${id}.md`);
+    return this.#withNoteLock(target, () => this.#upsertLocked(id, title, input));
+  }
 
+  /** upsertConcept's read → merge → write → history, under the note's write lock. */
+  async #upsertLocked(id: string, title: string, input: UpsertInput): Promise<Concept> {
     const existing = this.getConcept(id);
     let filePath: string;
     let data: Record<string, unknown>;
@@ -690,6 +697,12 @@ export class Vault {
    * no-op that returns `{ deleted: false }`.
    */
   async deleteConcept(id: string): Promise<{ deleted: boolean }> {
+    const known = this.getConcept(id);
+    if (!known) return { deleted: false };
+    return this.#withNoteLock(known.filePath, () => this.#deleteLocked(id));
+  }
+
+  async #deleteLocked(id: string): Promise<{ deleted: boolean }> {
     const existing = this.getConcept(id);
     if (!existing) return { deleted: false };
     const before = this.#taskState(id);
@@ -702,6 +715,12 @@ export class Vault {
   }
 
   async link(from: string, to: string, relation = "related_to"): Promise<void> {
+    const known = this.getConcept(from);
+    if (!known) throw new Error(`unknown concept: ${from}`);
+    await this.#withNoteLock(known.filePath, () => this.#linkLocked(from, to, relation));
+  }
+
+  async #linkLocked(from: string, to: string, relation: string): Promise<void> {
     const source = this.getConcept(from);
     if (!source) throw new Error(`unknown concept: ${from}`);
 
@@ -860,7 +879,11 @@ export class Vault {
     let buf: Buffer;
     try {
       buf = fs.readFileSync(this.taskEventsPath);
-    } catch {
+    } catch (err) {
+      // Only a missing log is empty. Any other failure (permissions, I/O)
+      // must not read as "nothing here": a valid cursor would then answer
+      // reset and the runner would replay the whole history later.
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
       buf = Buffer.alloc(0);
     }
     // Only complete lines count: the head is the end of the last "\n".
@@ -911,30 +934,57 @@ export class Vault {
    * body and lifecycle are kept.
    */
   async setLane(id: string, patch: TaskLanePatch = {}, state?: LaneState | null): Promise<Concept> {
-    const task = this.getConcept(id);
-    if (!task) throw new Error(`unknown task: ${id}`);
-    if (task.type !== "task") throw new Error(`not a task: ${id} (type ${task.type})`);
-    const lane = applyLanePatch(task.lane, patch, new Date().toISOString());
-    return this.upsertConcept({
-      id,
-      title: task.title,
-      body: task.body,
-      lane,
-      ...(state !== undefined ? { tags: laneStateTags(task.tags, state) } : {}),
-    });
+    return this.#writeLane(id, (current) => applyLanePatch(current, patch, new Date().toISOString()), state);
   }
 
   /** clear_lane: drop the task's lane and its job-* tags. */
   async clearLane(id: string): Promise<Concept> {
-    const task = this.getConcept(id);
-    if (!task) throw new Error(`unknown task: ${id}`);
-    if (task.type !== "task") throw new Error(`not a task: ${id} (type ${task.type})`);
-    return this.upsertConcept({
-      id,
-      title: task.title,
-      body: task.body,
-      lane: null,
-      tags: laneStateTags(task.tags, null),
+    return this.#writeLane(id, () => null, null);
+  }
+
+  /**
+   * A lane write under the note's write lock: the merge reads the lane as it
+   * is on disk now (never a value read before the lock), and only the
+   * frontmatter is rewritten. The body bytes after the closing `---` are
+   * written back exactly as they were.
+   */
+  async #writeLane(
+    id: string,
+    next: (current: TaskLane | undefined) => TaskLane | null,
+    state: LaneState | null | undefined,
+  ): Promise<Concept> {
+    const known = this.getConcept(id);
+    if (!known) throw new Error(`unknown task: ${id}`);
+    return this.#withNoteLock(known.filePath, async () => {
+      const task = this.getConcept(id);
+      if (!task) throw new Error(`unknown task: ${id}`);
+      if (task.type !== "task") throw new Error(`not a task: ${id} (type ${task.type})`);
+      const raw = await fsp.readFile(task.filePath, "utf8");
+      const { frontmatter: data, content } = readFrontmatter(raw);
+      const lane = next(normalizeLane(data.lane));
+      if (lane) data.lane = lane;
+      else delete data.lane;
+      if (state !== undefined) data.tags = laneStateTags(task.tags, state);
+      const before = this.#taskState(id);
+      await fsp.writeFile(task.filePath, serializeNote(data, content));
+      await this.#reindexFile(task.filePath);
+      this.#recordTaskDiff(before, this.#taskState(id));
+      const saved = this.getConcept(id);
+      if (!saved) throw new Error(`failed to index lane write: ${id}`);
+      return saved;
+    });
+  }
+
+  /**
+   * Run a note write under its per-note lock (./note-lock.ts), after bringing
+   * this process's index in line with the file on disk: another process may
+   * have written it since, and the history diff must start from what is
+   * really there.
+   */
+  async #withNoteLock<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
+    return withNoteLock(path.join(this.dir, ".brainz", "locks"), filePath, async () => {
+      await this.#reindexFile(filePath);
+      return fn();
     });
   }
 

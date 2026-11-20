@@ -3,7 +3,8 @@
  * events in append order with a byte-offset cursor, reset on a rewritten or
  * foreign cursor, filters, a torn last line, and set_lane / clear_lane.
  */
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,15 +21,22 @@ afterEach(async () => {
   while (cleanups.length > 0) await cleanups.pop()!();
 });
 
-async function makeVault(): Promise<Vault> {
-  const dir = await mkdtemp(path.join(tmpdir(), "brainz-feed-"));
-  cleanups.push(() => rm(dir, { recursive: true, force: true }));
-  await writeFile(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "t", embedding: { provider: "none" } }));
-  await mkdir(path.join(dir, "concepts"), { recursive: true });
+async function makeVault(existingDir?: string): Promise<Vault> {
+  let dir = existingDir;
+  if (!dir) {
+    dir = await mkdtemp(path.join(tmpdir(), "brainz-feed-"));
+    const d = dir;
+    cleanups.push(() => rm(d, { recursive: true, force: true }));
+    await writeFile(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "t", embedding: { provider: "none" } }));
+    await mkdir(path.join(dir, "concepts"), { recursive: true });
+  }
   const vault = await Vault.open(dir);
   cleanups.push(async () => vault.close());
   return vault;
 }
+
+/** The body bytes after the frontmatter's closing `---` line. */
+const bodyBytes = (raw: string): string => raw.slice(raw.indexOf("\n---\n") + 5);
 
 const kinds = (r: { events: { task: string; kind: string; change?: string }[] }) =>
   r.events.map((e) => `${e.task}:${e.kind}${e.change ? `:${e.change}` : ""}`);
@@ -155,5 +163,93 @@ describe("Vault.setLane / clearLane", () => {
     await expect(vault.setLane("ghost", {})).rejects.toThrow(/unknown task/);
     await vault.upsertConcept({ id: "f1", title: "F1", body: "", type: "feature" });
     await expect(vault.setLane("f1", {})).rejects.toThrow(/not a task/);
+  });
+});
+
+describe("lane writes keep the note intact under concurrent writers", () => {
+  it("a body that opens with a `---` rule survives set_lane and clear_lane byte for byte", async () => {
+    const vault = await makeVault();
+    const body = "---\n\nDo work\n\n---\n\nMore.\n";
+    const t = await vault.upsertConcept({ id: "t1", title: "T1", body, type: "task" });
+    expect(t.body).toBe(body);
+    const before = bodyBytes(await readFile(t.filePath, "utf8"));
+    const set = await vault.setLane("t1", { branch: "b" }, "running");
+    expect(set.body).toBe(body);
+    expect(bodyBytes(await readFile(t.filePath, "utf8"))).toBe(before);
+    const cleared = await vault.clearLane("t1");
+    expect(cleared.body).toBe(body);
+    expect(bodyBytes(await readFile(t.filePath, "utf8"))).toBe(before);
+  });
+
+  it("overlapping lane patches both land (one instance and two instances on one vault)", async () => {
+    const vault = await makeVault();
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "x", type: "task" });
+    await Promise.all([vault.setLane("t1", { head: "h1" }), vault.setLane("t1", { gate: { status: "pass" } })]);
+    expect(vault.getConcept("t1")?.lane).toMatchObject({ head: "h1", gate: { status: "pass" } });
+
+    const other = await makeVault(vault.dir);
+    await Promise.all([
+      vault.setLane("t1", { branch: "b1" }),
+      other.setLane("t1", { review: { verdict: "approve" } }),
+      vault.setLane("t1", { terminal: "%3" }),
+    ]);
+    const lane = other.getConcept("t1")?.lane;
+    expect(lane).toMatchObject({ head: "h1", branch: "b1", terminal: "%3", review: { verdict: "approve" }, gate: { status: "pass" } });
+    // The second instance read the first's writes before diffing: one lane event per write.
+    expect(vault.taskFeed().events.filter((e) => e.kind === "lane")).toHaveLength(5);
+  });
+
+  it("clear_lane racing a body edit keeps both: the new body and no lane", async () => {
+    const vault = await makeVault();
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "old", type: "task", tags: ["ready"] });
+    await vault.setLane("t1", { branch: "b" }, "review");
+    await Promise.all([
+      vault.clearLane("t1"),
+      vault.upsertConcept({ id: "t1", title: "T1", body: "new body" }),
+    ]);
+    const t = vault.getConcept("t1")!;
+    expect(t.body.trim()).toBe("new body");
+    expect(t.lane).toBeUndefined();
+    expect(t.tags).toEqual(["ready"]);
+    // And the other order.
+    await vault.setLane("t1", { branch: "c" }, "running");
+    await Promise.all([
+      vault.upsertConcept({ id: "t1", title: "T1", body: "newer body" }),
+      vault.clearLane("t1"),
+    ]);
+    const u = vault.getConcept("t1")!;
+    expect(u.body.trim()).toBe("newer body");
+    expect(u.lane).toBeUndefined();
+    expect(u.tags).toEqual(["ready"]);
+  });
+
+  it("waits for another process's lockfile, and takes over a stale one", async () => {
+    const vault = await makeVault();
+    const t = await vault.upsertConcept({ id: "t1", title: "T1", body: "x", type: "task" });
+    const key = createHash("sha1").update(path.resolve(t.filePath)).digest("hex").slice(0, 20);
+    const lock = path.join(vault.dir, ".brainz", "locks", `${key}.lock`);
+    await mkdir(path.dirname(lock), { recursive: true });
+    await writeFile(lock, "99999 other process\n");
+    let done = false;
+    const pending = vault.setLane("t1", { branch: "waited" }).then((r) => {
+      done = true;
+      return r;
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    expect(done).toBe(false);
+    await rm(lock);
+    expect((await pending).lane?.branch).toBe("waited");
+
+    // A lockfile left by a crashed writer (older than the stale limit) is taken over.
+    await writeFile(lock, "99999 crashed\n");
+    const old = new Date(Date.now() - 60_000);
+    await utimes(lock, old, old);
+    expect((await vault.setLane("t1", { branch: "after-crash" })).lane?.branch).toBe("after-crash");
+  });
+
+  it("a log read error other than a missing file is surfaced, never read as an empty log", async () => {
+    const vault = await makeVault();
+    await mkdir(vault.taskEventsPath, { recursive: true }); // EISDIR on read
+    expect(() => vault.taskFeed({ since: "tf1.log.a.b" })).toThrow();
   });
 });

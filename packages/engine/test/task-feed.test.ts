@@ -109,6 +109,15 @@ describe("diffFeedEvents", () => {
       "t1:deleted",
       "t2:deleted",
     ]);
+    // A tag-only flip on the decision reaches its tasks.
+    const tagged = (tags: string[]) =>
+      feedSnapshot({ id: "d1", type: "decision", title: "D", status: "active", tags }, "y", two, typeOf);
+    expect(diffFeedEvents(tagged(["pending"]), tagged(["approved"]), AT).map((e) => `${e.task}:${e.change}:${e.fields}`)).toEqual([
+      "t1:edited:tags",
+      "t2:edited:tags",
+    ]);
+    // A task's own tag change is a scope event, not an edit.
+    expect(diffFeedEvents(snap({ tags: ["a"] } as Partial<FeedConcept>), snap({ tags: ["b"] } as Partial<FeedConcept>), AT)).toEqual([]);
     // An unchanged decision says nothing.
     expect(diffFeedEvents(dec("y", two), dec("y", two), AT)).toEqual([]);
   });
@@ -169,7 +178,7 @@ describe("cursor", () => {
     for (const c of [{ store: "do" as const, pos: 0 }, { store: "log" as const, pos: 123456, check: feedLineCheck("x") }]) {
       expect(decodeFeedCursor(encodeFeedCursor(c))).toEqual(c);
     }
-    for (const bad of ["", "42", "tf1.xx.1", "tf1.do.-1", "tf2.do.1", "tf1.do.1.!"]) {
+    for (const bad of ["", "42", "tf1.xx.1", "tf1.do.-1", "tf2.do.1", "tf1.do.1.!", "tf1.do.1.extra", "tf1.log.5", "tf1.log.0.abc"]) {
       expect(decodeFeedCursor(bad)).toBeNull();
     }
   });

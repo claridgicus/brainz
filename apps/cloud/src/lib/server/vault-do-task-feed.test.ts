@@ -147,9 +147,47 @@ describe("VaultDO set_lane / clear_lane", () => {
     expect(cleared.task.tags).toEqual(["ready"]);
     const lanes = vault.taskFeed({ since: c }).events.filter((e) => e.kind === "lane");
     expect(lanes.map((e) => e.lane?.branch ?? null)).toEqual(["feat", "feat", null]);
-    await expect(vault.setLane({ id: "ghost" })).rejects.toThrow(/unknown task/);
+    expect(() => vault.setLane({ id: "ghost" })).toThrow(/unknown task/);
     await vault.upsertConcept({ id: "f1", title: "F1", body: "", type: "feature" });
-    await expect(vault.setLane({ id: "f1" })).rejects.toThrow(/not a task/);
+    expect(() => vault.setLane({ id: "f1" })).toThrow(/not a task/);
+  });
+});
+
+describe("VaultDO writes never overwrite what landed during their await", () => {
+  it("a claim taken while an upsert hashes survives the upsert (no silent un-claim)", async () => {
+    const { vault } = await freshVault();
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "a", type: "task", taskStatus: "open" });
+    const edit = vault.upsertConcept({ id: "t1", title: "T1", body: "b" }); // awaits its hash
+    const taking = vault.takeTask({ id: "t1", takenBy: "w1" }); // writes before its first await
+    await Promise.all([edit, taking]);
+    expect(vault.getConcept("t1").concept).toMatchObject({ taskStatus: "taken", takenBy: "w1", body: "b\n" });
+    // The history agrees: one take, no release.
+    expect(vault.taskEvents("t1").map((e) => e.kind)).toEqual(["created", "taken"]);
+    await expect(vault.takeTask({ id: "t1", takenBy: "w2" })).rejects.toThrow(/already taken/);
+  });
+
+  it("a lane written while an upsert hashes is kept", async () => {
+    const { vault } = await freshVault();
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "a", type: "task", tags: ["ready"] });
+    const edit = vault.upsertConcept({ id: "t1", title: "T1", body: "b" });
+    vault.setLane({ id: "t1", lane: { branch: "x" }, state: "running" });
+    await edit;
+    expect(vault.getConcept("t1").concept).toMatchObject({
+      body: "b\n",
+      tags: ["ready", "job-running"],
+      lane: expect.objectContaining({ branch: "x" }),
+    });
+  });
+
+  it("complete_task re-reads after hashing: a lane written meanwhile is kept and the task still completes", async () => {
+    const { vault } = await freshVault();
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "Do it.", type: "task" });
+    await vault.takeTask({ id: "t1", takenBy: "w" });
+    const completing = vault.completeTask({ id: "t1", outcome: "landed abc" });
+    vault.setLane({ id: "t1", lane: { head: "abc" }, state: "review" });
+    const done = await completing;
+    expect(done.task).toMatchObject({ taskStatus: "done", tags: ["job-review"], lane: expect.objectContaining({ head: "abc" }) });
+    expect(vault.getConcept("t1").concept?.body).toContain("## Outcome\n\nlanded abc");
   });
 });
 

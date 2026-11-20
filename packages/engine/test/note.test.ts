@@ -1,3 +1,4 @@
+import matter from "gray-matter";
 import { describe, expect, it } from "vitest";
 import {
   extractWikiLinks,
@@ -187,6 +188,21 @@ describe("extractWikiLinks", () => {
 });
 
 describe("serializeNote / readFrontmatter", () => {
+  it("keeps a body that opens with a `---` horizontal rule (regression: it was read as frontmatter)", () => {
+    const body = "---\n\nDo work\n";
+    const md = serializeNote({ id: "t", title: "T", lane: { branch: "b" } }, body);
+    expect(md).toBe("---\nid: t\ntitle: T\nlane:\n  branch: b\n---\n---\n\nDo work\n");
+    expect(readFrontmatter(md).content).toBe(body);
+    expect(parseNote(md, { fallbackId: "t" }).meta.lane).toEqual({ branch: "b" });
+  });
+
+  it("is byte-identical to matter.stringify for an ordinary body", () => {
+    const data = { id: "x", title: "X", tags: ["a"], relations: { part_of: ["d"] } };
+    for (const body of ["Body.\n", "Body", "", "\nLeading newline.\n", "a\n\n---\n\nrule mid-body\n"]) {
+      expect(serializeNote(data, body)).toBe(matter.stringify(body, data));
+    }
+  });
+
   it("round-trips a note through serialize -> parse", () => {
     const md = serializeNote(
       { id: "round-trip", title: "Round Trip", tags: ["a", "b"] },

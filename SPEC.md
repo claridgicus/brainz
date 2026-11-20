@@ -235,6 +235,7 @@ A task's `lane` is a structured field (frontmatter `lane:` map; VaultDO column `
 - **`set_lane {id, lane?, state?}`** (MCP) / **`PUT /api/vaults/:vaultId/tasks/:id/lane`** body `{lane?, state?}`: merges `lane` into the stored lane (a string sets a field, `null` clears it, an absent key is kept; `review` / `gate` merge key by key, `null` drops the whole map), stamps `updatedAt`, and with `state` (`running|review|stuck|pr`, or `null` for none) swaps the `job-*` tag. Title, body, `taskStatus` and the claim are untouched. Only `task`-type concepts (else an error; unknown id ⇒ not found). Returns `{task}` (contracts `laneOutputSchema`, no body).
 - **`clear_lane {id}`** / **`DELETE …/tasks/:id/lane`**: removes the lane and all four `job-*` tags. Returns `{task}`.
 - `upsert_concept` never touches `lane` (it keeps the stored one), so an agent editing a task body can't drop a lane.
+- **No lost writes.** A lane write merges into the lane as stored at the moment of the write, never into a copy read earlier, so two runners (or a heartbeat and a review) patching different fields both land, and an edit to the same task is never undone. Cloud: `set_lane` / `clear_lane` are one synchronous update of the row (lane, tags, history) in the VaultDO, and every upsert awaits its content hash *before* reading the stored row, so nothing can land between its read and its write (a claim taken meanwhile stays taken); `complete_task` re-reads after hashing and retries if the row moved. Local: every note write (upsert, link, delete, set/clear lane) runs read → merge → write → reindex → history append under a per-note lock: an in-process queue plus an exclusive lockfile in `<vault>/.brainz/locks/` for the other processes (a lockfile older than 30 s is a crashed writer's and is taken over), after re-reading the note from disk. A lane write rewrites only the frontmatter; the body bytes after the closing `---` are kept exactly.
 - Annotations: both readOnly —, destructive —, openWorld — (task-state writes on one task).
 
 ### Lease and stale rules
@@ -251,6 +252,7 @@ Landing is the only path to `done` for orchestrated work: after the gates pass a
 ### The loop: reconcile, then react
 
 Every loop iteration (start-up, each wake-up, after compaction) **starts with a reconcile from the graph**, never from local memory:
+0. First start only: capture the feed head (`since: "now"`) **before** reconciling and store it as the cursor, so anything that happens during the reconcile is still read in step 2 (handlers are idempotent, so seeing it in both is harmless).
 1. `list_tasks {taskStatus: "taken"}` and `{taskStatus: "open"}`: rebuild the lane table from `takenBy`, the `job-*` tags and `lane`. Adopt this runner's lanes (match `lane.runner` + `lane.machine`); compare each with the local worktree/pane (missing ⇒ gone; a newer local `head` ⇒ `set_lane`).
 2. Read the feed from the stored cursor (below) and act on what changed: a new `ready` task (scope_added `tag:ready`, or `created` with it), a `needs-*` tag removed (the decision arrived), a `decision` event on a running task (relay it to its worker), a lane another runner changed, a task released or reopened.
 3. Launch, review, land, heartbeat. Write every state change to the task (`set_lane`, tags, `complete_task`) before acting on it locally, so the next reconcile sees it.
@@ -258,7 +260,7 @@ Every loop iteration (start-up, each wake-up, after compaction) **starts with a 
 ### Subscribing through the feed
 
 A runner keeps one opaque cursor (a file such as `~/.cache/<runner>/<repo>.cursor`) and polls `task_events` with it. Contract:
-- Start with `since: "now"` (the head, no events) **after** the first reconcile, or omit `since` to replay the whole log.
+- Start by capturing the head (`since: "now"`, no events) **before** the first reconcile, then reconcile, then consume from that cursor. A head taken after the reconcile would skip whatever changed in between. Or omit `since` to replay the whole log. After a `reset`, do the same: the reset's `cursor` is the head captured before you reconcile.
 - Each response has `cursor` (send it back as `since`) and `hasMore` (another page is ready: call again at once). Save the cursor only after handling the page, so a crash re-reads it; handlers must be idempotent (events can repeat after a crash, never be skipped).
 - `reset: true` (the cursor is malformed, from another store, ahead of the log, older than the retained log, or the local log was rewritten): no events are returned and `cursor` is the head. Reconcile from `list_tasks`, then continue from that cursor.
 - Filters (`tags`, `epic`) choose what is returned; the cursor still advances past what they skip.
@@ -272,14 +274,17 @@ AUTH="Authorization: Bearer $BRAINZ_KEY"               # a bz_ key for the vault
 VAULT=$(curl -fsS -H "$AUTH" "$ORIGIN/api/keys/self" | jq -r .vaultId)
 CUR_FILE=~/.cache/myrunner/brainz.cursor
 
-# reconcile, then subscribe from the head
-curl -fsS -H "$AUTH" "$ORIGIN/api/vaults/$VAULT/tasks?taskStatus=taken" | jq '.tasks[] | {id, tags, lane}'
+# first start: capture the head FIRST, then reconcile, then consume from the captured cursor
 [ -s "$CUR_FILE" ] || curl -fsS -H "$AUTH" "$ORIGIN/api/vaults/$VAULT/task-events?since=now" | jq -r .cursor > "$CUR_FILE"
+curl -fsS -H "$AUTH" "$ORIGIN/api/vaults/$VAULT/tasks?taskStatus=taken" | jq '.tasks[] | {id, tags, lane}'
 
 # one poll: handle each event, then store the cursor
 page=$(curl -fsS -G -H "$AUTH" "$ORIGIN/api/vaults/$VAULT/task-events" \
   --data-urlencode "since=$(cat "$CUR_FILE")" --data-urlencode "limit=200")
-if [ "$(jq -r '.reset // false' <<<"$page")" = true ]; then echo "reset: reconcile"; fi
+if [ "$(jq -r '.reset // false' <<<"$page")" = true ]; then
+  jq -r .cursor <<<"$page" > "$CUR_FILE"   # the head, captured before reconciling
+  echo "reset: reconcile from the task list, then keep polling"
+fi
 jq -c '.events[]' <<<"$page" | while read -r ev; do
   case "$(jq -r .kind <<<"$ev")" in
     scope_added) [ "$(jq -r .scope <<<"$ev")" = tag:ready ] && echo "launch $(jq -r .task <<<"$ev")" ;;
@@ -309,14 +314,14 @@ One log, two readers: the feed is burndown's task history ("Task history (events
 | `scope_added` / `scope_removed` | `scope`: a container id (epic, feature, iteration, … via `part_of`/`realizes`) or `tag:<tag>` | tag, epic, iteration and other membership changes |
 | `estimated` | `points` (null = cleared) | |
 | `edited` | `fields`: any of `title`, `body`, `type`, `status`, `product`, `codeAreas`, `startDate`, `endDate`, `relations` (non-membership edges, wiki-links included) | a task's other fields changed (complete_task's Outcome is a `body` edit) |
-| `decision` | `concept` (the decision/constraint id), `change`: `created` / `edited` (+ `fields`) / `linked` / `unlinked` / `deleted` | a `decision` or `constraint` linked to the task (an edge either way, typed or wiki-link) was written; one event per linked task. Linking from the task's side gives `linked` / `unlinked` too |
+| `decision` | `concept` (the decision/constraint id), `change`: `created` / `edited` (+ `fields`, which can also name `tags`: a decision has no lifecycle, so a tag flip such as `pending` → `approved` is an edit) / `linked` / `unlinked` / `deleted` | a `decision` or `constraint` linked to the task (an edge either way, typed or wiki-link) was written; one event per linked task. Linking from the task's side gives `linked` / `unlinked` too |
 | `lane` | `lane`: the new lane, or `null` when cleared | `set_lane` / `clear_lane` changed it |
 
 Every event has `at` (ISO) and `task`. Events are returned in **append order** (the order they were recorded), which is the cursor order; `at` normally rises with it. Synthesized pre-log events that burndown persists (`backfilled: true`) never appear in the feed.
 
 - **Input.** MCP `task_events {since?, limit?, tags?, epic?}`; REST `GET /api/vaults/:vaultId/task-events?since=&limit=&tags=a,b&epic=` (session or bearer, viewers allowed); CLI `brainz task-events [--since --limit --tags --epic] [--json]`. `limit` 1–500, default 100. `since` omitted = from the oldest retained event; `since: "now"` = the head, no events.
 - **Output.** `{events, cursor, hasMore, reset?}`. At most 5,000 log entries are scanned per call, so a filtered read over a long gap returns early with `hasMore: true`.
-- **Cursor** (opaque; clients only store and return it): `tf1.do.<seq>` in the cloud (the `task_event.seq` after the last row read) and `tf1.log.<offset>.<check>` locally (the byte offset after the last complete line read, plus a hash of that line). Monotonic within one store. **Reset** when it doesn't decode, names the other store, points past the head, points before the oldest retained row (cloud), or, locally, no longer ends a line whose hash matches (the log was rewritten under it, e.g. a git checkout). A torn last line (a write in progress) is not read until it is complete.
+- **Cursor** (opaque; clients only store and return it): `tf1.do.<seq>` in the cloud (the `task_event.seq` after the last row read) and `tf1.log.<offset>.<check>` locally (the byte offset after the last complete line read, plus a hash of that line; offset 0 carries no check). Monotonic within one store. **Reset** when it doesn't decode or isn't its store's exact shape (`tf1.do.1.extra` is not a cursor), names the other store, points past the head, points before the oldest retained row (cloud), or, locally, no longer ends a line whose hash matches (the log was rewritten under it, e.g. a git checkout). A torn last line (a write in progress) is not read until it is complete. Only a missing local log reads as empty; any other read error is an error, never an empty log (which would reset a valid cursor and replay everything).
 - **Retention.** Both stores keep the whole log today (burndown needs it); the reset rule covers a future prune.
 - **Filters** (AND-ed). `tags`: the task carries one of them now, or the event adds/removes one (`scope: "tag:<t>"`). `epic` (any container id): the task is in its burndown closure now, or the event moves it in or out. An unknown `epic` is an error (MCP `isError`, REST 404, CLI exit 1). A deleted task's events match only through a scope event.
 - **Annotations.** `task_events`: readOnly ✓, destructive —, openWorld —. It is not in `PUBLIC_VAULT_READ_TOOL_NAMES` (like `list_tasks`).

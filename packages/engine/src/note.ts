@@ -169,7 +169,12 @@ export function readFrontmatter(markdown: string): {
  * through untouched) followed by the body.
  */
 export function serializeNote(frontmatter: Record<string, unknown>, body: string): string {
-  return matter.stringify(body, frontmatter);
+  // Never `matter.stringify(body, data)`: it parses `body` as a whole file
+  // first, so a body that itself opens with a `---` rule was read as
+  // frontmatter and lost. Render the header alone and append the body bytes
+  // untouched (output is otherwise identical: a missing final newline is added).
+  const header = matter.stringify("", frontmatter).replace(/\n$/, "");
+  return header + (body.endsWith("\n") ? body : `${body}\n`);
 }
 
 /**

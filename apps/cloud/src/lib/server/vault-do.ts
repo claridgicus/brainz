@@ -879,7 +879,35 @@ export class VaultDO {
     if (!title) throw new Error("upsertConcept requires a non-empty title");
     const id = input.id?.trim() || slugify(title);
     if (!id) throw new Error(`could not derive an id from title: ${JSON.stringify(input.title)}`);
+    const body = input.body.endsWith("\n") ? input.body : `${input.body}\n`;
+    // The only await before the write. Everything after it (reading the
+    // stored row, merging the fields the input leaves out, writing, history)
+    // is one synchronous section: a concurrent take_task, set_lane or edit
+    // that lands during the await is read here, never overwritten by a
+    // snapshot taken before it.
+    const hash = await sha256Hex(`${title}\n\n${body}`);
+    this.#writeConcept(id, title, body, hash, input);
 
+    // Re-embed only when content changed; failures never fail the write.
+    const prev = this.#sql
+      .exec<{ hash: string }>(`SELECT hash FROM embedding WHERE concept_id = ?`, id)
+      .toArray();
+    if (prev.length === 0 || prev[0].hash !== hash) {
+      await this.#tryEmbed(id, `${title}\n\n${body}`, hash);
+    }
+
+    const saved = this.#getRow(id);
+    if (!saved) throw new Error(`failed to store concept: ${id}`);
+    return { concept: this.#rowToWire(saved) };
+  }
+
+  /**
+   * Write one concept from an upsert input: read the stored row, keep every
+   * field the input leaves out, write, rebuild edges/FTS and record history,
+   * all synchronously (no await), so nothing can land between the read and
+   * the write. `hash` is the content hash of `title` + `body`.
+   */
+  #writeConcept(id: string, title: string, body: string, hash: string, input: UpsertInput): void {
     const existing = this.#getRow(id);
     const now = new Date().toISOString();
     // Registry-based type validation (Wave TR): the incoming type must resolve
@@ -939,9 +967,7 @@ export class VaultDO {
             })()
           : (existing?.lane_json ?? null);
     const before = this.#taskState(id);
-    const body = input.body.endsWith("\n") ? input.body : `${input.body}\n`;
     const createdAt = existing?.created_at ?? now;
-    const hash = await sha256Hex(`${title}\n\n${body}`);
 
     this.#sql.exec(
       `INSERT INTO concept (id, title, type, status, product, tags_json, code_areas_json, task_status, taken_by, taken_at, done_at, start_date, end_date, estimate, lane_json, relations_json, body, hash, created_at, updated_at)
@@ -981,18 +1007,6 @@ export class VaultDO {
     this.#rebuildEdges(id, relations, body);
     this.#updateFts(id, title, body, tags);
     this.#recordTaskDiff(before, this.#taskState(id), now);
-
-    // Re-embed only when content changed; failures never fail the write.
-    const prev = this.#sql
-      .exec<{ hash: string }>(`SELECT hash FROM embedding WHERE concept_id = ?`, id)
-      .toArray();
-    if (prev.length === 0 || prev[0].hash !== hash) {
-      await this.#tryEmbed(id, `${title}\n\n${body}`, hash);
-    }
-
-    const saved = this.#getRow(id);
-    if (!saved) throw new Error(`failed to store concept: ${id}`);
-    return { concept: this.#rowToWire(saved) };
   }
 
   deleteConcept(id: string): { ok: true; deleted: boolean } {
@@ -1342,31 +1356,44 @@ export class VaultDO {
     task: ReturnType<typeof compactMeta> & { createdAt?: string; updatedAt?: string };
     reminder: string;
   }> {
-    const row = this.#getRow(args.id);
-    if (!row) throw new NotFoundError(`no task with id "${args.id}"`);
-    if (row.type !== "task") throw new Error(`concept "${args.id}" is not a task`);
     const outcome = args.outcome?.trim();
-    if (!outcome) throw new Error("complete_task requires a non-empty `outcome`");
-
-    const doneAt = new Date().toISOString();
-    const base = row.body.endsWith("\n") ? row.body.replace(/\n+$/, "\n") : `${row.body}\n`;
-    const body = `${base}\n## Outcome\n\n${outcome}\n`;
-    // Re-upsert through upsertConcept so edges/fts/hash stay consistent.
-    await this.upsertConcept({
-      id: row.id,
-      title: row.title,
-      body,
-      type: "task",
-      status: row.status as ConceptStatus,
-      product: row.product ?? undefined,
-      tags: JSON.parse(row.tags_json) as string[],
-      codeAreas: JSON.parse(row.code_areas_json) as string[],
-      relations: JSON.parse(row.relations_json) as Record<string, string[]>,
-      taskStatus: "done",
-      doneAt,
-    });
-    const saved = this.#getRow(row.id);
-    if (!saved) throw new Error(`failed to complete task: ${row.id}`);
+    // The new body derives from the stored one, and hashing it is async: hash,
+    // then re-read and write synchronously only if the row is still the one
+    // the body came from (else start over), so an edit, claim or lane write
+    // that lands during the hash is never overwritten.
+    for (let attempt = 0; ; attempt++) {
+      const row = this.#getRow(args.id);
+      if (!row) throw new NotFoundError(`no task with id "${args.id}"`);
+      if (row.type !== "task") throw new Error(`concept "${args.id}" is not a task`);
+      if (!outcome) throw new Error("complete_task requires a non-empty `outcome`");
+      const base = row.body.endsWith("\n") ? row.body.replace(/\n+$/, "\n") : `${row.body}\n`;
+      const body = `${base}\n## Outcome\n\n${outcome}\n`;
+      const hash = await sha256Hex(`${row.title}\n\n${body}`);
+      const now = this.#getRow(args.id);
+      const unchanged =
+        now !== null && now.body === row.body && now.title === row.title && now.updated_at === row.updated_at;
+      if (!unchanged) {
+        if (attempt < 5) continue;
+        throw new ConflictError(`task "${args.id}" kept changing while completing it; try again`);
+      }
+      // Only what completing changes; every other field is the stored one.
+      this.#writeConcept(row.id, row.title, body, hash, {
+        id: row.id,
+        title: row.title,
+        body,
+        taskStatus: "done",
+        doneAt: new Date().toISOString(),
+      });
+      const prev = this.#sql
+        .exec<{ hash: string }>(`SELECT hash FROM embedding WHERE concept_id = ?`, row.id)
+        .toArray();
+      if (prev.length === 0 || prev[0].hash !== hash) {
+        await this.#tryEmbed(row.id, `${row.title}\n\n${body}`, hash);
+      }
+      break;
+    }
+    const saved = this.#getRow(args.id);
+    if (!saved) throw new Error(`failed to complete task: ${args.id}`);
     const meta = this.#rowToMeta(saved);
     return {
       task: {
@@ -2505,42 +2532,48 @@ export class VaultDO {
   /**
    * set_lane (SPEC.md "Orchestration protocol"): merge `patch` into the task's
    * lane, stamp lane.updatedAt, and with `state` swap its job-* tag. Title,
-   * body and lifecycle are kept. Unknown id ⇒ 404, not a task ⇒ 400.
+   * body and lifecycle are kept. Synchronous (see #writeLane). Unknown id ⇒
+   * 404, not a task ⇒ 400.
    */
-  async setLane(args: {
-    id: string;
-    lane?: TaskLanePatch;
-    state?: LaneState | null;
-  }): Promise<{ task: WireConcept }> {
+  setLane(args: { id: string; lane?: TaskLanePatch; state?: LaneState | null }): { task: WireConcept } {
     const row = this.#getRow(args.id);
     if (!row) throw new NotFoundError(`unknown task: ${args.id}`);
     if (row.type !== "task") throw new Error(`not a task: ${args.id} (type ${row.type})`);
     const meta = this.#rowToMeta(row);
     const lane = applyLanePatch(meta.lane, args.lane ?? {}, new Date().toISOString());
-    const { concept } = await this.upsertConcept({
-      id: args.id,
-      title: row.title,
-      body: row.body,
-      lane,
-      ...(args.state !== undefined ? { tags: laneStateTags(meta.tags, args.state) } : {}),
-    });
-    return { task: concept };
+    const tags = args.state !== undefined ? laneStateTags(meta.tags, args.state) : meta.tags;
+    return { task: this.#writeLane(row, lane, tags) };
   }
 
   /** clear_lane: drop the task's lane and its job-* tags. */
-  async clearLane(args: { id: string }): Promise<{ task: WireConcept }> {
+  clearLane(args: { id: string }): { task: WireConcept } {
     const row = this.#getRow(args.id);
     if (!row) throw new NotFoundError(`unknown task: ${args.id}`);
     if (row.type !== "task") throw new Error(`not a task: ${args.id} (type ${row.type})`);
-    const meta = this.#rowToMeta(row);
-    const { concept } = await this.upsertConcept({
-      id: args.id,
-      title: row.title,
-      body: row.body,
-      lane: null,
-      tags: laneStateTags(meta.tags, null),
-    });
-    return { task: concept };
+    return { task: this.#writeLane(row, null, laneStateTags(this.#rowToMeta(row).tags, null)) };
+  }
+
+  /**
+   * The lane write: lane, tags (and their FTS row) and history in one
+   * synchronous section over the row just read. No upsert round-trip, so no
+   * await sits between the read and the write; title, body, claim and status
+   * are not touched.
+   */
+  #writeLane(row: ConceptRow, lane: TaskLane | null, tags: string[]): WireConcept {
+    const before = this.#taskState(row.id);
+    const at = new Date().toISOString();
+    this.#sql.exec(
+      `UPDATE concept SET lane_json = ?, tags_json = ?, updated_at = ? WHERE id = ?`,
+      lane ? JSON.stringify(lane) : null,
+      JSON.stringify(tags),
+      at,
+      row.id,
+    );
+    if (JSON.stringify(tags) !== row.tags_json) this.#updateFts(row.id, row.title, row.body, tags);
+    this.#recordTaskDiff(before, this.#taskState(row.id), at);
+    const saved = this.#getRow(row.id);
+    if (!saved) throw new Error(`failed to store lane: ${row.id}`);
+    return this.#rowToWire(saved);
   }
 
   /** The recorded task history (of one task when `task` is given), in append order. */

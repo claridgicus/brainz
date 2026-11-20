@@ -91,6 +91,7 @@ export type {
 
 export {
   DECISION_CHANGES,
+  DECISION_EDIT_FIELDS,
   DECISION_TYPES,
   LANE_STATES,
   LANE_STATE_TAGS,
@@ -118,6 +119,7 @@ export {
 } from "./task-feed.js";
 export type {
   DecisionChange,
+  DecisionEditField,
   FeedConcept,
   FeedCursor,
   FeedEntry,
