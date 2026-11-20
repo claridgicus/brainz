@@ -4,6 +4,20 @@ import {
   assembleContext,
   computeBurndown,
   diffTaskEvents,
+  diffFeedEvents,
+  feedSnapshot,
+  applyLanePatch,
+  decodeFeedCursor,
+  encodeFeedCursor,
+  feedLimit,
+  feedLineCheck,
+  isTaskFeedKind,
+  laneStateTags,
+  normalizeLane,
+  selectFeedPage,
+  taskFeedFilter,
+  DECISION_TYPES,
+  TASK_FEED_MAX_SCAN,
   missingTaskHistory,
   taskSnapshot,
   TASK_EVENT_KINDS,
@@ -51,7 +65,14 @@ import type {
   RelatedOptions,
   SearchHit,
   SearchOptions,
+  FeedEntry,
+  FeedSnapshot,
+  LaneState,
   TaskEvent,
+  TaskFeedEvent,
+  TaskFeedOptions,
+  TaskFeedResult,
+  TaskLanePatch,
   TaskSnapshot,
   UpsertInput,
   VaultStats,
@@ -64,6 +85,43 @@ import * as path from "node:path";
 import { openDb } from "./db.js";
 import { serializeDreamConcept, type LocalDreamOp, type LocalDreamRecord } from "./dream.js";
 import { createEmbedder, type Embedder, type EmbeddingConfig } from "./embeddings.js";
+
+/** A concept's history state: burndown + feed snapshots and what they came from. */
+interface TaskState {
+  meta: ConceptMeta;
+  edges: Edge[];
+  snap: TaskSnapshot | null;
+  feed: FeedSnapshot | null;
+}
+
+/** One task-history jsonl line as a feed event; null when malformed or of an unknown kind. */
+function parseFeedLine(line: string): TaskFeedEvent | null {
+  if (!line.trim()) return null;
+  try {
+    const e = JSON.parse(line) as Partial<TaskFeedEvent>;
+    if (
+      typeof e.at !== "string" ||
+      typeof e.task !== "string" ||
+      typeof e.kind !== "string" ||
+      !isTaskFeedKind(e.kind) ||
+      Number.isNaN(Date.parse(e.at))
+    ) {
+      return null;
+    }
+    const out: TaskFeedEvent = { at: e.at, task: e.task, kind: e.kind };
+    if (typeof e.by === "string") out.by = e.by;
+    if (typeof e.scope === "string") out.scope = e.scope;
+    if (e.kind === "estimated") out.points = typeof e.points === "number" ? e.points : null;
+    if (e.backfilled === true) out.backfilled = true;
+    if (Array.isArray(e.fields)) out.fields = e.fields.filter((f): f is string => typeof f === "string");
+    if (typeof e.concept === "string") out.concept = e.concept;
+    if (typeof e.change === "string") out.change = e.change;
+    if (e.kind === "lane") out.lane = e.lane ? (normalizeLane(e.lane) ?? null) : null;
+    return out;
+  } catch {
+    return null;
+  }
+}
 
 interface VaultConfig {
   name: string;
@@ -94,6 +152,7 @@ interface ConceptRow {
   start_date: string | null;
   end_date: string | null;
   estimate: number | null;
+  lane: string | null;
   file_path: string;
   created_at: string | null;
   updated_at: string | null;
@@ -235,15 +294,15 @@ export class Vault {
 
     this.#db
       .prepare(
-        `INSERT INTO concepts (id, title, type, status, product, tags, code_areas, task_status, taken_by, taken_at, done_at, start_date, end_date, estimate, file_path, created_at, updated_at, body, hash)
-         VALUES (@id, @title, @type, @status, @product, @tags, @code_areas, @task_status, @taken_by, @taken_at, @done_at, @start_date, @end_date, @estimate, @file_path, @created_at, @updated_at, @body, @hash)
+        `INSERT INTO concepts (id, title, type, status, product, tags, code_areas, task_status, taken_by, taken_at, done_at, start_date, end_date, estimate, lane, file_path, created_at, updated_at, body, hash)
+         VALUES (@id, @title, @type, @status, @product, @tags, @code_areas, @task_status, @taken_by, @taken_at, @done_at, @start_date, @end_date, @estimate, @lane, @file_path, @created_at, @updated_at, @body, @hash)
          ON CONFLICT(id) DO UPDATE SET
            title = excluded.title, type = excluded.type, status = excluded.status,
            product = excluded.product, tags = excluded.tags, code_areas = excluded.code_areas,
            task_status = excluded.task_status, taken_by = excluded.taken_by,
            taken_at = excluded.taken_at, done_at = excluded.done_at,
            start_date = excluded.start_date, end_date = excluded.end_date,
-           estimate = excluded.estimate,
+           estimate = excluded.estimate, lane = excluded.lane,
            file_path = excluded.file_path,
            created_at = excluded.created_at, updated_at = excluded.updated_at,
            body = excluded.body, hash = excluded.hash`,
@@ -263,6 +322,7 @@ export class Vault {
         start_date: concept.startDate ?? null,
         end_date: concept.endDate ?? null,
         estimate: concept.estimate ?? null,
+        lane: concept.lane ? JSON.stringify(concept.lane) : null,
         file_path: filePath,
         created_at: concept.createdAt ?? null,
         updated_at: concept.updatedAt ?? null,
@@ -497,6 +557,14 @@ export class Vault {
     if (row.start_date !== null && row.start_date !== undefined) meta.startDate = row.start_date;
     if (row.end_date !== null && row.end_date !== undefined) meta.endDate = row.end_date;
     if (row.estimate !== null && row.estimate !== undefined) meta.estimate = Number(row.estimate);
+    if (row.lane) {
+      try {
+        const lane = normalizeLane(JSON.parse(row.lane));
+        if (lane) meta.lane = lane;
+      } catch {
+        /* a mangled row: the next reindex rewrites it */
+      }
+    }
     if (row.product !== null) meta.product = row.product;
     if (row.created_at !== null) meta.createdAt = row.created_at;
     if (row.updated_at !== null) meta.updatedAt = row.updated_at;
@@ -596,6 +664,12 @@ export class Vault {
       if (value === null) delete data[key];
       else if (value !== undefined) data[key] = value;
     }
+    if (input.lane === null) delete data.lane;
+    else if (input.lane !== undefined) {
+      const lane = normalizeLane(input.lane);
+      if (lane) data.lane = lane;
+      else delete data.lane;
+    }
     if (input.relations !== undefined) data.relations = input.relations;
 
     const body = input.body.endsWith("\n") ? input.body : `${input.body}\n`;
@@ -661,8 +735,12 @@ export class Vault {
     return path.join(this.dir, "history", "task-events.jsonl");
   }
 
-  /** A task's burndown state (snapshot + the meta/edges it came from); snap is null for non-tasks. */
-  #taskState(id: string): { meta: ConceptMeta; edges: Edge[]; snap: TaskSnapshot | null } | null {
+  /**
+   * A concept's history state: the burndown snapshot (null for non-tasks) with
+   * the meta/edges it came from, and the feed snapshot (null unless a task or
+   * decision/constraint).
+   */
+  #taskState(id: string): TaskState | null {
     const meta = this.#getMeta(id);
     if (!meta) return null;
     const edges = (
@@ -670,7 +748,30 @@ export class Vault {
         .prepare("SELECT from_id, to_id, relation FROM edges WHERE from_id = ?")
         .all(id) as { from_id: string; to_id: string; relation: string }[]
     ).map((r) => ({ from: r.from_id, to: r.to_id, relation: r.relation }));
-    return { meta: this.#datedMeta(meta), edges, snap: taskSnapshot(meta, edges) };
+    return {
+      meta: this.#datedMeta(meta),
+      edges,
+      snap: taskSnapshot(meta, edges),
+      feed: this.#feedSnapshot(meta),
+    };
+  }
+
+  /** The feed snapshot of a task or decision/constraint (SPEC.md "Task event feed"). */
+  #feedSnapshot(meta: ConceptMeta): FeedSnapshot | null {
+    if (meta.type !== "task" && !DECISION_TYPES.includes(meta.type)) return null;
+    const row = this.#db.prepare("SELECT body FROM concepts WHERE id = ?").get(meta.id) as
+      | { body: string }
+      | undefined;
+    const touching = (
+      this.#db
+        .prepare("SELECT from_id, to_id, relation FROM edges WHERE from_id = ? OR to_id = ?")
+        .all(meta.id, meta.id) as { from_id: string; to_id: string; relation: string }[]
+    ).map((r) => ({ from: r.from_id, to: r.to_id, relation: r.relation }));
+    const typeStmt = this.#db.prepare("SELECT type FROM concepts WHERE id = ?");
+    return feedSnapshot(meta, row?.body ?? "", touching, (other) => {
+      const r = typeStmt.get(other) as { type: string } | undefined;
+      return r?.type;
+    });
   }
 
   /** Task meta with `createdAt` filled from the note's file birth time when the frontmatter lacks it. */
@@ -685,12 +786,11 @@ export class Vault {
     }
   }
 
-  #recordTaskDiff(
-    before: { meta: ConceptMeta; edges: Edge[]; snap: TaskSnapshot | null } | null,
-    after: { snap: TaskSnapshot | null } | null,
-  ): void {
-    const events = diffTaskEvents(before?.snap ?? null, after?.snap ?? null, new Date().toISOString());
-    if (events.length === 0) return;
+  #recordTaskDiff(before: TaskState | null, after: TaskState | null): void {
+    const at = new Date().toISOString();
+    const events = diffTaskEvents(before?.snap ?? null, after?.snap ?? null, at);
+    const feed = diffFeedEvents(before?.feed ?? null, after?.feed ?? null, at);
+    if (events.length === 0 && feed.length === 0) return;
     // Any recorded change overwrites (or deletes) the frontmatter backfill
     // reads: status, claim, memberships, estimate. First persist the history
     // it can still rebuild (a note from before the log has none recorded), so
@@ -700,17 +800,20 @@ export class Vault {
     // Strictly append-only (several processes may write this log): the
     // synthesized pre-log events carry `backfilled`, which keeps their replay
     // order however they land in the file (engine sortTaskEvents).
-    const missing = before?.snap
-      ? missingTaskHistory(
-          before.meta,
-          before.edges,
-          this.taskEvents().filter((e) => e.task === before.meta.id),
-        )
-      : [];
+    // Feed-only events (edited / decision / lane) follow the lifecycle ones;
+    // burndown never reads them.
+    const missing =
+      before?.snap && events.length > 0
+        ? missingTaskHistory(
+            before.meta,
+            before.edges,
+            this.taskEvents().filter((e) => e.task === before.meta.id),
+          )
+        : [];
     fs.mkdirSync(path.dirname(this.taskEventsPath), { recursive: true });
     fs.appendFileSync(
       this.taskEventsPath,
-      [...missing, ...events].map((e) => `${JSON.stringify(e)}\n`).join(""),
+      [...missing, ...events, ...feed].map((e) => `${JSON.stringify(e)}\n`).join(""),
     );
   }
 
@@ -743,6 +846,96 @@ export class Vault {
       }
     }
     return out;
+  }
+
+  /**
+   * The task event feed (SPEC.md "Task event feed"): events in append order
+   * after the `since` cursor. The cursor is the byte offset after the last
+   * line read plus a check of that line, so a log rewritten under it (a
+   * checkout, a hand edit) answers `reset` instead of skipping or repeating
+   * events. A torn last line (a write in progress) is left for the next call.
+   * An unknown `epic` throws UnknownScopeError.
+   */
+  taskFeed(opts: TaskFeedOptions = {}): TaskFeedResult {
+    let buf: Buffer;
+    try {
+      buf = fs.readFileSync(this.taskEventsPath);
+    } catch {
+      buf = Buffer.alloc(0);
+    }
+    // Only complete lines count: the head is the end of the last "\n".
+    const end = buf.lastIndexOf(0x0a) + 1;
+    const lineBefore = (pos: number): string => {
+      const start = pos >= 2 ? buf.lastIndexOf(0x0a, pos - 2) + 1 : 0;
+      return buf.subarray(start, pos - 1).toString("utf8");
+    };
+    const cursorAt = (pos: number): string =>
+      encodeFeedCursor(pos > 0 ? { store: "log", pos, check: feedLineCheck(lineBefore(pos)) } : { store: "log", pos: 0 });
+    const head = cursorAt(end);
+    const match = taskFeedFilter(opts, this.listConcepts(), this.edges());
+    if (opts.since === "now") return { events: [], cursor: head, hasMore: false };
+    let from = 0;
+    if (opts.since !== undefined) {
+      const c = decodeFeedCursor(opts.since);
+      const valid =
+        c !== null &&
+        c.store === "log" &&
+        c.pos <= end &&
+        (c.pos === 0 || (buf[c.pos - 1] === 0x0a && c.check === feedLineCheck(lineBefore(c.pos))));
+      if (!valid) return { events: [], cursor: head, hasMore: false, reset: true };
+      from = c!.pos;
+    }
+    const entries: FeedEntry[] = [];
+    let pos = from;
+    while (pos < end && entries.length < TASK_FEED_MAX_SCAN) {
+      const nl = buf.indexOf(0x0a, pos);
+      const line = buf.subarray(pos, nl).toString("utf8");
+      pos = nl + 1;
+      const event = parseFeedLine(line);
+      // A malformed line still moves the cursor (it is never re-read): a
+      // backfilled placeholder, which selectFeedPage skips.
+      entries.push({ pos, event: event ?? { at: "", task: "", kind: "created", backfilled: true } });
+    }
+    const page = selectFeedPage(entries, feedLimit(opts.limit), match);
+    const last = page.lastPos ?? from;
+    return {
+      events: page.events,
+      cursor: cursorAt(last),
+      hasMore: page.hasMore || (last < end && entries.length >= TASK_FEED_MAX_SCAN),
+    };
+  }
+
+  /**
+   * set_lane (SPEC.md "Orchestration protocol"): merge `patch` into the task's
+   * lane, stamp lane.updatedAt, and with `state` swap its job-* tag. Title,
+   * body and lifecycle are kept.
+   */
+  async setLane(id: string, patch: TaskLanePatch = {}, state?: LaneState | null): Promise<Concept> {
+    const task = this.getConcept(id);
+    if (!task) throw new Error(`unknown task: ${id}`);
+    if (task.type !== "task") throw new Error(`not a task: ${id} (type ${task.type})`);
+    const lane = applyLanePatch(task.lane, patch, new Date().toISOString());
+    return this.upsertConcept({
+      id,
+      title: task.title,
+      body: task.body,
+      lane,
+      ...(state !== undefined ? { tags: laneStateTags(task.tags, state) } : {}),
+    });
+  }
+
+  /** clear_lane: drop the task's lane and its job-* tags. */
+  async clearLane(id: string): Promise<Concept> {
+    const task = this.getConcept(id);
+    if (!task) throw new Error(`unknown task: ${id}`);
+    if (task.type !== "task") throw new Error(`not a task: ${id} (type ${task.type})`);
+    return this.upsertConcept({
+      id,
+      title: task.title,
+      body: task.body,
+      lane: null,
+      tags: laneStateTags(task.tags, null),
+    });
   }
 
   /**

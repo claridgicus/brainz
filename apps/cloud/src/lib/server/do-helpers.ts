@@ -30,6 +30,7 @@ export function compactMeta(meta: ConceptMeta): ToolConceptMeta {
     ...(meta.startDate !== undefined ? { startDate: meta.startDate } : {}),
     ...(meta.endDate !== undefined ? { endDate: meta.endDate } : {}),
     ...(meta.estimate !== undefined ? { estimate: meta.estimate } : {}),
+    ...(meta.lane !== undefined ? { lane: meta.lane } : {}),
   };
 }
 

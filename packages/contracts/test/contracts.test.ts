@@ -52,7 +52,13 @@ import {
 } from "../src/index.js";
 
 describe("CONTRACTS_VERSION", () => {
-  it('is "27"', () => {
+  it('is "28"', () => {
+    // 28: task event feed + lane state — new `task_events`, `set_lane` and
+    //     `clear_lane` MCP tools (taskEventsInputSchema / taskFeedResultSchema,
+    //     setLaneInputSchema / clearLaneInputSchema / laneOutputSchema), REST
+    //     GET .../task-events (taskEventsQuerySchema) and PUT|DELETE
+    //     .../tasks/:id/lane (setLaneBodySchema); concept meta gains `lane`
+    //     (taskLaneSchema); feed kinds edited / decision / lane. Additive.
     // 27: taskEventSchema gains optional `backfilled: true` (a persisted
     //     synthesized pre-log event; replays first at its instant). Additive.
     // 26: conceptMembershipRequestSchema `relation` gains "any" (replace the
@@ -114,7 +120,7 @@ describe("CONTRACTS_VERSION", () => {
     //     MCP tool (remove a concept + its edges; idempotent no-op on missing id).
     // 8: Wave M — vault membership & email invites (role on vault shapes,
     //    member/invite schemas + endpoints).
-    expect(CONTRACTS_VERSION).toBe("27");
+    expect(CONTRACTS_VERSION).toBe("28");
   });
 });
 
@@ -136,6 +142,9 @@ describe("MCP_TOOLS registry", () => {
       "dream",
       "list_tasks",
       "burndown",
+      "task_events",
+      "set_lane",
+      "clear_lane",
       "take_task",
       "complete_task",
       "create_task",

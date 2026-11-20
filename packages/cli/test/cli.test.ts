@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   burndownResultSchema,
+  taskFeedResultSchema,
   dreamDiaryOutputSchema,
   dreamRunOutputSchema,
   dreamStatusOutputSchema,
@@ -662,6 +663,30 @@ describe("brainz dream", () => {
     expect(apply.err).toContain("dream id");
     const notPending = await run(["dream", "apply", "dream-nope", "--vault", dir]);
     expect(notPending.code).toBe(1);
+  });
+});
+
+describe("brainz task-events", () => {
+  it("prints the feed with a cursor that resumes after it", async () => {
+    const dir = await copyDemoVault();
+    const head = await run(["task-events", "--since", "now", "--vault", dir, "--json"]);
+    expect(head.code).toBe(0);
+    const h = JSON.parse(head.out);
+    expectContract(taskFeedResultSchema, h);
+    const t = await run(["add", "Feed task", "--type", "task", "--vault", dir, "--json"]);
+    expect(t.code).toBe(0);
+    const json = await run(["task-events", "--since", h.cursor, "--vault", dir, "--json"]);
+    const r = JSON.parse(json.out);
+    expectContract(taskFeedResultSchema, r);
+    expect(r.events.map((e: { kind: string }) => e.kind)).toEqual(["created"]);
+    const human = await run(["task-events", "--since", h.cursor, "--vault", dir]);
+    expect(human.code).toBe(0);
+    expect(human.out).toContain("feed-task  created");
+    expect(human.out).toContain(`cursor: ${r.cursor}`);
+    const reset = await run(["task-events", "--since", "bogus", "--vault", dir]);
+    expect(reset.out).toContain("reset:");
+    const bad = await run(["task-events", "--epic", "no-such-epic", "--vault", dir]);
+    expect(bad.code).toBe(1);
   });
 });
 

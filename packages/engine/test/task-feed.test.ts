@@ -1,0 +1,239 @@
+import { describe, expect, it } from "vitest";
+import { UnknownScopeError, backfillTaskEvents, type TaskEvent } from "../src/burndown.js";
+import { parseNote } from "../src/note.js";
+import {
+  applyLanePatch,
+  decodeFeedCursor,
+  diffFeedEvents,
+  encodeFeedCursor,
+  feedLimit,
+  feedLineCheck,
+  feedSnapshot,
+  isLifecycleEvent,
+  laneStateOf,
+  laneStateTags,
+  normalizeLane,
+  selectFeedPage,
+  taskFeedFilter,
+  type FeedConcept,
+  type FeedEntry,
+  type TaskFeedEvent,
+} from "../src/task-feed.js";
+import type { Edge } from "../src/types.js";
+
+const AT = "2026-11-20T00:00:00.000Z";
+
+const task = (over: Partial<FeedConcept> = {}): FeedConcept => ({
+  id: "t1",
+  type: "task",
+  title: "T1",
+  status: "active",
+  ...over,
+});
+
+const types: Record<string, string> = { t1: "task", t2: "task", d1: "decision", c1: "constraint", f1: "feature" };
+const typeOf = (id: string): string | undefined => types[id];
+
+describe("feedSnapshot", () => {
+  it("snapshots tasks and decisions only, with non-membership relations and links both ways", () => {
+    const edges: Edge[] = [
+      { from: "t1", to: "f1", relation: "part_of" },
+      { from: "t1", to: "d1", relation: "governed_by" },
+      { from: "c1", to: "t1", relation: "constrains" },
+      { from: "t1", to: "f1", relation: "related_to" },
+    ];
+    const snap = feedSnapshot(task(), "body", edges, typeOf)!;
+    expect(snap.relations).toEqual(["governed_by>d1", "related_to>f1"]);
+    expect(snap.links).toEqual(["c1", "d1"]);
+    const dec = feedSnapshot({ id: "d1", type: "decision", title: "D", status: "active" }, "", edges, typeOf)!;
+    expect(dec.links).toEqual(["t1"]);
+    expect(feedSnapshot({ id: "f1", type: "feature", title: "F", status: "active" }, "", edges, typeOf)).toBeNull();
+  });
+});
+
+describe("diffFeedEvents", () => {
+  const snap = (over: Partial<FeedConcept> = {}, body = "b", edges: Edge[] = []) =>
+    feedSnapshot(task(over), body, edges, typeOf);
+
+  it("a task edit names the changed fields; lifecycle-only changes add nothing", () => {
+    expect(diffFeedEvents(snap(), snap({ title: "New" }, "b2"), AT)).toEqual([
+      { at: AT, task: "t1", kind: "edited", fields: ["title", "body"] },
+    ]);
+    expect(diffFeedEvents(snap(), snap(), AT)).toEqual([]);
+    // Creation and deletion are lifecycle events, not edits.
+    expect(diffFeedEvents(null, snap(), AT)).toEqual([]);
+    expect(diffFeedEvents(snap(), null, AT)).toEqual([]);
+  });
+
+  it("lane set / changed / cleared is a lane event with the new lane", () => {
+    const lane = { branch: "b", updatedAt: AT };
+    expect(diffFeedEvents(snap(), snap({ lane }), AT)).toEqual([{ at: AT, task: "t1", kind: "lane", lane }]);
+    expect(diffFeedEvents(snap({ lane }), snap({ lane: { ...lane } }), AT)).toEqual([]);
+    expect(diffFeedEvents(snap({ lane }), snap(), AT)).toEqual([{ at: AT, task: "t1", kind: "lane", lane: null }]);
+  });
+
+  it("a task linking or unlinking a decision emits decision linked/unlinked", () => {
+    const linked: Edge[] = [{ from: "t1", to: "d1", relation: "governed_by" }];
+    const ev = diffFeedEvents(snap({}, "b"), snap({}, "b", linked), AT);
+    expect(ev).toEqual([
+      { at: AT, task: "t1", kind: "edited", fields: ["relations"] },
+      { at: AT, task: "t1", kind: "decision", concept: "d1", change: "linked" },
+    ]);
+    expect(diffFeedEvents(snap({}, "b", linked), snap({}, "b"), AT).at(-1)).toEqual({
+      at: AT,
+      task: "t1",
+      kind: "decision",
+      concept: "d1",
+      change: "unlinked",
+    });
+  });
+
+  it("a decision fans out one event per linked task: created, edited, linked, unlinked, deleted", () => {
+    const dec = (body: string, edges: Edge[]) =>
+      feedSnapshot({ id: "d1", type: "decision", title: "D", status: "active" }, body, edges, typeOf);
+    const one: Edge[] = [{ from: "d1", to: "t1", relation: "governs" }];
+    const two: Edge[] = [...one, { from: "t2", to: "d1", relation: "governed_by" }];
+    expect(diffFeedEvents(null, dec("x", one), AT)).toEqual([
+      { at: AT, task: "t1", kind: "decision", concept: "d1", change: "created" },
+    ]);
+    expect(diffFeedEvents(dec("x", one), dec("y", two), AT)).toEqual([
+      { at: AT, task: "t1", kind: "decision", concept: "d1", change: "edited", fields: ["body"] },
+      { at: AT, task: "t2", kind: "decision", concept: "d1", change: "linked" },
+    ]);
+    expect(diffFeedEvents(dec("y", two), dec("y", []), AT).map((e) => `${e.task}:${e.change}`)).toEqual([
+      "t1:unlinked",
+      "t2:unlinked",
+    ]);
+    expect(diffFeedEvents(dec("y", two), null, AT).map((e) => `${e.task}:${e.change}`)).toEqual([
+      "t1:deleted",
+      "t2:deleted",
+    ]);
+    // An unchanged decision says nothing.
+    expect(diffFeedEvents(dec("y", two), dec("y", two), AT)).toEqual([]);
+  });
+});
+
+describe("lane helpers", () => {
+  it("normalizeLane keeps known non-empty string keys and the review/gate maps", () => {
+    expect(
+      normalizeLane({ branch: " b ", bogus: 1, head: "", review: { verdict: "approve", x: 1 }, gate: {} }),
+    ).toEqual({ branch: "b", review: { verdict: "approve" } });
+    expect(normalizeLane({})).toBeUndefined();
+    expect(normalizeLane("nope")).toBeUndefined();
+    expect(normalizeLane({ updatedAt: new Date(AT) })).toEqual({ updatedAt: AT });
+  });
+
+  it("applyLanePatch merges, clears with null, deep-merges review/gate and stamps updatedAt", () => {
+    const cur = { branch: "b", head: "h1", review: { verdict: "changes", sha: "h1" }, updatedAt: "old" };
+    expect(applyLanePatch(cur, { head: "h2", review: { verdict: "approve" }, worktree: null }, AT)).toEqual({
+      branch: "b",
+      head: "h2",
+      review: { verdict: "approve", sha: "h1" },
+      updatedAt: AT,
+    });
+    expect(applyLanePatch(cur, { review: null, branch: null }, AT)).toEqual({ head: "h1", updatedAt: AT });
+    expect(applyLanePatch(undefined, {}, AT)).toEqual({ updatedAt: AT });
+  });
+
+  it("laneStateTags swaps the job-* tag and keeps the rest in order", () => {
+    expect(laneStateTags(["ready", "job-running", "x"], "review")).toEqual(["ready", "x", "job-review"]);
+    expect(laneStateTags(["job-stuck", "job-pr"], null)).toEqual([]);
+    expect(laneStateOf(["a", "job-pr"])).toBe("pr");
+    expect(laneStateOf(["job-other"])).toBeNull();
+  });
+
+  it("the frontmatter `lane` map parses into meta.lane", () => {
+    const md = "---\nid: t\ntitle: T\ntype: task\nlane:\n  branch: feat\n  head: abc1234\n  gate:\n    status: pass\n---\n";
+    expect(parseNote(md, { fallbackId: "t" }).meta.lane).toEqual({
+      branch: "feat",
+      head: "abc1234",
+      gate: { status: "pass" },
+    });
+  });
+});
+
+describe("cursor", () => {
+  it("round-trips and rejects anything else", () => {
+    for (const c of [{ store: "do" as const, pos: 0 }, { store: "log" as const, pos: 123456, check: feedLineCheck("x") }]) {
+      expect(decodeFeedCursor(encodeFeedCursor(c))).toEqual(c);
+    }
+    for (const bad of ["", "42", "tf1.xx.1", "tf1.do.-1", "tf2.do.1", "tf1.do.1.!"]) {
+      expect(decodeFeedCursor(bad)).toBeNull();
+    }
+  });
+
+  it("feedLimit clamps", () => {
+    expect(feedLimit(undefined)).toBe(100);
+    expect(feedLimit(0)).toBe(1);
+    expect(feedLimit(9999)).toBe(500);
+  });
+});
+
+describe("filters and paging", () => {
+  const concepts = [
+    { id: "t1", tags: ["ready"] },
+    { id: "t2", tags: [] },
+    { id: "e1", tags: [] },
+    { id: "f1", tags: [] },
+  ];
+  const edges: Edge[] = [
+    { from: "f1", to: "e1", relation: "part_of" },
+    { from: "t1", to: "f1", relation: "realizes" },
+  ];
+  const ev = (task: string, kind: TaskFeedEvent["kind"], extra: Partial<TaskFeedEvent> = {}): TaskFeedEvent => ({
+    at: AT,
+    task,
+    kind,
+    ...extra,
+  });
+
+  it("tags match the task's current tags or a tag scope change; epic matches its closure", () => {
+    const byTag = taskFeedFilter({ tags: ["ready"] }, concepts, edges);
+    expect(byTag(ev("t1", "edited"))).toBe(true);
+    expect(byTag(ev("t2", "edited"))).toBe(false);
+    expect(byTag(ev("t2", "scope_removed", { scope: "tag:ready" }))).toBe(true);
+    const byEpic = taskFeedFilter({ epic: "e1" }, concepts, edges);
+    expect(byEpic(ev("t1", "taken"))).toBe(true);
+    expect(byEpic(ev("t2", "taken"))).toBe(false);
+    expect(byEpic(ev("t2", "scope_removed", { scope: "f1" }))).toBe(true);
+    const both = taskFeedFilter({ epic: "e1", tags: ["nope"] }, concepts, edges);
+    expect(both(ev("t1", "taken"))).toBe(false);
+    expect(() => taskFeedFilter({ epic: "ghost" }, concepts, edges)).toThrow(UnknownScopeError);
+  });
+
+  it("selectFeedPage keeps append order, skips backfilled, and reports the last scanned position", () => {
+    const entries: FeedEntry[] = [
+      { pos: 1, event: ev("t1", "created") },
+      { pos: 2, event: ev("t1", "taken", { backfilled: true }) },
+      { pos: 3, event: ev("t2", "created") },
+      { pos: 4, event: ev("t1", "edited", { fields: ["body"] }) },
+    ];
+    const all = () => true;
+    expect(selectFeedPage(entries, 10, all)).toEqual({
+      events: [entries[0]!.event, entries[2]!.event, entries[3]!.event],
+      lastPos: 4,
+      hasMore: false,
+    });
+    const page = selectFeedPage(entries, 2, all);
+    expect(page.events.map((e) => e.task)).toEqual(["t1", "t2"]);
+    expect(page).toMatchObject({ lastPos: 3, hasMore: true });
+    // A filter scans past non-matching entries; the scan cap bounds the work.
+    const t2 = selectFeedPage(entries, 10, (e) => e.task === "t2", 2);
+    expect(t2).toEqual({ events: [], lastPos: 2, hasMore: true });
+    expect(selectFeedPage([], 10, all)).toEqual({ events: [], lastPos: undefined, hasMore: false });
+  });
+});
+
+describe("burndown ignores feed-only events", () => {
+  it("backfill and lifecycle filtering are unchanged by edited/decision/lane rows", () => {
+    const log: TaskFeedEvent[] = [
+      { at: AT, task: "t1", kind: "created" },
+      { at: AT, task: "t1", kind: "edited", fields: ["body"] },
+      { at: AT, task: "t1", kind: "lane", lane: { branch: "b" } },
+    ];
+    expect(log.filter(isLifecycleEvent).map((e) => e.kind)).toEqual(["created"]);
+    const lifecycle = log.filter(isLifecycleEvent) as TaskEvent[];
+    const out = backfillTaskEvents([{ id: "t1", title: "T", type: "task", tags: [], createdAt: AT }], [], lifecycle);
+    expect(out.map((e) => e.kind)).toEqual(["created"]);
+  });
+});

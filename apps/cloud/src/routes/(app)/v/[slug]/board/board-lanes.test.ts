@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { GraphPayload, TaskMeta } from "@brainz/contracts";
 import {
 	NO_EPIC,
+	cardTags,
 	collapsedStorageKey,
 	computeEpicLanes,
 	computeLanes,
@@ -9,6 +10,7 @@ import {
 	epicRollup,
 	hasLaneMiss,
 	hasTaskMiss,
+	laneBadgeOf,
 	nearestEpicOf,
 	parseCollapsed,
 	planEpicReparent,
@@ -321,5 +323,43 @@ describe("scopeTasks", () => {
 		expect(scopeTasks(pile, graph, "epic-a").map((t) => t.id)).toEqual(["t1", "t2"]);
 		expect(scopeTasks(pile, graph, "feat").map((t) => t.id)).toEqual(["t1"]);
 		expect(scopeTasks(pile, graph, null)).toHaveLength(3);
+	});
+});
+
+describe("lane badge", () => {
+	it("shows the job-* state with the lane's branch, and the rest of the lane in the tooltip", () => {
+		const t = task({
+			id: "t",
+			title: "T",
+			tags: ["ready", "job-review"],
+			lane: {
+				branch: "feat",
+				runner: "herdr",
+				machine: "box",
+				head: "0123456789abcdef",
+				review: { verdict: "approve", sha: "0123456789abcdef" },
+				gate: { status: "pass" },
+				updatedAt: "2026-11-20T00:00:00.000Z",
+			},
+		});
+		const badge = laneBadgeOf(t)!;
+		expect(badge.state).toBe("review");
+		expect(badge.label).toBe("review · feat");
+		expect(badge.title.split("\n")).toEqual([
+			"Lane: review",
+			"branch feat",
+			"herdr on box",
+			"head 0123456789ab",
+			"review approve @ 0123456789ab",
+			"gate pass",
+			"updated 2026-11-20T00:00:00.000Z",
+		]);
+		expect(cardTags(t)).toEqual(["ready"]);
+	});
+
+	it("a tag alone or a lane alone still shows; neither shows nothing", () => {
+		expect(laneBadgeOf(task({ id: "a", title: "A", tags: ["job-stuck"] }))).toMatchObject({ state: "stuck", label: "stuck" });
+		expect(laneBadgeOf(task({ id: "b", title: "B", lane: { branch: "x" } }))).toMatchObject({ state: "lane", label: "lane · x" });
+		expect(laneBadgeOf(task({ id: "c", title: "C", tags: ["ready"] }))).toBeNull();
 	});
 });

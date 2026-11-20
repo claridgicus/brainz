@@ -7,10 +7,11 @@
  */
 
 /** Bump on breaking wire-shape changes. */
-export const CONTRACTS_VERSION = "27";
+export const CONTRACTS_VERSION = "28";
 
 export * from "./domain.js";
 export * from "./burndown.js";
+export * from "./task-feed.js";
 export * from "./mcp.js";
 export * from "./api.js";
 export * from "./cli.js";

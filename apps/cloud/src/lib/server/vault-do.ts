@@ -29,6 +29,26 @@ import {
   BurndownInputError,
   computeBurndown,
   diffTaskEvents,
+  diffFeedEvents,
+  feedSnapshot,
+  applyLanePatch,
+  decodeFeedCursor,
+  encodeFeedCursor,
+  feedLimit,
+  laneStateTags,
+  normalizeLane,
+  selectFeedPage,
+  taskFeedFilter,
+  DECISION_TYPES,
+  TASK_FEED_MAX_SCAN,
+  type FeedEntry,
+  type FeedSnapshot,
+  type LaneState,
+  type TaskFeedEvent,
+  type TaskFeedOptions,
+  type TaskFeedResult,
+  type TaskLane,
+  type TaskLanePatch,
   MEMBERSHIP_RELATIONS,
   missingTaskHistory,
   nearestContainer,
@@ -104,7 +124,7 @@ import {
   type KillSwitch,
 } from "./dream-budget";
 
-const SCHEMA_VERSION = 11;
+const SCHEMA_VERSION = 12;
 const EMBEDDING_MODEL = "@cf/baai/bge-base-en-v1.5";
 
 /**
@@ -218,6 +238,7 @@ interface ConceptRow {
   start_date: string | null;
   end_date: string | null;
   estimate: number | null;
+  lane_json: string | null;
   relations_json: string;
   body: string;
   hash: string;
@@ -229,11 +250,14 @@ class NotFoundError extends Error {}
 /** A write refused because of the vault's current state (409). */
 class ConflictError extends Error {}
 
-/** A task's burndown state before/after a write (see #taskState). */
+/** A concept's history state before/after a write (see #taskState). */
 interface TaskState {
   meta: ConceptMeta;
   edges: Edge[];
+  /** Burndown snapshot; null for non-tasks. */
   snap: TaskSnapshot | null;
+  /** Feed snapshot; null unless a task or decision/constraint. */
+  feed: FeedSnapshot | null;
 }
 
 async function sha256Hex(text: string): Promise<string> {
@@ -288,6 +312,7 @@ export class VaultDO {
         start_date TEXT,
         end_date TEXT,
         estimate REAL,
+        lane_json TEXT,
         relations_json TEXT NOT NULL DEFAULT '{}',
         body TEXT NOT NULL,
         hash TEXT NOT NULL,
@@ -403,6 +428,20 @@ export class VaultDO {
           this.#sql.exec(`ALTER TABLE task_event ADD COLUMN backfilled INTEGER`);
         }
       }
+      if (version < 12) {
+        // v11 → v12: task event feed + lane state (SPEC.md "Task event feed",
+        // "Orchestration protocol"). concept.lane_json holds a task's lane;
+        // task_event.data holds a feed-only event's payload (fields, concept,
+        // change, lane). Both additive and nullable.
+        const concept = new Set(
+          this.#sql.exec<{ name: string }>(`PRAGMA table_info(concept)`).toArray().map((c) => c.name),
+        );
+        if (!concept.has("lane_json")) this.#sql.exec(`ALTER TABLE concept ADD COLUMN lane_json TEXT`);
+        const events = new Set(
+          this.#sql.exec<{ name: string }>(`PRAGMA table_info(task_event)`).toArray().map((c) => c.name),
+        );
+        if (!events.has("data")) this.#sql.exec(`ALTER TABLE task_event ADD COLUMN data TEXT`);
+      }
     }
     // Idempotent seed: if the registry table exists but is empty (fresh vault or
     // just-backfilled), populate the built-ins. Safe to run every init.
@@ -437,7 +476,8 @@ export class VaultDO {
       by TEXT,
       scope TEXT,
       points REAL,
-      backfilled INTEGER
+      backfilled INTEGER,
+      data TEXT
     )`);
     this.#sql.exec(`CREATE INDEX IF NOT EXISTS task_event_at ON task_event (at)`);
   }
@@ -754,6 +794,14 @@ export class VaultDO {
           return json(this.burndown(args as BurndownOptions));
         case "taskEvents":
           return json({ events: this.taskEvents() });
+        case "taskFeed":
+          return json(this.taskFeed(args as TaskFeedOptions));
+        case "setLane":
+          return json(
+            await this.setLane(args as { id: string; lane?: TaskLanePatch; state?: LaneState | null }),
+          );
+        case "clearLane":
+          return json(await this.clearLane(args as { id: string }));
         case "listTypes":
           return json(this.listTypes());
         case "createType":
@@ -877,14 +925,23 @@ export class VaultDO {
         : input.estimate !== undefined
           ? (normalizeEstimate(input.estimate) ?? null)
           : (existing?.estimate ?? null);
+    const laneJson =
+      input.lane === null
+        ? null
+        : input.lane !== undefined
+          ? (() => {
+              const lane = normalizeLane(input.lane);
+              return lane ? JSON.stringify(lane) : null;
+            })()
+          : (existing?.lane_json ?? null);
     const before = this.#taskState(id);
     const body = input.body.endsWith("\n") ? input.body : `${input.body}\n`;
     const createdAt = existing?.created_at ?? now;
     const hash = await sha256Hex(`${title}\n\n${body}`);
 
     this.#sql.exec(
-      `INSERT INTO concept (id, title, type, status, product, tags_json, code_areas_json, task_status, taken_by, taken_at, done_at, start_date, end_date, estimate, relations_json, body, hash, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO concept (id, title, type, status, product, tags_json, code_areas_json, task_status, taken_by, taken_at, done_at, start_date, end_date, estimate, lane_json, relations_json, body, hash, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          title = excluded.title, type = excluded.type, status = excluded.status,
          product = excluded.product, tags_json = excluded.tags_json,
@@ -892,7 +949,7 @@ export class VaultDO {
          task_status = excluded.task_status, taken_by = excluded.taken_by,
          taken_at = excluded.taken_at, done_at = excluded.done_at,
          start_date = excluded.start_date, end_date = excluded.end_date,
-         estimate = excluded.estimate,
+         estimate = excluded.estimate, lane_json = excluded.lane_json,
          relations_json = excluded.relations_json, body = excluded.body,
          hash = excluded.hash, created_at = excluded.created_at, updated_at = excluded.updated_at`,
       id,
@@ -909,6 +966,7 @@ export class VaultDO {
       startDate,
       endDate,
       estimate,
+      laneJson,
       JSON.stringify(relations),
       body,
       hash,
@@ -1994,6 +2052,7 @@ export class VaultDO {
       start_date: prior?.start_date ?? null,
       end_date: prior?.end_date ?? null,
       estimate: prior?.estimate ?? null,
+      lane_json: prior?.lane_json ?? null,
       id: c.id,
       title: c.title,
       type: this.#resolveType(c.type),
@@ -2018,8 +2077,8 @@ export class VaultDO {
   #putRow(row: ConceptRow): void {
     const before = this.#taskState(row.id);
     this.#sql.exec(
-      `INSERT INTO concept (id, title, type, status, product, tags_json, code_areas_json, task_status, taken_by, taken_at, done_at, start_date, end_date, estimate, relations_json, body, hash, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO concept (id, title, type, status, product, tags_json, code_areas_json, task_status, taken_by, taken_at, done_at, start_date, end_date, estimate, lane_json, relations_json, body, hash, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          title = excluded.title, type = excluded.type, status = excluded.status,
          product = excluded.product, tags_json = excluded.tags_json,
@@ -2027,7 +2086,7 @@ export class VaultDO {
          task_status = excluded.task_status, taken_by = excluded.taken_by,
          taken_at = excluded.taken_at, done_at = excluded.done_at,
          start_date = excluded.start_date, end_date = excluded.end_date,
-         estimate = excluded.estimate,
+         estimate = excluded.estimate, lane_json = excluded.lane_json,
          relations_json = excluded.relations_json, body = excluded.body,
          hash = excluded.hash, created_at = excluded.created_at, updated_at = excluded.updated_at`,
       row.id,
@@ -2044,6 +2103,7 @@ export class VaultDO {
       row.start_date ?? null,
       row.end_date ?? null,
       row.estimate ?? null,
+      row.lane_json ?? null,
       row.relations_json,
       row.body,
       row.hash,
@@ -2252,6 +2312,14 @@ export class VaultDO {
     if (row.start_date !== null && row.start_date !== undefined) meta.startDate = row.start_date;
     if (row.end_date !== null && row.end_date !== undefined) meta.endDate = row.end_date;
     if (row.estimate !== null && row.estimate !== undefined) meta.estimate = Number(row.estimate);
+    if (row.lane_json) {
+      try {
+        const lane = normalizeLane(JSON.parse(row.lane_json));
+        if (lane) meta.lane = lane;
+      } catch {
+        /* a mangled lane reads as none */
+      }
+    }
     if (row.product !== null) meta.product = row.product;
     if (row.created_at !== null) meta.createdAt = row.created_at;
     if (row.updated_at !== null) meta.updatedAt = row.updated_at;
@@ -2281,12 +2349,36 @@ export class VaultDO {
       )
       .toArray()
       .map((r) => ({ from: r.from_id, to: r.to_id, relation: r.relation }));
-    return { meta, edges, snap: taskSnapshot(meta, edges) };
+    return { meta, edges, snap: taskSnapshot(meta, edges), feed: this.#feedSnapshot(meta) };
   }
 
-  #insertTaskEvent(e: TaskEvent): void {
+  /** The feed snapshot of a task or decision/constraint (SPEC.md "Task event feed"). */
+  #feedSnapshot(meta: ConceptMeta): FeedSnapshot | null {
+    if (meta.type !== "task" && !DECISION_TYPES.includes(meta.type)) return null;
+    const body =
+      this.#sql.exec<{ body: string }>(`SELECT body FROM concept WHERE id = ?`, meta.id).toArray()[0]?.body ?? "";
+    const touching = this.#sql
+      .exec<{ from_id: string; to_id: string; relation: string }>(
+        `SELECT from_id, to_id, relation FROM edge WHERE from_id = ? OR to_id = ?`,
+        meta.id,
+        meta.id,
+      )
+      .toArray()
+      .map((r) => ({ from: r.from_id, to: r.to_id, relation: r.relation }));
+    return feedSnapshot(meta, body, touching, (other) =>
+      this.#sql.exec<{ type: string }>(`SELECT type FROM concept WHERE id = ?`, other).toArray()[0]?.type,
+    );
+  }
+
+  #insertTaskEvent(e: TaskEvent | TaskFeedEvent): void {
+    const f = e as TaskFeedEvent;
+    const data: Record<string, unknown> = {};
+    if (f.fields !== undefined) data.fields = f.fields;
+    if (f.concept !== undefined) data.concept = f.concept;
+    if (f.change !== undefined) data.change = f.change;
+    if (f.lane !== undefined) data.lane = f.lane;
     this.#sql.exec(
-      `INSERT INTO task_event (at, task, kind, by, scope, points, backfilled) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO task_event (at, task, kind, by, scope, points, backfilled, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       e.at,
       e.task,
       e.kind,
@@ -2294,11 +2386,15 @@ export class VaultDO {
       e.scope ?? null,
       e.points ?? null,
       e.backfilled ? 1 : null,
+      Object.keys(data).length > 0 ? JSON.stringify(data) : null,
     );
   }
 
   #recordTaskDiff(before: TaskState | null, after: TaskState | null, at: string): void {
     const events = diffTaskEvents(before?.snap ?? null, after?.snap ?? null, at);
+    // Feed-only events (edited / decision / lane) follow the lifecycle ones;
+    // burndown never reads them (taskEvents() filters by kind).
+    const feed = diffFeedEvents(before?.feed ?? null, after?.feed ?? null, at);
     // Any recorded change overwrites (or deletes) the fields backfill reads:
     // status, claim, memberships, estimate. First persist the history those
     // fields can still rebuild (a task from before the history table has none
@@ -2312,6 +2408,129 @@ export class VaultDO {
       for (const e of missingTaskHistory(before.meta, before.edges, logged)) this.#insertTaskEvent(e);
     }
     for (const e of events) this.#insertTaskEvent(e);
+    for (const e of feed) this.#insertTaskEvent(e);
+  }
+
+  /**
+   * The task event feed (SPEC.md "Task event feed"): rows after the `since`
+   * cursor in append (seq) order. A cursor past the newest row or before the
+   * oldest retained one, or not a VaultDO cursor, answers `reset` with the
+   * head. An unknown `epic` ⇒ 404.
+   */
+  taskFeed(opts: TaskFeedOptions = {}): TaskFeedResult {
+    const bounds = this.#sql
+      .exec<{ lo: number | null; hi: number | null }>(`SELECT MIN(seq) AS lo, MAX(seq) AS hi FROM task_event`)
+      .toArray()[0];
+    const hi = Number(bounds?.hi ?? 0);
+    const lo = bounds?.lo === null || bounds?.lo === undefined ? hi + 1 : Number(bounds.lo);
+    const head = encodeFeedCursor({ store: "do", pos: hi });
+    let match: (e: TaskFeedEvent) => boolean;
+    try {
+      const concepts = this.#sql
+        .exec<{ id: string; tags_json: string }>(`SELECT id, tags_json FROM concept`)
+        .toArray()
+        .map((r) => ({ id: r.id, tags: JSON.parse(r.tags_json) as string[] }));
+      match = taskFeedFilter(opts, concepts, this.#edges());
+    } catch (err) {
+      if (err instanceof UnknownScopeError) throw new NotFoundError(err.message);
+      throw err;
+    }
+    if (opts.since === "now") return { events: [], cursor: head, hasMore: false };
+    let from = 0;
+    if (opts.since !== undefined) {
+      const c = decodeFeedCursor(opts.since);
+      // Rows at or below `lo - 1` are retained; an older cursor missed pruned rows.
+      if (!c || c.store !== "do" || c.pos > hi || c.pos < lo - 1) {
+        return { events: [], cursor: head, hasMore: false, reset: true };
+      }
+      from = c.pos;
+    }
+    type Row = {
+      seq: number;
+      at: string;
+      task: string;
+      kind: string;
+      by: string | null;
+      scope: string | null;
+      points: number | null;
+      backfilled: number | null;
+      data: string | null;
+    };
+    const rows = this.#sql
+      .exec<Row>(
+        `SELECT seq, at, task, kind, by, scope, points, backfilled, data FROM task_event WHERE seq > ? ORDER BY seq LIMIT ?`,
+        from,
+        TASK_FEED_MAX_SCAN + 1,
+      )
+      .toArray();
+    const entries: FeedEntry[] = rows.slice(0, TASK_FEED_MAX_SCAN).map((r) => {
+      const e: TaskFeedEvent = { at: r.at, task: r.task, kind: r.kind as TaskFeedEvent["kind"] };
+      if (r.by !== null) e.by = r.by;
+      if (r.scope !== null) e.scope = r.scope;
+      if (r.kind === "estimated") e.points = r.points === null ? null : Number(r.points);
+      if (r.backfilled) e.backfilled = true;
+      if (r.data) {
+        try {
+          const d = JSON.parse(r.data) as Partial<TaskFeedEvent>;
+          if (Array.isArray(d.fields)) e.fields = d.fields.map(String);
+          if (typeof d.concept === "string") e.concept = d.concept;
+          if (typeof d.change === "string") e.change = d.change;
+          if (r.kind === "lane") e.lane = d.lane ? (normalizeLane(d.lane) ?? null) : null;
+        } catch {
+          /* a mangled payload: the event still carries its kind */
+        }
+      } else if (r.kind === "lane") {
+        e.lane = null;
+      }
+      return { pos: Number(r.seq), event: e };
+    });
+    const page = selectFeedPage(entries, feedLimit(opts.limit), match);
+    return {
+      events: page.events,
+      cursor: encodeFeedCursor({ store: "do", pos: page.lastPos ?? from }),
+      hasMore: page.hasMore || rows.length > TASK_FEED_MAX_SCAN,
+    };
+  }
+
+  /**
+   * set_lane (SPEC.md "Orchestration protocol"): merge `patch` into the task's
+   * lane, stamp lane.updatedAt, and with `state` swap its job-* tag. Title,
+   * body and lifecycle are kept. Unknown id ⇒ 404, not a task ⇒ 400.
+   */
+  async setLane(args: {
+    id: string;
+    lane?: TaskLanePatch;
+    state?: LaneState | null;
+  }): Promise<{ task: WireConcept }> {
+    const row = this.#getRow(args.id);
+    if (!row) throw new NotFoundError(`unknown task: ${args.id}`);
+    if (row.type !== "task") throw new Error(`not a task: ${args.id} (type ${row.type})`);
+    const meta = this.#rowToMeta(row);
+    const lane = applyLanePatch(meta.lane, args.lane ?? {}, new Date().toISOString());
+    const { concept } = await this.upsertConcept({
+      id: args.id,
+      title: row.title,
+      body: row.body,
+      lane,
+      ...(args.state !== undefined ? { tags: laneStateTags(meta.tags, args.state) } : {}),
+    });
+    return { task: concept };
+  }
+
+  /** clear_lane: drop the task's lane and its job-* tags. */
+  async clearLane(args: { id: string }): Promise<{ task: WireConcept }> {
+    const row = this.#getRow(args.id);
+    if (!row) throw new NotFoundError(`unknown task: ${args.id}`);
+    if (row.type !== "task") throw new Error(`not a task: ${args.id} (type ${row.type})`);
+    const meta = this.#rowToMeta(row);
+    const { concept } = await this.upsertConcept({
+      id: args.id,
+      title: row.title,
+      body: row.body,
+      lane: null,
+      tags: laneStateTags(meta.tags, null),
+    });
+    return { task: concept };
   }
 
   /** The recorded task history (of one task when `task` is given), in append order. */
@@ -2398,6 +2617,7 @@ export interface WireConcept {
   startDate?: string;
   endDate?: string;
   estimate?: number;
+  lane?: TaskLane;
   createdAt?: string;
   updatedAt?: string;
   body: string;

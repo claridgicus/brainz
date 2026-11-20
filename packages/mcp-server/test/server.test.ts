@@ -71,6 +71,7 @@ describe("tool registration", () => {
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([
       "burndown",
+      "clear_lane",
       "complete_task",
       "create_task",
       "delete_concept",
@@ -84,8 +85,10 @@ describe("tool registration", () => {
       "onboard",
       "search_concepts",
       "session_hook",
+      "set_lane",
       "sync",
       "take_task",
+      "task_events",
       "upsert_concept",
       "vault_stats",
     ]);
@@ -657,6 +660,30 @@ describe("task tools", () => {
     expect(r.scope).toMatchObject({ id: "checkout-v2", type: "epic" });
     expect(r.totals).toMatchObject({ scope: 2, open: 2 });
     expect(viaFeature.type).toBe("task");
+  });
+
+  it("task_events pages the local log; set_lane / clear_lane write the lane and show up in it", async () => {
+    const t = await callJson("create_task", { title: "Feed me", body: "x", tags: ["ready"] });
+    const head = await callJson("task_events", { since: "now" });
+    expect(getMcpTool("task_events").outputSchema.safeParse(head).success).toBe(true);
+    const set = await callJson("set_lane", { id: t.id, lane: { branch: "feed", runner: "test" }, state: "running" });
+    expect(getMcpTool("set_lane").outputSchema.safeParse(set).success).toBe(true);
+    expect(set.task.lane).toMatchObject({ branch: "feed", runner: "test" });
+    expect(set.task.tags).toEqual(["ready", "job-running"]);
+    const cleared = await callJson("clear_lane", { id: t.id });
+    expect(getMcpTool("clear_lane").outputSchema.safeParse(cleared).success).toBe(true);
+    expect(cleared.task.lane).toBeUndefined();
+    const feed = await callJson("task_events", { since: head.cursor, tags: ["ready"] });
+    expect(feed.events.map((e: { kind: string }) => e.kind)).toEqual([
+      "scope_added",
+      "lane",
+      "scope_removed",
+      "lane",
+    ]);
+    const reset = await callJson("task_events", { since: "tf1.do.1" });
+    expect(reset).toMatchObject({ reset: true, events: [] });
+    expect((await callTool("task_events", { epic: "no-such-epic" })).isError).toBe(true);
+    expect((await callTool("set_lane", { id: "no-such-task" })).isError).toBe(true);
   });
 
   it("burndown on an unknown scope is an isError result", async () => {

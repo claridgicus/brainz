@@ -1,0 +1,176 @@
+/**
+ * The task event feed and lane state through the REAL VaultDO class over
+ * better-sqlite3 (same shim as vault-do-burndown.test.ts): append order,
+ * cursor resume, reset, filters, decision fan-out, set_lane / clear_lane,
+ * and the v11 → v12 migration. Results parse against the contracts.
+ */
+import Database from "better-sqlite3";
+import { laneOutputSchema, taskFeedResultSchema } from "@brainz/contracts";
+import { describe, expect, it } from "vitest";
+import { VaultDO } from "./vault-do";
+
+function fakeState() {
+  const db = new Database(":memory:");
+  let ready: Promise<unknown> = Promise.resolve();
+  const sql = {
+    exec(query: string, ...binds: unknown[]) {
+      const stmt = db.prepare(query);
+      const rows = stmt.reader ? (stmt.all(...binds) as Record<string, unknown>[]) : (stmt.run(...binds), []);
+      return {
+        toArray: () => rows,
+        one: () => {
+          if (rows.length !== 1) throw new Error(`expected one row, got ${rows.length}`);
+          return rows[0];
+        },
+      };
+    },
+  };
+  const state = {
+    storage: {
+      sql,
+      getAlarm: async () => null,
+      setAlarm: async () => {},
+      deleteAlarm: async () => {},
+      deleteAll: async () => {},
+    },
+    blockConcurrencyWhile(fn: () => Promise<unknown>) {
+      ready = fn();
+      return ready;
+    },
+  };
+  return { state, ready: () => ready, db };
+}
+
+async function freshVault() {
+  const fake = fakeState();
+  const vault = new VaultDO(fake.state as never, {});
+  await fake.ready();
+  return { vault, fake };
+}
+
+const kinds = (r: { events: { task: string; kind: string; change?: string }[] }) =>
+  r.events.map((e) => `${e.task}:${e.kind}${e.change ? `:${e.change}` : ""}`);
+
+describe("VaultDO task feed", () => {
+  it("returns events in append order with a resumable cursor; burndown still sees lifecycle only", async () => {
+    const { vault } = await freshVault();
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "a", type: "task", taskStatus: "open", tags: ["ready"] });
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "b" });
+    await vault.takeTask({ id: "t1", takenBy: "w" });
+    const first = vault.taskFeed({ limit: 2 });
+    expect(taskFeedResultSchema.safeParse(first).success).toBe(true);
+    expect(kinds(first)).toEqual(["t1:created", "t1:scope_added"]);
+    expect(first.hasMore).toBe(true);
+    const rest = vault.taskFeed({ since: first.cursor });
+    expect(kinds(rest)).toEqual(["t1:edited", "t1:taken"]);
+    expect(rest.events[0]).toMatchObject({ fields: ["body"] });
+    expect(vault.taskFeed({ since: rest.cursor })).toEqual({ events: [], cursor: rest.cursor, hasMore: false });
+    await vault.completeTask({ id: "t1", outcome: "shipped" });
+    // complete_task appends the Outcome section: done, then the body edit.
+    expect(kinds(vault.taskFeed({ since: rest.cursor }))).toEqual(["t1:done", "t1:edited"]);
+    expect(vault.taskEvents().map((e) => e.kind)).toEqual(["created", "scope_added", "taken", "done"]);
+    const now = vault.taskFeed({ since: "now" });
+    expect(now.events).toEqual([]);
+    expect(vault.taskFeed({ since: now.cursor }).events).toEqual([]);
+  });
+
+  it("answers reset (with the head) for a foreign, future or pruned cursor", async () => {
+    const { vault, fake } = await freshVault();
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task" });
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "x" });
+    const head = vault.taskFeed({ since: "now" }).cursor;
+    for (const since of ["junk", "tf1.log.1.abc", "tf1.do.zz"]) {
+      expect(vault.taskFeed({ since })).toEqual({ events: [], cursor: head, hasMore: false, reset: true });
+    }
+    // Rows before the cursor were pruned: older cursors can no longer be served.
+    fake.db.exec(`DELETE FROM task_event WHERE seq = 1`);
+    expect(vault.taskFeed({ since: "tf1.do.0" }).reset).toBe(true);
+    expect(vault.taskFeed({ since: "tf1.do.1" }).reset).toBeUndefined();
+  });
+
+  it("filters by tags and epic; an unknown epic is a 404-style error", async () => {
+    const { vault } = await freshVault();
+    await vault.upsertConcept({ id: "e1", title: "E1", body: "", type: "epic" });
+    await vault.upsertConcept({ id: "f1", title: "F1", body: "", type: "feature", relations: { part_of: ["e1"] } });
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task", relations: { realizes: ["f1"] } });
+    await vault.upsertConcept({ id: "t2", title: "T2", body: "", type: "task", tags: ["ready"] });
+    expect(new Set(vault.taskFeed({ epic: "e1" }).events.map((e) => e.task))).toEqual(new Set(["t1"]));
+    expect(new Set(vault.taskFeed({ tags: ["ready"] }).events.map((e) => e.task))).toEqual(new Set(["t2"]));
+    // Dropping the tag still reaches a tag-filtered reader.
+    const c = vault.taskFeed({ since: "now" }).cursor;
+    await vault.upsertConcept({ id: "t2", title: "T2", body: "", tags: [] });
+    expect(kinds(vault.taskFeed({ since: c, tags: ["ready"] }))).toEqual(["t2:scope_removed"]);
+    expect(() => vault.taskFeed({ epic: "ghost" })).toThrow(/unknown epic/);
+  });
+
+  it("fans decision edits out to the linked tasks", async () => {
+    const { vault } = await freshVault();
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task" });
+    await vault.upsertConcept({ id: "t2", title: "T2", body: "", type: "task" });
+    const c = vault.taskFeed({ since: "now" }).cursor;
+    await vault.upsertConcept({ id: "d1", title: "D1", body: "", type: "decision", relations: { governs: ["t1"] } });
+    await vault.link({ from: "t2", to: "d1", relation: "governed_by" });
+    await vault.upsertConcept({ id: "d1", title: "D1 revised", body: "" });
+    vault.deleteConcept("d1");
+    const feed = vault.taskFeed({ since: c });
+    expect(kinds(feed)).toEqual([
+      "t1:decision:created",
+      "t2:edited",
+      "t2:decision:linked",
+      "t1:decision:edited",
+      "t2:decision:edited",
+      "t1:decision:deleted",
+      "t2:decision:deleted",
+    ]);
+    expect(feed.events.find((e) => e.change === "edited")).toMatchObject({ concept: "d1", fields: ["title"] });
+  });
+});
+
+describe("VaultDO set_lane / clear_lane", () => {
+  it("stores the lane, swaps job-* tags, keeps title/body/lifecycle and emits lane events", async () => {
+    const { vault } = await freshVault();
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "Keep.", type: "task", tags: ["ready"] });
+    await vault.takeTask({ id: "t1", takenBy: "herdr:x" });
+    const c = vault.taskFeed({ since: "now" }).cursor;
+    const set = await vault.setLane({ id: "t1", lane: { branch: "feat", head: "abc" }, state: "running" });
+    expect(laneOutputSchema.safeParse({ task: (({ body: _b, ...m }) => m)(set.task) }).success).toBe(true);
+    expect(set.task).toMatchObject({ body: "Keep.\n", taskStatus: "taken", takenBy: "herdr:x", tags: ["ready", "job-running"] });
+    expect(set.task.lane).toMatchObject({ branch: "feat", head: "abc" });
+    const review = await vault.setLane({ id: "t1", lane: { review: { verdict: "approve", sha: "abc" } }, state: "review" });
+    expect(review.task.lane).toMatchObject({ branch: "feat", review: { verdict: "approve", sha: "abc" } });
+    // Other writes keep the lane: an upsert, a completion.
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "Keep. More." });
+    await vault.completeTask({ id: "t1", outcome: "landed abc" });
+    expect(vault.getConcept("t1").concept?.lane?.branch).toBe("feat");
+    const cleared = await vault.clearLane({ id: "t1" });
+    expect(cleared.task.lane).toBeUndefined();
+    expect(cleared.task.tags).toEqual(["ready"]);
+    const lanes = vault.taskFeed({ since: c }).events.filter((e) => e.kind === "lane");
+    expect(lanes.map((e) => e.lane?.branch ?? null)).toEqual(["feat", "feat", null]);
+    await expect(vault.setLane({ id: "ghost" })).rejects.toThrow(/unknown task/);
+    await vault.upsertConcept({ id: "f1", title: "F1", body: "", type: "feature" });
+    await expect(vault.setLane({ id: "f1" })).rejects.toThrow(/not a task/);
+  });
+});
+
+describe("VaultDO schema v12 migration", () => {
+  it("adds concept.lane_json and task_event.data to a v11 vault, keeping its rows", async () => {
+    const fake = fakeState();
+    const old = new VaultDO(fake.state as never, {});
+    await fake.ready();
+    await old.upsertConcept({ id: "t", title: "T", body: "", type: "task" });
+    fake.db.exec(`ALTER TABLE task_event DROP COLUMN data`);
+    fake.db.exec(`ALTER TABLE concept DROP COLUMN lane_json`);
+    fake.db.prepare(`UPDATE meta SET value = '11' WHERE key = 'schema_version'`).run();
+
+    const vault = new VaultDO(fake.state as never, {});
+    await fake.ready();
+    const cols = (t: string) => (fake.db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map((c) => c.name);
+    expect(cols("task_event")).toContain("data");
+    expect(cols("concept")).toContain("lane_json");
+    expect(fake.db.prepare(`SELECT value FROM meta WHERE key = 'schema_version'`).get()).toEqual({ value: "12" });
+    expect(kinds(vault.taskFeed())).toEqual(["t:created"]);
+    await vault.setLane({ id: "t", lane: { branch: "b" } });
+    expect(vault.getConcept("t").concept?.lane?.branch).toBe("b");
+  });
+});

@@ -101,6 +101,16 @@ function compactMeta(c: ConceptMeta) {
     ...(c.startDate !== undefined ? { startDate: c.startDate } : {}),
     ...(c.endDate !== undefined ? { endDate: c.endDate } : {}),
     ...(c.estimate !== undefined ? { estimate: c.estimate } : {}),
+    ...(c.lane !== undefined ? { lane: c.lane } : {}),
+  };
+}
+
+/** A task as set_lane / clear_lane return it (contracts taskMetaSchema). */
+function laneTaskMeta(c: ConceptMeta) {
+  return {
+    ...compactMeta(c),
+    ...(c.createdAt !== undefined ? { createdAt: c.createdAt } : {}),
+    ...(c.updatedAt !== undefined ? { updatedAt: c.updatedAt } : {}),
   };
 }
 
@@ -573,6 +583,29 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
           }
           throw err;
         }
+      }),
+
+    // Task event feed + lane state (SPEC.md "Task event feed", "Orchestration protocol").
+    task_events: async ({ since, limit, tags, epic }) =>
+      guarded(() => {
+        try {
+          return ok(vault.taskFeed({ since, limit, tags, epic }));
+        } catch (err) {
+          if (err instanceof UnknownScopeError) return fail(err.message);
+          throw err;
+        }
+      }),
+
+    set_lane: async ({ id, lane, state }) =>
+      guarded(async () => {
+        const saved = await vault.setLane(id, lane ?? {}, state);
+        return ok({ task: laneTaskMeta(saved) });
+      }),
+
+    clear_lane: async ({ id }) =>
+      guarded(async () => {
+        const saved = await vault.clearLane(id);
+        return ok({ task: laneTaskMeta(saved) });
       }),
 
     take_task: async ({ id, takenBy }) =>

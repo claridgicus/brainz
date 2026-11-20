@@ -41,6 +41,7 @@ import {
 } from "@brainz/engine";
 import { syntheticFilePath } from "./do-helpers";
 import { VaultDoError, type VaultClient } from "./vault-client";
+import type { WireConcept } from "./vault-do";
 
 export const SERVER_NAME = "brainz-cloud";
 export const SERVER_VERSION = "0.1.0";
@@ -625,6 +626,39 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
         }
       }),
 
+    // Task event feed + lane state (SPEC.md "Task event feed", "Orchestration protocol").
+    task_events: async ({ since, limit, tags, epic }) =>
+      guarded(async () => {
+        try {
+          return ok(await vault.taskFeed({ since, limit, tags, epic }));
+        } catch (err) {
+          if (err instanceof VaultDoError) return fail(err.message);
+          throw err;
+        }
+      }),
+
+    set_lane: async ({ id, lane, state }) =>
+      guarded(async () => {
+        try {
+          const { task } = await vault.setLane({ id, lane, state });
+          return ok({ task: laneTaskMeta(task) });
+        } catch (err) {
+          if (err instanceof VaultDoError) return fail(err.message);
+          throw err;
+        }
+      }),
+
+    clear_lane: async ({ id }) =>
+      guarded(async () => {
+        try {
+          const { task } = await vault.clearLane({ id });
+          return ok({ task: laneTaskMeta(task) });
+        } catch (err) {
+          if (err instanceof VaultDoError) return fail(err.message);
+          throw err;
+        }
+      }),
+
     take_task: async ({ id, takenBy }) =>
       guarded(async () => {
         try {
@@ -677,6 +711,12 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
   };
 
   return handlers;
+}
+
+/** A stored task as set_lane / clear_lane return it (contracts taskMetaSchema): the wire concept without its body. */
+function laneTaskMeta(concept: WireConcept): Omit<WireConcept, "body"> {
+  const { body: _body, ...meta } = concept;
+  return meta;
 }
 
 /** Build the MCP server for one vault (stateless: one per request). */

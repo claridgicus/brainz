@@ -230,6 +230,24 @@ export const edgeSchema = z
   })
   .strict();
 
+/**
+ * A task's orchestration lane (SPEC.md "Orchestration protocol"), frontmatter
+ * `lane`. Free-form strings so any runner can fill it; written by set_lane.
+ */
+export const taskLaneSchema = z
+  .object({
+    branch: z.string().optional(),
+    worktree: z.string().optional(),
+    runner: z.string().optional(),
+    machine: z.string().optional(),
+    terminal: z.string().optional(),
+    head: z.string().optional(),
+    review: z.object({ verdict: z.string().optional(), sha: z.string().optional() }).strict().optional(),
+    gate: z.object({ status: z.string().optional(), sha: z.string().optional() }).strict().optional(),
+    updatedAt: z.string().optional(),
+  })
+  .strict();
+
 /** Full concept metadata as the local vault emits it (includes absolute filePath). */
 export const conceptMetaSchema = z
   .object({
@@ -247,6 +265,7 @@ export const conceptMetaSchema = z
     startDate: z.string().optional(),
     endDate: z.string().optional(),
     estimate: z.number().optional(),
+    lane: taskLaneSchema.optional(),
     filePath: z.string(),
     createdAt: z.string().optional(),
     updatedAt: z.string().optional(),

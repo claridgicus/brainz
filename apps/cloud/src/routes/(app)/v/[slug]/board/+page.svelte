@@ -20,8 +20,10 @@
 		STATUSES,
 		collapsedStorageKey,
 		computeEpicLanes,
+		cardTags,
 		computeLanes,
 		epicIdsIn,
+		laneBadgeOf,
 		hasLaneMiss,
 		hasTaskMiss,
 		nearestEpicOf,
@@ -353,6 +355,7 @@
 
 {#snippet taskCard(task: TaskMeta)}
 	{@const st = statusOf(task)}
+	{@const badge = laneBadgeOf(task)}
 	<div
 		class="card task-card status-{st}"
 		class:busy={busyId === task.id}
@@ -369,7 +372,12 @@
 			<h3>{task.title}</h3>
 		</div>
 		<div class="card-tags">
-			{#each task.tags as tag (tag)}<span class="tag">#{tag}</span>{/each}
+			{#if badge}
+				<span class="lane-badge lane-{badge.state}" title={badge.title} data-lane-state={badge.state}
+					>{badge.label}</span
+				>
+			{/if}
+			{#each cardTags(task) as tag (tag)}<span class="tag">#{tag}</span>{/each}
 		</div>
 		<div class="card-foot">
 			{#if st === "taken" && task.takenBy}
@@ -871,6 +879,30 @@
 		border: 1px solid var(--border);
 		border-radius: var(--radius);
 		padding: 2px 5px;
+	}
+	.lane-badge {
+		font-size: 10.5px;
+		font-weight: 600;
+		border-radius: 5px;
+		padding: 1px 6px;
+		border: 1px solid currentColor;
+		max-width: 100%;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		color: var(--text-dim);
+	}
+	.lane-running {
+		color: #60a5fa;
+	}
+	.lane-review {
+		color: #a78bfa;
+	}
+	.lane-stuck {
+		color: #f87171;
+	}
+	.lane-pr {
+		color: #34d399;
 	}
 	.card-foot {
 		display: flex;

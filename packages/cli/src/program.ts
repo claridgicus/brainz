@@ -7,7 +7,12 @@ import type {
   CliShowNeighbor,
   DreamSettingsPatchWire,
 } from "@brainz/contracts";
-import { BURNDOWN_METRIC_NAMES, burndownInputSchema, dreamSettingsPatchSchema } from "@brainz/contracts";
+import {
+  BURNDOWN_METRIC_NAMES,
+  burndownInputSchema,
+  dreamSettingsPatchSchema,
+  taskEventsInputSchema,
+} from "@brainz/contracts";
 import type { BurndownResult, Concept, ConceptType, SessionHookClient } from "@brainz/core";
 import {
   claudeCodeSessionHook,
@@ -713,6 +718,54 @@ export function buildProgram(ctx: Ctx): Command {
             return;
           }
           ctx.out(renderBurndown(r));
+        });
+      },
+    );
+
+  // ---- task-events -----------------------------------------------------------
+  withGlobals(
+    program
+      .command("task-events")
+      .description("task event feed in recorded order; pass the printed cursor back as --since (see SPEC.md)"),
+  )
+    .option("--since <cursor>", 'cursor from a previous call ("now" = the head)')
+    .option("--limit <n>", "most events to return (1-500, default 100)", parsePositiveInt)
+    .option("--tags <list>", "only tasks with any of these tags (comma-separated)", parseList)
+    .option("--epic <id>", "only tasks inside this epic or container")
+    .action(
+      async (opts: { since?: string; limit?: number; tags?: string[]; epic?: string }, cmd: Command) => {
+        const g = getGlobals(cmd);
+        const parsed = taskEventsInputSchema.safeParse(opts);
+        if (!parsed.success) {
+          throw new CliError(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
+        }
+        await withVault(g.vaultDir, async (vault) => {
+          let r: ReturnType<typeof vault.taskFeed>;
+          try {
+            r = vault.taskFeed(parsed.data);
+          } catch (err) {
+            if (err instanceof UnknownScopeError) throw new CliError(err.message);
+            throw err;
+          }
+          if (g.json) {
+            printJson(ctx, r);
+            return;
+          }
+          if (r.reset) ctx.out(`reset: the cursor is no longer valid; reconcile from the task list\n`);
+          for (const e of r.events) {
+            const detail = [
+              e.by,
+              e.scope,
+              e.points !== undefined ? `points=${e.points}` : undefined,
+              e.fields ? `fields=${e.fields.join(",")}` : undefined,
+              e.concept ? `${e.change} ${e.concept}` : undefined,
+              e.kind === "lane" ? (e.lane ? `branch=${e.lane.branch ?? "-"}` : "cleared") : undefined,
+            ]
+              .filter(Boolean)
+              .join(" ");
+            ctx.out(`${e.at}  ${pc.cyan(e.task)}  ${e.kind}${detail ? `  ${pc.dim(detail)}` : ""}\n`);
+          }
+          ctx.out(`cursor: ${r.cursor}${r.hasMore ? " (more)" : ""}\n`);
         });
       },
     );

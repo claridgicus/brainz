@@ -1,5 +1,6 @@
 import matter from "gray-matter";
 import { slugify } from "./slugify.js";
+import { normalizeLane } from "./task-feed.js";
 import type { ConceptMeta, ConceptStatus, ConceptType, TaskStatus } from "./types.js";
 
 const CONCEPT_TYPES: readonly ConceptType[] = [
@@ -125,6 +126,7 @@ export function parseNote(markdown: string, opts: ParseNoteOptions): ParsedNote 
   const startDate = normalizeDay(fm.start_date);
   const endDate = normalizeDay(fm.end_date);
   const estimate = normalizeEstimate(fm.estimate);
+  const lane = normalizeLane(fm.lane);
 
   const meta: NoteMeta = {
     id,
@@ -141,6 +143,7 @@ export function parseNote(markdown: string, opts: ParseNoteOptions): ParsedNote 
     ...(startDate !== undefined ? { startDate } : {}),
     ...(endDate !== undefined ? { endDate } : {}),
     ...(estimate !== undefined ? { estimate } : {}),
+    ...(lane !== undefined ? { lane } : {}),
     createdAt: asIso(fm.createdAt),
     updatedAt: asIso(fm.updatedAt),
   };

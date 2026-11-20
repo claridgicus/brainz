@@ -40,6 +40,33 @@ export type ConceptStatus = "active" | "draft" | "deprecated";
  */
 export type TaskStatus = "open" | "taken" | "done";
 
+/**
+ * Where and how a task is being worked (SPEC.md "Orchestration protocol"):
+ * written by an orchestrator runner with set_lane / clear_lane, stored as the
+ * task's frontmatter `lane` map. Every field is a free-form string so any
+ * runner (herdr's m* tools, the brainz-orchestrate plugin) can fill it.
+ */
+export interface TaskLane {
+  /** Git branch the work is on. */
+  branch?: string;
+  /** Worktree path on the runner's machine. */
+  worktree?: string;
+  /** Which runner drives the lane (e.g. "herdr", "brainz-orchestrate"). */
+  runner?: string;
+  /** Host the worker runs on. */
+  machine?: string;
+  /** Terminal / pane / window handle (tmux pane, herdr pane id). */
+  terminal?: string;
+  /** Latest commit on the branch. */
+  head?: string;
+  /** Latest review: verdict (e.g. "approve", "changes") at a commit. */
+  review?: { verdict?: string; sha?: string };
+  /** Latest gate run: status (e.g. "pending", "pass", "fail") at a commit. */
+  gate?: { status?: string; sha?: string };
+  /** ISO time of the last set_lane (the lease heartbeat). */
+  updatedAt?: string;
+}
+
 export interface ConceptMeta {
   id: string;
   title: string;
@@ -63,6 +90,8 @@ export interface ConceptMeta {
   endDate?: string;
   /** Story points (frontmatter `estimate`), a finite number >= 0 — tasks. */
   estimate?: number;
+  /** Orchestration lane state (frontmatter `lane`, tasks; SPEC.md "Orchestration protocol"). */
+  lane?: TaskLane;
   filePath: string; // absolute path
   createdAt?: string; // ISO dates from frontmatter if present
   updatedAt?: string;
@@ -144,6 +173,8 @@ export interface UpsertInput {
   endDate?: string | null;
   /** Story points (frontmatter `estimate`); null clears it. */
   estimate?: number | null;
+  /** Orchestration lane state (frontmatter `lane`); null clears it, absent keeps it. */
+  lane?: TaskLane | null;
   relations?: Record<string, string[]>;
 }
 

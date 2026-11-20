@@ -19,6 +19,7 @@ export function openDb(path: string): Database.Database {
       start_date TEXT,
       end_date   TEXT,
       estimate   REAL,
+      lane       TEXT,
       file_path  TEXT NOT NULL,
       created_at TEXT,
       updated_at TEXT,
@@ -64,6 +65,8 @@ export function openDb(path: string): Database.Database {
     `ALTER TABLE concepts ADD COLUMN start_date TEXT`,
     `ALTER TABLE concepts ADD COLUMN end_date TEXT`,
     `ALTER TABLE concepts ADD COLUMN estimate REAL`,
+    // Orchestration lane (frontmatter `lane`, JSON).
+    `ALTER TABLE concepts ADD COLUMN lane TEXT`,
   ]) {
     try {
       db.exec(stmt);

@@ -3,7 +3,7 @@
 // spec-board-grouping-client): the tasks endpoint returns one flat list and the
 // board derives lanes from the task set + the concept graph payload.
 import type { GraphPayload, TaskMeta } from "@brainz/contracts";
-import { nearestContainer, scopeClosure } from "@brainz/engine";
+import { LANE_STATE_TAGS, laneStateOf, nearestContainer, scopeClosure, type LaneState } from "@brainz/engine";
 
 export const STATUSES = ["open", "taken", "done"] as const;
 export type Status = (typeof STATUSES)[number];
@@ -301,3 +301,44 @@ export function scopeTasks(
 	const members = scopeClosure(scope, graph.edges);
 	return tasks.filter((t) => members.has(t.id));
 }
+
+// ------------------------------------------------------------ lane badge
+
+/**
+ * The lane badge on a card (SPEC-CLOUD.md "Task event feed"): the lane state
+ * from the task's `job-<state>` tag, the lane's branch, and a tooltip with the
+ * rest of the lane. A lane with no state tag still shows its branch ("lane").
+ * Null when the task has neither.
+ */
+export interface LaneBadge {
+	state: LaneState | "lane";
+	label: string;
+	title: string;
+}
+
+export function laneBadgeOf(t: TaskMeta): LaneBadge | null {
+	const state = laneStateOf(t.tags);
+	const lane = t.lane;
+	if (!state && !lane) return null;
+	const kind = state ?? "lane";
+	const label = lane?.branch ? `${kind} · ${lane.branch}` : kind;
+	const lines: string[] = [`Lane: ${kind}`];
+	if (lane?.branch) lines.push(`branch ${lane.branch}`);
+	if (lane?.runner || lane?.machine) {
+		lines.push([lane.runner, lane.machine].filter(Boolean).join(" on "));
+	}
+	if (lane?.worktree) lines.push(`worktree ${lane.worktree}`);
+	if (lane?.terminal) lines.push(`terminal ${lane.terminal}`);
+	if (lane?.head) lines.push(`head ${lane.head.slice(0, 12)}`);
+	if (lane?.review?.verdict) {
+		lines.push(`review ${lane.review.verdict}${lane.review.sha ? ` @ ${lane.review.sha.slice(0, 12)}` : ""}`);
+	}
+	if (lane?.gate?.status) {
+		lines.push(`gate ${lane.gate.status}${lane.gate.sha ? ` @ ${lane.gate.sha.slice(0, 12)}` : ""}`);
+	}
+	if (lane?.updatedAt) lines.push(`updated ${lane.updatedAt}`);
+	return { state: kind, label, title: lines.join("\n") };
+}
+
+/** A card's tag chips: the job-* lane tags are shown by the lane badge instead. */
+export const cardTags = (t: TaskMeta): string[] => t.tags.filter((tag) => !LANE_STATE_TAGS.includes(tag));

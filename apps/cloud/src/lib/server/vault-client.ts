@@ -10,6 +10,10 @@ import type {
   ConceptType,
   DreamDiaryEntry,
   DreamSettingsPatch,
+  LaneState,
+  TaskFeedOptions,
+  TaskFeedResult,
+  TaskLanePatch,
   TaskStatus,
   UpsertInput,
 } from "@brainz/engine";
@@ -111,6 +115,11 @@ export interface VaultClient {
   }>;
   stats(): Promise<VaultStatsResult>;
   burndown(opts?: BurndownOptions): Promise<BurndownResult>;
+  /** Task event feed (SPEC.md "Task event feed"); unknown epic ⇒ VaultDoError 404. */
+  taskFeed(opts?: TaskFeedOptions): Promise<TaskFeedResult>;
+  /** set_lane / clear_lane (SPEC.md "Orchestration protocol"); unknown id ⇒ 404, not a task ⇒ 400. */
+  setLane(args: { id: string; lane?: TaskLanePatch; state?: LaneState | null }): Promise<{ task: WireConcept }>;
+  clearLane(args: { id: string }): Promise<{ task: WireConcept }>;
   onboarding(): Promise<{ onboardedAt: string | null }>;
   setOnboardedAt(onboardedAt: string): Promise<{ ok: true; onboardedAt: string }>;
   syncState(): Promise<{ lastSyncedAt: string | null }>;
@@ -166,6 +175,9 @@ export function vaultClient(ns: DurableObjectNamespace, vaultId: string): VaultC
     context: (args) => call("context", args),
     stats: () => call("stats"),
     burndown: (opts = {}) => call("burndown", opts),
+    taskFeed: (opts = {}) => call("taskFeed", opts),
+    setLane: (args) => call("setLane", args),
+    clearLane: (args) => call("clearLane", args),
     onboarding: () => call("onboarding"),
     setOnboardedAt: (onboardedAt) => call("setOnboardedAt", { onboardedAt }),
     syncState: () => call("syncState"),

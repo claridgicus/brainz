@@ -76,6 +76,9 @@ function vaultWith(overrides: Partial<VaultClient>): VaultClient {
     dreamApply: async (id) => notFound(id),
     setMembership: async (args) => notFound(args.id),
     burndown: async () => notFound("burndown unsupported in this fake"),
+    taskFeed: async () => notFound("feed unsupported in this fake"),
+    setLane: async (args) => notFound(args.id),
+    clearLane: async (args) => notFound(args.id),
   };
   return { ...base, ...overrides };
 }

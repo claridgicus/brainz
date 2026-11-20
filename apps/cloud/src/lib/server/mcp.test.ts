@@ -319,6 +319,35 @@ function fakeVault(): FakeVault {
         stale: [],
       };
     },
+    taskFeed: async (opts = {}) => {
+      if (opts.epic === "ghost") throw new VaultDoError('unknown epic: "ghost"', 404);
+      if (opts.since === "stale") return { events: [], cursor: "tf1.do.2", hasMore: false, reset: true as const };
+      return {
+        events: [
+          { at: "2026-11-01T00:00:00.000Z", task: "task-a", kind: "created" as const },
+          { at: "2026-11-01T00:00:01.000Z", task: "task-a", kind: "edited" as const, fields: ["body"] },
+        ].slice(0, opts.limit ?? 100),
+        cursor: "tf1.do.2",
+        hasMore: false,
+      };
+    },
+    setLane: async ({ id, lane, state: laneState }) => {
+      const t = state.tasks.find((x) => x.id === id);
+      if (!t) throw new VaultDoError(`unknown task: ${id}`, 404);
+      return {
+        task: {
+          ...taskMeta(t),
+          tags: laneState ? [`job-${laneState}`] : [],
+          lane: { ...(lane?.branch ? { branch: lane.branch } : {}), updatedAt: "2026-11-20T00:00:00.000Z" },
+          body: "b",
+        },
+      };
+    },
+    clearLane: async ({ id }) => {
+      const t = state.tasks.find((x) => x.id === id);
+      if (!t) throw new VaultDoError(`unknown task: ${id}`, 404);
+      return { task: { ...taskMeta(t), tags: [], body: "b" } };
+    },
   };
 }
 
@@ -480,6 +509,34 @@ describe("task tools", () => {
     expect(payload.window.unit).toBe("points");
     const bad = await client.callTool({ name: "burndown", arguments: { scope: "nope" } });
     expect(bad.isError).toBe(true);
+  });
+
+  it("task_events passes the cursor and filters through; reset and unknown epic surface as such", async () => {
+    const result = await client.callTool({ name: "task_events", arguments: { limit: 1, tags: ["ready"] } });
+    const payload = JSON.parse(textBlocks(result)[0]);
+    expect(getMcpTool("task_events").outputSchema.safeParse(payload).success).toBe(true);
+    expect(payload.events).toHaveLength(1);
+    expect(payload.cursor).toBe("tf1.do.2");
+    const reset = JSON.parse(textBlocks(await client.callTool({ name: "task_events", arguments: { since: "stale" } }))[0]);
+    expect(reset.reset).toBe(true);
+    const bad = await client.callTool({ name: "task_events", arguments: { epic: "ghost" } });
+    expect(bad.isError).toBe(true);
+  });
+
+  it("set_lane / clear_lane return the task without its body; unknown ids are isError", async () => {
+    const set = await client.callTool({
+      name: "set_lane",
+      arguments: { id: "task-a", lane: { branch: "feat" }, state: "running" },
+    });
+    const payload = JSON.parse(textBlocks(set)[0]);
+    expect(getMcpTool("set_lane").outputSchema.safeParse(payload).success).toBe(true);
+    expect(payload.task.lane.branch).toBe("feat");
+    expect(payload.task.tags).toEqual(["job-running"]);
+    expect(payload.task.body).toBeUndefined();
+    const cleared = JSON.parse(textBlocks(await client.callTool({ name: "clear_lane", arguments: { id: "task-a" } }))[0]);
+    expect(getMcpTool("clear_lane").outputSchema.safeParse(cleared).success).toBe(true);
+    expect((await client.callTool({ name: "set_lane", arguments: { id: "nope" } })).isError).toBe(true);
+    expect((await client.callTool({ name: "set_lane", arguments: { id: "task-a", state: "bogus" } })).isError).toBe(true);
   });
 
   it("list_tasks returns tasks oldest-first, parsing with the contract schema", async () => {
@@ -1149,6 +1206,9 @@ describe("public-vault viewer surface (only: PUBLIC_VAULT_READ_TOOL_NAMES)", () 
     "complete_task",
     "list_tasks",
     "burndown",
+    "task_events",
+    "set_lane",
+    "clear_lane",
   ];
 
   it("exposes EXACTLY the read tools — no write/onboard/task/claim tools", async () => {

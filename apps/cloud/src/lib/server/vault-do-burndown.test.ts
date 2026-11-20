@@ -148,7 +148,7 @@ describe("VaultDO schema v9 migration", () => {
     await fake.ready();
     const cols = (fake.db.prepare(`PRAGMA table_info(concept)`).all() as { name: string }[]).map((c) => c.name);
     expect(cols).toEqual(expect.arrayContaining(["start_date", "end_date", "estimate"]));
-    expect(fake.db.prepare(`SELECT value FROM meta WHERE key = 'schema_version'`).get()).toEqual({ value: "11" });
+    expect(fake.db.prepare(`SELECT value FROM meta WHERE key = 'schema_version'`).get()).toEqual({ value: "12" });
     const types = vault.listTypes().types;
     const iteration = types.find((t) => t.key === "iteration");
     const builtinIteration = BUILTIN_CONCEPT_TYPES.find((t) => t.key === "iteration");
@@ -174,7 +174,7 @@ describe("VaultDO schema v11 migration", () => {
     await fake.ready();
     const cols = (fake.db.prepare(`PRAGMA table_info(task_event)`).all() as { name: string }[]).map((c) => c.name);
     expect(cols).toContain("backfilled");
-    expect(fake.db.prepare(`SELECT value FROM meta WHERE key = 'schema_version'`).get()).toEqual({ value: "11" });
+    expect(fake.db.prepare(`SELECT value FROM meta WHERE key = 'schema_version'`).get()).toEqual({ value: "12" });
     expect(vault.taskEvents("t")).toEqual([expect.objectContaining({ kind: "created" })]);
     expect(vault.taskEvents("t")[0]).not.toHaveProperty("backfilled");
   });
@@ -267,7 +267,7 @@ describe("VaultDO schema v9 migration on a v8 vault that already has tasks", () 
     // Reopen: the constructor runs the v8 → v9 migration.
     const vault = new VaultDO(fake.state as never, {});
     await fake.ready();
-    expect(fake.db.prepare(`SELECT value FROM meta WHERE key = 'schema_version'`).get()).toEqual({ value: "11" });
+    expect(fake.db.prepare(`SELECT value FROM meta WHERE key = 'schema_version'`).get()).toEqual({ value: "12" });
 
     // Additive: every v8 column value is unchanged, the new columns are null,
     // edges are untouched, and the old registry rows are kept as they were.

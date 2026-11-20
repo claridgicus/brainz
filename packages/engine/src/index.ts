@@ -14,6 +14,7 @@ export type {
   ContextBundle,
   UpsertInput,
   VaultStats,
+  TaskLane,
 } from "./types.js";
 
 export { slugify } from "./slugify.js";
@@ -87,6 +88,48 @@ export type {
   TaskEventKind,
   TaskSnapshot,
 } from "./burndown.js";
+
+export {
+  DECISION_CHANGES,
+  DECISION_TYPES,
+  LANE_STATES,
+  LANE_STATE_TAGS,
+  TASK_EDIT_FIELDS,
+  TASK_FEED_DEFAULT_LIMIT,
+  TASK_FEED_EXTRA_KINDS,
+  TASK_FEED_KINDS,
+  TASK_FEED_MAX_LIMIT,
+  TASK_FEED_MAX_SCAN,
+  applyLanePatch,
+  decodeFeedCursor,
+  diffFeedEvents,
+  encodeFeedCursor,
+  feedLimit,
+  feedLineCheck,
+  feedSnapshot,
+  isLifecycleEvent,
+  isTaskFeedKind,
+  laneStateOf,
+  laneStateTags,
+  normalizeLane,
+  selectFeedPage,
+  taskFeedFilter,
+} from "./task-feed.js";
+export type {
+  DecisionChange,
+  FeedConcept,
+  FeedCursor,
+  FeedEntry,
+  FeedSnapshot,
+  LaneState,
+  TaskEditField,
+  TaskFeedEvent,
+  TaskFeedFilter,
+  TaskFeedKind,
+  TaskFeedOptions,
+  TaskFeedResult,
+  TaskLanePatch,
+} from "./task-feed.js";
 
 export {
   DEFAULT_MCP_SERVER_NAME,

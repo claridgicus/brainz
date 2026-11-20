@@ -248,6 +248,15 @@ export const taskMoveResponseSchema = taskMetaSchema;
 
 // ---------------------------------------------------------------- burndown
 
+/** GET .../task-events response — same shape as the task_events tool output. */
+export {
+  taskEventsQuerySchema,
+  taskFeedResultSchema as taskEventsResponseSchema,
+  setLaneBodySchema,
+} from "./task-feed.js";
+/** PUT|DELETE .../tasks/:id/lane response — same shape as the set_lane / clear_lane tool output. */
+export { laneOutputSchema as laneResponseSchema } from "./mcp.js";
+
 /** GET .../burndown response — same shape as the burndown tool output. */
 export { burndownQuerySchema, burndownResultSchema as burndownResponseSchema } from "./burndown.js";
 
