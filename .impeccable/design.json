@@ -1,0 +1,1311 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-21T06:30:14.269Z",
+  "title": "Design System: Brainz",
+  "extensions": {
+    "colorMeta": {
+      "plate": {
+        "role": "neutral",
+        "displayName": "Specimen Plate",
+        "canonical": "#ebebe8",
+        "tonalRamp": [
+          "#0b0b09",
+          "#242422",
+          "#40403d",
+          "#5e5e5b",
+          "#80807e",
+          "#a5a5a2",
+          "#cbcbc8",
+          "#efefec"
+        ],
+        "purpose": "Page ground (--bg), light."
+      },
+      "plate-deep": {
+        "role": "neutral",
+        "displayName": "Plate Deep",
+        "canonical": "#f8f8f6",
+        "tonalRamp": [
+          "#0b0b0a",
+          "#242423",
+          "#40403e",
+          "#5e5e5c",
+          "#80807e",
+          "#a5a5a3",
+          "#cacac9",
+          "#eeeeec"
+        ]
+      },
+      "plate-raised": {
+        "role": "neutral",
+        "displayName": "Plate Raised",
+        "canonical": "#f8f8f6",
+        "tonalRamp": [
+          "#0b0b0a",
+          "#242423",
+          "#40403e",
+          "#5e5e5c",
+          "#80807e",
+          "#a5a5a3",
+          "#cacac9",
+          "#eeeeec"
+        ]
+      },
+      "plate-overlay": {
+        "role": "neutral",
+        "displayName": "Plate Overlay",
+        "canonical": "#e1e1de",
+        "tonalRamp": [
+          "#0b0b09",
+          "#242422",
+          "#40403d",
+          "#5e5e5b",
+          "#80807e",
+          "#a5a5a2",
+          "#cbcbc8",
+          "#efefec"
+        ]
+      },
+      "plate-popover": {
+        "role": "neutral",
+        "displayName": "Plate Popover",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#242424",
+          "#404040",
+          "#5d5d5d",
+          "#808080",
+          "#a4a4a4",
+          "#cacaca",
+          "#eeeeee"
+        ]
+      },
+      "plate-grid": {
+        "role": "neutral",
+        "displayName": "Plate Grid",
+        "canonical": "#e2e2df",
+        "tonalRamp": [
+          "#0b0b09",
+          "#242422",
+          "#40403d",
+          "#5e5e5b",
+          "#80807e",
+          "#a5a5a2",
+          "#cbcbc8",
+          "#efefec"
+        ]
+      },
+      "hairline": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "#d0cfcb",
+        "tonalRamp": [
+          "#0c0b09",
+          "#252421",
+          "#41403c",
+          "#5e5e5a",
+          "#81807c",
+          "#a5a5a1",
+          "#cbcac6",
+          "#efeeea"
+        ]
+      },
+      "hairline-strong": {
+        "role": "neutral",
+        "displayName": "Hairline Strong",
+        "canonical": "#84837e",
+        "tonalRamp": [
+          "#0c0b08",
+          "#252420",
+          "#41403b",
+          "#5f5e59",
+          "#81807b",
+          "#a6a59f",
+          "#cccbc5",
+          "#f0efe9"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "canonical": "#111111",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#242424",
+          "#404040",
+          "#5d5d5d",
+          "#808080",
+          "#a4a4a4",
+          "#cacaca",
+          "#eeeeee"
+        ],
+        "purpose": "Text and primary buttons in light; ink on the pink field in both themes."
+      },
+      "ink-dim": {
+        "role": "neutral",
+        "displayName": "Ink Dim",
+        "canonical": "#53524e",
+        "tonalRamp": [
+          "#0c0b08",
+          "#252420",
+          "#41403c",
+          "#5f5e59",
+          "#81807c",
+          "#a6a5a0",
+          "#cccac6",
+          "#f0eeea"
+        ]
+      },
+      "ink-faint": {
+        "role": "neutral",
+        "displayName": "Ink Faint",
+        "canonical": "#6b6a65",
+        "tonalRamp": [
+          "#0c0b08",
+          "#252420",
+          "#41403b",
+          "#5f5e59",
+          "#81807b",
+          "#a6a59f",
+          "#cccbc5",
+          "#f0efe9"
+        ]
+      },
+      "ink-hover": {
+        "role": "neutral",
+        "displayName": "Ink Hover",
+        "canonical": "#2b2b29",
+        "tonalRamp": [
+          "#0b0b0a",
+          "#242422",
+          "#40403e",
+          "#5e5e5b",
+          "#80807e",
+          "#a5a5a2",
+          "#cbcbc8",
+          "#efefec"
+        ]
+      },
+      "shell-pink": {
+        "role": "primary",
+        "displayName": "Brain Pink Field",
+        "canonical": "#e2457a",
+        "tonalRamp": [
+          "#1e0008",
+          "#48021e",
+          "#780336",
+          "#ac0450",
+          "#d83b72",
+          "#fd6c97",
+          "#feb2c3",
+          "#fce9ed"
+        ],
+        "purpose": "The one loud field (--shell): app bar, marketing hero/nav, demo backdrop, email band. Ink only on it."
+      },
+      "shell-dim": {
+        "role": "neutral",
+        "displayName": "Shell Dim",
+        "canonical": "#260812",
+        "tonalRamp": [
+          "#1b0209",
+          "#381822",
+          "#57343d",
+          "#77515b",
+          "#9c737d",
+          "#c297a2",
+          "#e9bdc7",
+          "#fce9ed"
+        ]
+      },
+      "shell-tab-ink": {
+        "role": "neutral",
+        "displayName": "Shell Tab Ink",
+        "canonical": "#f5a9c3",
+        "tonalRamp": [
+          "#1d000b",
+          "#440724",
+          "#652740",
+          "#87455e",
+          "#ad6781",
+          "#d58ba5",
+          "#feb1cb",
+          "#fde8ee"
+        ]
+      },
+      "signal-pink": {
+        "role": "primary",
+        "displayName": "Signal Pink",
+        "canonical": "#b8285a",
+        "tonalRamp": [
+          "#1e0007",
+          "#48021d",
+          "#780334",
+          "#a9144e",
+          "#d34470",
+          "#fe6b94",
+          "#ffb2c2",
+          "#fce9ec"
+        ],
+        "purpose": "Links, focus, selection (--accent), light."
+      },
+      "live-green": {
+        "role": "secondary",
+        "displayName": "Live Green",
+        "canonical": "#3d6b0c",
+        "tonalRamp": [
+          "#040f00",
+          "#142b00",
+          "#284b01",
+          "#3e6c0e",
+          "#609039",
+          "#84b65f",
+          "#a9dd84",
+          "#d2ffb3"
+        ],
+        "purpose": "Agent working now (--live), light."
+      },
+      "ok": {
+        "role": "tertiary",
+        "displayName": "Ok",
+        "canonical": "#1d7a4a",
+        "tonalRamp": [
+          "#010f05",
+          "#002d16",
+          "#034d2a",
+          "#0b7041",
+          "#3d9462",
+          "#64ba86",
+          "#8ae1ab",
+          "#c5ffd8"
+        ]
+      },
+      "warn": {
+        "role": "tertiary",
+        "displayName": "Warn",
+        "canonical": "#8a5a00",
+        "tonalRamp": [
+          "#130900",
+          "#331f02",
+          "#583801",
+          "#7e540a",
+          "#a7752b",
+          "#cd9a53",
+          "#f5c079",
+          "#ffebd3"
+        ]
+      },
+      "danger": {
+        "role": "tertiary",
+        "displayName": "Danger",
+        "canonical": "#b8232b",
+        "tonalRamp": [
+          "#1e0001",
+          "#4a0107",
+          "#7c0112",
+          "#ae1422",
+          "#d84545",
+          "#ff716c",
+          "#fdb6b0",
+          "#fee9e7"
+        ]
+      },
+      "st-done": {
+        "role": "tertiary",
+        "displayName": "St Done",
+        "canonical": "#2c5bc7",
+        "tonalRamp": [
+          "#000135",
+          "#001667",
+          "#08319b",
+          "#2654bf",
+          "#4779e8",
+          "#76a2fd",
+          "#b1cbfd",
+          "#e7effd"
+        ]
+      },
+      "st-empty": {
+        "role": "tertiary",
+        "displayName": "St Empty",
+        "canonical": "#b9b8b3",
+        "tonalRamp": [
+          "#0c0b08",
+          "#252420",
+          "#41403c",
+          "#5f5e59",
+          "#81807c",
+          "#a6a5a0",
+          "#cccbc5",
+          "#f0efe9"
+        ]
+      },
+      "edge": {
+        "role": "neutral",
+        "displayName": "Edge",
+        "canonical": "#c4c3be",
+        "tonalRamp": [
+          "#0c0b08",
+          "#252420",
+          "#41403c",
+          "#5f5e59",
+          "#81807c",
+          "#a6a5a0",
+          "#cccbc5",
+          "#f0efe9"
+        ]
+      },
+      "node-concept": {
+        "role": "tertiary",
+        "displayName": "Node Concept",
+        "canonical": "#6d4fd8",
+        "tonalRamp": [
+          "#0d002c",
+          "#270066",
+          "#4310a0",
+          "#5e3cc5",
+          "#7e63ee",
+          "#a193fc",
+          "#c7c3fc",
+          "#edecff"
+        ]
+      },
+      "node-feature": {
+        "role": "tertiary",
+        "displayName": "Node Feature",
+        "canonical": "#16855a",
+        "tonalRamp": [
+          "#010f07",
+          "#022c1b",
+          "#034c31",
+          "#046f49",
+          "#2e9569",
+          "#59bb8d",
+          "#81e2b2",
+          "#c5fedf"
+        ]
+      },
+      "node-decision": {
+        "role": "tertiary",
+        "displayName": "Node Decision",
+        "canonical": "#a05f00",
+        "tonalRamp": [
+          "#140800",
+          "#361d01",
+          "#5d3501",
+          "#864f00",
+          "#b16f1f",
+          "#d9944a",
+          "#fdbb79",
+          "#feebd8"
+        ]
+      },
+      "node-constraint": {
+        "role": "tertiary",
+        "displayName": "Node Constraint",
+        "canonical": "#c8333f",
+        "tonalRamp": [
+          "#1e0002",
+          "#4b000b",
+          "#7a051a",
+          "#ae112a",
+          "#d8444c",
+          "#fd7274",
+          "#fdb5b2",
+          "#fceae9"
+        ]
+      },
+      "node-pattern": {
+        "role": "tertiary",
+        "displayName": "Node Pattern",
+        "canonical": "#0a7a93",
+        "tonalRamp": [
+          "#010e12",
+          "#022933",
+          "#054757",
+          "#07687e",
+          "#2c8da7",
+          "#57b3cd",
+          "#7edaf5",
+          "#d6f5ff"
+        ]
+      },
+      "node-glossary": {
+        "role": "tertiary",
+        "displayName": "Node Glossary",
+        "canonical": "#c2357d",
+        "tonalRamp": [
+          "#1d000d",
+          "#460228",
+          "#750545",
+          "#a61265",
+          "#cf4288",
+          "#fa6aad",
+          "#feb0cf",
+          "#ffe7f0"
+        ]
+      },
+      "node-domain": {
+        "role": "tertiary",
+        "displayName": "Node Domain",
+        "canonical": "#2f62d6",
+        "tonalRamp": [
+          "#00042f",
+          "#001765",
+          "#032ea0",
+          "#2152c5",
+          "#4378ee",
+          "#75a2fd",
+          "#b1cbfe",
+          "#e7effe"
+        ]
+      },
+      "node-workflow": {
+        "role": "tertiary",
+        "displayName": "Node Workflow",
+        "canonical": "#bf5212",
+        "tonalRamp": [
+          "#190500",
+          "#3f1602",
+          "#6b2800",
+          "#993e03",
+          "#c95b20",
+          "#f3814a",
+          "#fdb899",
+          "#feeae1"
+        ]
+      },
+      "node-story": {
+        "role": "tertiary",
+        "displayName": "Node Story",
+        "canonical": "#577f10",
+        "tonalRamp": [
+          "#060e00",
+          "#192a00",
+          "#304906",
+          "#486a08",
+          "#668f28",
+          "#8ab551",
+          "#afdc77",
+          "#d6ffa8"
+        ]
+      },
+      "node-spec": {
+        "role": "tertiary",
+        "displayName": "Node Spec",
+        "canonical": "#0d7f72",
+        "tonalRamp": [
+          "#010e0c",
+          "#042b26",
+          "#074a42",
+          "#0a6d61",
+          "#2d9285",
+          "#58b8a9",
+          "#80dfcf",
+          "#bcfef2"
+        ]
+      },
+      "node-task": {
+        "role": "tertiary",
+        "displayName": "Node Task",
+        "canonical": "#86650a",
+        "tonalRamp": [
+          "#110a00",
+          "#2f2203",
+          "#523c02",
+          "#76590a",
+          "#9d7b2b",
+          "#c29f52",
+          "#eac678",
+          "#feedc9"
+        ]
+      },
+      "node-iteration": {
+        "role": "tertiary",
+        "displayName": "Node Iteration",
+        "canonical": "#4f55d0",
+        "tonalRamp": [
+          "#060130",
+          "#19016f",
+          "#2e249f",
+          "#4649c3",
+          "#656fed",
+          "#8c9bfc",
+          "#bcc7fd",
+          "#eaeefd"
+        ]
+      },
+      "node-milestone": {
+        "role": "tertiary",
+        "displayName": "Node Milestone",
+        "canonical": "#a23bb8",
+        "tonalRamp": [
+          "#17001d",
+          "#3c0147",
+          "#650077",
+          "#8c22a2",
+          "#b34cc9",
+          "#da73f1",
+          "#efaffe",
+          "#fae7fe"
+        ]
+      },
+      "node-epic": {
+        "role": "tertiary",
+        "displayName": "Node Epic",
+        "canonical": "#c2364f",
+        "tonalRamp": [
+          "#1e0004",
+          "#490213",
+          "#7a0325",
+          "#aa1a3c",
+          "#d4475d",
+          "#ff6f80",
+          "#fdb4b8",
+          "#fce9ea"
+        ]
+      },
+      "node-pending": {
+        "role": "tertiary",
+        "displayName": "Node Pending",
+        "canonical": "#85827a",
+        "tonalRamp": [
+          "#0d0b06",
+          "#26241d",
+          "#424038",
+          "#605d56",
+          "#838078",
+          "#a7a49c",
+          "#cecac2",
+          "#f2eee5"
+        ]
+      },
+      "plate-dark": {
+        "role": "neutral",
+        "displayName": "Night Plate",
+        "canonical": "#0f0f0e",
+        "tonalRamp": [
+          "#0b0b0a",
+          "#242423",
+          "#40403f",
+          "#5e5e5c",
+          "#80807f",
+          "#a5a5a3",
+          "#cacac9",
+          "#eeeeed"
+        ],
+        "purpose": "Page ground (--bg), dark."
+      },
+      "plate-deep-dark": {
+        "role": "neutral",
+        "displayName": "Plate Deep Dark",
+        "canonical": "#0b0b0a",
+        "tonalRamp": [
+          "#0b0b0a",
+          "#242423",
+          "#40403e",
+          "#5e5e5c",
+          "#80807f",
+          "#a5a5a3",
+          "#cacac9",
+          "#eeeeed"
+        ]
+      },
+      "plate-raised-dark": {
+        "role": "neutral",
+        "displayName": "Plate Raised Dark",
+        "canonical": "#181817",
+        "tonalRamp": [
+          "#0b0b0a",
+          "#242423",
+          "#40403f",
+          "#5e5e5c",
+          "#80807f",
+          "#a5a5a3",
+          "#cacac9",
+          "#eeeeed"
+        ]
+      },
+      "plate-overlay-dark": {
+        "role": "neutral",
+        "displayName": "Plate Overlay Dark",
+        "canonical": "#242422",
+        "tonalRamp": [
+          "#0b0b09",
+          "#242422",
+          "#40403e",
+          "#5e5e5b",
+          "#80807e",
+          "#a5a5a2",
+          "#cbcbc8",
+          "#efefec"
+        ]
+      },
+      "plate-popover-dark": {
+        "role": "neutral",
+        "displayName": "Plate Popover Dark",
+        "canonical": "#1e1e1c",
+        "tonalRamp": [
+          "#0b0b09",
+          "#242422",
+          "#40403e",
+          "#5e5e5b",
+          "#80807e",
+          "#a5a5a2",
+          "#cbcbc8",
+          "#efefec"
+        ]
+      },
+      "plate-grid-dark": {
+        "role": "neutral",
+        "displayName": "Plate Grid Dark",
+        "canonical": "#171716",
+        "tonalRamp": [
+          "#0b0b0a",
+          "#242423",
+          "#40403f",
+          "#5e5e5c",
+          "#80807f",
+          "#a5a5a3",
+          "#cacac9",
+          "#eeeeed"
+        ]
+      },
+      "hairline-dark": {
+        "role": "neutral",
+        "displayName": "Hairline Dark",
+        "canonical": "#2b2a28",
+        "tonalRamp": [
+          "#0c0b09",
+          "#252422",
+          "#41403d",
+          "#5f5d5b",
+          "#81807e",
+          "#a6a4a2",
+          "#cccac8",
+          "#f0eeec"
+        ]
+      },
+      "hairline-strong-dark": {
+        "role": "neutral",
+        "displayName": "Hairline Strong Dark",
+        "canonical": "#6a6863",
+        "tonalRamp": [
+          "#0d0b07",
+          "#262420",
+          "#41403b",
+          "#5f5d58",
+          "#82807b",
+          "#a7a49f",
+          "#cdcac5",
+          "#f1eee8"
+        ]
+      },
+      "bone": {
+        "role": "neutral",
+        "displayName": "Bone",
+        "canonical": "#f1f0ec",
+        "tonalRamp": [
+          "#0c0b09",
+          "#252421",
+          "#40403d",
+          "#5e5e5a",
+          "#81807d",
+          "#a5a5a1",
+          "#cbcac7",
+          "#efeeea"
+        ],
+        "purpose": "Text and primary buttons in dark."
+      },
+      "bone-dim": {
+        "role": "neutral",
+        "displayName": "Bone Dim",
+        "canonical": "#a6a39c",
+        "tonalRamp": [
+          "#0d0b06",
+          "#26241e",
+          "#423f3a",
+          "#605d57",
+          "#838079",
+          "#a7a49d",
+          "#cdcac3",
+          "#f1eee7"
+        ]
+      },
+      "bone-faint": {
+        "role": "neutral",
+        "displayName": "Bone Faint",
+        "canonical": "#8d8a84",
+        "tonalRamp": [
+          "#0d0b07",
+          "#26241f",
+          "#423f3a",
+          "#605d58",
+          "#83807a",
+          "#a7a49e",
+          "#cdcac4",
+          "#f1eee7"
+        ]
+      },
+      "signal-pink-dark": {
+        "role": "primary",
+        "displayName": "Signal Pink (dark)",
+        "canonical": "#f27aa3",
+        "tonalRamp": [
+          "#1c010a",
+          "#470222",
+          "#77033d",
+          "#9d2c5a",
+          "#c6527c",
+          "#ef78a1",
+          "#feb1c8",
+          "#fce9ee"
+        ],
+        "purpose": "Links, focus, selection (--accent), dark."
+      },
+      "live-green-dark": {
+        "role": "secondary",
+        "displayName": "Live Green (dark)",
+        "canonical": "#b5d94a",
+        "tonalRamp": [
+          "#090d00",
+          "#1f2801",
+          "#384605",
+          "#526702",
+          "#728d10",
+          "#92b413",
+          "#b7dc4d",
+          "#ddff87"
+        ],
+        "purpose": "Agent working now (--live), dark."
+      },
+      "ok-dark": {
+        "role": "tertiary",
+        "displayName": "Ok Dark",
+        "canonical": "#4fd39a",
+        "tonalRamp": [
+          "#000f07",
+          "#002c1b",
+          "#084c32",
+          "#0c6f4b",
+          "#019866",
+          "#36c088",
+          "#66e7ad",
+          "#c4fedf"
+        ]
+      },
+      "warn-dark": {
+        "role": "tertiary",
+        "displayName": "Warn Dark",
+        "canonical": "#f2c14e",
+        "tonalRamp": [
+          "#110a00",
+          "#2f2202",
+          "#523c00",
+          "#765906",
+          "#a17908",
+          "#cc9d1c",
+          "#f4c350",
+          "#feedc8"
+        ]
+      },
+      "danger-dark": {
+        "role": "tertiary",
+        "displayName": "Danger Dark",
+        "canonical": "#f2787d",
+        "tonalRamp": [
+          "#1e0003",
+          "#49030f",
+          "#7a041f",
+          "#a12e3a",
+          "#ca545b",
+          "#f47a7f",
+          "#fdb5b5",
+          "#fce9e9"
+        ]
+      },
+      "st-done-dark": {
+        "role": "tertiary",
+        "displayName": "St Done Dark",
+        "canonical": "#78a6ff",
+        "tonalRamp": [
+          "#00062a",
+          "#011b5e",
+          "#133988",
+          "#3159ab",
+          "#527dd3",
+          "#75a3fb",
+          "#b1cbfc",
+          "#e8effc"
+        ]
+      },
+      "st-empty-dark": {
+        "role": "tertiary",
+        "displayName": "St Empty Dark",
+        "canonical": "#3a3936",
+        "tonalRamp": [
+          "#0c0b09",
+          "#252421",
+          "#41403d",
+          "#5f5d5a",
+          "#81807d",
+          "#a6a4a1",
+          "#cccac7",
+          "#f0eeea"
+        ]
+      },
+      "edge-dark": {
+        "role": "neutral",
+        "displayName": "Edge Dark",
+        "canonical": "#34322f",
+        "tonalRamp": [
+          "#0d0b08",
+          "#262421",
+          "#413f3c",
+          "#5f5d5a",
+          "#82807c",
+          "#a7a4a0",
+          "#cdcac6",
+          "#f1eeea"
+        ]
+      },
+      "node-concept-dark": {
+        "role": "tertiary",
+        "displayName": "Node Concept Dark",
+        "canonical": "#a594f9",
+        "tonalRamp": [
+          "#0e002b",
+          "#290263",
+          "#422985",
+          "#5f4aa8",
+          "#806ecf",
+          "#a493f8",
+          "#c9c2fe",
+          "#eeecfe"
+        ]
+      },
+      "node-feature-dark": {
+        "role": "tertiary",
+        "displayName": "Node Feature Dark",
+        "canonical": "#4fd39a",
+        "tonalRamp": [
+          "#000f07",
+          "#002c1b",
+          "#084c32",
+          "#0c6f4b",
+          "#019866",
+          "#36c088",
+          "#66e7ad",
+          "#c4fedf"
+        ]
+      },
+      "node-decision-dark": {
+        "role": "tertiary",
+        "displayName": "Node Decision Dark",
+        "canonical": "#f2c14e",
+        "tonalRamp": [
+          "#110a00",
+          "#2f2202",
+          "#523c00",
+          "#765906",
+          "#a17908",
+          "#cc9d1c",
+          "#f4c350",
+          "#feedc8"
+        ]
+      },
+      "node-constraint-dark": {
+        "role": "tertiary",
+        "displayName": "Node Constraint Dark",
+        "canonical": "#f2787d",
+        "tonalRamp": [
+          "#1e0003",
+          "#49030f",
+          "#7a041f",
+          "#a12e3a",
+          "#ca545b",
+          "#f47a7f",
+          "#fdb5b5",
+          "#fce9e9"
+        ]
+      },
+      "node-pattern-dark": {
+        "role": "tertiary",
+        "displayName": "Node Pattern Dark",
+        "canonical": "#45c8e6",
+        "tonalRamp": [
+          "#010e12",
+          "#032932",
+          "#054855",
+          "#07697c",
+          "#118fa8",
+          "#2cb6d4",
+          "#5fdefc",
+          "#d6f5fd"
+        ]
+      },
+      "node-glossary-dark": {
+        "role": "tertiary",
+        "displayName": "Node Glossary Dark",
+        "canonical": "#f08cbf",
+        "tonalRamp": [
+          "#1b010f",
+          "#45022c",
+          "#6f144b",
+          "#92376a",
+          "#b95b8d",
+          "#e27fb2",
+          "#ffaed6",
+          "#fce8f1"
+        ]
+      },
+      "node-domain-dark": {
+        "role": "tertiary",
+        "displayName": "Node Domain Dark",
+        "canonical": "#78a6ff",
+        "tonalRamp": [
+          "#00062a",
+          "#011b5e",
+          "#133988",
+          "#3159ab",
+          "#527dd3",
+          "#75a3fb",
+          "#b1cbfc",
+          "#e8effc"
+        ]
+      },
+      "node-workflow-dark": {
+        "role": "tertiary",
+        "displayName": "Node Workflow Dark",
+        "canonical": "#f5965a",
+        "tonalRamp": [
+          "#170600",
+          "#3c1800",
+          "#642f04",
+          "#914504",
+          "#bf6424",
+          "#e7894d",
+          "#feb990",
+          "#feeade"
+        ]
+      },
+      "node-story-dark": {
+        "role": "tertiary",
+        "displayName": "Node Story Dark",
+        "canonical": "#b5d94a",
+        "tonalRamp": [
+          "#090d00",
+          "#1f2801",
+          "#384605",
+          "#526702",
+          "#728d10",
+          "#92b413",
+          "#b7dc4d",
+          "#ddff87"
+        ]
+      },
+      "node-spec-dark": {
+        "role": "tertiary",
+        "displayName": "Node Spec Dark",
+        "canonical": "#3fd0bd",
+        "tonalRamp": [
+          "#010e0c",
+          "#042b26",
+          "#064a42",
+          "#096d61",
+          "#149485",
+          "#20bdab",
+          "#59e5d1",
+          "#bbfef2"
+        ]
+      },
+      "node-task-dark": {
+        "role": "tertiary",
+        "displayName": "Node Task Dark",
+        "canonical": "#e0a43a",
+        "tonalRamp": [
+          "#130900",
+          "#322002",
+          "#563a00",
+          "#7c5508",
+          "#a8750c",
+          "#d4982a",
+          "#fcbe58",
+          "#ffecd0"
+        ]
+      },
+      "node-iteration-dark": {
+        "role": "tertiary",
+        "displayName": "Node Iteration Dark",
+        "canonical": "#8f95ff",
+        "tonalRamp": [
+          "#08012e",
+          "#1e036a",
+          "#342d8d",
+          "#4f4eb1",
+          "#6f72d9",
+          "#9399fc",
+          "#bfc6fe",
+          "#ebedfe"
+        ]
+      },
+      "node-milestone-dark": {
+        "role": "tertiary",
+        "displayName": "Node Milestone Dark",
+        "canonical": "#e48af5",
+        "tonalRamp": [
+          "#17001c",
+          "#3d0047",
+          "#660375",
+          "#873197",
+          "#ad56be",
+          "#d57ce6",
+          "#f1aefe",
+          "#fbe6ff"
+        ]
+      },
+      "node-epic-dark": {
+        "role": "tertiary",
+        "displayName": "Node Epic Dark",
+        "canonical": "#ff8aa0",
+        "tonalRamp": [
+          "#1d0006",
+          "#490119",
+          "#780730",
+          "#9c314c",
+          "#c5566e",
+          "#ef7b92",
+          "#fdb3be",
+          "#fde9eb"
+        ]
+      },
+      "node-pending-dark": {
+        "role": "tertiary",
+        "displayName": "Node Pending Dark",
+        "canonical": "#7f7c75",
+        "tonalRamp": [
+          "#0d0b06",
+          "#26241e",
+          "#423f39",
+          "#605d57",
+          "#838079",
+          "#a7a49d",
+          "#cdcac3",
+          "#f2eee6"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display-hero": {
+        "displayName": "Display hero",
+        "purpose": "Marketing hero headline only; condensed caps at width 62%."
+      },
+      "display": {
+        "displayName": "Display",
+        "purpose": "App h1 and page titles; condensed caps at --display-stretch (74% app, 70% marketing)."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "h2 and modal titles."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "h3, card and feature titles; width 82%."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Sentence-case UI and prose at normal width (16px/1.6 on marketing)."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Uppercase field labels, table heads, section heads in --text-dim."
+      },
+      "control": {
+        "displayName": "Control",
+        "purpose": "Uppercase button, tab and toggle text."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "Martian Mono for ids, slugs, counts, relation names, badges and code only."
+      }
+    },
+    "shadows": [
+      {
+        "name": "shadow-pop",
+        "value": "0 10px 30px rgb(17 17 17 / 0.14), 0 1px 3px rgb(17 17 17 / 0.1)",
+        "purpose": "Floating overlays only (modal, search popover, tooltips). Dark: 0 12px 34px rgb(0 0 0 / 0.55), 0 1px 3px rgb(0 0 0 / 0.4)."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease",
+        "value": "cubic-bezier(0.2, 0.8, 0.2, 1)",
+        "purpose": "The one easing for state changes."
+      },
+      {
+        "name": "dur",
+        "value": "140ms",
+        "purpose": "The one duration for state changes; prefers-reduced-motion collapses it."
+      },
+      {
+        "name": "live-pulse",
+        "value": "2.4s var(--ease) infinite",
+        "purpose": "Live-dot ring pulse on live agent lanes."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "app-narrow",
+        "value": "640px"
+      },
+      {
+        "name": "app-tabs-wrap",
+        "value": "860px"
+      },
+      {
+        "name": "marketing-stack",
+        "value": "900px"
+      },
+      {
+        "name": "app-hide-email",
+        "value": "1100px"
+      }
+    ],
+    "themes": {
+      "light": ":root",
+      "dark": "@media (prefers-color-scheme: dark) :root:not([data-theme=\"light\"]), and :root[data-theme=\"dark\"]",
+      "toggleStorageKey": "brainz-theme"
+    },
+    "plateGrid": {
+      "value": "linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px) / 32px 32px on var(--bg-deep)",
+      "purpose": "Pan/zoom graph canvases only."
+    }
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Solid ink (bone in dark) uppercase action; one per view region.",
+      "html": "<button class=\"ds-btn ds-btn-primary\">New concept</button>",
+      "css": ".ds-btn { display: inline-flex; align-items: center; gap: 8px; font: 700 12px/1 var(--font-sans); text-transform: uppercase; letter-spacing: 0.06em; padding: 10px 14px; border-radius: var(--radius); border: 1px solid var(--border-strong); background: transparent; color: var(--text); cursor: pointer; transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease), color var(--dur) var(--ease); } .ds-btn-primary { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--on-accent); } .ds-btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); } .ds-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }"
+    },
+    {
+      "name": "Default Button",
+      "kind": "button",
+      "refersTo": "button-default",
+      "description": "Outlined uppercase button on the plate.",
+      "html": "<button class=\"ds-btn-default\">Focus</button>",
+      "css": ".ds-btn-default { font: 700 12px/1 var(--font-sans); text-transform: uppercase; letter-spacing: 0.06em; padding: 10px 14px; border-radius: var(--radius); border: 1px solid var(--border-strong); background: transparent; color: var(--text); cursor: pointer; transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease); } .ds-btn-default:hover { border-color: var(--text); background: var(--bg-overlay); } .ds-btn-default:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }"
+    },
+    {
+      "name": "Danger Button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "Red outline for destructive actions.",
+      "html": "<button class=\"ds-btn-danger\">Delete</button>",
+      "css": ".ds-btn-danger { font: 700 12px/1 var(--font-sans); text-transform: uppercase; letter-spacing: 0.06em; padding: 10px 14px; border-radius: var(--radius); border: 1px solid var(--danger); background: transparent; color: var(--danger); cursor: pointer; transition: background var(--dur) var(--ease); } .ds-btn-danger:hover { background: var(--danger-soft); } .ds-btn-danger:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }"
+    },
+    {
+      "name": "Text Field",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Recessed field with uppercase label; ink border and pink halo on focus.",
+      "html": "<label class=\"ds-field\"><span>Vault name</span><input class=\"ds-input\" placeholder=\"acme-crm\"></label>",
+      "css": ".ds-field { display: flex; flex-direction: column; gap: 6px; } .ds-field > span { font: 700 11.5px/1.2 var(--font-sans); text-transform: uppercase; letter-spacing: 0.07em; color: var(--text-dim); } .ds-input { font: 400 14px/1.45 var(--font-sans); color: var(--text); background: var(--bg-deep); border: 1px solid var(--border-strong); border-radius: var(--radius); padding: 9px 11px; outline: none; transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease); } .ds-input:hover { border-color: var(--text-dim); } .ds-input:focus { border-color: var(--text); box-shadow: 0 0 0 2px var(--accent-soft), inset 0 0 0 1px var(--text); } .ds-input::placeholder { color: var(--text-faint); }"
+    },
+    {
+      "name": "Shell Bar",
+      "kind": "nav",
+      "refersTo": "shell-bar",
+      "description": "The 52px pink app bar: mark on an ink tile, wordmark, crumb, ink tabs (current solid ink).",
+      "html": "<nav class=\"ds-shell\"><span class=\"ds-tile\"></span><b class=\"ds-word\">Brainz</b><span class=\"ds-crumb\">Acme CRM</span><a class=\"ds-tab on\">Graph</a><a class=\"ds-tab\">Board</a><a class=\"ds-tab\">Features</a></nav>",
+      "css": ".ds-shell { display: flex; align-items: center; gap: 14px; min-height: 52px; padding: 0 16px 0 12px; background: var(--shell); color: var(--shell-ink); } .ds-tile { width: 30px; height: 30px; background: #111111; border-radius: 2px; } .ds-word, .ds-crumb { font-family: var(--font-display); font-stretch: 78%; font-weight: 850; font-size: 21px; line-height: 1; text-transform: uppercase; } .ds-crumb { font-weight: 800; font-size: 19px; padding-left: 16px; border-left: 1px solid var(--shell-ink); } .ds-tab { font: 700 11.5px/1 var(--font-sans); text-transform: uppercase; letter-spacing: 0.06em; color: var(--shell-ink); padding: 9px 10px; border-radius: var(--radius); cursor: pointer; } .ds-tab:hover { background: rgb(17 17 17 / 0.1); } .ds-tab.on { background: var(--shell-tab); color: var(--shell-tab-ink); } .ds-tab:focus-visible { outline: 2px solid var(--shell-ink); outline-offset: 2px; }"
+    },
+    {
+      "name": "Badge and Lane Badge",
+      "kind": "chip",
+      "refersTo": "badge",
+      "description": "Mono hairline badge with a type dot; live lane badge on green tint with the pulsing dot.",
+      "html": "<span class=\"ds-badge\"><i class=\"ds-dot\" style=\"background:var(--node-feature)\"></i>feature</span> <span class=\"ds-lane\"><i class=\"ds-live\"></i>agent/scoring</span>",
+      "css": ".ds-badge, .ds-lane { display: inline-flex; align-items: center; gap: 6px; font: 500 11px/1.2 var(--font-mono); font-stretch: 85%; padding: 3px 6px; border-radius: var(--radius); } .ds-badge { border: 1px solid var(--border); color: var(--text-dim); } .ds-lane { background: var(--live-soft); color: var(--text); } .ds-dot, .ds-live { width: 7px; height: 7px; border-radius: 50%; } .ds-live { background: var(--live); animation: ds-pulse 2.4s var(--ease) infinite; } @keyframes ds-pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--live) 45%, transparent); } 70%, 100% { box-shadow: 0 0 0 5px transparent; } }"
+    },
+    {
+      "name": "Vault Tray",
+      "kind": "card",
+      "refersTo": "card",
+      "description": "Shared-border tray of specimen tiles: 0 gap, tiles overlap by 1px so hairlines are shared.",
+      "html": "<div class=\"ds-tray\"><a class=\"ds-tile-v\"><h3>Acme CRM</h3><span>36 concepts</span></a><a class=\"ds-tile-v\"><h3>Mobile app</h3><span>12 concepts</span></a></div>",
+      "css": ".ds-tray { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); padding: 1px 0 0 1px; } .ds-tile-v { display: flex; flex-direction: column; gap: 14px; min-height: 120px; border: 1px solid var(--border); margin: -1px 0 0 -1px; padding: 20px; color: var(--text); transition: background var(--dur) var(--ease); cursor: pointer; } .ds-tile-v:hover { background: var(--bg-raised); } .ds-tile-v h3 { margin: 0; font-family: var(--font-display); font-stretch: 82%; font-weight: 800; font-size: 18px; text-transform: uppercase; } .ds-tile-v span { font: 500 11px/1.2 var(--font-mono); color: var(--text-dim); }"
+    },
+    {
+      "name": "Graph Plate",
+      "kind": "custom",
+      "refersTo": "graph-canvas",
+      "description": "Pan/zoom canvas on the 32px plate grid; node discs in --node-*, selection in --accent.",
+      "html": "<svg class=\"ds-plate\" viewBox=\"0 0 240 140\"><line x1=\"60\" y1=\"70\" x2=\"170\" y2=\"40\" stroke=\"var(--accent)\" stroke-width=\"1.6\"/><line x1=\"60\" y1=\"70\" x2=\"160\" y2=\"110\" stroke=\"var(--edge)\"/><circle cx=\"60\" cy=\"70\" r=\"14\" fill=\"var(--node-feature)\" stroke=\"var(--accent)\" stroke-width=\"2.5\"/><circle cx=\"170\" cy=\"40\" r=\"9\" fill=\"var(--node-decision)\" stroke=\"var(--node-ring)\" stroke-width=\"1.5\"/><circle cx=\"160\" cy=\"110\" r=\"8\" fill=\"var(--node-pending)\" fill-opacity=\"0.25\" stroke=\"var(--node-pending)\" stroke-dasharray=\"3 3\"/></svg>",
+      "css": ".ds-plate { width: 100%; max-width: 480px; display: block; background-color: var(--bg-deep); background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px); background-size: 32px 32px; border: 1px solid var(--border); border-radius: var(--radius-lg); }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Autopsy Plate",
+    "overview": "The product's knowledge is a specimen pinned to a gridded lab plate: a cool grey ground, near-black ink, hairline shared-border grids, 2px corners, condensed uppercase headings, and one loud field of brain pink. The brand joke (a half-eaten zombie brain mark) is played straight against a precise, flat UI. Working screens are dense and calm; the pink field carries the identity so the content surfaces do not have to.\n\nLight and dark are both first-class. Light values sit on `:root`. Dark applies under `prefers-color-scheme: dark` unless `<html data-theme=\"light\">`, and always under `<html data-theme=\"dark\">`. The app's theme toggle (`ThemeToggle.svelte`) cycles Auto / Light / Dark and persists the choice in `localStorage[\"brainz-theme\"]` (Auto removes the key and the attribute). Marketing follows the OS only. The pink field and the ink tile are identical in both themes.\n\nThe system rejects violet-on-near-black dev-tool chrome and the soft rounded SaaS card grid. factory.com was a past style reference only; nothing of it (logo, wordmark, copy, imagery, fonts) is used.",
+    "keyCharacteristics": [
+      "Cool grey plate, near-black ink, hairline borders; flat at rest.",
+      "One committed pink field per surface (app top bar, marketing hero and nav), ink only on it.",
+      "Archivo condensed heavy caps for headings; Archivo for UI; Martian Mono for data only.",
+      "Two state hues from the mark: pink = selection / knowledge links, green = live agent work.",
+      "2px radii, shared-border trays, shadows only on floating overlays.",
+      "A 32px hairline plate grid behind pan/zoom graph canvases."
+    ],
+    "rules": [
+      {
+        "name": "The Ink On Pink Rule",
+        "body": "Anything placed on the pink field is ink (#111111) or `--shell-dim`. No white, no grey, no signal pink on pink. Primary buttons on pink are ink with pink text.",
+        "section": "colors"
+      },
+      {
+        "name": "The Two Mark Colours Rule",
+        "body": "Pink means selected / linked knowledge; green means an agent is working right now. Do not use either for decoration or generic success/brand emphasis.",
+        "section": "colors"
+      },
+      {
+        "name": "The Tokenised Paint Rule",
+        "body": "Every built-in graph, state and surface colour paints through a CSS custom property so both themes (and future layouts) inherit it. Literal hex is reserved for user-chosen type colours and theme-invariant ink/pink.",
+        "section": "colors"
+      },
+      {
+        "name": "The Mono Is Data Rule",
+        "body": "Martian Mono only for ids, slugs, counts, relation names, emails and code. Never for headings, prose or buttons.",
+        "section": "typography"
+      },
+      {
+        "name": "The Caps Are Headings Rule",
+        "body": "Condensed caps (h1-h3, `.display`, wordmark, crumb, big counts) are for headings and figures; body copy stays sentence case at normal width.",
+        "section": "typography"
+      },
+      {
+        "name": "The Overlays Only Rule",
+        "body": "A shadow means \"this floats and will go away\". Cards, panels, tiles and buttons never carry one.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** paint every built-in colour through its custom property (`--node-*`, `--st-*`, `--live`, `--accent`) so light and dark both work.",
+      "**Do** keep ink (#111111) as the only foreground on the pink field, and put the mark on an ink tile there.",
+      "**Do** use shared-border trays (0 gap, -1px overlap) for collections of tiles.",
+      "**Do** use Martian Mono for ids, slugs, counts and code, and Archivo condensed caps for headings and big figures.",
+      "**Do** reserve the 32px plate grid for pan/zoom canvases.",
+      "**Do** use one easing and duration for state changes (`--ease`, `--dur` 140ms); reduced motion collapses them.",
+      "**Do** check new node or state hues for >= 4:1 on `--bg-deep` in both themes."
+    ],
+    "donts": [
+      "**Don't** add shadows to cards, panels, tiles or buttons; `--shadow-pop` is for floating overlays only.",
+      "**Don't** round corners beyond 3px or introduce pill buttons.",
+      "**Don't** use pink or green as decoration: pink is selection/links, green is live agent work.",
+      "**Don't** spread pink beyond its one field per surface or use signal pink as a large fill.",
+      "**Don't** set prose, buttons or headings in Martian Mono.",
+      "**Don't** put small uppercase lines above headings; a heading stands alone.",
+      "**Don't** load fonts or assets from a CDN; fonts are self-hosted."
+    ]
+  }
+}

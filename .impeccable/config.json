@@ -29,6 +29,33 @@
         ],
         "createdAt": "2026-11-20T09:28:22.596Z",
         "reason": "direction contract (decision-brand-direction-autopsy-plate, chosen by James): the 32px plate grid sits only behind pan/zoom graph canvases"
+      },
+      {
+        "rule": "design-system-font",
+        "value": "*",
+        "files": [
+          ".impeccable/mocks/directions.html"
+        ],
+        "createdAt": "2026-11-21T06:31:38.952Z",
+        "reason": "direction-round mock: rejected directions A/B/D intentionally use other OFL faces; not shipped (gitignored)"
+      },
+      {
+        "rule": "design-system-font",
+        "value": "*",
+        "files": [
+          ".impeccable/mocks/page/brainz-directions.html"
+        ],
+        "createdAt": "2026-11-21T06:31:38.991Z",
+        "reason": "direction-round decision page (unpublished, gitignored), shows rejected directions' palettes and fonts"
+      },
+      {
+        "rule": "low-contrast",
+        "value": "*",
+        "files": [
+          ".impeccable/mocks/page/brainz-directions.html"
+        ],
+        "createdAt": "2026-11-21T06:31:39.022Z",
+        "reason": "direction-round decision page (unpublished, gitignored), shows rejected directions' palettes and fonts"
       }
     ]
   }

@@ -240,12 +240,12 @@ Scores leads 0-100. Recomputed on every
 		display: grid;
 		grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
 		align-items: start;
-		gap: 48px;
+		gap: 48px 64px;
 		padding-top: 64px;
 		padding-bottom: 80px;
 	}
 	h1 {
-		font-size: clamp(56px, 8vw, 116px);
+		font-size: clamp(56px, 7.2vw, 104px);
 		font-stretch: 62%;
 		font-weight: 850;
 		line-height: 0.84;
