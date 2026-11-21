@@ -142,6 +142,40 @@ describe("VaultDO dreaming", () => {
     expect(status).toMatchObject({ enabled: true, cadenceHours: 24, llm: null, inFlight: null });
   });
 
+  it("a lane move during the dream survives the dream's relation write (merged onto the current row)", async () => {
+    let vaultRef: VaultDO | null = null;
+    const ai = {
+      async run(model: string) {
+        if (model.includes("bge")) throw new Error("no embeddings in tests");
+        // After the snapshot, before the write: a runner moves the task to review.
+        vaultRef!.setLane({ id: "login-task", lane: { branch: "moved" }, state: "review" });
+        return { response: JSON.stringify(PROPOSALS) };
+      },
+    };
+    const { vault } = await seededVault(billed({ AI: ai }).env);
+    vaultRef = vault;
+    // The task takes login-flow's place in the redirect (keeps the dream inside the default loss rail).
+    vault.deleteConcept("login-flow");
+    await vault.upsertConcept({
+      id: "login-task",
+      title: "Login task",
+      type: "task",
+      body: "Uses [[session-refreshing]].",
+      tags: ["ready", "job-running"],
+      relations: { depends_on: ["session-refreshing"] },
+    });
+    vault.setLane({ id: "login-task", lane: { branch: "first" } });
+    const run = await vault.dreamRun();
+    expect(run.status).toBe("done");
+    expect(run.entry?.status).toBe("applied");
+    const t = vault.getConcept("login-task").concept!;
+    // The dream redirected the edge…
+    expect(t.neighbors).toContainEqual(expect.objectContaining({ id: "session-refresh", relation: "depends_on" }));
+    // …and kept what the runner wrote meanwhile.
+    expect(t.tags).toEqual(["ready", "job-review"]);
+    expect(t.lane?.branch).toBe("moved");
+  });
+
   it("one run merges duplicates, redirects edges, promotes an outcome; revert restores exactly", async () => {
     const { vault, db } = await seededVault(billed({ AI: fakeAi() }).env);
     const before = dump(db);

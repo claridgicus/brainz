@@ -610,41 +610,14 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
 
     take_task: async ({ id, takenBy }) =>
       guarded(async () => {
-        let target: ConceptMeta | undefined;
-        if (id) {
-          const concept = vault.getConcept(id);
-          if (!concept) return fail(`no task with id "${id}"`);
-          if (concept.type !== "task") return fail(`concept "${id}" is not a task`);
-          const status = concept.taskStatus ?? "open";
-          if (status !== "open") {
-            return fail(
-              `task "${id}" is already ${status}` +
-                (concept.takenBy ? ` (by ${concept.takenBy})` : ""),
-            );
-          }
-          target = concept;
-        } else {
-          const open = vault
-            .listConcepts({ type: "task" })
-            .filter((m) => (m.taskStatus ?? "open") === "open")
-            .sort(
-              (a, b) =>
-                (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id),
-            );
-          if (open.length === 0) return fail("no open tasks to take");
-          target = open[0];
+        // The status check and the claim run inside the note's write lock
+        // (core Vault.takeTask), so two processes can't both claim one task.
+        let saved: ConceptMeta;
+        try {
+          saved = await vault.takeTask({ id, takenBy });
+        } catch (err) {
+          return fail(err instanceof Error ? err.message : String(err));
         }
-
-        const takenAt = new Date().toISOString();
-        const saved = await vault.upsertConcept({
-          id: target.id,
-          title: target.title,
-          body: vault.getConcept(target.id)?.body ?? "",
-          type: "task",
-          taskStatus: "taken",
-          takenBy: takenBy?.trim() || "an agent",
-          takenAt,
-        });
 
         // Briefing: the task + its part_of domain + realizes / governed_by targets.
         const seedIds = [saved.id];
@@ -671,22 +644,13 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
 
     complete_task: async ({ id, outcome }) =>
       guarded(async () => {
-        const concept = vault.getConcept(id);
-        if (!concept) return fail(`no task with id "${id}"`);
-        if (concept.type !== "task") return fail(`concept "${id}" is not a task`);
-        if (!outcome?.trim()) return fail("complete_task requires a non-empty `outcome`");
-        const doneAt = new Date().toISOString();
-        const base = concept.body.endsWith("\n")
-          ? concept.body.replace(/\n+$/, "\n")
-          : `${concept.body}\n`;
-        const saved = await vault.upsertConcept({
-          id: concept.id,
-          title: concept.title,
-          body: `${base}\n## Outcome\n\n${outcome.trim()}\n`,
-          type: "task",
-          taskStatus: "done",
-          doneAt,
-        });
+        // Re-read and Outcome built under the note's write lock (core Vault.completeTask).
+        let saved: ConceptMeta;
+        try {
+          saved = await vault.completeTask(id, outcome);
+        } catch (err) {
+          return fail(err instanceof Error ? err.message : String(err));
+        }
         return ok({
           task: {
             ...compactMeta(saved),

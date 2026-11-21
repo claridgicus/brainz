@@ -191,6 +191,20 @@ describe("VaultDO writes never overwrite what landed during their await", () => 
   });
 });
 
+describe("VaultDO completeTask re-checks the row at commit", () => {
+  it("a type change that lands while completing is refused, never completed as a feature", async () => {
+    const { vault, fake } = await freshVault();
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "Do it.", type: "task" });
+    const completing = vault.completeTask({ id: "t1", outcome: "landed" });
+    // A write in the same millisecond that changes only the type (title, body
+    // and updated_at all equal) while completeTask hashes.
+    fake.db.prepare(`UPDATE concept SET type = 'feature' WHERE id = 't1'`).run();
+    await expect(completing).rejects.toThrow(/not a task/);
+    expect(vault.getConcept("t1").concept).toMatchObject({ type: "feature" });
+    expect(vault.getConcept("t1").concept?.taskStatus).not.toBe("done");
+  });
+});
+
 describe("VaultDO lease: the lane heartbeat keeps a claim alive", () => {
   it("a claim past the TTL is reclaimable only when its lane heartbeat is old too", async () => {
     const { vault, fake } = await freshVault();

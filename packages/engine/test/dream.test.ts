@@ -3,6 +3,7 @@ import {
   DREAM_DEFAULTS,
   DREAM_SETTINGS_DEFAULTS,
   advanceSweep,
+  mergeDreamConcept,
   decideEntry,
   diaryEntry,
   dreamOptionsFromSettings,
@@ -456,5 +457,35 @@ describe("per-vault settings", () => {
     const replan = planDeep(pending, later, { now: NOW });
     expect(replan.rejected.missing).toBe(1);
     expect(replan.applied.map((a) => a.kind)).toEqual(["promote"]);
+  });
+});
+
+describe("mergeDreamConcept", () => {
+  const base = {
+    id: "t",
+    title: "T",
+    type: "task",
+    status: "active",
+    tags: ["job-running"],
+    codeAreas: [],
+    taskStatus: "taken" as const,
+    takenBy: "w",
+    relations: {},
+    body: "Body.\n",
+  };
+  it("applies only what the dream changed; everything else is the concept as it is now", () => {
+    const after = { ...base, relations: { related_to: ["x"] } };
+    const current = { ...base, tags: ["job-review"], body: "Edited.\n", taskStatus: "done" as const };
+    expect(mergeDreamConcept(base, after, current)).toEqual({ ...current, relations: { related_to: ["x"] } });
+  });
+  it("a field both changed takes the dream's value; a create or a vanished concept is written as planned", () => {
+    const after = { ...base, body: "Merged.\n" };
+    expect(mergeDreamConcept(base, after, { ...base, body: "Edited.\n" }).body).toBe("Merged.\n");
+    expect(mergeDreamConcept(null, after, { ...base, tags: ["z"] })).toEqual(after);
+    expect(mergeDreamConcept(base, after, null)).toEqual(after);
+  });
+  it("drops an optional field the dream cleared", () => {
+    const after = { ...base, takenBy: undefined };
+    expect(mergeDreamConcept(base, after, base)).not.toHaveProperty("takenBy");
   });
 });

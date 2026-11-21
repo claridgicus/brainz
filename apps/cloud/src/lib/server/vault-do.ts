@@ -25,6 +25,7 @@ import type { DurableObjectState, SqlStorage } from "@cloudflare/workers-types";
 import {
   advanceSweep,
   assembleContext,
+  mergeDreamConcept,
   bfsRelated,
   BurndownInputError,
   computeBurndown,
@@ -1370,8 +1371,10 @@ export class VaultDO {
       const body = `${base}\n## Outcome\n\n${outcome}\n`;
       const hash = await sha256Hex(`${row.title}\n\n${body}`);
       const now = this.#getRow(args.id);
-      const unchanged =
-        now !== null && now.body === row.body && now.title === row.title && now.updated_at === row.updated_at;
+      // Same row, compared whole (a same-millisecond write that changed only
+      // the type must not slip through), and still a task at commit time.
+      const unchanged = now !== null && JSON.stringify(now) === JSON.stringify(row);
+      if (now !== null && now.type !== "task") throw new Error(`concept "${args.id}" is not a task`);
       if (!unchanged) {
         if (attempt < 5) continue;
         throw new ConflictError(`task "${args.id}" kept changing while completing it; try again`);
@@ -1938,30 +1941,32 @@ export class VaultDO {
     if (concepts > 0 || this.#dreamCheckpoint()) await this.#scheduleDream();
   }
 
+  #rowToDreamConcept(row: ConceptRow): DreamConcept {
+    const meta = this.#rowToMeta(row);
+    return {
+      id: meta.id,
+      title: meta.title,
+      type: meta.type,
+      status: meta.status,
+      ...(meta.product !== undefined ? { product: meta.product } : {}),
+      tags: meta.tags,
+      codeAreas: meta.codeAreas ?? [],
+      ...(meta.taskStatus !== undefined ? { taskStatus: meta.taskStatus } : {}),
+      ...(meta.takenBy !== undefined ? { takenBy: meta.takenBy } : {}),
+      ...(meta.takenAt !== undefined ? { takenAt: meta.takenAt } : {}),
+      ...(meta.doneAt !== undefined ? { doneAt: meta.doneAt } : {}),
+      relations: JSON.parse(row.relations_json) as Record<string, string[]>,
+      body: row.body,
+      ...(meta.createdAt !== undefined ? { createdAt: meta.createdAt } : {}),
+      ...(meta.updatedAt !== undefined ? { updatedAt: meta.updatedAt } : {}),
+    };
+  }
+
   #dreamSnapshot(): DreamSnapshot {
     const concepts: DreamConcept[] = this.#sql
       .exec<ConceptRow>(`SELECT * FROM concept ORDER BY id`)
       .toArray()
-      .map((row) => {
-        const meta = this.#rowToMeta(row);
-        return {
-          id: meta.id,
-          title: meta.title,
-          type: meta.type,
-          status: meta.status,
-          ...(meta.product !== undefined ? { product: meta.product } : {}),
-          tags: meta.tags,
-          codeAreas: meta.codeAreas ?? [],
-          ...(meta.taskStatus !== undefined ? { taskStatus: meta.taskStatus } : {}),
-          ...(meta.takenBy !== undefined ? { takenBy: meta.takenBy } : {}),
-          ...(meta.takenAt !== undefined ? { takenAt: meta.takenAt } : {}),
-          ...(meta.doneAt !== undefined ? { doneAt: meta.doneAt } : {}),
-          relations: JSON.parse(row.relations_json) as Record<string, string[]>,
-          body: row.body,
-          ...(meta.createdAt !== undefined ? { createdAt: meta.createdAt } : {}),
-          ...(meta.updatedAt !== undefined ? { updatedAt: meta.updatedAt } : {}),
-        };
-      });
+      .map((row) => this.#rowToDreamConcept(row));
     const vectors = new Map<string, Float32Array>();
     for (const row of this.#sql
       .exec<{ concept_id: string; vector: ArrayBuffer }>(`SELECT concept_id, vector FROM embedding`)
@@ -2022,9 +2027,12 @@ export class VaultDO {
   async #applyDreamPlan(plan: DreamPlan): Promise<DreamPreimage[]> {
     const preimages: DreamPreimage[] = [];
     for (const op of plan.ops) {
-      const before = this.#getRow(op.id);
-      if (op.after) await this.#writeDreamConcept(op.after);
-      else this.deleteConcept(op.id);
+      let before: ConceptRow | null;
+      if (op.after) before = await this.#writeDreamConcept(op.before, op.after);
+      else {
+        before = this.#getRow(op.id);
+        this.deleteConcept(op.id);
+      }
       const after = this.#getRow(op.id);
       preimages.push({
         id: op.id,
@@ -2079,35 +2087,55 @@ export class VaultDO {
     return entry;
   }
 
-  /** Write a planned concept exactly as given (dream-owned timestamps), rebuilding edges/FTS/embedding. */
-  async #writeDreamConcept(c: DreamConcept): Promise<void> {
-    const body = c.body.endsWith("\n") ? c.body : `${c.body}\n`;
-    const hash = await sha256Hex(`${c.title}\n\n${body}`);
-    // Dream snapshots don't carry burndown fields: keep the stored ones.
-    const prior = this.#getRow(c.id);
-    this.#putRow({
-      start_date: prior?.start_date ?? null,
-      end_date: prior?.end_date ?? null,
-      estimate: prior?.estimate ?? null,
-      lane_json: prior?.lane_json ?? null,
-      id: c.id,
-      title: c.title,
-      type: this.#resolveType(c.type),
-      status: c.status,
-      product: c.product ?? null,
-      tags_json: JSON.stringify(c.tags),
-      code_areas_json: JSON.stringify(c.codeAreas),
-      task_status: c.taskStatus ?? null,
-      taken_by: c.takenBy ?? null,
-      taken_at: c.takenAt ?? null,
-      done_at: c.doneAt ?? null,
-      relations_json: JSON.stringify(c.relations),
-      body,
-      hash,
-      created_at: c.createdAt ?? null,
-      updated_at: c.updatedAt ?? null,
-    });
-    await this.#reembedIfStale(c.id);
+  /**
+   * Write one dream op onto the concept as it is NOW (engine
+   * mergeDreamConcept): only the fields the dream changed (`before` →
+   * `after`) take the dream's value; tags, claim, body and the rest keep
+   * whatever was written since the snapshot, and burndown fields and the lane
+   * are never the dream's. The hash await (only when title/body change) comes
+   * before a synchronous re-check and write; if the row moved meanwhile, the
+   * merge is redone. Returns the row as it was right before the write (the
+   * revert preimage).
+   */
+  async #writeDreamConcept(before: DreamConcept | null, after: DreamConcept): Promise<ConceptRow | null> {
+    for (let attempt = 0; ; attempt++) {
+      const cur = this.#getRow(after.id);
+      const merged = mergeDreamConcept(before, after, cur ? this.#rowToDreamConcept(cur) : null);
+      const body = merged.body.endsWith("\n") ? merged.body : `${merged.body}\n`;
+      const hash =
+        cur && cur.title === merged.title && cur.body === body
+          ? cur.hash
+          : await sha256Hex(`${merged.title}\n\n${body}`);
+      const now = this.#getRow(after.id);
+      if (JSON.stringify(now) !== JSON.stringify(cur)) {
+        if (attempt < 5) continue;
+        throw new ConflictError(`concept "${after.id}" kept changing while the dream wrote it`);
+      }
+      this.#putRow({
+        start_date: cur?.start_date ?? null,
+        end_date: cur?.end_date ?? null,
+        estimate: cur?.estimate ?? null,
+        lane_json: cur?.lane_json ?? null,
+        id: merged.id,
+        title: merged.title,
+        type: this.#resolveType(merged.type),
+        status: merged.status,
+        product: merged.product ?? null,
+        tags_json: JSON.stringify(merged.tags),
+        code_areas_json: JSON.stringify(merged.codeAreas),
+        task_status: merged.taskStatus ?? null,
+        taken_by: merged.takenBy ?? null,
+        taken_at: merged.takenAt ?? null,
+        done_at: merged.doneAt ?? null,
+        relations_json: JSON.stringify(merged.relations),
+        body,
+        hash,
+        created_at: merged.createdAt ?? null,
+        updated_at: merged.updatedAt ?? null,
+      });
+      await this.#reembedIfStale(merged.id);
+      return cur;
+    }
   }
 
   /** Upsert a full concept row verbatim and rebuild its derived state (edges, FTS). */

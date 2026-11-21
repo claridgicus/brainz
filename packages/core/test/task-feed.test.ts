@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { taskFeedResultSchema } from "@brainz/contracts";
+import { readFrontmatter } from "@brainz/engine";
 import { UnknownScopeError, Vault } from "../src/index.js";
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -251,5 +252,76 @@ describe("lane writes keep the note intact under concurrent writers", () => {
     const vault = await makeVault();
     await mkdir(vault.taskEventsPath, { recursive: true }); // EISDIR on read
     expect(() => vault.taskFeed({ since: "tf1.log.a.b" })).toThrow();
+  });
+});
+
+describe("locked task lifecycle and verbatim lane writes", () => {
+  it("lane writes keep hand-written body bytes exactly (no newline added, empty stays empty)", async () => {
+    const vault = await makeVault();
+    const cases: Record<string, string> = {
+      "no-newline.md": "---\nid: no-newline\ntitle: A\ntype: task\n---\nlast line",
+      "empty.md": "---\nid: empty\ntitle: B\ntype: task\n---\n",
+      "rules.md": "---\nid: rules\ntitle: C\ntype: task\n---\n\n---\n\nkeep   spacing  \n\n\n",
+    };
+    for (const [name, raw] of Object.entries(cases)) await writeFile(path.join(vault.dir, "concepts", name), raw);
+    await vault.reindex();
+    for (const [name, raw] of Object.entries(cases)) {
+      const id = name.replace(/\.md$/, "");
+      const body = raw.slice(raw.indexOf("\n---\n") + 5);
+      await vault.setLane(id, { branch: "b" }, "running");
+      const after = await readFile(path.join(vault.dir, "concepts", name), "utf8");
+      expect(readFrontmatter(after).content).toBe(body);
+      expect(after.endsWith(body)).toBe(true);
+      await vault.clearLane(id);
+      expect((await readFile(path.join(vault.dir, "concepts", name), "utf8")).endsWith(body)).toBe(true);
+    }
+  });
+
+  it("two writers claiming one task: exactly one wins (the status check runs under the lock)", async () => {
+    const vault = await makeVault();
+    const other = await makeVault(vault.dir);
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "x", type: "task" });
+    const results = await Promise.allSettled([
+      vault.takeTask({ id: "t1", takenBy: "a" }),
+      other.takeTask({ id: "t1", takenBy: "b" }),
+    ]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(results.find((r) => r.status === "rejected")).toMatchObject({ reason: expect.objectContaining({ message: expect.stringMatching(/already taken/) }) });
+    expect(vault.taskEvents().filter((e) => e.kind === "taken")).toHaveLength(1);
+    // With no id, each caller gets a different open task.
+    await vault.upsertConcept({ id: "t2", title: "T2", body: "x", type: "task" });
+    await vault.upsertConcept({ id: "t3", title: "T3", body: "x", type: "task" });
+    const [x, y] = await Promise.all([vault.takeTask({ takenBy: "a" }), other.takeTask({ takenBy: "b" })]);
+    expect(new Set([x.id, y.id])).toEqual(new Set(["t2", "t3"]));
+    await expect(vault.takeTask({})).rejects.toThrow(/no open tasks/);
+  });
+
+  it("complete_task builds its Outcome from the body as it is when the lock is held", async () => {
+    const vault = await makeVault();
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "Original.", type: "task", taskStatus: "taken", takenBy: "w" });
+    const [, done] = await Promise.all([
+      vault.upsertConcept({ id: "t1", title: "T1", body: "Edited while waiting." }),
+      vault.completeTask("t1", "landed abc"),
+    ]);
+    expect(done.taskStatus).toBe("done");
+    expect(done.body).toBe("Edited while waiting.\n\n## Outcome\n\nlanded abc\n");
+    await expect(vault.completeTask("t1", "  ")).rejects.toThrow(/non-empty/);
+    await vault.upsertConcept({ id: "f1", title: "F1", body: "", type: "feature" });
+    await expect(vault.completeTask("f1", "x")).rejects.toThrow(/not a task/);
+  });
+
+  it("a malformed decision line (unknown change) is skipped, and the page still parses", async () => {
+    const vault = await makeVault();
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task" });
+    const c = vault.taskFeed().cursor;
+    await appendFile(
+      vault.taskEventsPath,
+      '{"at":"2026-11-21T00:00:00.000Z","task":"t1","kind":"decision","concept":"d1","change":"typo"}\n' +
+        '{"at":"2026-11-21T00:00:00.000Z","task":"t1","kind":"decision","change":"edited"}\n' +
+        '{"at":"2026-11-21T00:00:01.000Z","task":"t1","kind":"decision","concept":"d1","change":"linked"}\n',
+    );
+    const page = vault.taskFeed({ since: c });
+    expect(taskFeedResultSchema.safeParse(page).success).toBe(true);
+    expect(page.events).toEqual([{ at: "2026-11-21T00:00:01.000Z", task: "t1", kind: "decision", concept: "d1", change: "linked" }]);
   });
 });

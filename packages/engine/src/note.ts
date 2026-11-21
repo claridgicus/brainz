@@ -178,6 +178,16 @@ export function serializeNote(frontmatter: Record<string, unknown>, body: string
 }
 
 /**
+ * Replace a note's frontmatter and keep its body exactly: `content` is the
+ * raw text after the closing `---` (readFrontmatter's `content`) and is
+ * appended byte for byte, with no newline added. For writes that change only
+ * fields (lanes), so a hand-written body is never touched.
+ */
+export function replaceFrontmatter(frontmatter: Record<string, unknown>, content: string): string {
+  return matter.stringify("", frontmatter).replace(/\n$/, "") + content;
+}
+
+/**
  * Extract wiki-link targets ([[id]] and [[id|label]]) from a markdown body,
  * ignoring links inside fenced code blocks and inline code spans.
  * Returns unique ids in order of first appearance.

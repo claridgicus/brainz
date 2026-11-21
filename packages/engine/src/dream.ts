@@ -346,6 +346,48 @@ function jaccard(a: Set<string>, b: Set<string>): number {
 }
 
 /** Lexical similarity: identical title slugs ⇒ 1, else token Jaccard over title + body. */
+/** The DreamConcept fields a dream write can change. */
+const DREAM_CONCEPT_FIELDS = [
+  "title",
+  "type",
+  "status",
+  "product",
+  "tags",
+  "codeAreas",
+  "taskStatus",
+  "takenBy",
+  "takenAt",
+  "doneAt",
+  "relations",
+  "body",
+  "createdAt",
+  "updatedAt",
+] as const satisfies readonly (keyof DreamConcept)[];
+
+/**
+ * Three-way merge of one dream write against the concept as it is NOW. The
+ * dream planned `before` → `after` from a snapshot; anything written since
+ * (a lane move, a claim, an edit) is in `current`. Each field the dream
+ * changed takes the dream's value; every other field keeps the current one,
+ * so a dream that only adds a link never puts back a tag, claim or body from
+ * its snapshot. With no `current` (gone meanwhile) or no `before` (a dream
+ * create), the dream's concept is written as planned.
+ */
+export function mergeDreamConcept(
+  before: DreamConcept | null,
+  after: DreamConcept,
+  current: DreamConcept | null,
+): DreamConcept {
+  if (!before || !current) return after;
+  const same = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  const merged: Record<string, unknown> = { ...current, id: after.id };
+  for (const f of DREAM_CONCEPT_FIELDS) {
+    if (!same(before[f], after[f])) merged[f] = after[f];
+  }
+  for (const f of DREAM_CONCEPT_FIELDS) if (merged[f] === undefined) delete merged[f];
+  return merged as unknown as DreamConcept;
+}
+
 export function lexicalSimilarity(a: DreamConcept, b: DreamConcept): number {
   if (slugify(a.title) !== "" && slugify(a.title) === slugify(b.title)) return 1;
   return jaccard(tokens(`${a.title} ${a.body}`), tokens(`${b.title} ${b.body}`));

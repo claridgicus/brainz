@@ -25,6 +25,7 @@ export {
   normalizeEstimate,
   parseNote,
   readFrontmatter,
+  replaceFrontmatter,
   serializeNote,
 } from "./note.js";
 export type { NoteMeta, ParsedNote, ParseNoteOptions } from "./note.js";
@@ -178,6 +179,7 @@ export {
   normalizeDreamSettings,
   parseRemResponse,
   patchDreamSettings,
+  mergeDreamConcept,
   planDeep,
   remChunkPrompt,
   renderDiaryEntry,

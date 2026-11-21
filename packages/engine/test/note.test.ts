@@ -4,6 +4,7 @@ import {
   extractWikiLinks,
   parseNote,
   readFrontmatter,
+  replaceFrontmatter,
   serializeNote,
 } from "../src/note.js";
 import { slugify } from "../src/slugify.js";
@@ -194,6 +195,15 @@ describe("serializeNote / readFrontmatter", () => {
     expect(md).toBe("---\nid: t\ntitle: T\nlane:\n  branch: b\n---\n---\n\nDo work\n");
     expect(readFrontmatter(md).content).toBe(body);
     expect(parseNote(md, { fallbackId: "t" }).meta.lane).toEqual({ branch: "b" });
+  });
+
+  it("replaceFrontmatter keeps hand-written body bytes exactly (no newline added)", () => {
+    for (const raw of ["---\nid: t\n---\nlast line", "---\nid: t\n---\n", "---\nid: t\n---\n\n---\n\nrule\n\n"]) {
+      const { frontmatter, content } = readFrontmatter(raw);
+      const out = replaceFrontmatter({ ...frontmatter, lane: { branch: "b" } }, content);
+      expect(readFrontmatter(out).content).toBe(content);
+      expect(out.endsWith(content)).toBe(true);
+    }
   });
 
   it("is byte-identical to matter.stringify for an ordinary body", () => {

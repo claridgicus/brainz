@@ -16,6 +16,7 @@ import {
   normalizeLane,
   selectFeedPage,
   taskFeedFilter,
+  DECISION_CHANGES,
   DECISION_TYPES,
   TASK_FEED_MAX_SCAN,
   missingTaskHistory,
@@ -38,6 +39,8 @@ import {
   packVector,
   parseNote,
   readFrontmatter,
+  replaceFrontmatter,
+  mergeDreamConcept,
   rrfFuse,
   serializeNote,
   slugify,
@@ -85,6 +88,7 @@ import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import { openDb } from "./db.js";
 import { withNoteLock } from "./note-lock.js";
+import { writeFileAtomic } from "./atomic-write.js";
 import { serializeDreamConcept, type LocalDreamOp, type LocalDreamRecord } from "./dream.js";
 import { createEmbedder, type Embedder, type EmbeddingConfig } from "./embeddings.js";
 
@@ -117,12 +121,47 @@ function parseFeedLine(line: string): TaskFeedEvent | null {
     if (e.backfilled === true) out.backfilled = true;
     if (Array.isArray(e.fields)) out.fields = e.fields.filter((f): f is string => typeof f === "string");
     if (typeof e.concept === "string") out.concept = e.concept;
-    if (typeof e.change === "string") out.change = e.change;
+    if (e.change !== undefined) {
+      // Only the declared kinds reach the wire; a hand-mangled line is skipped
+      // (it still advances the cursor), never served as an invalid page.
+      if (!(DECISION_CHANGES as readonly string[]).includes(e.change as string)) return null;
+      out.change = e.change;
+    }
+    if (e.kind === "decision" && (out.concept === undefined || out.change === undefined)) return null;
     if (e.kind === "lane") out.lane = e.lane ? (normalizeLane(e.lane) ?? null) : null;
     return out;
   } catch {
     return null;
   }
+}
+
+/** Writes inside a note's lock: ownership-checked, atomic, indexed at once. */
+interface NoteWriter {
+  write(filePath: string, text: string): Promise<void>;
+  remove(filePath: string): Promise<void>;
+}
+
+/** A note's current state as a DreamConcept (the third side of a dream merge). */
+function dreamConceptOf(raw: string, fallbackId: string): DreamConcept {
+  const { meta, body, relations } = parseNote(raw, { fallbackId });
+  const c: DreamConcept = {
+    id: meta.id,
+    title: meta.title,
+    type: meta.type,
+    status: meta.status,
+    tags: meta.tags,
+    codeAreas: meta.codeAreas ?? [],
+    relations,
+    body,
+  };
+  if (meta.product !== undefined) c.product = meta.product;
+  if (meta.taskStatus !== undefined) c.taskStatus = meta.taskStatus;
+  if (meta.takenBy !== undefined) c.takenBy = meta.takenBy;
+  if (meta.takenAt !== undefined) c.takenAt = meta.takenAt;
+  if (meta.doneAt !== undefined) c.doneAt = meta.doneAt;
+  if (meta.createdAt !== undefined) c.createdAt = meta.createdAt;
+  if (meta.updatedAt !== undefined) c.updatedAt = meta.updatedAt;
+  return c;
 }
 
 interface VaultConfig {
@@ -269,6 +308,13 @@ export class Vault {
 
   /** Reindex a single file (or remove its rows if the file is gone). */
   async #reindexFile(filePath: string): Promise<void> {
+    const pending: PendingEmbedding[] = [];
+    this.#indexNow(filePath, pending);
+    await this.#embedPending(pending);
+  }
+
+  /** Index one file synchronously (or drop its rows if it is gone); embeddings are queued in `pending`. */
+  #indexNow(filePath: string, pending: PendingEmbedding[]): void {
     if (!fs.existsSync(filePath)) {
       const row = this.#db
         .prepare("SELECT id FROM concepts WHERE file_path = ?")
@@ -276,9 +322,7 @@ export class Vault {
       if (row) this.#removeConcept(row.id);
       return;
     }
-    const pending: PendingEmbedding[] = [];
     this.#indexFile(filePath, pending);
-    await this.#embedPending(pending);
   }
 
   #indexFile(filePath: string, pending: PendingEmbedding[]): void {
@@ -633,11 +677,11 @@ export class Vault {
     const id = input.id?.trim() || slugify(title);
     if (!id) throw new Error(`could not derive an id from title: ${JSON.stringify(input.title)}`);
     const target = this.getConcept(id)?.filePath ?? path.join(this.dir, "concepts", `${id}.md`);
-    return this.#withNoteLock(target, () => this.#upsertLocked(id, title, input));
+    return this.#withNoteLock(target, (w) => this.#upsertLocked(w, id, title, input));
   }
 
   /** upsertConcept's read → merge → write → history, under the note's write lock. */
-  async #upsertLocked(id: string, title: string, input: UpsertInput): Promise<Concept> {
+  async #upsertLocked(w: NoteWriter, id: string, title: string, input: UpsertInput): Promise<Concept> {
     const existing = this.getConcept(id);
     let filePath: string;
     let data: Record<string, unknown>;
@@ -681,9 +725,7 @@ export class Vault {
 
     const body = input.body.endsWith("\n") ? input.body : `${input.body}\n`;
     const before = this.#taskState(id);
-    await fsp.mkdir(path.dirname(filePath), { recursive: true });
-    await fsp.writeFile(filePath, serializeNote(data, body));
-    await this.#reindexFile(filePath);
+    await w.write(filePath, serializeNote(data, body));
     this.#recordTaskDiff(before, this.#taskState(id));
 
     const saved = this.getConcept(id);
@@ -699,17 +741,15 @@ export class Vault {
   async deleteConcept(id: string): Promise<{ deleted: boolean }> {
     const known = this.getConcept(id);
     if (!known) return { deleted: false };
-    return this.#withNoteLock(known.filePath, () => this.#deleteLocked(id));
+    return this.#withNoteLock(known.filePath, (w) => this.#deleteLocked(w, id));
   }
 
-  async #deleteLocked(id: string): Promise<{ deleted: boolean }> {
+  async #deleteLocked(w: NoteWriter, id: string): Promise<{ deleted: boolean }> {
     const existing = this.getConcept(id);
     if (!existing) return { deleted: false };
     const before = this.#taskState(id);
-    await fsp.rm(existing.filePath, { force: true });
-    // File is gone → #reindexFile drops the concept's rows (and its edges/FTS/
-    // embedding via #removeConcept).
-    await this.#reindexFile(existing.filePath);
+    // File gone → indexing drops the concept's rows (edges/FTS/embedding).
+    await w.remove(existing.filePath);
     this.#recordTaskDiff(before, null);
     return { deleted: true };
   }
@@ -717,10 +757,10 @@ export class Vault {
   async link(from: string, to: string, relation = "related_to"): Promise<void> {
     const known = this.getConcept(from);
     if (!known) throw new Error(`unknown concept: ${from}`);
-    await this.#withNoteLock(known.filePath, () => this.#linkLocked(from, to, relation));
+    await this.#withNoteLock(known.filePath, (w) => this.#linkLocked(w, from, to, relation));
   }
 
-  async #linkLocked(from: string, to: string, relation: string): Promise<void> {
+  async #linkLocked(w: NoteWriter, from: string, to: string, relation: string): Promise<void> {
     const source = this.getConcept(from);
     if (!source) throw new Error(`unknown concept: ${from}`);
 
@@ -742,8 +782,7 @@ export class Vault {
     data.relations = relations;
 
     const before = this.#taskState(from);
-    await fsp.writeFile(source.filePath, serializeNote(data, parsed.content));
-    await this.#reindexFile(source.filePath);
+    await w.write(source.filePath, replaceFrontmatter(data, parsed.content));
     this.#recordTaskDiff(before, this.#taskState(from));
   }
 
@@ -955,7 +994,7 @@ export class Vault {
   ): Promise<Concept> {
     const known = this.getConcept(id);
     if (!known) throw new Error(`unknown task: ${id}`);
-    return this.#withNoteLock(known.filePath, async () => {
+    return this.#withNoteLock(known.filePath, async (w) => {
       const task = this.getConcept(id);
       if (!task) throw new Error(`unknown task: ${id}`);
       if (task.type !== "task") throw new Error(`not a task: ${id} (type ${task.type})`);
@@ -966,8 +1005,8 @@ export class Vault {
       else delete data.lane;
       if (state !== undefined) data.tags = laneStateTags(task.tags, state);
       const before = this.#taskState(id);
-      await fsp.writeFile(task.filePath, serializeNote(data, content));
-      await this.#reindexFile(task.filePath);
+      // Frontmatter only: the body bytes after the closing `---` are kept verbatim.
+      await w.write(task.filePath, replaceFrontmatter(data, content));
       this.#recordTaskDiff(before, this.#taskState(id));
       const saved = this.getConcept(id);
       if (!saved) throw new Error(`failed to index lane write: ${id}`);
@@ -981,10 +1020,106 @@ export class Vault {
    * have written it since, and the history diff must start from what is
    * really there.
    */
-  async #withNoteLock<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
-    return withNoteLock(path.join(this.dir, ".brainz", "locks"), filePath, async () => {
-      await this.#reindexFile(filePath);
-      return fn();
+  async #withNoteLock<T>(filePath: string, fn: (w: NoteWriter) => Promise<T>): Promise<T> {
+    // Embeddings (a network call) are queued inside and run after the lock is
+    // released, so no long await sits in the locked section.
+    const pending: PendingEmbedding[] = [];
+    const result = await withNoteLock(path.join(this.dir, ".brainz", "locks"), filePath, async (assertOwned) => {
+      this.#indexNow(filePath, pending);
+      return fn({
+        write: async (target, text) => {
+          await assertOwned();
+          await writeFileAtomic(target, text);
+          this.#indexNow(target, pending);
+        },
+        remove: async (target) => {
+          await assertOwned();
+          await fsp.rm(target, { force: true });
+          this.#indexNow(target, pending);
+        },
+      });
+    });
+    await this.#embedPending(pending);
+    return result;
+  }
+
+  /**
+   * take_task, locally (SPEC.md "Tasks"): the status check and the claim run
+   * inside the note's write lock against the file as it is now, so two
+   * processes can't both claim one task. With no id, the oldest open task
+   * that is still open when its lock is held. Errors name the reason.
+   */
+  async takeTask(opts: { id?: string; takenBy?: string } = {}): Promise<Concept> {
+    const takenBy = opts.takenBy?.trim() || "an agent";
+    if (opts.id) {
+      const known = this.getConcept(opts.id);
+      if (!known) throw new Error(`no task with id "${opts.id}"`);
+      const got = await this.#claim(known.filePath, opts.id, takenBy, true);
+      return got as Concept;
+    }
+    const open = this.listConcepts({ type: "task" })
+      .filter((m) => (m.taskStatus ?? "open") === "open")
+      .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id));
+    for (const m of open) {
+      const got = await this.#claim(m.filePath, m.id, takenBy, false);
+      if (got) return got;
+    }
+    throw new Error("no open tasks to take");
+  }
+
+  async #claim(filePath: string, id: string, takenBy: string, strict: boolean): Promise<Concept | null> {
+    return this.#withNoteLock(filePath, async (w) => {
+      const task = this.getConcept(id);
+      if (!task) {
+        if (strict) throw new Error(`no task with id "${id}"`);
+        return null;
+      }
+      if (task.type !== "task") {
+        if (strict) throw new Error(`concept "${id}" is not a task`);
+        return null;
+      }
+      const status = task.taskStatus ?? "open";
+      if (status !== "open") {
+        if (strict) throw new Error(`task "${id}" is already ${status}` + (task.takenBy ? ` (by ${task.takenBy})` : ""));
+        return null;
+      }
+      const raw = await fsp.readFile(task.filePath, "utf8");
+      const { frontmatter: data, content } = readFrontmatter(raw);
+      data.task_status = "taken";
+      data.taken_by = takenBy;
+      data.taken_at = new Date().toISOString();
+      const before = this.#taskState(id);
+      await w.write(task.filePath, replaceFrontmatter(data, content));
+      this.#recordTaskDiff(before, this.#taskState(id));
+      return this.getConcept(id);
+    });
+  }
+
+  /**
+   * complete_task, locally: re-reads the task under its write lock and builds
+   * the Outcome section from the body as it is now, so an edit that lands
+   * while the call waits is kept.
+   */
+  async completeTask(id: string, outcome: string): Promise<Concept> {
+    const known = this.getConcept(id);
+    if (!known) throw new Error(`no task with id "${id}"`);
+    return this.#withNoteLock(known.filePath, async (w) => {
+      const task = this.getConcept(id);
+      if (!task) throw new Error(`no task with id "${id}"`);
+      if (task.type !== "task") throw new Error(`concept "${id}" is not a task`);
+      const text = outcome?.trim();
+      if (!text) throw new Error("complete_task requires a non-empty `outcome`");
+      const raw = await fsp.readFile(task.filePath, "utf8");
+      const { frontmatter: data } = readFrontmatter(raw);
+      data.task_status = "done";
+      data.done_at = new Date().toISOString();
+      const base = task.body.endsWith("\n") ? task.body.replace(/\n+$/, "\n") : `${task.body}\n`;
+      const before = this.#taskState(id);
+      await w.write(task.filePath, serializeNote(data, `${base}\n## Outcome\n\n${text}\n`));
+      this.#recordTaskDiff(before, this.#taskState(id));
+      const saved = this.getConcept(id);
+      if (!saved) throw new Error(`failed to index completed task: ${id}`);
+      return saved;
     });
   }
 
@@ -1303,13 +1438,32 @@ export class Vault {
   ): Promise<LocalDreamOp[]> {
     const ops: LocalDreamOp[] = [];
     for (const op of plan.ops) {
-      const prior = files.get(op.id);
-      const filePath = prior?.filePath ?? path.join(this.dir, "concepts", `${op.id}.md`);
-      const beforeRaw = prior?.raw ?? null;
-      const afterRaw = op.after ? serializeDreamConcept(op.after, beforeRaw) : null;
-      ops.push({ id: op.id, filePath, beforeRaw, afterRaw });
+      const filePath =
+        this.getConcept(op.id)?.filePath ?? files.get(op.id)?.filePath ?? path.join(this.dir, "concepts", `${op.id}.md`);
+      // Under the note's lock, against the file as it is NOW: the dream's
+      // changes (before → after) are merged onto the current note, so a lane,
+      // claim or edit written since the snapshot is kept. The preimage for
+      // revert is the note right before this write.
+      ops.push(
+        await this.#withNoteLock(filePath, async (w) => {
+          let beforeRaw: string | null = null;
+          try {
+            beforeRaw = await fsp.readFile(filePath, "utf8");
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+          }
+          let afterRaw: string | null = null;
+          if (op.after) {
+            const current = beforeRaw === null ? null : dreamConceptOf(beforeRaw, op.id);
+            afterRaw = serializeDreamConcept(mergeDreamConcept(op.before, op.after, current), beforeRaw);
+            await w.write(filePath, afterRaw);
+          } else {
+            await w.remove(filePath);
+          }
+          return { id: op.id, filePath, beforeRaw, afterRaw };
+        }),
+      );
     }
-    await this.#writeDreamFiles(ops.map((o) => ({ filePath: o.filePath, raw: o.afterRaw })));
     return ops;
   }
 
@@ -1358,15 +1512,14 @@ export class Vault {
     };
   }
 
+  /** Write (or remove) whole notes verbatim, each under its write lock and atomically (dream revert). */
   async #writeDreamFiles(writes: { filePath: string; raw: string | null }[]): Promise<void> {
-    for (const w of writes) {
-      if (w.raw === null) await fsp.rm(w.filePath, { force: true });
-      else {
-        await fsp.mkdir(path.dirname(w.filePath), { recursive: true });
-        await fsp.writeFile(w.filePath, w.raw);
-      }
+    for (const { filePath, raw } of writes) {
+      await this.#withNoteLock(filePath, async (w) => {
+        if (raw === null) await w.remove(filePath);
+        else await w.write(filePath, raw);
+      });
     }
-    for (const w of writes) await this.#reindexFile(w.filePath);
   }
 
   async #readDream(id: string): Promise<LocalDreamRecord | null> {

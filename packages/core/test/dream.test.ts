@@ -78,6 +78,36 @@ async function snapshotFiles(dir: string): Promise<Record<string, string>> {
   return out;
 }
 
+describe("Vault.dream (local) vs concurrent writes", () => {
+  it("a lane move during the dream survives the dream's write to that task", async () => {
+    const { vault, dir } = await makeVault();
+    // The task takes login-flow's place in the redirect (keeps the dream inside the default loss rail).
+    await rm(path.join(dir, "concepts", "login-flow.md"));
+    await writeFile(
+      path.join(dir, "concepts", "login-task.md"),
+      note(
+        { id: "login-task", title: "Login task", type: "task", tags: ["ready", "job-running"], relations: { depends_on: ["session-refreshing"] }, lane: { branch: "first" } },
+        "Uses the session.\n",
+      ),
+    );
+    await vault.reindex();
+    const racing: DreamLlm = {
+      name: "racing",
+      async complete(...args) {
+        // After the snapshot, before the write: a runner moves the task to review.
+        await vault.setLane("login-task", { branch: "moved" }, "review");
+        return llm.complete(...args);
+      },
+    };
+    const run = await vault.dream({ llm: racing });
+    expect(run.entry?.status).toBe("applied");
+    const t = vault.getConcept("login-task")!;
+    expect(vault.edges()).toContainEqual({ from: "login-task", to: "session-refresh", relation: "depends_on" });
+    expect(t.tags).toEqual(["ready", "job-review"]);
+    expect(t.lane?.branch).toBe("moved");
+  });
+});
+
 describe("Vault.dream (local)", () => {
   it("merges duplicates, redirects edges, promotes outcomes, and reverts exactly", async () => {
     const { vault, dir } = await makeVault();
