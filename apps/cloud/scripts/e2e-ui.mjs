@@ -861,6 +861,9 @@ async function consentJourney() {
       "eval",
       `localStorage.setItem("e2eSubmits", "0"); addEventListener("submit", (e) => { if (!e.defaultPrevented) localStorage.setItem("e2eSubmits", String(Number(localStorage.getItem("e2eSubmits")) + 1)); }); 1`,
     ]);
+    // Bring Allow on screen first: at this 480x1100 viewport it can sit below
+    // the fold, and a double-click aimed off screen never lands.
+    agentBrowser(["scrollintoview", 'button[form="consent-approve"]']);
     agentBrowser(["dblclick", 'button[form="consent-approve"]']);
     const deadline = Date.now() + BROWSER_DEADLINE_MS;
     while (callbacks.hits.length === 0 && Date.now() < deadline) await sleep(100);
