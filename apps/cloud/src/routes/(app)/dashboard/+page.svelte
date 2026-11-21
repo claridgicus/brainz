@@ -2,6 +2,7 @@
 	import { goto } from "$app/navigation";
 	import { createApi, autoSlug, roleOf, ApiError } from "$lib/api";
 	import Mark from "$lib/components/Mark.svelte";
+	import { TYPE_PAINT } from "$lib/graph-data";
 
 	let { data } = $props();
 	const api = createApi(fetch);
@@ -32,6 +33,13 @@
 		}
 	}
 
+	/** The type-share strip: each type's slice of the vault, biggest first (tasks and pending left out). */
+	function shares(byType: Record<string, number>): { type: string; pct: number }[] {
+		const rows = Object.entries(byType).filter(([t, n]) => n > 0 && t !== "task" && t !== "pending");
+		const total = rows.reduce((a, [, n]) => a + n, 0);
+		return total === 0 ? [] : rows.sort((a, b) => b[1] - a[1]).map(([type, n]) => ({ type, pct: (n / total) * 100 }));
+	}
+
 	const fmtDate = (iso: string) =>
 		new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 </script>
@@ -54,21 +62,36 @@
 	{:else}
 		<div class="grid">
 			{#each vaults as v (v.id)}
+				{@const card = data.cards?.[v.id]}
 				<div class="card vault">
 					<a class="vault-link" href="/v/{v.slug}">
 						<h2>{v.name}</h2>
 						<p class="slug"><code>{v.slug}</code></p>
 					</a>
+					{#if card}
+						{@const strip = shares(card.byType)}
+						{#if strip.length > 0}
+							<div class="strip" role="img" aria-label="Concept types: {strip.map((x) => `${x.type} ${Math.round(x.pct)}%`).join(', ')}">
+								{#each strip as x (x.type)}<span style="width:{x.pct}%; background:{TYPE_PAINT[x.type] ?? 'var(--node-pending)'}"></span>{/each}
+							</div>
+						{/if}
+						<dl class="counts">
+							<div><dt>concepts</dt><dd>{card.concepts}</dd></div>
+							<div><dt>edges</dt><dd>{card.edges}</dd></div>
+							<div><dt>open tasks</dt><dd>{data.openTasks?.[v.id] ?? 0}</dd></div>
+						</dl>
+						{#if card.lanes.length > 0}
+							<a class="lanes" href="/v/{v.slug}/board" title={card.lanes.join(", ")}>
+								<span class="live-dot"></span>
+								{card.lanes.length} {card.lanes.length === 1 ? "lane" : "lanes"} live
+							</a>
+						{/if}
+					{/if}
 					<div class="meta-row">
 						<span class="muted created">Created {fmtDate(v.createdAt)}</span>
 						<span class="chips">
 							{#if roleOf(v) !== "owner"}
 								<span class="badge role-{roleOf(v)}" title="Your role on this vault">{roleOf(v)}</span>
-							{/if}
-							{#if (data.openTasks?.[v.id] ?? 0) > 0}
-								<a class="task-chip" href="/v/{v.slug}/board" title="Open tasks — view the board">
-									{data.openTasks[v.id]} open {data.openTasks[v.id] === 1 ? "task" : "tasks"}
-								</a>
 							{/if}
 						</span>
 					</div>
@@ -126,24 +149,75 @@
 	/* The vault tray: tiles share hairlines like specimens in a tray. */
 	.grid {
 		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+		grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
 		gap: 0;
 		margin-bottom: 32px;
-		border-top: 1px solid var(--border);
-		border-left: 1px solid var(--border);
+		padding: 1px 0 0 1px; /* room for the tiles' shared hairlines */
 	}
+	/* Each tile draws its own full border and overlaps its neighbour by 1px, so
+	   the hairlines are shared and a part-filled row has no stray rule. */
 	.vault {
 		display: flex;
 		flex-direction: column;
 		gap: 14px;
 		min-height: 150px;
 		color: var(--text);
-		border: none;
-		border-right: 1px solid var(--border);
-		border-bottom: 1px solid var(--border);
+		border: 1px solid var(--border);
+		margin: -1px 0 0 -1px;
 		border-radius: 0;
 		padding: 20px 20px 16px;
 		transition: background var(--dur) var(--ease);
+	}
+	.strip {
+		display: flex;
+		height: 6px;
+		overflow: hidden;
+		border-radius: 1px;
+		gap: 1px;
+	}
+	.strip span {
+		min-width: 2px;
+	}
+	.counts {
+		display: flex;
+		gap: 22px;
+		margin: 0;
+	}
+	.counts div {
+		display: flex;
+		flex-direction: column-reverse;
+		gap: 4px;
+	}
+	.counts dd {
+		margin: 0;
+		font-family: var(--font-display);
+		font-stretch: 80%;
+		font-weight: 800;
+		font-size: 26px;
+		line-height: 1;
+		font-variant-numeric: tabular-nums;
+	}
+	.counts dt {
+		font: 700 10.5px/1.2 var(--font-sans);
+		text-transform: uppercase;
+		letter-spacing: 0.07em;
+		color: var(--text-dim);
+	}
+	.lanes {
+		align-self: flex-start;
+		display: inline-flex;
+		align-items: center;
+		gap: 7px;
+		font: 500 11px/1.2 var(--font-mono);
+		font-stretch: 85%;
+		padding: 4px 7px;
+		border-radius: var(--radius);
+		background: var(--live-soft);
+		color: var(--text);
+	}
+	.lanes:hover {
+		text-decoration: none;
+		outline: 1px solid var(--live);
 	}
 	.vault:hover {
 		background: var(--bg-deep);
@@ -174,8 +248,8 @@
 		color: var(--text-dim);
 	}
 	.created {
-		font: 500 10.5px/1.2 var(--font-mono);
-		font-stretch: 85%;
+		font-size: 12px;
+		white-space: nowrap;
 		margin: 0;
 	}
 	.meta-row {
@@ -191,30 +265,6 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 6px;
-	}
-	.task-chip {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		font: 500 11px/1.2 var(--font-mono);
-		font-stretch: 85%;
-		font-variant-numeric: tabular-nums;
-		padding: 3px 6px;
-		border-radius: var(--radius);
-		color: var(--text);
-		border: 1px solid var(--border-strong);
-		white-space: nowrap;
-	}
-	.task-chip::before {
-		content: "";
-		width: 7px;
-		height: 7px;
-		border-radius: 50%;
-		background: var(--st-open);
-	}
-	.task-chip:hover {
-		text-decoration: none;
-		border-color: var(--text);
 	}
 	.empty {
 		text-align: center;

@@ -7,7 +7,6 @@
 	import type { ApiConcept, GraphNode, GraphPayload, TaskMeta } from "@brainz/contracts";
 	import { ApiError, createApi } from "$lib/api";
 	import { TYPE_PAINT } from "$lib/graph-data";
-	import { vaultTabLinks } from "$lib/nav";
 	import {
 		DEFAULT_LAYOUT,
 		type Orientation,
@@ -84,6 +83,8 @@
 	const MAX_K = 2.5;
 	/** Below this zoom nodes drop their text (level of detail). */
 	const LOD_K = 0.45;
+	/** The first paint never zooms out past this: 13px titles stay ~11px. */
+	const READABLE_K = 0.85;
 	// Cull against the viewport in tree coordinates, with a margin so panning
 	// doesn't pop nodes in at the edge.
 	const view = $derived({
@@ -96,13 +97,13 @@
 
 	/**
 	 * Frame the tree. The Fit button shows all of it however small; the first
-	 * paint and an orientation switch (`readable`) keep the text legible and
-	 * start at the top-left when it doesn't fit.
+	 * paint and an orientation switch (`readable`) keep the text legible (titles
+	 * at least ~11px on screen) and start at the top-left when it doesn't fit.
 	 */
 	function fit(readable = false) {
 		if (layout.width === 0 || layout.height === 0) return;
 		const z = Math.min((vw - 2 * PAD) / layout.width, (vh - 2 * PAD) / layout.height);
-		k = Math.max(readable ? 0.6 : MIN_K, Math.min(1, z));
+		k = Math.max(readable ? READABLE_K : MIN_K, Math.min(1, z));
 		tx = Math.max(PAD, (vw - layout.width * k) / 2);
 		ty = orientation === "lr" ? Math.max(PAD, (vh - layout.height * k) / 2) : PAD;
 	}
@@ -298,10 +299,7 @@
 <div class="ft-page" data-hydrated={hydrated ? "true" : "false"}>
 	<div class="toolbar">
 		<div class="left">
-			<h1>{vault.name} · Features</h1>
-			{#each vaultTabLinks(vault.slug, "features") as link (link.href)}
-				<a class="btn btn-ghost btn-sm" href={link.href}>{link.label}</a>
-			{/each}
+			<h1 class="visually-hidden">{vault.name} · Features</h1>
 		</div>
 		<div class="controls" role="group" aria-label="Tree layout">
 			<button
@@ -333,7 +331,7 @@
 			<span class="count" data-testid="ft-count"
 				>{taskTotals.done}/{taskTotals.total} tasks done</span
 			>
-			<span class="live" title="Live — polling every 4s">● live</span>
+			<span class="live" title="Live — polling every 4s"><span class="live-dot"></span>live</span>
 		</div>
 	</div>
 
@@ -403,10 +401,10 @@
 						>
 							<title>{n.title}</title>
 							<rect class="box" width={W} height={H} rx="2" />
-							<rect class="stripe" width="4" height={H} rx="1" style:fill={typeColor(n.type)} />
+							<circle class="type-dot" cx="10" cy="18" r="4" style:fill={typeColor(n.type)}><title>{n.type}</title></circle>
 							{#if k >= LOD_K}
-								<text class="title" x="14" y="22">{clip(n.title, n.task ? 24 : 27)}</text>
-								<text class="meta" x="14" y="40">{clip(metaLine(n), 34)}</text>
+								<text class="title" x="20" y="22">{clip(n.title, n.task ? 24 : 27)}</text>
+								<text class="meta" x="20" y="40">{clip(metaLine(n), 34)}</text>
 								{#if !n.task}
 									<rect class="bar-bg" x="12" y={H - 13} width={BAR} height="4" rx="2" />
 									{#if r.total > 0}
@@ -567,9 +565,16 @@
 	.right {
 		margin-left: auto;
 		display: flex;
+		align-items: center;
 		gap: 12px;
-		font-size: 12px;
+		font: 500 11px/1.2 var(--font-mono);
+		font-stretch: 85%;
 		color: var(--text-dim);
+	}
+	.live {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
 	}
 	.canvas {
 		position: relative;
@@ -750,19 +755,6 @@
 		}
 		.legend {
 			display: none;
-		}
-	}
-	/* Phone width: the title takes its own line and the view links wrap under it. */
-	@media (max-width: 640px) {
-		.left {
-			flex-wrap: wrap;
-			min-width: 0;
-		}
-		.left h1,
-		.toolbar h1 {
-			flex: 1 0 100%;
-			font-size: 26px;
-			white-space: normal;
 		}
 	}
 </style>

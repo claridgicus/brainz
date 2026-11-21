@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Brainz radial graph</title>
+<style>
+@font-face{font-family:"Archivo";src:url(../../../static/fonts/archivo-latin.woff2) format("woff2");font-weight:100 900;font-stretch:62% 125%}
+@font-face{font-family:"Martian Mono";src:url(../../../static/fonts/martian-mono-latin.woff2) format("woff2");font-weight:100 800;font-stretch:75% 112.5%}
+:root{--sans:"Archivo",sans-serif;--mono:"Martian Mono",monospace}
+.light{--bg:#ebebe8;--deep:#f8f8f6;--raised:#f8f8f6;--grid:#e2e2df;--line:#d0cfcb;--ink:#111;--dim:#53524e;--faint:#6b6a65;--acc:#b8285a;--edge:#c4c3be;--ring:#f8f8f6;--live:#3d6b0c;--livesoft:rgb(110 160 30/.16);
+ --n-concept:#6d4fd8;--n-feature:#16855a;--n-decision:#a05f00;--n-constraint:#c8333f;--n-pattern:#0a7a93;--n-glossary:#c2357d;--n-domain:#2f62d6;--n-workflow:#bf5212;--n-story:#577f10;--n-spec:#0d7f72;--n-task:#86650a;--n-epic:#c2364f;--n-pending:#85827a}
+.dark{--bg:#0f0f0e;--deep:#0b0b0a;--raised:#181817;--grid:#171716;--line:#2b2a28;--ink:#f1f0ec;--dim:#a6a39c;--faint:#8d8a84;--acc:#f27aa3;--edge:#3a3936;--ring:#0b0b0a;--live:#b5d94a;--livesoft:rgb(181 217 74/.14);
+ --n-concept:#a594f9;--n-feature:#4fd39a;--n-decision:#f2c14e;--n-constraint:#f2787d;--n-pattern:#45c8e6;--n-glossary:#f08cbf;--n-domain:#78a6ff;--n-workflow:#f5965a;--n-story:#b5d94a;--n-spec:#3fd0bd;--n-task:#e0a43a;--n-epic:#ff8aa0;--n-pending:#7f7c75}
+*{box-sizing:border-box}body{margin:0;background:#777}
+.frame{width:1440px;height:900px;overflow:hidden;position:relative;background:var(--bg);color:var(--ink);font:14px/1.5 var(--sans);margin:0 0 40px;display:flex;flex-direction:column}
+.bar{height:52px;flex:none;background:#e2457a;color:#111;display:flex;align-items:center;gap:14px;padding:0 16px 0 12px}
+.tile{width:30px;height:30px;background:#111;border-radius:2px;display:grid;place-items:center}
+.word{font:850 21px/1 var(--sans);font-stretch:78%;text-transform:uppercase}
+.crumb{font:800 19px/1 var(--sans);font-stretch:78%;text-transform:uppercase;padding-left:14px;border-left:1px solid #111}
+.tabs{display:flex;gap:2px}.tabs span{font:700 11.5px/1 var(--sans);text-transform:uppercase;letter-spacing:.06em;padding:9px 10px;border-radius:2px}
+.tabs .on{background:#111;color:#f5a9c3}
+.right{margin-left:auto;display:flex;gap:10px;font:700 11px/1 var(--sans);text-transform:uppercase;letter-spacing:.06em}
+.right b{border:1px solid #111;padding:7px 8px;border-radius:2px;font-weight:700}
+.tool{flex:none;display:flex;align-items:center;gap:10px;padding:8px 12px;background:var(--raised);border-bottom:1px solid var(--line)}
+.search{width:300px;height:34px;border:1px solid var(--faint);border-radius:2px;background:var(--deep);color:var(--faint);display:flex;align-items:center;padding:0 10px;font-size:13px}
+.chip{display:inline-flex;align-items:center;gap:6px;font:500 12px/1 var(--sans);padding:6px 8px;border:1px solid var(--line);border-radius:2px;background:var(--deep)}
+.chip i{width:8px;height:8px;border-radius:50%}
+.chip.on{background:var(--ink);color:var(--bg);border-color:var(--ink);font:700 11px/1 var(--sans);text-transform:uppercase;letter-spacing:.06em}
+.btn{font:700 11px/1 var(--sans);text-transform:uppercase;letter-spacing:.06em;padding:8px 10px;border-radius:2px;background:var(--ink);color:var(--bg);margin-left:auto}
+.work{flex:1;display:flex;min-height:0}
+.canvas{flex:1;position:relative;overflow:hidden;background-color:var(--deep);background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:32px 32px}
+.side{width:400px;flex:none;background:var(--raised);border-left:1px solid var(--line);padding:20px 22px;overflow:hidden}
+.side h2{font:800 28px/.98 var(--sans);font-stretch:74%;text-transform:uppercase;margin:6px 0 12px}
+.badge{display:inline-flex;align-items:center;gap:6px;font:500 11px/1.2 var(--mono);font-stretch:85%;padding:3px 6px;border:1px solid var(--line);border-radius:2px;color:var(--dim);margin-right:4px}
+.badge i{width:7px;height:7px;border-radius:50%}
+.side p{font-size:14px;line-height:1.65;margin:12px 0}
+.wl{color:var(--acc);background:rgb(226 69 122/.14);padding:0 3px;border-radius:2px}
+.path{margin-top:16px;padding-top:12px;border-top:1px solid var(--line)}
+.path h4{font:700 11.5px/1.2 var(--sans);text-transform:uppercase;letter-spacing:.07em;color:var(--dim);margin:0 0 8px}
+.path ol{list-style:none;padding:0;margin:0;font-size:13px}
+.path li{display:flex;align-items:center;gap:8px;padding:3px 0}
+.path li span{font:500 10.5px/1 var(--mono);font-stretch:85%;color:var(--dim);width:16px}
+.lane{display:inline-flex;align-items:center;gap:6px;font:500 11px/1.2 var(--mono);font-stretch:85%;padding:3px 6px;border-radius:2px;background:var(--livesoft)}
+.lane i{width:7px;height:7px;border-radius:50%;background:var(--live)}
+.stats{position:absolute;left:14px;bottom:12px;font:500 11px/1.2 var(--mono);font-stretch:85%;color:var(--dim);background:var(--raised);border:1px solid var(--line);border-radius:2px;padding:6px 10px}
+.legend{position:absolute;right:14px;bottom:12px;font:500 10.5px/1.6 var(--mono);font-stretch:85%;color:var(--dim);background:var(--raised);border:1px solid var(--line);border-radius:2px;padding:8px 10px}
+.caption{position:absolute;left:14px;top:12px;font:700 11px/1.2 var(--sans);text-transform:uppercase;letter-spacing:.07em;color:var(--dim);background:var(--raised);border:1px solid var(--line);border-radius:2px;padding:6px 9px}
+svg text{font-family:var(--sans)}
+/* hero */
+.hero{flex:1;background:#e2457a;color:#111;display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:48px;padding:56px 0 0 120px;overflow:hidden}
+.mnav{height:60px;flex:none;background:#e2457a;border-bottom:1px solid rgb(17 17 17/.18);display:flex;align-items:center;gap:24px;padding:0 136px;font:700 12px/1 var(--sans);text-transform:uppercase;letter-spacing:.06em}
+.mnav .bw{font:850 22px/1 var(--sans);font-stretch:78%;margin-right:auto;display:flex;gap:9px;align-items:center}
+.mnav .su{background:#111;color:#e2457a;padding:10px 14px;border-radius:2px}
+.hero h1{font:850 104px/.84 var(--sans);font-stretch:62%;text-transform:uppercase;margin:0 0 28px}
+.hero p{font-size:18px;line-height:1.55;max-width:52ch;margin:0}
+.cta{display:flex;gap:10px;margin-top:30px}.cta span{font:700 13.5px/1 var(--sans);text-transform:uppercase;letter-spacing:.06em;padding:16px 24px;border:1px solid #111;border-radius:2px}.cta .p{background:#111;color:#e2457a}
+.panel{background:#111;border-radius:2px 0 0 0;position:relative;overflow:hidden;background-image:linear-gradient(#1b1b1a 1px,transparent 1px),linear-gradient(90deg,#1b1b1a 1px,transparent 1px);background-size:32px 32px}
+.pbar{height:36px;display:flex;align-items:center;gap:6px;padding:0 14px;border-bottom:1px solid #2b2a28;font:500 11px/1 var(--mono);font-stretch:85%;color:#a6a39c;background:#111}
+.pbar b{color:#f1f0ec;font-weight:500}
+</style>
+</head>
+<body><div id="root"></div>
+<script type="module">
+const G = await (await fetch("graph.json")).json();
+const MARK = (s) => `<svg viewBox="0 0 100 100" width="${s}" height="${s}"><path fill="#F58EA8" d="M32 20A13 13 0 0 1 54 13A13 13 0 0 1 76 20A12 12 0 0 1 91 33A10.2 10.2 0 0 0 76 46A6.1 6.1 0 0 0 76 58A7.7 7.7 0 0 0 88 67A14 14 0 0 1 68 86A13 13 0 0 1 44 88A13 13 0 0 1 22 80A13 13 0 0 1 10 60A12 12 0 0 1 12 38A15 15 0 0 1 32 20Z"/><g fill="none" stroke="#C24D6F" stroke-width="7" stroke-linecap="round"><path d="M55 14C50 24 57 32 49 44"/><path d="M22 42C33 35 31 52 42 47"/><path d="M33 69C44 62 42 77 55 71"/></g><circle fill="#A4C93F" cx="92" cy="48" r="3.4"/><circle fill="#A4C93F" cx="96" cy="59" r="2.4"/></svg>`;
+
+// ---- radial layout: vault root → domains (ring 1) → BFS hop distance ----
+const byId = new Map(G.nodes.map((n) => [n.id, n]));
+const adj = new Map(G.nodes.map((n) => [n.id, []]));
+for (const e of G.edges) { if (adj.has(e.from) && adj.has(e.to)) { adj.get(e.from).push(e.to); adj.get(e.to).push(e.from); } }
+const ROOT = "__vault";
+const parent = new Map(), depth = new Map();
+const domains = G.nodes.filter((n) => n.type === "domain").map((n) => n.id);
+const q = [];
+for (const d of domains) { parent.set(d, ROOT); depth.set(d, 1); q.push(d); }
+// typed preference: hierarchy relations pulled first so features hang off domains
+while (q.length) {
+  const id = q.shift();
+  const nb = [...adj.get(id)].sort((a, b) => (byId.get(b).degree ?? 0) - (byId.get(a).degree ?? 0));
+  for (const m of nb) if (!depth.has(m)) { depth.set(m, depth.get(id) + 1); parent.set(m, id); q.push(m); }
+}
+for (const n of G.nodes) if (!depth.has(n.id)) { const dmax = Math.max(...depth.values()) + 1; depth.set(n.id, dmax); parent.set(n.id, ROOT); }
+const kids = new Map([[ROOT, []], ...G.nodes.map((n) => [n.id, []])]);
+for (const [c, p] of parent) kids.get(p).push(c);
+const leaves = new Map();
+const countLeaves = (id) => { const k = kids.get(id); const v = k.length === 0 ? 1 : k.reduce((a, c) => a + countLeaves(c), 0); leaves.set(id, v); return v; };
+countLeaves(ROOT);
+const maxDepth = Math.max(...depth.values());
+const ang = new Map();
+const place = (id, a0, a1) => { ang.set(id, (a0 + a1) / 2); let a = a0; const k = kids.get(id).sort((x, y) => (byId.get(x)?.type ?? "").localeCompare(byId.get(y)?.type ?? "")); for (const c of k) { const span = ((a1 - a0) * leaves.get(c)) / leaves.get(id); place(c, a, a + span); a += span; } };
+place(ROOT, -Math.PI / 2, (3 * Math.PI) / 2);
+const domainOf = (id) => { let x = id; while (parent.get(x) && parent.get(x) !== ROOT) x = parent.get(x); return x; };
+
+const SEL = "lead-scoring";
+const pathToRoot = []; { let x = SEL; while (x && x !== ROOT) { pathToRoot.push(x); x = parent.get(x); } }
+const onPath = new Set(pathToRoot);
+
+function radial(w, h, { style, cx = w / 2, cy = h / 2, R = Math.min(w, h) / 2 - 60, ink = false, labels = true }) {
+  const step = R / maxDepth;
+  const pos = (id) => { if (id === ROOT) return [cx, cy]; const r = depth.get(id) * step; const a = ang.get(id); return [cx + r * Math.cos(a), cy + r * Math.sin(a)]; };
+  let out = "";
+  // sector tint (style B)
+  if (style === "sector") {
+    let a = -Math.PI / 2;
+    const SECT = ["var(--n-glossary)", "var(--n-feature)", "var(--n-domain)", "var(--n-decision)", "var(--n-concept)"];
+    let si = 0;
+    for (const d of kids.get(ROOT)) {
+      const span = (2 * Math.PI * leaves.get(d)) / leaves.get(ROOT);
+      const big = span > Math.PI ? 1 : 0, r0 = step * 0.55, r1 = R + 26;
+      const p = (r, t) => `${cx + r * Math.cos(t)},${cy + r * Math.sin(t)}`;
+      const col = byId.get(d) ? SECT[si++ % SECT.length] : "var(--n-pending)";
+      out += `<path d="M${p(r0, a)} L${p(r1, a)} A${r1},${r1} 0 ${big} 1 ${p(r1, a + span)} L${p(r0, a + span)} A${r0},${r0} 0 ${big} 0 ${p(r0, a)}Z" fill="${col}" fill-opacity="${ink ? 0.16 : 0.1}" stroke="var(--line)" stroke-width="1"/>`;
+      const mid = a + span / 2, lr = R + 44;
+      const title = byId.get(d)?.title ?? "Unfiled";
+      out += `<text x="${cx + lr * Math.cos(mid)}" y="${cy + lr * Math.sin(mid)}" text-anchor="middle" dominant-baseline="middle" font-size="15" font-weight="800" style="font-stretch:76%;text-transform:uppercase" fill="${col}">${title}</text>`;
+      a += span;
+    }
+  }
+  // ring guides
+  for (let i = 1; i <= maxDepth; i++) {
+    out += `<circle cx="${cx}" cy="${cy}" r="${i * step}" fill="none" stroke="var(--line)" stroke-width="1" ${style === "sector" ? 'stroke-dasharray="2 4"' : ""}/>`;
+    if (style !== "sector" && labels) out += `<text x="${cx + 6}" y="${cy - i * step - 5}" font-size="10" fill="var(--faint)" style="font-family:var(--mono);font-stretch:85%">${i === 1 ? "1 · domains" : `${i} hops`}</text>`;
+  }
+  // cross links (non-tree edges) as faint chords
+  for (const e of G.edges) {
+    if (!byId.has(e.from) || !byId.has(e.to)) continue;
+    if (parent.get(e.to) === e.from || parent.get(e.from) === e.to) continue;
+    const [x1, y1] = pos(e.from), [x2, y2] = pos(e.to);
+    out += `<path d="M${x1},${y1} Q${cx},${cy} ${x2},${y2}" fill="none" stroke="var(--edge)" stroke-width="1" stroke-opacity="${ink ? 0.5 : 0.55}"/>`;
+  }
+  // tree edges: radial curves from the parent outward
+  for (const [c, p] of parent) {
+    const [x1, y1] = pos(p), [x2, y2] = pos(c);
+    const hot = onPath.has(c);
+    const r = depth.get(c) * step - step / 2, a = ang.get(c);
+    const mx = cx + r * Math.cos(a), my = cy + r * Math.sin(a);
+    out += `<path d="M${x1},${y1} Q${mx},${my} ${x2},${y2}" fill="none" stroke="${hot ? "var(--acc)" : "var(--faint)"}" stroke-opacity="${hot ? 1 : 0.55}" stroke-width="${hot ? 2.5 : 1.3}"/>`;
+  }
+  // nodes
+  for (const n of G.nodes) {
+    const [x, y] = pos(n.id); const d = depth.get(n.id);
+    const r = n.type === "domain" ? 13 : n.type === "feature" || n.type === "epic" ? 10 : n.type === "task" ? 5.5 : 7.5;
+    const pend = n.type === "pending";
+    if (n.id === SEL) out += `<circle cx="${x}" cy="${y}" r="${r + 7}" fill="none" stroke="var(--acc)" stroke-width="2.5"/>`;
+    out += `<circle cx="${x}" cy="${y}" r="${r}" fill="${pend ? "var(--deep)" : `var(--n-${n.type})`}" stroke="${pend ? "var(--n-pending)" : "var(--ring)"}" stroke-width="2" ${pend ? 'stroke-dasharray="3 3"' : ""}/>`;
+    if (n.type === "task" && n.tags?.length && /backfill|eu region|csv preview|exclude/i.test(n.title)) out += `<circle cx="${x}" cy="${y}" r="${r + 3.5}" fill="none" stroke="var(--live)" stroke-width="2"/>`;
+    if (labels && (d <= 2 || n.id === SEL || n.degree >= 6)) {
+      const a = ang.get(n.id), outward = Math.cos(a) >= 0;
+      const lx = x + (r + 6) * Math.cos(a), ly = y + (r + 6) * Math.sin(a);
+      const t = n.title.length > 26 ? n.title.slice(0, 25) + "…" : n.title;
+      out += `<text x="${lx}" y="${ly}" text-anchor="${outward ? "start" : "end"}" dominant-baseline="middle" font-size="${n.id === SEL ? 13 : d === 1 ? 13 : 11.5}" font-weight="${n.id === SEL || d === 1 ? 750 : 450}" fill="${n.id === SEL || d === 1 ? "var(--ink)" : "var(--dim)"}" style="paint-order:stroke;stroke:var(--deep);stroke-width:4px;${d === 1 ? "font-stretch:78%;text-transform:uppercase" : ""}">${t}</text>`;
+    }
+  }
+  // the vault root: the mark on its ink tile, name beneath
+  out += `<g transform="translate(${cx - 26},${cy - 26})"><rect width="52" height="52" rx="2" fill="#111" stroke="var(--acc)" stroke-width="${onPath.size ? 2.5 : 0}"/><g transform="translate(9,9)">${MARK(34)}</g></g>`;
+  out += `<text x="${cx}" y="${cy + 44}" text-anchor="middle" font-size="14" font-weight="850" style="font-stretch:76%;text-transform:uppercase;paint-order:stroke;stroke:var(--deep);stroke-width:5px" fill="var(--ink)">Brainz demo</text>`;
+  return `<svg width="${w}" height="${h}" style="position:absolute;inset:0">${out}</svg>`;
+}
+
+const chips = ["domain", "feature", "story", "spec", "decision", "constraint", "pattern", "concept", "glossary", "task"].map((t) => `<span class="chip"><i style="background:var(--n-${t})"></i>${t[0].toUpperCase() + t.slice(1)}</span>`).join("");
+const sel = byId.get(SEL);
+const workspace = (theme, style) => `<section class="frame ${theme}">
+ <div class="bar"><span class="tile">${MARK(20)}</span><span class="word">Brainz</span><span class="crumb">Brainz demo</span><nav class="tabs"><span class="on">Graph</span><span>Board</span><span>Features</span><span>Burndown</span><span>Settings</span></nav><span class="right"><span>Support</span><span>◐ Auto</span><b>Sign out</b></span></div>
+ <div class="tool"><span class="search">Search concepts…</span><span class="chip on">Radial</span><span class="chip">Force</span>${chips}<span class="btn">+ New concept</span></div>
+ <div class="work"><div class="canvas">${radial(1040, 788, { style })}
+  <span class="caption">${style === "sector" ? "Radial · domain sectors" : "Radial · rings by hop from the vault"}</span>
+  <span class="stats">38 concepts · 120 edges · 3 domains · 5 rings</span>
+  <span class="legend">— tree edge (nearest path to the vault)<br>⌒ cross link<br><span style="color:var(--acc)">— path from the selection to the vault</span></span></div>
+ <aside class="side"><span class="badge"><i style="background:var(--n-feature)"></i>feature</span><span class="badge">acme-crm</span>
+  <h2>${sel?.title ?? "Lead Scoring"}</h2>
+  <p>Assigns each <span class="wl">lead</span> a 0–100 score from engagement signals: email opens and clicks (from <span class="wl">email-campaigns</span>), site visits, and firmographic fit.</p>
+  <div class="path"><h4>Path to the vault</h4><ol>${[...pathToRoot].reverse().map((id, i) => `<li><span>${i + 1}</span><i style="width:8px;height:8px;border-radius:50%;background:var(--n-${byId.get(id).type})"></i>${byId.get(id).title}</li>`).join("")}</ol></div>
+  <div class="path"><h4>Tasks</h4><span class="lane"><i></i>herdr:score</span></div>
+ </aside></div></section>`;
+const hero = (style) => `<section class="frame light"><div class="mnav"><span class="bw">💩 Brownmatter</span><span>Docs</span><span>GitHub</span><span>Sign in</span><span class="su">Sign up</span></div>
+ <div class="hero"><div><h1>Give your agent fleet a&nbsp;shared&nbsp;brain</h1><p>A product-knowledge graph built for agent orchestration. Before your orchestrator delegates, one <b style="font-family:var(--mono);font-weight:500;font-size:.9em">get_context</b> call over MCP returns a token-budgeted briefing for the subagent's prompt.</p><div class="cta"><span class="p">Start free</span><span>Read the docs</span></div></div>
+ <div class="panel dark"><div class="pbar"><b>brainz.brownmatter.ai</b> / brainz-demo</div><div style="position:absolute;inset:36px 0 0 0;--deep:#111">${radial(560, 790, { style, cx: 280, cy: 360, R: 220, ink: true, labels: style !== "sector" })}</div></div></div></section>`;
+document.getElementById("root").innerHTML = workspace("light", "rings") + workspace("light", "sector") + workspace("dark", "rings") + hero("rings") + hero("sector");
+document.body.dataset.ready = "1";
+</script>
+</body>
+</html>

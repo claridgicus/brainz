@@ -45,7 +45,7 @@ by side; `BRAINZ_DEMOS_PORT` overrides the port. Playwright's Chromium must be
 installed (`npx playwright install chromium`), and `ffmpeg` on PATH.
 
 Each demo produces four files: `<id>.mp4` (the marketing cut: the app as a
-rounded window on a dark violet canvas), `<id>-bleed.mp4` (the edge-to-edge
+rounded window on the brand's flat pink field), `<id>-bleed.mp4` (the edge-to-edge
 cut), `<id>.webp` (the marketing cut's poster, once the first zoom is over)
 and `<id>-bleed.webp` (the bleed cut's poster: its first frame). The site
 embeds them with `$lib/components/Demo.svelte`:

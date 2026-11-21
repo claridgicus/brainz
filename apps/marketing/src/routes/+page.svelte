@@ -57,19 +57,16 @@ Scores leads 0-100. Recomputed on every
 <section class="hero">
 	<div class="container hero-grid">
 		<div class="hero-copy">
-			<h1>Give your agent fleet a shared&nbsp;brain</h1>
+			<h1>Give your agent fleet a&nbsp;shared&nbsp;brain</h1>
 			<p class="sub">
-				Brainz is a product-knowledge graph built for agent orchestration. Features, decisions,
-				constraints, and patterns live as markdown concepts wired into a graph — and before your
-				orchestrator delegates a coding task, one <code>get_context</code> call over MCP returns a
-				token-budgeted markdown briefing to paste straight into the subagent's prompt. Subagents get
-				exactly the product knowledge they need. The orchestrator's context stays clean.
+				A product-knowledge graph built for agent orchestration. Before your orchestrator delegates,
+				one <code>get_context</code> call over MCP returns a token-budgeted briefing for the
+				subagent's prompt, and the orchestrator's context stays clean.
 			</p>
 			<div class="cta-row">
 				<a class="btn btn-primary btn-lg" href={SIGNUP_URL}>Start free</a>
 				<a class="btn btn-lg" href="/docs">Read the docs</a>
 			</div>
-			<p class="facts">Free &middot; Open source &middot; MCP-native</p>
 			<p class="hero-note">
 				Brainz is a Brownmatter product — hosted at <code>brainz.brownmatter.ai</code>, or run it
 				locally from a folder of markdown.
@@ -184,8 +181,7 @@ Scores leads 0-100. Recomputed on every
 		<h2 class="section-title">Three steps to briefed subagents</h2>
 		<div class="steps">
 			<div class="step">
-				<div class="step-n">1</div>
-				<h3>Capture concepts</h3>
+				<h3><span class="step-n">1</span>Capture concepts</h3>
 				<p>
 					Point your agent at an existing codebase: the <code>onboard</code> tool hands it a
 					playbook for distilling your product into the graph. Then let agents keep capturing
@@ -194,8 +190,7 @@ Scores leads 0-100. Recomputed on every
 				</p>
 			</div>
 			<div class="step">
-				<div class="step-n">2</div>
-				<h3>Wire the MCP</h3>
+				<h3><span class="step-n">2</span>Wire the MCP</h3>
 				<p>
 					One entry in <code>.mcp.json</code>: hosted over HTTP with an API key, or local over
 					stdio. Your orchestrator sees the full toolset — search, traversal, writes, a work
@@ -203,8 +198,7 @@ Scores leads 0-100. Recomputed on every
 				</p>
 			</div>
 			<div class="step">
-				<div class="step-n">3</div>
-				<h3>Brief every subagent</h3>
+				<h3><span class="step-n">3</span>Brief every subagent</h3>
 				<p>
 					Before delegating, the orchestrator calls <code>get_context</code> and injects the
 					returned markdown bundle into the subagent's prompt. Curated product knowledge in;
@@ -234,6 +228,7 @@ Scores leads 0-100. Recomputed on every
 <style>
 	/* ---------- hero: the pink field ---------- */
 	.hero {
+		overflow-x: clip;
 		background: var(--shell);
 		color: var(--shell-ink);
 		--text: var(--shell-ink);
@@ -244,14 +239,14 @@ Scores leads 0-100. Recomputed on every
 	.hero-grid {
 		display: grid;
 		grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
-		align-items: center;
-		gap: 56px;
-		padding-top: 88px;
-		padding-bottom: 96px;
+		align-items: start;
+		gap: 48px;
+		padding-top: 64px;
+		padding-bottom: 80px;
 	}
 	h1 {
-		font-size: clamp(56px, 6.8vw, 104px);
-		font-stretch: 66%;
+		font-size: clamp(56px, 8vw, 116px);
+		font-stretch: 62%;
 		font-weight: 850;
 		line-height: 0.84;
 		margin-bottom: 28px;
@@ -284,22 +279,33 @@ Scores leads 0-100. Recomputed on every
 	.hero .btn:not(.btn-primary):hover {
 		background: rgb(17 17 17 / 0.1);
 	}
-	.facts {
-		margin: 18px 0 0;
-		font: 500 12px/1.4 var(--font-mono);
-		font-stretch: 85%;
-		color: var(--shell-ink);
-	}
 	.hero-note {
-		margin-top: 8px;
+		margin-top: 20px;
 		color: var(--shell-dim);
 		font-size: 14px;
 	}
 	.hero-note code {
 		background: rgb(17 17 17 / 0.12);
 	}
+	/* Desktop: the product panel runs from the headline's top to the hero's
+	   foot and bleeds off the right edge of the page. */
 	.hero-visual {
 		min-width: 0;
+		align-self: stretch;
+		display: flex;
+		margin-right: calc(min(0px, (1200px - 100vw) / 2) - 16px);
+		margin-bottom: -80px;
+	}
+	.hero-visual .specimen {
+		flex: 1;
+		display: flex;
+		flex-direction: column;
+		border-radius: 2px 0 0 0;
+	}
+	.specimen :global(svg) {
+		flex: 1;
+		height: 100%;
+		min-height: 420px;
 	}
 	/* The product specimen: the live graph on an ink panel in both themes. */
 	.specimen {
@@ -376,7 +382,7 @@ Scores leads 0-100. Recomputed on every
 		border-top: 1px solid var(--rule);
 	}
 	.step {
-		padding: 28px 28px 32px 0;
+		padding: 32px 28px 32px 0;
 		display: flex;
 		flex-direction: column;
 	}
@@ -395,14 +401,15 @@ Scores leads 0-100. Recomputed on every
 	.step p code {
 		color: var(--text);
 	}
-	.step-n {
-		font: 500 13px/1 var(--font-mono);
-		font-stretch: 85%;
-		color: var(--accent);
-		margin-bottom: 40px;
+	.step h3 {
+		display: flex;
+		align-items: baseline;
+		gap: 12px;
 	}
-	.step-n::before {
-		content: "step ";
+	.step-n {
+		font-size: 1.6em;
+		color: var(--accent);
+		line-height: 0.8;
 	}
 
 	/* ---------- free: the ink band ---------- */
@@ -459,6 +466,15 @@ Scores leads 0-100. Recomputed on every
 			padding-top: 48px;
 			padding-bottom: 56px;
 			gap: 40px;
+		}
+		.hero-visual {
+			margin: 0;
+		}
+		.hero-visual .specimen {
+			border-radius: 2px;
+		}
+		.specimen :global(svg) {
+			min-height: 0;
 		}
 		.feature-grid {
 			grid-template-columns: 1fr;

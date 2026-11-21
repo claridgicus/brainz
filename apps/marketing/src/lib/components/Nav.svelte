@@ -20,8 +20,12 @@
 		position: sticky;
 		top: 0;
 		z-index: 20;
-		background: var(--bg);
-		border-bottom: 1px solid var(--rule);
+		/* The pink field starts at the top of every page, as in the app. */
+		background: var(--shell);
+		color: var(--shell-ink);
+		--text: var(--shell-ink);
+		--accent: var(--shell-ink);
+		border-bottom: 1px solid rgb(17 17 17 / 0.18);
 	}
 	.inner {
 		display: flex;
@@ -45,8 +49,18 @@
 		text-decoration: none;
 	}
 	.navlink:hover {
-		color: var(--accent);
-		text-decoration: none;
+		color: var(--shell-ink);
+		text-decoration: underline;
+	}
+	nav .btn-primary {
+		background: #111111;
+		border-color: #111111;
+		color: var(--shell);
+	}
+	nav .btn-primary:hover {
+		background: #2b2b29;
+		border-color: #2b2b29;
+		color: var(--shell);
 	}
 	nav .btn {
 		padding: 10px 14px;

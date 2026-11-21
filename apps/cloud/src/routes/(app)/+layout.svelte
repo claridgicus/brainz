@@ -1,10 +1,16 @@
 <script lang="ts">
+	import { page } from "$app/state";
 	import { authClient } from "$lib/auth-client";
+	import { VAULT_TABS, vaultTabOf } from "$lib/nav";
 	import ThemeToggle from "$lib/components/ThemeToggle.svelte";
 	import Wordmark from "$lib/components/Wordmark.svelte";
 
 	let { data, children } = $props();
 	let signingOut = $state(false);
+
+	/** Inside /v/<slug>: the vault (from that route's layout load) and its current view. */
+	const vault = $derived((page.data as { vault?: { name: string; slug: string } }).vault ?? null);
+	const current = $derived(vault ? vaultTabOf(page.url.pathname, vault.slug) : null);
 
 	async function signOut() {
 		signingOut = true;
@@ -16,6 +22,18 @@
 <div class="shell">
 	<header>
 		<a href="/dashboard" class="home" aria-label="Brainz dashboard"><Wordmark /></a>
+		{#if vault}
+			<a class="crumb" href="/v/{vault.slug}" title={vault.name}>{vault.name}</a>
+			<nav class="vnav" aria-label="Vault views">
+				{#each VAULT_TABS as t (t.id)}
+					<a
+						href="/v/{vault.slug}{t.path}"
+						class:on={current === t.id}
+						aria-current={current === t.id ? "page" : undefined}>{t.label}</a
+					>
+				{/each}
+			</nav>
+		{/if}
 		<div class="right">
 			<a href="https://brownmatter.ai/support" class="support" rel="noopener">Support</a>
 			<span class="who" title={data.user.email}>{data.user.email}</span>
@@ -40,12 +58,63 @@
 		flex: none;
 		display: flex;
 		align-items: center;
-		justify-content: space-between;
-		gap: 16px;
+		gap: 4px 14px;
 		padding: 0 16px 0 12px;
-		height: 52px;
+		min-height: 52px;
 		background: var(--shell);
 		color: var(--shell-ink);
+	}
+	.crumb {
+		position: relative;
+		padding-left: 16px;
+		max-width: 22ch;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-family: var(--font-display);
+		font-stretch: 78%;
+		font-weight: 800;
+		font-size: 19px;
+		line-height: 1;
+		text-transform: uppercase;
+		color: inherit;
+	}
+	.crumb::before {
+		content: "";
+		position: absolute;
+		left: 0;
+		top: 50%;
+		width: 1px;
+		height: 22px;
+		transform: translateY(-50%) rotate(18deg);
+		background: var(--shell-ink);
+	}
+	.crumb:hover {
+		text-decoration: none;
+	}
+	/* The vault's views: ink tabs on the pink field, the current one solid ink. */
+	.vnav {
+		display: flex;
+		align-items: center;
+		gap: 2px;
+		min-width: 0;
+	}
+	.vnav a {
+		font: 700 11.5px/1 var(--font-sans);
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+		color: var(--shell-ink);
+		padding: 9px 10px;
+		border-radius: var(--radius);
+		white-space: nowrap;
+	}
+	.vnav a:hover {
+		background: rgb(17 17 17 / 0.1);
+		text-decoration: none;
+	}
+	.vnav a.on {
+		background: var(--shell-tab);
+		color: var(--shell-tab-ink);
 	}
 	.home {
 		color: inherit;
@@ -58,6 +127,7 @@
 		align-items: center;
 		gap: 6px;
 		min-width: 0;
+		margin-left: auto;
 	}
 	.support,
 	.out {
@@ -97,9 +167,42 @@
 		min-height: 0;
 		overflow-y: auto;
 	}
+	@media (max-width: 1100px) {
+		.who {
+			display: none;
+		}
+	}
+	/* Narrow: the views drop to a second pink row that scrolls sideways. */
+	@media (max-width: 860px) {
+		header {
+			flex-wrap: wrap;
+			padding-top: 8px;
+		}
+		.vnav {
+			order: 3;
+			flex: 1 0 100%;
+			overflow-x: auto;
+			padding-bottom: 8px;
+			scrollbar-width: none;
+			/* the row scrolls: fade its trailing edge so the cut reads as more */
+			mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
+			padding-right: 28px;
+		}
+	}
 	@media (max-width: 640px) {
-		.who,
 		.support {
+			display: none;
+		}
+		header {
+			gap: 4px 10px;
+		}
+		.crumb {
+			flex: 1 1 0;
+			min-width: 0;
+			max-width: none;
+			font-size: 17px;
+		}
+		.right :global(.theme span) {
 			display: none;
 		}
 	}

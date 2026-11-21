@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Icon from "$lib/components/Icon.svelte";
 	// Right-hand concept panel: rendered markdown body (sanitized — see
 	// $lib/markdown), meta badges, incoming/outgoing edges, edit/delete.
 	import type { ApiConcept, Edge, GraphNode } from "@brainz/contracts";
@@ -73,7 +74,7 @@
 				<button type="button" class="btn btn-ghost btn-sm" onclick={onedit}>Edit</button>
 				<button type="button" class="btn btn-ghost btn-sm danger" onclick={ondelete}>Delete</button>
 			{/if}
-			<button type="button" class="btn btn-ghost btn-sm" onclick={onclose} aria-label="Close panel">✕</button>
+			<button type="button" class="btn btn-ghost btn-sm" onclick={onclose} aria-label="Close panel"><Icon name="close" /></button>
 		</div>
 	</div>
 
@@ -118,7 +119,7 @@
 			<h3>Outgoing ({edges.outgoing.length})</h3>
 			{#each edges.outgoing as e (e.from + e.relation + e.to)}
 				<div class="edge-row">
-					<span class="edge-rel">→ {e.relation}</span>
+					<span class="edge-rel"><Icon name="arrow-right" size={12} />{e.relation}</span>
 					<button type="button" class="edge-target" onclick={() => onnavigate(e.to)}>{titleFor(e.to)}</button>
 				</div>
 			{/each}
@@ -127,7 +128,7 @@
 			<h3>Incoming ({edges.incoming.length})</h3>
 			{#each edges.incoming as e (e.from + e.relation + e.to)}
 				<div class="edge-row">
-					<span class="edge-rel">← {e.relation}</span>
+					<span class="edge-rel"><Icon name="arrow-left" size={12} />{e.relation}</span>
 					<button type="button" class="edge-target" onclick={() => onnavigate(e.from)}>{titleFor(e.from)}</button>
 				</div>
 			{/each}
@@ -242,6 +243,9 @@
 		padding: 2px 0;
 	}
 	.edge-rel {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
 		color: var(--text-dim);
 		font-family: var(--font-mono);
 		font-stretch: 85%;

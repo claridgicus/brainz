@@ -8,7 +8,6 @@
 	import { ApiError, createApi, roleOf, type Burndown } from "$lib/api";
 	import { fmtHours, shortDay, velocityKey } from "$lib/burndown-chart";
 	import BurndownChart from "$lib/components/BurndownChart.svelte";
-	import { vaultTabLinks } from "$lib/nav";
 	import { onMount } from "svelte";
 
 	let { data } = $props();
@@ -183,10 +182,7 @@
 <div class="bd-page" data-hydrated={hydrated ? "true" : "false"}>
 	<div class="toolbar">
 		<div class="left">
-			<h1>{vault.name} · Burndown</h1>
-			{#each vaultTabLinks(vault.slug, "burndown") as link (link.href)}
-				<a class="btn btn-ghost btn-sm" href={link.href}>{link.label}</a>
-			{/each}
+			<h1 class="visually-hidden">{vault.name} · Burndown</h1>
 		</div>
 		<div class="controls">
 			<!-- A GET form: before hydration the "Show" button submits it natively;
@@ -707,19 +703,6 @@
 		}
 		.bars li {
 			grid-template-columns: 80px 1fr 32px;
-		}
-	}
-	/* Phone width: the title takes its own line and the view links wrap under it. */
-	@media (max-width: 640px) {
-		.left {
-			flex-wrap: wrap;
-			min-width: 0;
-		}
-		.left h1,
-		.toolbar h1 {
-			flex: 1 0 100%;
-			font-size: 26px;
-			white-space: normal;
 		}
 	}
 </style>

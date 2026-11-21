@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Icon from "$lib/components/Icon.svelte";
 	import type { Snippet } from "svelte";
 
 	let {
@@ -24,7 +25,7 @@
 	<div class="modal card" role="dialog" aria-modal="true" aria-label={title}>
 		<div class="head">
 			<h3>{title}</h3>
-			<button type="button" class="btn btn-ghost btn-sm" onclick={onclose} aria-label="Close">✕</button>
+			<button type="button" class="btn btn-ghost btn-sm" onclick={onclose} aria-label="Close"><Icon name="close" /></button>
 		</div>
 		{@render children()}
 	</div>

@@ -99,7 +99,7 @@
 				<!-- end markers + direct labels -->
 				{#if model.last}
 					<circle class="marker m-remaining" cx={model.last.x} cy={model.last.yRemaining} r="4" />
-					<text class="end-label" x={model.last.x + 8} y={model.last.yRemaining} dominant-baseline="middle">
+					<text class="end-label" x={model.last.x - 6} y={model.last.yRemaining - 10} text-anchor="end">
 						{model.last.remaining} left
 					</text>
 				{/if}
@@ -285,7 +285,11 @@
 	.m-remaining { fill: var(--bd-remaining); }
 	.end-label {
 		fill: var(--bd-text);
-		font-size: 11px;
+		font: 500 11px var(--font-mono);
+		font-stretch: 85%;
+		paint-order: stroke;
+		stroke: var(--bd-surface);
+		stroke-width: 3px;
 	}
 	.crosshair {
 		stroke: var(--bd-axis);

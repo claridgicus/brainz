@@ -99,21 +99,18 @@ const roundedRect = (ctx: SKRSContext2D, rect: Rect, radius: number) => {
 };
 
 const paintBackdrop = (ctx: SKRSContext2D) => {
-  const gradient = ctx.createLinearGradient(0, 0, CANVAS.width, CANVAS.height);
-  // Brainz's dark violet, so the app's own dark chrome sits on its kin.
-  gradient.addColorStop(0, "#1b1530");
-  gradient.addColorStop(0.5, "#2a1f4a");
-  gradient.addColorStop(1, "#3a1d3a");
-  ctx.fillStyle = gradient;
+  // The brand's pink field (DESIGN.md --shell), flat like the marketing hero
+  // the clips sit beside.
+  ctx.fillStyle = "#e2457a";
   ctx.fillRect(0, 0, CANVAS.width, CANVAS.height);
 };
 
 const paintWindowShadow = (ctx: SKRSContext2D, rect: Rect, radius: number) => {
   ctx.save();
-  ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
-  ctx.shadowBlur = 60;
-  ctx.shadowOffsetY = 24;
-  ctx.fillStyle = "#0e0e11";
+  ctx.shadowColor = "rgba(17, 17, 17, 0.38)";
+  ctx.shadowBlur = 48;
+  ctx.shadowOffsetY = 20;
+  ctx.fillStyle = "#ebebe8";
   roundedRect(ctx, rect, radius);
   ctx.fill();
   ctx.restore();
@@ -133,7 +130,7 @@ const paintCursor = (ctx: SKRSContext2D, at: { x: number; y: number }, size: num
   ctx.lineTo(7.4, 12);
   ctx.lineTo(12.6, 12);
   ctx.closePath();
-  // A light arrow with a dark rim: the app is dark, so the usual black arrow would vanish.
+  // A light arrow with a dark rim: it reads on the grey plate, the pink bar and dark panels alike.
   ctx.fillStyle = "#ffffff";
   ctx.strokeStyle = "#111111";
   ctx.lineWidth = 1.6;
@@ -247,7 +244,7 @@ export const compose = async (options: ComposeOptions): Promise<{ seconds: numbe
     paintBackdrop(groundCtx);
     paintWindowShadow(groundCtx, window, radius);
   } else {
-    groundCtx.fillStyle = "#0e0e11"; // --bg
+    groundCtx.fillStyle = "#ebebe8"; // --bg (light)
     groundCtx.fillRect(0, 0, CANVAS.width, CANVAS.height);
   }
   // A held moment repeats its pixels rather than painting them again: most of a clip is holds.

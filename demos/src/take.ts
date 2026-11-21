@@ -87,7 +87,8 @@ export class Take {
     const context = await browser.newContext({
       viewport: { ...VIEWPORT },
       deviceScaleFactor: DEVICE_SCALE,
-      colorScheme: "dark",
+      // The app's lead theme (DESIGN.md): the grey plate under the pink bar.
+      colorScheme: "light",
       locale: "en-AU",
       timezoneId: "Australia/Melbourne",
       reducedMotion: "no-preference",

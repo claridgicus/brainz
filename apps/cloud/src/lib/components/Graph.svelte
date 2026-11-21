@@ -2115,6 +2115,15 @@
 		border-radius: var(--radius);
 		pointer-events: none;
 	}
+	/* Phone: the legend moves to the top-right corner, clear of the stats bar. */
+	@media (max-width: 640px) {
+		.edge-legend {
+			top: 12px;
+			bottom: auto;
+			max-height: 40%;
+			overflow: hidden;
+		}
+	}
 	.edge-legend li {
 		display: flex;
 		align-items: center;

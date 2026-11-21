@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Icon from "$lib/components/Icon.svelte";
 	// Real-time Kanban board over the vault's task-type concepts.
 	// Columns Open · Taken · Done (or swimlanes when grouped by concept /
 	// priority / owner; grouped by epic, each epic swimlane keeps the three
@@ -7,7 +8,6 @@
 	import type { ApiConcept, GraphNode, GraphPayload, TaskMeta } from "@brainz/contracts";
 	import { ApiError, createApi, roleOf } from "$lib/api";
 	import { TYPE_PAINT } from "$lib/graph-data";
-	import { vaultTabLinks } from "$lib/nav";
 	import ConceptPanel from "$lib/components/ConceptPanel.svelte";
 	import Mark from "$lib/components/Mark.svelte";
 	import { onMount } from "svelte";
@@ -440,7 +440,7 @@
 					}}
 					title="Move to {prevStatus[st]}"
 				>
-					← {prevStatus[st]}
+					<Icon name="arrow-left" size={11} />{prevStatus[st]}
 				</button>
 			{/if}
 			{#if nextStatus[st]}
@@ -453,7 +453,7 @@
 					}}
 					title="Move to {nextStatus[st]}"
 				>
-					{nextStatus[st]} →
+					{nextStatus[st]}<Icon name="arrow-right" size={11} />
 				</button>
 			{/if}
 		</div>
@@ -466,15 +466,12 @@
 <div class="board-page">
 	<div class="toolbar">
 		<div class="left">
-			<h1>{vault.name} · Board</h1>
-			{#each vaultTabLinks(vault.slug, "board") as link (link.href)}
-				<a class="btn btn-ghost btn-sm" href={link.href}>{link.label}</a>
-			{/each}
+			<h1 class="visually-hidden">{vault.name} · Board</h1>
 		</div>
 		{#if scope}
 			<span class="scope-chip" data-scope={scope}>
 				Showing <strong>{titleFor(scope)}</strong>
-				<a href="/v/{vault.slug}/board?group={groupBy}" aria-label="Show the whole board">✕</a>
+				<a href="/v/{vault.slug}/board?group={groupBy}" aria-label="Show the whole board"><Icon name="close" size={12} /></a>
 			</span>
 		{/if}
 		<div class="group-control" role="group" aria-label="Group by">
@@ -493,7 +490,7 @@
 		</div>
 		<div class="right">
 			<span class="count">{shown.length} {shown.length === 1 ? "task" : "tasks"}</span>
-			<span class="live" class:on={polling} title="Live — polling every 4s">● live</span>
+			<span class="live" class:on={polling} title="Live — polling every 4s"><span class="live-dot" class:idle={!polling}></span>live</span>
 		</div>
 	</div>
 
@@ -521,7 +518,7 @@
 							aria-controls="epic-body-{lane.id}"
 							onclick={() => toggleLane(lane.id)}
 						>
-							<span class="chev" aria-hidden="true">{open ? "▾" : "▸"}</span>
+							<span class="chev" aria-hidden="true"><Icon name={open ? "chevron-down" : "chevron-right"} size={12} /></span>
 							{#if lane.id !== NO_EPIC}
 								<span class="dot" style="background:{TYPE_PAINT.epic}"></span>
 							{/if}
@@ -634,7 +631,9 @@
 		flex-direction: column;
 		height: 100%;
 		padding: 16px 16px 20px;
-		overflow: hidden;
+		/* The page scrolls as one sheet: columns grow with their cards rather
+		   than clipping them in fixed-height scroll boxes. */
+		overflow-y: auto;
 	}
 	.toolbar {
 		display: flex;
@@ -656,6 +655,15 @@
 		display: flex;
 		align-items: center;
 		gap: 4px;
+		min-width: 0;
+		max-width: 100%;
+		overflow-x: auto;
+		scrollbar-width: none;
+	}
+	.group-control .chip,
+	.glabel {
+		flex: none;
+		white-space: nowrap;
 	}
 	.glabel {
 		font: 700 11px/1 var(--font-sans);
@@ -693,7 +701,14 @@
 		color: var(--text-dim);
 	}
 	.live {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
 		color: var(--text-dim);
+	}
+	.live .live-dot.idle {
+		background: var(--text-faint);
+		animation: none;
 	}
 	.scope-chip {
 		display: inline-flex;
@@ -729,9 +744,7 @@
 		gap: 0;
 		border: 1px solid var(--border);
 		background: var(--bg-raised);
-		flex: 1;
-		min-height: 0;
-		overflow-y: auto;
+		flex: none;
 	}
 	.columns.swimlanes {
 		grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
@@ -802,7 +815,6 @@
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
-		overflow-y: auto;
 	}
 	.task-card {
 		background: var(--bg-deep);
@@ -877,6 +889,9 @@
 		margin-top: 8px;
 	}
 	.move-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
 		font: 700 10px/1 var(--font-sans);
 		text-transform: uppercase;
 		letter-spacing: 0.06em;
@@ -946,9 +961,7 @@
 		display: flex;
 		flex-direction: column;
 		gap: 12px;
-		flex: 1;
-		min-height: 0;
-		overflow-y: auto;
+		flex: none;
 	}
 	.epic-lane {
 		border: 1px solid var(--border);
@@ -1030,18 +1043,5 @@
 		overflow: hidden;
 		clip: rect(0 0 0 0);
 		white-space: nowrap;
-	}
-	/* Phone width: the title takes its own line and the view links wrap under it. */
-	@media (max-width: 640px) {
-		.left {
-			flex-wrap: wrap;
-			min-width: 0;
-		}
-		.left h1,
-		.toolbar h1 {
-			flex: 1 0 100%;
-			font-size: 26px;
-			white-space: normal;
-		}
 	}
 </style>

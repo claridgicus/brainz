@@ -1,10 +1,10 @@
 <script lang="ts">
+	import Icon from "$lib/components/Icon.svelte";
 	// The vault workspace: force-directed graph + concept panel + editor +
 	// search + type filters + stats bar.
 	import type { ApiConcept, ConceptTypeEntry, GraphNode, GraphPayload } from "@brainz/contracts";
 	import { ApiError, createApi, roleOf, type UpsertConceptBody, type VaultStats } from "$lib/api";
 	import { colorForType, typeColorsFromRegistry } from "$lib/graph-data";
-	import { vaultTabLinks } from "$lib/nav";
 	import {
 		defaultVisibleTypes,
 		filterModeStorageKey,
@@ -279,11 +279,7 @@
 <div class="workspace" data-hydrated={mounted ? "true" : "false"}>
 	<div class="toolbar">
 		<div class="left">
-			<h1>{vault.name}</h1>
-			{#each vaultTabLinks(vault.slug, "graph") as link (link.href)}
-				<a class="btn btn-ghost btn-sm" href={link.href}>{link.label}</a>
-			{/each}
-			<a class="btn btn-ghost btn-sm" href="/v/{vault.slug}/settings">Settings</a>
+			<h1 class="visually-hidden">{vault.name}</h1>
 		</div>
 
 		<SearchBox search={(q) => api.search(vault.id, q)} onpick={navigate} />
@@ -387,7 +383,7 @@
 				{/if}
 				{#if focusId}
 					<button type="button" class="badge focus-chip" onclick={() => (focusId = null)}>
-						Focused: {titleFor(focusId)} ✕
+						Focused: {titleFor(focusId)} <Icon name="close" size={11} />
 					</button>
 				{/if}
 			</div>
@@ -464,16 +460,16 @@
 		flex: none;
 		display: flex;
 		align-items: center;
-		gap: 14px;
-		flex-wrap: wrap;
-		padding: 10px 16px;
+		gap: 10px 12px;
+		padding: 8px 12px;
 		border-bottom: 1px solid var(--border);
 		background: var(--bg-raised);
 	}
 	.left {
-		display: flex;
-		align-items: center;
-		gap: 4px;
+		display: contents;
+	}
+	.toolbar :global(.search) {
+		flex: 0 1 300px;
 	}
 	h1 {
 		font-size: 24px;
@@ -485,12 +481,23 @@
 	}
 	.right {
 		margin-left: auto;
+		flex: none;
 	}
 
+	/* One row of type chips; it scrolls sideways rather than wrapping. */
 	.filters {
+		flex: 1 1 0;
+		min-width: 0;
 		display: flex;
-		gap: 6px;
-		flex-wrap: wrap;
+		gap: 4px;
+		flex-wrap: nowrap;
+		overflow-x: auto;
+		scrollbar-width: none;
+		mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
+		padding-right: 24px;
+	}
+	.chip {
+		flex: none;
 	}
 	.chip {
 		display: inline-flex;
@@ -619,23 +626,23 @@
 		gap: 10px;
 	}
 
+	@media (max-width: 640px) {
+		.toolbar {
+			flex-wrap: wrap;
+		}
+		.toolbar :global(.search) {
+			flex: 1 1 auto;
+			max-width: none;
+		}
+		.filters {
+			order: 3;
+			flex: 1 0 100%;
+		}
+	}
 	@media (max-width: 860px) {
 		.stage.with-panel {
 			grid-template-columns: 1fr;
 			grid-template-rows: 1fr minmax(220px, 45%);
-		}
-	}
-	/* Phone width: the title takes its own line and the view links wrap under it. */
-	@media (max-width: 640px) {
-		.left {
-			flex-wrap: wrap;
-			min-width: 0;
-		}
-		.left h1,
-		.toolbar h1 {
-			flex: 1 0 100%;
-			font-size: 26px;
-			white-space: normal;
 		}
 	}
 </style>
