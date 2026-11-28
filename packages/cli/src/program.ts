@@ -237,7 +237,7 @@ async function withVault<T>(
   try {
     return await fn(vault);
   } finally {
-    vault.close();
+    await vault.close();
   }
 }
 
@@ -885,7 +885,7 @@ export function buildProgram(ctx: Ctx): Command {
                 "CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN)\n",
             ),
       );
-    }, { readOnly: true });
+    });
   });
 
   // ---- validate --------------------------------------------------------------

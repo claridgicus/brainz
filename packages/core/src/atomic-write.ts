@@ -1,23 +1,35 @@
 /**
- * Write a file without ever truncating the live copy: the text goes to a
- * sibling temp file (`.<name>.<pid>-<random>.tmp`, which the vault scan and
- * watcher ignore: not `.md`), is fsynced, then renamed over the target. A full
- * disk or a crash mid-write leaves the previous note intact.
+ * Write a note, replacing it atomically when that provably keeps its access.
  *
- * The replacement keeps the original's access: the temp file is created with
- * the original's mode and chmod-ed to it exactly BEFORE any content is
- * written (a 0600 note is never readable by others, even briefly), and is
- * chown-ed to the original's owner and group. When the owner can't be kept
- * (another user's note we may write), the note is rewritten in place
- * instead, which keeps its inode, owner and mode. Creation dates are kept by
- * the caller (Vault stamps `createdAt` before replacing).
+ * Atomic path: the text goes to a sibling temp file
+ * (`.<name>.<pid>-<random>.tmp`, ignored by the vault scan and watcher: not
+ * `.md`), is fsynced, then renamed over the note, so a full disk or a crash
+ * leaves the previous note intact. It is taken only when the replacement
+ * provably matches the original: the writer owns the note, and the temp
+ * file, after `fchmod` to the original mode and (if needed) `fchown` to the
+ * original group, shows exactly the original's mode, owner and group, checked
+ * with `fstat` BEFORE any content is written. A setgid directory that hands
+ * the temp file another group, a note owned by someone else, or a mode that
+ * can't be reproduced all fall back.
+ *
+ * Fallback: write in place (`writeFile` on the note itself), as Brainz always
+ * has: the inode, owner, group, mode and any ACL stay, at the old risk that a
+ * crash mid-write leaves a partial note.
+ *
+ * Known gap: POSIX ACLs can't be read without a native xattr call, so a note
+ * whose access comes from a file-specific ACL (not its mode bits) loses that
+ * ACL on an atomic replace. Vaults that rely on per-file ACLs should not do
+ * so (directory default ACLs are inherited by the replacement normally).
  */
 import { randomBytes } from "node:crypto";
 import type { Stats } from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 
-export async function writeFileAtomic(filePath: string, text: string): Promise<void> {
+/** How a note was written. */
+export type WriteMode = "atomic" | "in-place";
+
+export async function writeNoteFile(filePath: string, text: string): Promise<WriteMode> {
   const dir = path.dirname(filePath);
   await fsp.mkdir(dir, { recursive: true });
   let orig: Stats | null = null;
@@ -26,38 +38,44 @@ export async function writeFileAtomic(filePath: string, text: string): Promise<v
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
   }
-  const mode = orig ? orig.mode & 0o7777 : 0o666;
+  const uid = process.getuid?.();
+  if (orig && uid !== undefined && orig.uid !== uid) {
+    await fsp.writeFile(filePath, text);
+    return "in-place";
+  }
   const tmp = path.join(dir, `.${path.basename(filePath)}.${process.pid}-${randomBytes(6).toString("hex")}.tmp`);
-  let ownerKept = true;
+  const mode = orig ? orig.mode & 0o7777 : 0o666;
+  let fh: fsp.FileHandle | null = null;
   try {
-    const fh = await fsp.open(tmp, "wx", mode);
-    try {
-      if (orig) {
-        await fh.chmod(mode);
-        const uid = process.getuid?.();
-        const gid = process.getgid?.();
-        if (uid !== undefined && (orig.uid !== uid || orig.gid !== gid)) {
-          try {
-            await fh.chown(orig.uid, orig.gid);
-          } catch {
-            ownerKept = false;
-          }
+    fh = await fsp.open(tmp, "wx", mode);
+    if (orig) {
+      await fh.chmod(mode);
+      let st = await fh.stat();
+      if (uid !== undefined && st.gid !== orig.gid) {
+        try {
+          await fh.chown(uid, orig.gid);
+        } catch {
+          /* not a member of that group: checked below */
         }
+        st = await fh.stat();
       }
-      if (ownerKept) {
-        await fh.writeFile(text);
-        await fh.sync();
+      const same = (st.mode & 0o7777) === mode && st.uid === orig.uid && st.gid === orig.gid;
+      if (!same) {
+        await fh.close();
+        fh = null;
+        await fsp.rm(tmp, { force: true });
+        await fsp.writeFile(filePath, text);
+        return "in-place";
       }
-    } finally {
-      await fh.close();
     }
-    if (!ownerKept) {
-      await fsp.rm(tmp, { force: true });
-      await fsp.writeFile(filePath, text);
-      return;
-    }
+    await fh.writeFile(text);
+    await fh.sync();
+    await fh.close();
+    fh = null;
     await fsp.rename(tmp, filePath);
+    return "atomic";
   } catch (err) {
+    if (fh) await fh.close().catch(() => {});
     await fsp.rm(tmp, { force: true });
     throw err;
   }

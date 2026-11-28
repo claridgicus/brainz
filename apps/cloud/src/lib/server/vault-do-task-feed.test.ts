@@ -13,7 +13,9 @@ function fakeState() {
   const db = new Database(":memory:");
   let ready: Promise<unknown> = Promise.resolve();
   const sql = {
-    exec(query: string, ...binds: unknown[]) {
+    exec(query: string, ...raw: unknown[]) {
+      // DO SQLite binds ArrayBuffer blobs; better-sqlite3 wants Buffers.
+      const binds = raw.map((b) => (b instanceof ArrayBuffer ? Buffer.from(b) : b));
       const stmt = db.prepare(query);
       const rows = stmt.reader ? (stmt.all(...binds) as Record<string, unknown>[]) : (stmt.run(...binds), []);
       return {
@@ -202,6 +204,46 @@ describe("VaultDO completeTask re-checks the row at commit", () => {
     await expect(completing).rejects.toThrow(/not a task/);
     expect(vault.getConcept("t1").concept).toMatchObject({ type: "feature" });
     expect(vault.getConcept("t1").concept?.taskStatus).not.toBe("done");
+  });
+});
+
+describe("VaultDO embedding guard", () => {
+  it("an embedding that returns after a newer write is not stored over it", async () => {
+    let releaseFirst!: () => void;
+    const firstHeld = new Promise<void>((r) => (releaseFirst = r));
+    const env = {
+      AI: {
+        async run(_model: string, input: { text: string[] }) {
+          if (input.text[0]!.includes("first edit")) await firstHeld;
+          return { data: [[input.text[0]!.length, 1, 0, 0]] };
+        },
+      },
+    };
+    const fake = fakeState();
+    const vault = new VaultDO(fake.state as never, env);
+    await fake.ready();
+    const first = vault.upsertConcept({ id: "a", title: "A", body: "first edit" });
+    await new Promise((r) => setTimeout(r, 20)); // the first write lands; its embed is held
+    await vault.upsertConcept({ id: "a", title: "A", body: "second edit" });
+    releaseFirst();
+    await first;
+    const row = fake.db
+      .prepare("SELECT e.hash AS eh, c.hash AS ch FROM embedding e JOIN concept c ON c.id = e.concept_id WHERE e.concept_id = 'a'")
+      .get() as { eh: string; ch: string };
+    expect(row.eh).toBe(row.ch);
+    // And a held embed for a concept deleted meanwhile doesn't recreate its row.
+    let releaseGone!: () => void;
+    const goneHeld = new Promise<void>((r) => (releaseGone = r));
+    env.AI.run = async (_m: string, input: { text: string[] }) => {
+      await goneHeld;
+      return { data: [[input.text[0]!.length, 1, 0, 0]] };
+    };
+    const gone = vault.upsertConcept({ id: "b", title: "B", body: "soon gone" });
+    await new Promise((r) => setTimeout(r, 20));
+    vault.deleteConcept("b");
+    releaseGone();
+    await gone.catch(() => {});
+    expect(fake.db.prepare("SELECT COUNT(*) AS n FROM embedding WHERE concept_id = 'b'").get()).toEqual({ n: 0 });
   });
 });
 

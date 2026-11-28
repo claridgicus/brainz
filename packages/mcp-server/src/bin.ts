@@ -25,12 +25,13 @@ async function main(): Promise<void> {
   const server = createServer(vault);
 
   const shutdown = (): void => {
-    try {
-      vault.close();
-    } catch {
-      // ignore — exiting anyway
-    }
-    process.exit(0);
+    // Let in-flight writes finish before the writer lock goes (close drains them).
+    vault
+      .close()
+      .catch(() => {
+        // ignore — exiting anyway
+      })
+      .finally(() => process.exit(0));
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);

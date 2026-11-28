@@ -1,5 +1,14 @@
 import Database from "better-sqlite3";
 
+/**
+ * Open an existing index for reading only (a read-only Vault): no schema
+ * changes, no writes. Columns a newer index would have may be missing; the
+ * row readers treat absent columns as unset.
+ */
+export function openReadOnlyDb(path: string): Database.Database {
+  return new Database(path, { readonly: true, fileMustExist: true });
+}
+
 export function openDb(path: string): Database.Database {
   const db = new Database(path);
   db.pragma("journal_mode = WAL");

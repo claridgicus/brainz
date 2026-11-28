@@ -82,13 +82,13 @@ import type {
   VaultStats,
 } from "@brainz/engine";
 import { watch as chokidarWatch } from "chokidar";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
-import { openDb } from "./db.js";
+import { openDb, openReadOnlyDb } from "./db.js";
 import { acquireWriterLock, type WriterLock } from "./writer-lock.js";
-import { writeFileAtomic } from "./atomic-write.js";
+import { writeNoteFile } from "./atomic-write.js";
 import { serializeDreamConcept, type LocalDreamOp, type LocalDreamRecord } from "./dream.js";
 import { createEmbedder, type Embedder, type EmbeddingConfig } from "./embeddings.js";
 
@@ -233,6 +233,17 @@ export class Vault {
   #writer: WriterLock | null = null;
   /** In-process write queue: one note write at a time per vault. */
   #writeQueue: Promise<void> = Promise.resolve();
+  /** Writes started (queued or running, embedding included) and not yet finished. */
+  #inflight = 0;
+  /** Set by close() while writes are in flight: runs once they drain. */
+  #onIdle: (() => void) | null = null;
+  #closing: Promise<void> | null = null;
+  /** The index db is a read-only view of the writer's (never written here). */
+  #indexReadOnly = false;
+  /** Notes whose file committed but whose indexing failed: reindexed before the next write. */
+  #dirty = new Set<string>();
+  /** Committed writes whose history lines failed to append: retried before the next write. */
+  #unpublished: { txn: string; lines: (TaskEvent | TaskFeedEvent)[] }[] = [];
 
   /** True when opened with `{readOnly: true}`: every write throws. */
   get readOnly(): boolean {
@@ -303,10 +314,23 @@ export class Vault {
       if (!readOnly) await fsp.writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`);
     }
 
-    const db = openDb(path.join(abs, ".brainz", "index.db"));
+    const indexPath = path.join(abs, ".brainz", "index.db");
+    if (readOnly) {
+      // A reader never writes anything: it reads the writer's index as it is
+      // (read-only connection: no reindex, no cleanup, no embeddings), or,
+      // with no index yet, a private in-memory index built from the markdown.
+      const fileIndex = fs.existsSync(indexPath);
+      const db = fileIndex ? openReadOnlyDb(indexPath) : openDb(":memory:");
+      const vault = new Vault(abs, db, config);
+      vault.#indexReadOnly = fileIndex;
+      if (!fileIndex) await vault.#reindexInto();
+      return vault;
+    }
+    const db = openDb(indexPath);
     const vault = new Vault(abs, db, config);
     vault.#writer = writer;
-    await vault.reindex();
+    await vault.#reindexInto();
+    vault.#recoverIntents();
     return vault;
   }
 
@@ -319,8 +343,14 @@ export class Vault {
   // ---------------------------------------------------------------- indexing
 
   /** Full rebuild from markdown (source of truth). Unchanged files (by content
-   * hash) are skipped; embeddings are only recomputed when the hash changed. */
+   * hash) are skipped; embeddings are only recomputed when the hash changed.
+   * Writer only: a read-only open never writes the index. */
   async reindex(): Promise<void> {
+    this.#assertWritable();
+    await this.#reindexInto();
+  }
+
+  async #reindexInto(): Promise<void> {
     const files = this.#scanMarkdownFiles();
     const pending: PendingEmbedding[] = [];
     const seen = new Set<string>();
@@ -484,7 +514,8 @@ export class Vault {
   }
 
   async #embedPending(pending: PendingEmbedding[]): Promise<void> {
-    if (pending.length === 0) return;
+    // Only the writer stores vectors (a reader's in-memory index stays keyword-only).
+    if (pending.length === 0 || !this.#writer) return;
     const embedder = await this.#getEmbedder();
     if (!embedder) return;
     const currentHash = this.#db.prepare("SELECT hash FROM concepts WHERE id = ?");
@@ -940,39 +971,162 @@ export class Vault {
     return [...missing, ...events, ...feed];
   }
 
-  #appendHistory(lines: (TaskEvent | TaskFeedEvent)[]): void {
+  /**
+   * Append JSON lines to the history log. A line torn by an earlier failed
+   * append is closed first (a newline is added when the file doesn't end in
+   * one), so it can't swallow the first line of this append.
+   */
+  #appendHistory(lines: object[]): void {
     if (lines.length === 0) return;
-    fs.mkdirSync(path.dirname(this.taskEventsPath), { recursive: true });
-    fs.appendFileSync(this.taskEventsPath, lines.map((e) => `${JSON.stringify(e)}\n`).join(""));
+    const file = this.taskEventsPath;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    let lead = "";
+    try {
+      const fd = fs.openSync(file, "r");
+      try {
+        const { size } = fs.fstatSync(fd);
+        if (size > 0) {
+          const last = Buffer.alloc(1);
+          fs.readSync(fd, last, 0, 1, size - 1);
+          if (last[0] !== 0x0a) lead = "\n";
+        }
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    }
+    fs.appendFileSync(file, lead + lines.map((e) => `${JSON.stringify(e)}\n`).join(""));
   }
 
   /**
-   * Commit one note write (or removal, `text` null) intent-first: its history
-   * is appended BEFORE the file changes, so no lane or task change can land
-   * without its event (a crash after the append leaves an event whose write
-   * didn't happen; the note is the truth and backfill reconciles burndown).
-   * If the write itself fails, the reverse transition is appended so the feed
-   * ends where the note is.
+   * Commit one note write (or removal, `text` null). The commit point is the
+   * rename (or unlink) of the note file:
+   *
+   * 1. an `intent` line (txn id, the note's path, the new content hash, the
+   *    events) is appended first. The feed and burndown never read it, so the
+   *    feed's head can't move past a change that hasn't landed;
+   * 2. the file is written (atomically where safe, see writeNoteFile);
+   * 3. the events are appended, each carrying the txn (committed: visible);
+   * 4. the note is indexed.
+   *
+   * A failed write appends nothing but an `intent-abort` (no compensating
+   * events, so no claim is renewed). A crash between 1 and 3 is settled at
+   * the next writer open (#recoverIntents): the events are published if the
+   * note now has the intended content, else the intent is aborted. A failure
+   * after the rename never reverses history: unpublished events are retried
+   * before the next write, and a note whose indexing failed is marked dirty
+   * and reindexed then; the error is still thrown.
    */
-  async #commitNote(w: NoteFiles, id: string, filePath: string, text: string | null): Promise<void> {
+  async #commitNote(id: string, filePath: string, text: string | null, pending: PendingEmbedding[]): Promise<void> {
     const before = this.#taskState(id);
     const after = text === null ? null : this.#stateFromText(filePath, text);
     const at = new Date().toISOString();
-    this.#appendHistory(this.#historyFor(before, after, at));
+    const lines = this.#historyFor(before, after, at);
+    const txn = lines.length > 0 ? `${Date.now().toString(36)}-${randomBytes(4).toString("hex")}` : null;
+    if (txn) {
+      this.#appendHistory([
+        {
+          kind: "intent",
+          txn,
+          at,
+          task: id,
+          file: path.relative(this.dir, filePath),
+          hash: text === null ? null : sha256(text),
+          events: lines,
+        },
+      ]);
+    }
     try {
-      if (text === null) await w.remove(filePath);
-      else await w.write(filePath, text);
+      if (text === null) await fsp.rm(filePath, { force: true });
+      else await writeNoteFile(filePath, text);
     } catch (err) {
-      const back = new Date().toISOString();
-      try {
-        this.#appendHistory([
-          ...diffTaskEvents(after?.snap ?? null, before?.snap ?? null, back),
-          ...diffFeedEvents(after?.feed ?? null, before?.feed ?? null, back),
-        ]);
-      } catch {
-        /* the original error is the one to report */
+      if (txn) {
+        try {
+          this.#appendHistory([{ kind: "intent-abort", txn, at: new Date().toISOString() }]);
+        } catch {
+          /* the next writer open aborts it (the note doesn't match the intent) */
+        }
       }
       throw err;
+    }
+    // Committed. From here on nothing is reversed.
+    if (txn) this.#publish(txn, lines);
+    try {
+      this.#indexNow(filePath, pending);
+    } catch (err) {
+      this.#dirty.add(filePath);
+      throw err;
+    }
+  }
+
+  /** Append a committed write's events (tagged with its txn); on failure keep them for the next write. */
+  #publish(txn: string, lines: (TaskEvent | TaskFeedEvent)[]): void {
+    try {
+      this.#appendHistory(lines.map((e) => ({ ...e, txn })));
+    } catch {
+      this.#unpublished.push({ txn, lines });
+    }
+  }
+
+  /** Before a write: retry unpublished events and reindex dirty notes. */
+  #settle(pending: PendingEmbedding[]): void {
+    for (const u of this.#unpublished.splice(0)) this.#publish(u.txn, u.lines);
+    for (const fp of [...this.#dirty]) {
+      try {
+        this.#indexNow(fp, pending);
+        this.#dirty.delete(fp);
+      } catch {
+        /* still failing: keep it dirty */
+      }
+    }
+  }
+
+  /**
+   * Writer open: settle intents a crash left open. An intent whose note now
+   * has the intended content (hash), or is gone for a removal, committed:
+   * its events are published. Any other is aborted.
+   */
+  #recoverIntents(): void {
+    let raw: string;
+    try {
+      raw = fs.readFileSync(this.taskEventsPath, "utf8");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw err;
+    }
+    const intents = new Map<string, { file: string; hash: string | null; events: (TaskEvent | TaskFeedEvent)[] }>();
+    const settled = new Set<string>();
+    for (const line of raw.split("\n")) {
+      if (!line.trim()) continue;
+      let e: { kind?: unknown; txn?: unknown; file?: unknown; hash?: unknown; events?: unknown };
+      try {
+        e = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (typeof e.txn !== "string") continue;
+      if (e.kind === "intent" && typeof e.file === "string" && Array.isArray(e.events)) {
+        intents.set(e.txn, {
+          file: e.file,
+          hash: typeof e.hash === "string" ? e.hash : null,
+          events: e.events as (TaskEvent | TaskFeedEvent)[],
+        });
+      } else {
+        settled.add(e.txn); // a published event or an abort
+      }
+    }
+    for (const [txn, intent] of intents) {
+      if (settled.has(txn)) continue;
+      const abs = path.join(this.dir, intent.file);
+      let now: string | null = null;
+      try {
+        now = sha256(fs.readFileSync(abs, "utf8"));
+      } catch {
+        now = null;
+      }
+      if (now === intent.hash) this.#publish(txn, intent.events);
+      else this.#appendHistory([{ kind: "intent-abort", txn, at: new Date().toISOString() }]);
     }
   }
 
@@ -1014,6 +1168,7 @@ export class Vault {
           !Number.isNaN(Date.parse(e.at))
         ) {
           if (e.backfilled !== undefined && e.backfilled !== true) delete e.backfilled;
+          delete (e as { txn?: unknown }).txn; // commit-protocol tag, not part of the event
           out.push(e as TaskEvent);
         }
       } catch {
@@ -1139,24 +1294,31 @@ export class Vault {
    */
   async #withNoteLock<T>(filePath: string, fn: (w: NoteWriter) => Promise<T>): Promise<T> {
     this.#assertWritable();
-    const pending: PendingEmbedding[] = [];
-    const result = await this.#serial(async () => {
-      this.#assertWritable();
-      this.#indexNow(filePath, pending);
-      const files: NoteFiles = {
-        write: async (target, text) => {
-          await writeFileAtomic(target, text);
-          this.#indexNow(target, pending);
-        },
-        remove: async (target) => {
-          await fsp.rm(target, { force: true });
-          this.#indexNow(target, pending);
-        },
-      };
-      return fn({ ...files, commit: (id, target, text) => this.#commitNote(files, id, target, text) });
-    });
-    await this.#embedPending(pending);
-    return result;
+    this.#inflight++;
+    try {
+      const pending: PendingEmbedding[] = [];
+      const result = await this.#serial(async () => {
+        this.#assertWritable();
+        this.#settle(pending);
+        this.#indexNow(filePath, pending);
+        return fn({
+          write: async (target, text) => {
+            await writeNoteFile(target, text);
+            this.#indexNow(target, pending);
+          },
+          remove: async (target) => {
+            await fsp.rm(target, { force: true });
+            this.#indexNow(target, pending);
+          },
+          commit: (id, target, text) => this.#commitNote(id, target, text, pending),
+        });
+      });
+      await this.#embedPending(pending);
+      return result;
+    } finally {
+      this.#inflight--;
+      if (this.#inflight === 0 && this.#onIdle) this.#onIdle();
+    }
   }
 
   /** Run `fn` after every earlier queued write of this vault. */
@@ -1286,7 +1448,9 @@ export class Vault {
         const paths = [...pendingPaths];
         pendingPaths.clear();
         void (async () => {
-          for (const fp of paths) {
+          // A read-only view of the writer's index never writes it: the
+          // writer (if one runs) indexes the change and this reader sees it.
+          for (const fp of this.#indexReadOnly ? [] : paths) {
             try {
               await this.#reindexFile(fp);
             } catch {
@@ -1361,6 +1525,7 @@ export class Vault {
 
   /** Persist (or clear, with null) the onboarded timestamp in brainz.config.json. */
   async setOnboardedAt(iso: string | null): Promise<void> {
+    this.#assertWritable();
     if (iso === null) delete this.#config.onboardedAt;
     else this.#config.onboardedAt = iso;
     const configPath = path.join(this.dir, "brainz.config.json");
@@ -1399,6 +1564,7 @@ export class Vault {
 
   /** Persist (or clear, with null) the last-synced timestamp in brainz.config.json. */
   async setLastSyncedAt(iso: string | null): Promise<void> {
+    this.#assertWritable();
     if (iso === null) delete this.#config.lastSyncedAt;
     else this.#config.lastSyncedAt = iso;
     const configPath = path.join(this.dir, "brainz.config.json");
@@ -1451,6 +1617,7 @@ export class Vault {
 
   /** Merge a settings change into brainz.config.json `dreaming` (nested objects field by field). */
   async configureDreaming(patch: DreamSettingsPatch): Promise<DreamSettings> {
+    this.#assertWritable();
     const next = patchDreamSettings(this.dreamSettings(), patch);
     this.#config.dreaming = next;
     await this.#writeConfig();
@@ -1732,11 +1899,32 @@ export class Vault {
     return { id, reverted: true, restored: record.ops.length, conflicts: [] };
   }
 
-  close(): void {
-    if (this.#closed) return;
+  /**
+   * Close the vault. New writes are refused at once; writes already in flight
+   * (a temp file syncing, an embedding) finish first, and only then are the
+   * index closed and the writer lock released, so no write of this Vault can
+   * land after another writer has taken over. Resolves when that is done.
+   */
+  close(): Promise<void> {
+    if (this.#closing) return this.#closing;
     this.#closed = true;
-    this.#db.close();
-    this.#writer?.release();
-    this.#writer = null;
+    const finish = (): void => {
+      this.#db.close();
+      this.#writer?.release();
+      this.#writer = null;
+    };
+    if (this.#inflight === 0) {
+      finish();
+      this.#closing = Promise.resolve();
+    } else {
+      this.#closing = new Promise<void>((resolve) => {
+        this.#onIdle = () => {
+          this.#onIdle = null;
+          finish();
+          resolve();
+        };
+      });
+    }
+    return this.#closing;
   }
 }

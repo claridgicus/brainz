@@ -779,7 +779,7 @@ describe("task history + burndown", () => {
       ["deleted", null],
     ]);
     const raw = await readFile(path.join(vault.dir, "history", "task-events.jsonl"), "utf8");
-    expect(raw.trim().split("\n")).toHaveLength(7);
+    expect(raw.trim().split("\n").filter((l) => !l.includes('"kind":"intent'))).toHaveLength(7);
     // Non-task writes record nothing; the iteration keeps its dates.
     expect(vault.getConcept("s1")).toMatchObject({ startDate: "2026-11-02", endDate: "2026-11-13", type: "iteration" });
   });

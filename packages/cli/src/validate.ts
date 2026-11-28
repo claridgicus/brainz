@@ -96,6 +96,6 @@ export async function validateVault(dir: string): Promise<ValidationResult> {
       edges: stats.edges,
     };
   } finally {
-    vault.close();
+    await vault.close();
   }
 }

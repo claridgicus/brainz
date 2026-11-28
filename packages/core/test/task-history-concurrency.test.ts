@@ -81,8 +81,10 @@ describe("task history log under concurrent writers", () => {
       "estimated",
     ]);
     // Strictly appended: the file still starts with what was there before.
+    // (Intent lines are the commit protocol's bookkeeping, not events.)
     const raw = await readFile(logPath, "utf8");
-    expect(raw.split("\n")[0]).toContain('"task":"b","kind":"created"');
-    expect(raw.trim().split("\n")).toHaveLength(events.length);
+    const eventLines = raw.trim().split("\n").filter((l) => !/"kind":"intent(-abort)?"/.test(l));
+    expect(eventLines[0]).toContain('"task":"b","kind":"created"');
+    expect(eventLines).toHaveLength(events.length);
   });
 });
