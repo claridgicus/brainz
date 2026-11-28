@@ -368,15 +368,13 @@ async function epicJourney(vaultId) {
 }
 
 /**
- * Theme persistence: the shell toggle cycles Auto → Light → Dark → Auto, a
+ * Theme persistence (browser): the shell toggle cycles Auto → Light → Dark → Auto, a
  * pinned theme survives a reload with the OS on the opposite scheme (the
  * pre-paint script in app.html), and Auto clears the pin and follows the OS.
  */
-async function themeJourney() {
-  if (!hasAgentBrowser()) {
-    console.log("  [SKIP] browser theme persistence (agent-browser not on PATH, or E2E_UI_BROWSER=0)");
-    return;
-  }
+async function themeSteps() {
+  // Runs inside featuresJourney's browser session (already signed in): a
+  // fresh session opened right after another closes can lose its cookies.
   const LIGHT_BG = "rgb(235, 235, 232)";
   const DARK_BG = "rgb(15, 15, 14)";
   const state = () =>
@@ -389,9 +387,7 @@ async function themeJourney() {
       ),
     );
   const hydrated = `!!document.querySelector('[data-testid="theme-toggle"][data-hydrated="true"]')`;
-  try {
-    const base = new URL(BASE);
-    for (const [name, value] of jar) agentBrowser(["cookies", "set", name, value, "--url", `${base.origin}/`]);
+  {
     agentBrowser(["set", "media", "light"]);
     agentBrowser(["open", `${BASE}/dashboard`]);
     agentBrowser(["eval", `localStorage.removeItem("brainz-theme"); 1`]);
@@ -428,8 +424,6 @@ async function themeJourney() {
     s = state();
     step("theme: Auto follows the OS to dark after a reload", s.theme === null && s.pref === "system" && s.bg === DARK_BG, JSON.stringify(s));
     agentBrowser(["set", "media", "light"]);
-  } finally {
-    spawnSync("agent-browser", ["--session", "brainz-e2e-ui", "close"]);
   }
 }
 
@@ -466,6 +460,8 @@ async function featuresJourney() {
     // Same browser session: closing and reopening back to back races the
     // session's shutdown (the cookies landed in the closing one).
     await featuresEmptyStartSteps();
+    // Theme toggle persistence, still in this signed-in session.
+    await themeSteps();
   } finally {
     spawnSync("agent-browser", ["--session", "brainz-e2e-ui", "close"]);
   }
@@ -1181,9 +1177,6 @@ async function main() {
     // 6e. Feature tree: /v/[slug]/features over the same epics and tasks,
     // and the board's ?scope= subtree filter behind "Show on board".
     await featuresJourney();
-
-    // 6f. Theme toggle persistence (browser).
-    await themeJourney();
 
     // Dashboard shows the open-task count, linked to the board, now that
     // open tasks exist: the count must be at least one.
