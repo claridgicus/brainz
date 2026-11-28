@@ -3,7 +3,7 @@
 	// Right-hand concept panel: rendered markdown body (sanitized — see
 	// $lib/markdown), meta badges, incoming/outgoing edges, edit/delete.
 	import type { ApiConcept, Edge, GraphNode } from "@brainz/contracts";
-	import { TYPE_PAINT } from "$lib/graph-data";
+	import { paintForType } from "$lib/graph-data";
 	import { renderMarkdown } from "$lib/markdown";
 
 	let {
@@ -80,7 +80,7 @@
 
 	<div class="badges">
 		<span class="badge">
-			<span class="dot" style="background:{TYPE_PAINT[node.type] ?? TYPE_PAINT['pending']}"></span>
+			<span class="dot" style="background:{paintForType(node.type)}"></span>
 			{node.pending ? "pending" : node.type}
 		</span>
 		{#if concept?.type === "task"}

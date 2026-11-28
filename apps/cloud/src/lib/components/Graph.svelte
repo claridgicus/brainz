@@ -2158,10 +2158,10 @@
 		stroke: var(--ec, var(--edge));
 		stroke-width: calc(var(--sw, 1px) * 1.35);
 		stroke-linecap: round;
-		opacity: 0.72;
+		opacity: var(--edge-opacity, 0.72);
 	}
 	svg :global(path.edge.agg) {
-		opacity: 0.62;
+		opacity: var(--edge-agg-opacity, 0.62);
 	}
 	svg :global(path.edge.hl),
 	svg :global(path.edge.sel) {

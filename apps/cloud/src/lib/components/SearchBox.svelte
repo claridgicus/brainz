@@ -1,7 +1,7 @@
 <script lang="ts">
 	// Debounced search box with a results dropdown (keyboard navigable).
 	import type { SearchHit } from "$lib/api";
-	import { TYPE_PAINT } from "$lib/graph-data";
+	import { paintForType } from "$lib/graph-data";
 
 	let {
 		search,
@@ -108,7 +108,7 @@
 						}}
 					>
 						<span class="hit-title">
-							<span class="dot" style="background:{TYPE_PAINT[h.type] ?? 'var(--node-pending)'}"></span>
+							<span class="dot" style="background:{paintForType(h.type)}"></span>
 							{h.title}
 							<span class="hit-type">{h.type}</span>
 						</span>

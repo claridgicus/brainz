@@ -57,7 +57,7 @@ Scores leads 0-100. Recomputed on every
 <section class="hero">
 	<div class="container hero-grid">
 		<div class="hero-copy">
-			<h1>Give your agent fleet a&nbsp;shared&nbsp;brain</h1>
+			<h1>Give your agent fleet <span class="keep">a shared brain</span></h1>
 			<p class="sub">
 				A product-knowledge graph built for agent orchestration. Before your orchestrator delegates,
 				one <code>get_context</code> call over MCP returns a token-budgeted briefing for the
@@ -251,6 +251,12 @@ Scores leads 0-100. Recomputed on every
 		line-height: 0.84;
 		margin-bottom: 28px;
 		color: var(--shell-ink);
+	}
+	/* Desktop keeps the last line whole (no orphaned "A"); phones may wrap it. */
+	@media (min-width: 641px) {
+		.keep {
+			white-space: nowrap;
+		}
 	}
 	.sub {
 		color: var(--shell-ink);

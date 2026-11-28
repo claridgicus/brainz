@@ -16,7 +16,8 @@
  * epic-grouped board's lanes, columns and roll-up, a re-parent, an epic
  * burndown scope; in a browser the card's epic picker and a remembered
  * collapsed lane) → the features tree (SSR, the board's ?scope= filter, and
- * in a browser collapse/expand, the node panel and Show on board). When
+ * in a browser collapse/expand, the node panel and Show on board) → theme
+ * toggle persistence across reloads with the OS on the opposite scheme. When
  * `agent-browser` is on PATH (E2E_UI_BROWSER=0 skips it) a real browser also
  * drives the consent search, chips and a double-clicked Allow, which must
  * reach the client's callback exactly once.
@@ -361,6 +362,72 @@ async function epicJourney(vaultId) {
       `document.querySelector('[aria-label="Epic: Checkout v2"] .epic-toggle')?.getAttribute('aria-expanded') === 'false'`,
     );
     step("browser: a collapsed epic lane stays collapsed after reload", collapsed !== null);
+  } finally {
+    spawnSync("agent-browser", ["--session", "brainz-e2e-ui", "close"]);
+  }
+}
+
+/**
+ * Theme persistence: the shell toggle cycles Auto → Light → Dark → Auto, a
+ * pinned theme survives a reload with the OS on the opposite scheme (the
+ * pre-paint script in app.html), and Auto clears the pin and follows the OS.
+ */
+async function themeJourney() {
+  if (!hasAgentBrowser()) {
+    console.log("  [SKIP] browser theme persistence (agent-browser not on PATH, or E2E_UI_BROWSER=0)");
+    return;
+  }
+  const LIGHT_BG = "rgb(235, 235, 232)";
+  const DARK_BG = "rgb(15, 15, 14)";
+  const state = () =>
+    JSON.parse(
+      JSON.parse(
+        agentBrowser([
+          "eval",
+          `JSON.stringify({ theme: document.documentElement.dataset.theme ?? null, stored: localStorage.getItem("brainz-theme"), pref: document.querySelector('[data-testid="theme-toggle"]')?.dataset.pref ?? null, bg: getComputedStyle(document.body).backgroundColor })`,
+        ]),
+      ),
+    );
+  const hydrated = `!!document.querySelector('[data-testid="theme-toggle"][data-hydrated="true"]')`;
+  try {
+    const base = new URL(BASE);
+    for (const [name, value] of jar) agentBrowser(["cookies", "set", name, value, "--url", `${base.origin}/`]);
+    agentBrowser(["set", "media", "light"]);
+    agentBrowser(["open", `${BASE}/dashboard`]);
+    agentBrowser(["eval", `localStorage.removeItem("brainz-theme"); 1`]);
+    agentBrowser(["reload"]);
+    await browserUntil(hydrated);
+    let s = state();
+    step("theme: Auto by default follows the OS (light)", s.theme === null && s.stored === null && s.pref === "system" && s.bg === LIGHT_BG, JSON.stringify(s));
+
+    agentBrowser(["click", '[data-testid="theme-toggle"]']);
+    await browserUntil(`document.documentElement.dataset.theme === "light"`);
+    s = state();
+    step("theme: first click pins Light and stores it", s.theme === "light" && s.stored === "light" && s.pref === "light", JSON.stringify(s));
+
+    agentBrowser(["click", '[data-testid="theme-toggle"]']);
+    await browserUntil(`document.documentElement.dataset.theme === "dark"`);
+    s = state();
+    step("theme: second click pins Dark", s.theme === "dark" && s.stored === "dark" && s.bg === DARK_BG, JSON.stringify(s));
+
+    // OS stays light: a reload must come back dark before and after hydration.
+    agentBrowser(["reload"]);
+    await browserUntil(hydrated);
+    s = state();
+    step("theme: pinned Dark survives a reload with the OS on light", s.theme === "dark" && s.pref === "dark" && s.bg === DARK_BG, JSON.stringify(s));
+
+    agentBrowser(["click", '[data-testid="theme-toggle"]']);
+    await browserUntil(`!document.documentElement.dataset.theme`);
+    s = state();
+    step("theme: third click returns to Auto and clears the pin", s.theme === null && s.stored === null && s.pref === "system" && s.bg === LIGHT_BG, JSON.stringify(s));
+
+    // Auto then follows an OS on dark across a reload.
+    agentBrowser(["set", "media", "dark"]);
+    agentBrowser(["reload"]);
+    await browserUntil(hydrated);
+    s = state();
+    step("theme: Auto follows the OS to dark after a reload", s.theme === null && s.pref === "system" && s.bg === DARK_BG, JSON.stringify(s));
+    agentBrowser(["set", "media", "light"]);
   } finally {
     spawnSync("agent-browser", ["--session", "brainz-e2e-ui", "close"]);
   }
@@ -1115,9 +1182,19 @@ async function main() {
     // and the board's ?scope= subtree filter behind "Show on board".
     await featuresJourney();
 
-    // Dashboard shows the open-task chip now that a task exists.
+    // 6f. Theme toggle persistence (browser).
+    await themeJourney();
+
+    // Dashboard shows the open-task count, linked to the board, now that
+    // open tasks exist: the count must be at least one.
     const dash2 = await page("/dashboard");
-    step("dashboard shows the open-task chip", dash2.html.includes("open task"));
+    const openLink = dash2.html.match(/<a[^>]*data-testid="open-tasks"[^>]*>/)?.[0] ?? "";
+    const openCount = Number(openLink.match(/data-count="(\d+)"/)?.[1] ?? 0);
+    step(
+      "dashboard links a non-zero open-task count to the board",
+      openCount >= 1 && openLink.includes('href="/v/ui-vault/board"'),
+      `count ${openCount}`,
+    );
 
     // 7. settings SSR (+ a key created via REST shows up)
     const keyRes = await api("POST", `/api/vaults/${vault.id}/keys`, { body: { name: "ui-e2e-key" } });

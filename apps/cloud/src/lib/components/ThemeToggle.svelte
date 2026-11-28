@@ -7,6 +7,7 @@
 	const KEY = "brainz-theme";
 
 	let pref = $state<Pref>("system");
+	let hydrated = $state(false);
 
 	onMount(() => {
 		try {
@@ -15,6 +16,7 @@
 		} catch {
 			/* storage blocked: follow the OS */
 		}
+		hydrated = true;
 	});
 
 	function cycle(): void {
@@ -38,6 +40,8 @@
 	title="Theme: {LABEL[pref]} (click to change)"
 	aria-label="Theme: {LABEL[pref]}. Change theme"
 	data-testid="theme-toggle"
+	data-hydrated={hydrated ? "true" : "false"}
+	data-pref={pref}
 >
 	<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
 		{#if pref === "dark"}

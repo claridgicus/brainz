@@ -519,8 +519,15 @@
 		height: 8px;
 		border-radius: 50%;
 	}
+	/* Off: the label keeps full text contrast; the state shows as a hollow dot
+	   and a bare chip (opacity would push the 12px label under 4.5:1). */
 	.chip.off {
-		opacity: 0.45;
+		color: var(--text-dim);
+		background: transparent;
+	}
+	.chip.off .dot {
+		background: transparent !important;
+		box-shadow: inset 0 0 0 1.5px currentColor;
 	}
 	.chip:hover {
 		border-color: var(--text);
@@ -556,9 +563,8 @@
 		background: var(--shell);
 	}
 	/* In auto mode a chip that's off is LOD-hidden (revealed by zoom), not a manual
-	   filter — show it faded but not fully dimmed so users see it's zoom-gated. */
+	   filter: a dashed border on top of the hollow dot says it's zoom-gated. */
 	.chip.lod.off {
-		opacity: 0.55;
 		border-style: dashed;
 	}
 

@@ -63,6 +63,7 @@
 		min-height: 52px;
 		background: var(--shell);
 		color: var(--shell-ink);
+		--focus-ring: var(--shell-ink);
 	}
 	.crumb {
 		position: relative;
@@ -190,8 +191,10 @@
 		}
 	}
 	@media (max-width: 640px) {
-		.support {
-			display: none;
+		/* Support stays reachable on phones (SPEC-CLOUD: signed-in header). */
+		.support,
+		.out {
+			padding: 7px 6px;
 		}
 		header {
 			gap: 4px 10px;
@@ -203,6 +206,12 @@
 			font-size: 17px;
 		}
 		.right :global(.theme span) {
+			display: none;
+		}
+	}
+	/* Narrowest phones: the mark's tile alone carries the brand. */
+	@media (max-width: 440px) {
+		.home :global(.name) {
 			display: none;
 		}
 	}

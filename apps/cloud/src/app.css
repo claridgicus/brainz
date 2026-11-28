@@ -52,7 +52,7 @@
 	--text-dim: #53524e;
 	--text-faint: #6b6a65;
 
-	/* ---- the pink field (top bar, marketing hero) ---- */
+	/* ---- the pink field (top bar, marketing hero); ink on it, ink focus rings ---- */
 	--shell: #e2457a;
 	--shell-ink: #111111;
 	--shell-dim: #260812;
@@ -102,7 +102,24 @@
 	--node-iteration: #4f55d0;
 	--node-milestone: #a23bb8;
 	--node-epic: #c2364f;
-	--node-pending: #85827a;
+	--node-pending: #75726b;
+
+	/* graph edge strands (graph-data.ts colorForRelation): light strands are
+	   darker and drawn opaque so each holds >= 4.5:1 on --bg-deep */
+	--rel-part-of: #4f5f80;
+	--rel-realizes: #2a7a65;
+	--rel-governs: #8a6a1c;
+	--rel-depends-on: #a8456b;
+	--rel-constrains: #a8552c;
+	--rel-supersedes: #6e55b0;
+	--rel-references: #356aa0;
+	--rel-related-to: #6a6f78;
+	--rel-x0: #507a3a;
+	--rel-x1: #8e4f7c;
+	--rel-x2: #3c7a80;
+	--rel-x3: #7a6a3c;
+	--edge-opacity: 1;
+	--edge-agg-opacity: 0.9;
 
 	/* ---- type ---- */
 	--font-sans: "Archivo", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
@@ -165,6 +182,20 @@
 		--node-milestone: #e48af5;
 		--node-epic: #ff8aa0;
 		--node-pending: #7f7c75;
+		--rel-part-of: #6f7f9e;
+		--rel-realizes: #4fae96;
+		--rel-governs: #c3a052;
+		--rel-depends-on: #c2708c;
+		--rel-constrains: #cc805c;
+		--rel-supersedes: #9a82cf;
+		--rel-references: #5b8fc4;
+		--rel-related-to: #8b919c;
+		--rel-x0: #7fa36a;
+		--rel-x1: #b0789f;
+		--rel-x2: #6aa3a8;
+		--rel-x3: #a8946a;
+		--edge-opacity: 0.72;
+		--edge-agg-opacity: 0.62;
 	}
 }
 :root[data-theme="dark"] {
@@ -213,6 +244,20 @@
 	--node-milestone: #e48af5;
 	--node-epic: #ff8aa0;
 	--node-pending: #7f7c75;
+	--rel-part-of: #6f7f9e;
+	--rel-realizes: #4fae96;
+	--rel-governs: #c3a052;
+	--rel-depends-on: #c2708c;
+	--rel-constrains: #cc805c;
+	--rel-supersedes: #9a82cf;
+	--rel-references: #5b8fc4;
+	--rel-related-to: #8b919c;
+	--rel-x0: #7fa36a;
+	--rel-x1: #b0789f;
+	--rel-x2: #6aa3a8;
+	--rel-x3: #a8946a;
+	--edge-opacity: 0.72;
+	--edge-agg-opacity: 0.62;
 }
 
 * {
@@ -283,7 +328,8 @@ a:hover {
 }
 
 :focus-visible {
-	outline: 2px solid var(--accent);
+	/* pink containers (the shell bar, heroes) set --focus-ring to ink */
+	outline: 2px solid var(--focus-ring, var(--accent));
 	outline-offset: 2px;
 }
 

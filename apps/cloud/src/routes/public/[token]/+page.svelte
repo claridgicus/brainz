@@ -6,7 +6,7 @@
 	// from the /api/public/<token>/* endpoints (no session, no bearer).
 	import type { ApiConcept, GraphNode, GraphPayload } from "@brainz/contracts";
 	import { ApiError, createPublicApi, type VaultStats } from "$lib/api";
-	import { ALL_TYPES, TYPE_PAINT } from "$lib/graph-data";
+	import { ALL_TYPES, paintForType } from "$lib/graph-data";
 	import {
 		defaultVisibleTypes,
 		type FilterMode,
@@ -114,7 +114,7 @@
 			<div class="legend" role="group" aria-label="Node types">
 				{#each ALL_TYPES as t (t)}
 					<span class="chip" class:off={!isTypeShown(t)} title={t}>
-						<span class="dot" style="background:{TYPE_PAINT[t]}; color:{TYPE_PAINT[t]}"></span>{t}
+						<span class="dot" style="background:{paintForType(t)}; color:{paintForType(t)}"></span>{t}
 					</span>
 				{/each}
 			</div>
@@ -195,6 +195,7 @@
 		height: 52px;
 		background: var(--shell);
 		color: var(--shell-ink);
+		--focus-ring: var(--shell-ink);
 	}
 	.home {
 		color: inherit;
@@ -273,8 +274,15 @@
 		height: 8px;
 		border-radius: 50%;
 	}
+	/* Off: the label keeps full text contrast; the state shows as a hollow dot
+	   and a bare chip (opacity would push the 12px label under 4.5:1). */
 	.chip.off {
-		opacity: 0.4;
+		color: var(--text-dim);
+		background: transparent;
+	}
+	.chip.off .dot {
+		background: transparent !important;
+		box-shadow: inset 0 0 0 1.5px currentColor;
 	}
 
 	.stage {

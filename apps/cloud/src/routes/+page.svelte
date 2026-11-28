@@ -58,6 +58,7 @@
 	.hero {
 		background: var(--shell);
 		color: var(--shell-ink);
+		--focus-ring: var(--shell-ink);
 		padding: 56px 16px 48px;
 	}
 	.hero-inner {

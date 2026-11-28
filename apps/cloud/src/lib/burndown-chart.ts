@@ -201,3 +201,12 @@ export type VelocityPeriod = NonNullable<BurndownResultWire["velocity"]>["period
 export function velocityKey(p: VelocityPeriod): string {
   return p.id !== undefined ? `iteration:${p.id}` : `week:${p.from}`;
 }
+
+/**
+ * Baseline for the "N left" end label: 10px above the last point, or 18px
+ * below it when the 11px text would run past the plot's top edge.
+ */
+export function endLabelY(yRemaining: number, top: number): number {
+  const above = yRemaining - 10;
+  return above - 11 < top ? yRemaining + 18 : above;
+}

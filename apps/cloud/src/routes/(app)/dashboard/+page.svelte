@@ -2,7 +2,7 @@
 	import { goto } from "$app/navigation";
 	import { createApi, autoSlug, roleOf, ApiError } from "$lib/api";
 	import Mark from "$lib/components/Mark.svelte";
-	import { TYPE_PAINT } from "$lib/graph-data";
+	import { colorForType, typeColorsFromRegistry } from "$lib/graph-data";
 
 	let { data } = $props();
 	const api = createApi(fetch);
@@ -68,17 +68,31 @@
 						<h2>{v.name}</h2>
 						<p class="slug"><code>{v.slug}</code></p>
 					</a>
-					{#if card}
+					{#if card && !card.available}
+						<p class="unavailable muted">Counts unavailable right now. Reload to try again.</p>
+					{:else if card}
 						{@const strip = shares(card.byType)}
+						{@const paint = typeColorsFromRegistry(card.types)}
 						{#if strip.length > 0}
 							<div class="strip" role="img" aria-label="Concept types: {strip.map((x) => `${x.type} ${Math.round(x.pct)}%`).join(', ')}">
-								{#each strip as x (x.type)}<span style="width:{x.pct}%; background:{TYPE_PAINT[x.type] ?? 'var(--node-pending)'}"></span>{/each}
+								{#each strip as x (x.type)}<span style="width:{x.pct}%; background:{colorForType(x.type, paint)}"></span>{/each}
 							</div>
 						{/if}
 						<dl class="counts">
 							<div><dt>concepts</dt><dd>{card.concepts}</dd></div>
 							<div><dt>edges</dt><dd>{card.edges}</dd></div>
-							<div><dt>open tasks</dt><dd>{data.openTasks?.[v.id] ?? 0}</dd></div>
+							<div>
+								<dt>open tasks</dt>
+								<dd>
+									<a
+										class="count-link"
+										href="/v/{v.slug}/board"
+										title="Open tasks: view the board"
+										data-testid="open-tasks"
+										data-count={card.openTasks}>{card.openTasks}</a
+									>
+								</dd>
+							</div>
 						</dl>
 						{#if card.lanes.length > 0}
 							<a class="lanes" href="/v/{v.slug}/board" title={card.lanes.join(", ")}>
@@ -202,6 +216,21 @@
 		text-transform: uppercase;
 		letter-spacing: 0.07em;
 		color: var(--text-dim);
+	}
+	.count-link {
+		color: inherit;
+		text-decoration: underline;
+		text-decoration-thickness: 1px;
+		text-decoration-color: var(--border-strong);
+		text-underline-offset: 4px;
+	}
+	.count-link:hover {
+		color: var(--accent);
+		text-decoration-color: currentColor;
+	}
+	.unavailable {
+		font-size: 13px;
+		margin: 0;
 	}
 	.lanes {
 		align-self: flex-start;

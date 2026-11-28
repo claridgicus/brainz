@@ -6,7 +6,7 @@
 	// on-screen part as SVG, pans/zooms it and polls like the board.
 	import type { ApiConcept, GraphNode, GraphPayload, TaskMeta } from "@brainz/contracts";
 	import { ApiError, createApi } from "$lib/api";
-	import { TYPE_PAINT } from "$lib/graph-data";
+	import { paintForType } from "$lib/graph-data";
 	import {
 		DEFAULT_LAYOUT,
 		type Orientation,
@@ -288,7 +288,7 @@
 		if (r.blocked > 0) s += ` · ${r.blocked} blocked`;
 		return s;
 	}
-	const typeColor = (type: string): string => TYPE_PAINT[type] ?? "var(--text-dim)";
+	const typeColor = (type: string): string => paintForType(type);
 	const W = DEFAULT_LAYOUT.nodeW;
 	const H = DEFAULT_LAYOUT.nodeH;
 	const BAR = W - 24;

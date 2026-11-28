@@ -37,6 +37,7 @@
 		padding: 0 12px;
 		background: var(--shell);
 		color: var(--shell-ink);
+		--focus-ring: var(--shell-ink);
 	}
 	.home {
 		color: inherit;

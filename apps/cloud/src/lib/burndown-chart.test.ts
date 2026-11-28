@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BurndownResultWire } from "@brainz/contracts";
-import { DEFAULT_BOX, chartModel, fmtHours, nearestPoint, niceStep, shortDay, velocityKey } from "./burndown-chart";
+import { DEFAULT_BOX, chartModel, endLabelY, fmtHours, nearestPoint, niceStep, shortDay, velocityKey } from "./burndown-chart";
 
 const base: BurndownResultWire = {
   scope: { id: "s1", kind: "concept", title: "Sprint 1", type: "iteration", startDate: "2026-11-02", endDate: "2026-11-05" },
@@ -71,3 +71,15 @@ describe("velocityKey", () => {
     expect(keys[2]).toBe("week:2026-11-02T00:00:00.000Z");
   });
 });
+
+describe("endLabelY", () => {
+  it("puts the end label above the last point in open space", () => {
+    expect(endLabelY(150, DEFAULT_BOX.top)).toBe(140);
+  });
+  it("flips it below the point when it would clip at the top edge", () => {
+    // 4 open, none done: the last point sits on the top of the plot (y = top)
+    expect(endLabelY(DEFAULT_BOX.top, DEFAULT_BOX.top)).toBe(DEFAULT_BOX.top + 18);
+    expect(endLabelY(DEFAULT_BOX.top + 20, DEFAULT_BOX.top)).toBe(DEFAULT_BOX.top + 38);
+  });
+});
+
