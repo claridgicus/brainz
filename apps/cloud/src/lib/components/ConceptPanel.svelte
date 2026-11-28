@@ -4,6 +4,7 @@
 	// $lib/markdown), meta badges, incoming/outgoing edges, edit/delete.
 	import type { ApiConcept, Edge, GraphNode } from "@brainz/contracts";
 	import { paintForType } from "$lib/graph-data";
+	import { isClaimFresh } from "@brainz/engine";
 	import { renderMarkdown } from "$lib/markdown";
 
 	let {
@@ -86,7 +87,13 @@
 		{#if concept?.type === "task"}
 			{@const ts = concept.taskStatus ?? "open"}
 			<span class="badge task-badge task-{ts}">{ts}</span>
-			{#if ts === "taken" && concept.takenBy}<span class="lane-badge" title="Taken by {concept.takenBy}"><span class="live-dot"></span>{concept.takenBy}</span>{/if}
+			{#if ts === "taken" && concept.takenBy}
+				{@const live = isClaimFresh(concept.takenAt, concept.lane, Date.now())}
+				<!-- The pulse only for a live claim (heartbeat within the claim TTL), as on the board. -->
+				<span class="lane-badge" data-live={live ? "true" : "false"} title="Taken by {concept.takenBy}{live ? '' : ' (claim stale: no heartbeat)'}"
+					>{#if live}<span class="live-dot"></span>{/if}{concept.takenBy}</span
+				>
+			{/if}
 		{/if}
 		{#if concept?.product}<span class="badge">{concept.product}</span>{/if}
 		{#if concept && concept.status !== "active"}<span class="badge">{concept.status}</span>{/if}

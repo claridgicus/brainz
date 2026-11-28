@@ -4,6 +4,7 @@ import { parseNote } from "../src/note.js";
 import {
   applyLanePatch,
   claimHeartbeat,
+  isClaimFresh,
   decodeFeedCursor,
   diffFeedEvents,
   encodeFeedCursor,
@@ -170,6 +171,16 @@ describe("claimHeartbeat", () => {
     expect(claimHeartbeat(old, undefined)).toBe(old);
     expect(claimHeartbeat(undefined, { updatedAt: AT })).toBe(AT);
     expect(claimHeartbeat(undefined, undefined)).toBeUndefined();
+  });
+});
+
+describe("isClaimFresh", () => {
+  it("is fresh within the TTL of the later of takenAt and the lane heartbeat", () => {
+    const now = Date.parse(AT);
+    const old = "2026-11-19T00:00:00.000Z";
+    expect(isClaimFresh(old, undefined, now)).toBe(false);
+    expect(isClaimFresh(old, { updatedAt: "2026-11-19T23:45:00.000Z" }, now)).toBe(true);
+    expect(isClaimFresh(undefined, undefined, now)).toBe(false);
   });
 });
 

@@ -10,7 +10,9 @@ import {
 	epicRollup,
 	hasLaneMiss,
 	hasTaskMiss,
+	isLiveClaim,
 	laneBadgeOf,
+	lanePillTitle,
 	nearestEpicOf,
 	parseCollapsed,
 	planEpicReparent,
@@ -361,5 +363,23 @@ describe("lane badge", () => {
 		expect(laneBadgeOf(task({ id: "a", title: "A", tags: ["job-stuck"] }))).toMatchObject({ state: "stuck", label: "stuck" });
 		expect(laneBadgeOf(task({ id: "b", title: "B", lane: { branch: "x" } }))).toMatchObject({ state: "lane", label: "lane · x" });
 		expect(laneBadgeOf(task({ id: "c", title: "C", tags: ["ready"] }))).toBeNull();
+	});
+});
+
+describe("lane pill pulse", () => {
+	it("pulses only for a taken task whose claim isn't stale", () => {
+		expect(isLiveClaim(task({ id: "a", title: "A", taskStatus: "taken", takenBy: "w" }))).toBe(true);
+		expect(isLiveClaim(task({ id: "b", title: "B", taskStatus: "taken", takenBy: "w", staleClaim: true }))).toBe(false);
+		expect(isLiveClaim(task({ id: "c", title: "C", taskStatus: "open", tags: ["job-stuck"] }))).toBe(false);
+		expect(isLiveClaim(task({ id: "d", title: "D", taskStatus: "done", takenBy: "w" }))).toBe(false);
+	});
+
+	it("the tooltip names the holder, flags a stale claim, then lists the lane", () => {
+		const t = task({ id: "a", title: "A", taskStatus: "taken", takenBy: "herdr:a", staleClaim: true, tags: ["job-review"], lane: { branch: "b" } });
+		expect(lanePillTitle(t, laneBadgeOf(t)).split("\n")).toEqual([
+			"Taken by herdr:a (claim stale: no heartbeat)",
+			"Lane: review",
+			"branch b",
+		]);
 	});
 });

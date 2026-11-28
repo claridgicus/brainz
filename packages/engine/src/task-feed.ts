@@ -198,6 +198,25 @@ export function claimHeartbeat(takenAt: string | undefined, lane: TaskLane | und
   return b > a ? lane!.updatedAt : takenAt;
 }
 
+/** A task claim is reclaimable (stale) once its heartbeat is older than this. */
+export const TASK_CLAIM_TTL_MS = 30 * 60 * 1000;
+
+/**
+ * Is a `taken` claim live at `now` (ms)? Its heartbeat ({@link claimHeartbeat})
+ * is within {@link TASK_CLAIM_TTL_MS}. The cloud's `staleClaim` / reclaim rule
+ * and every "live" pulse in the UI use this one rule.
+ */
+export function isClaimFresh(
+  takenAt: string | undefined,
+  lane: TaskLane | undefined,
+  now: number,
+  ttlMs: number = TASK_CLAIM_TTL_MS,
+): boolean {
+  const beat = claimHeartbeat(takenAt, lane);
+  const t = beat ? Date.parse(beat) : Number.NaN;
+  return !Number.isNaN(t) && now - t <= ttlMs;
+}
+
 function laneKey(lane: TaskLane | undefined): string {
   if (!lane) return "";
   const n = normalizeLane(lane);

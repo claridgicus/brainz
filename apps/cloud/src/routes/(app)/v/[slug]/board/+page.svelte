@@ -21,6 +21,8 @@
 		collapsedStorageKey,
 		computeEpicLanes,
 		cardTags,
+		isLiveClaim,
+		lanePillTitle,
 		computeLanes,
 		epicIdsIn,
 		laneBadgeOf,
@@ -372,16 +374,23 @@
 			<h3>{task.title}</h3>
 		</div>
 		<div class="card-tags">
-			{#if badge}
-				<span class="lane-badge lane-{badge.state}" title={badge.title} data-lane-state={badge.state}
-					>{badge.label}</span
-				>
-			{/if}
 			{#each cardTags(task) as tag (tag)}<span class="tag">#{tag}</span>{/each}
 		</div>
 		<div class="card-foot">
-			{#if st === "taken" && task.takenBy}
-				<span class="owner lane-badge" title="Taken by {task.takenBy}"><span class="live-dot"></span>{task.takenBy}</span>
+			{#if (st === "taken" && task.takenBy) || badge}
+				<!-- One lane pill (brand .lane-badge): the pulse only for a live claim, then who, then the lane state. -->
+				<span
+					class="owner lane-badge"
+					class:stale={st === "taken" && task.staleClaim}
+					title={lanePillTitle(task, badge)}
+					data-lane-state={badge?.state ?? null}
+					data-live={isLiveClaim(task) ? "true" : "false"}
+				>
+					{#if isLiveClaim(task)}<span class="live-dot"></span>{/if}
+					{#if st === "taken" && task.takenBy}<span class="who">{task.takenBy}</span>{/if}
+					{#if badge}<span class="lane-state lane-{badge.state}">{badge.label}</span>{/if}
+					{#if st === "taken" && task.staleClaim}<span class="stale-mark">stale</span>{/if}
+				</span>
 			{/if}
 			{#if task.codeAreas && task.codeAreas.length > 0}
 				<span class="areas" title={task.codeAreas.join('\n')}>
@@ -880,29 +889,36 @@
 		border-radius: var(--radius);
 		padding: 2px 5px;
 	}
-	.lane-badge {
-		font-size: 10.5px;
-		font-weight: 600;
-		border-radius: 5px;
-		padding: 1px 6px;
-		border: 1px solid currentColor;
-		max-width: 100%;
+	/* The pill itself is brand's global .lane-badge; only the lane state inside it is styled here. */
+	.lane-badge .who,
+	.lane-badge .lane-state {
 		overflow: hidden;
 		text-overflow: ellipsis;
-		white-space: nowrap;
+	}
+	.lane-badge .lane-state {
+		font-weight: 600;
+	}
+	.lane-badge.stale {
+		background: var(--bg-overlay);
 		color: var(--text-dim);
 	}
+	.lane-badge .stale-mark {
+		color: var(--warn);
+	}
 	.lane-running {
-		color: #60a5fa;
+		color: var(--live);
 	}
 	.lane-review {
-		color: #a78bfa;
+		color: var(--accent);
 	}
 	.lane-stuck {
-		color: #f87171;
+		color: var(--danger);
 	}
 	.lane-pr {
-		color: #34d399;
+		color: var(--live);
+	}
+	.lane-lane {
+		color: var(--text-dim);
 	}
 	.card-foot {
 		display: flex;

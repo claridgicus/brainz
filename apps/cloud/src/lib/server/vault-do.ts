@@ -34,6 +34,7 @@ import {
   feedSnapshot,
   applyLanePatch,
   claimHeartbeat,
+  TASK_CLAIM_TTL_MS,
   decodeFeedCursor,
   encodeFeedCursor,
   feedLimit,
@@ -151,7 +152,7 @@ type EmbeddingsMeta = "ready" | "unavailable" | "rate-limited";
  * takenAt and lane.updatedAt, so a runner that calls set_lane keeps its lease
  * (SPEC.md "Orchestration protocol", "Lease").
  */
-const CLAIM_TTL_MS = 30 * 60 * 1000;
+const CLAIM_TTL_MS = TASK_CLAIM_TTL_MS;
 
 /** Dream Diary retention: newest N entries (older rows pruned with their preimages). */
 const DREAM_RETENTION = 50;

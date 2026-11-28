@@ -342,3 +342,20 @@ export function laneBadgeOf(t: TaskMeta): LaneBadge | null {
 
 /** A card's tag chips: the job-* lane tags are shown by the lane badge instead. */
 export const cardTags = (t: TaskMeta): string[] => t.tags.filter((tag) => !LANE_STATE_TAGS.includes(tag));
+
+/**
+ * The pulse on a card's lane pill: only a claim that is live now (taken, and
+ * not past the claim TTL: `staleClaim`, measured from the lane heartbeat).
+ * A stale claim keeps its pill but never pulses.
+ */
+export const isLiveClaim = (t: TaskMeta): boolean => statusOf(t) === "taken" && t.staleClaim !== true;
+
+/** The lane pill's tooltip: who holds it (and whether the claim is stale), then the lane. */
+export function lanePillTitle(t: TaskMeta, badge: LaneBadge | null): string {
+	const lines: string[] = [];
+	if (statusOf(t) === "taken" && t.takenBy) {
+		lines.push(`Taken by ${t.takenBy}${t.staleClaim ? " (claim stale: no heartbeat)" : ""}`);
+	}
+	if (badge) lines.push(badge.title);
+	return lines.join("\n");
+}
