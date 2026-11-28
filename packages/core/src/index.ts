@@ -15,6 +15,8 @@ export type {
 } from "@brainz/engine";
 
 export { Vault } from "./vault.js";
+export { VaultLockedError } from "./writer-lock.js";
+export type { WriterLockInfo } from "./writer-lock.js";
 export {
   ONBOARDING_NOTICE,
   ONBOARDING_NUDGE,

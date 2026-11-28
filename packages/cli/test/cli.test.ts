@@ -17,6 +17,7 @@ import {
   cliValidateJsonSchema,
 } from "@brainz/contracts";
 import type { z } from "zod";
+import { Vault } from "@brainz/core";
 import { runCli } from "../src/program.js";
 import { resolvePackageDir } from "../src/spawn.js";
 
@@ -663,6 +664,25 @@ describe("brainz dream", () => {
     expect(apply.err).toContain("dream id");
     const notPending = await run(["dream", "apply", "dream-nope", "--vault", dir]);
     expect(notPending.code).toBe(1);
+  });
+});
+
+describe("single writer", () => {
+  it("a writing command is refused while another writer holds the vault; reads still work", async () => {
+    const dir = await copyDemoVault();
+    const writer = await Vault.open(dir); // stands in for a running MCP server
+    try {
+      const add = await run(["add", "Blocked", "--vault", dir]);
+      expect(add.code).toBe(1);
+      expect(add.err).toMatch(/already open for writing by pid \d+/);
+      const search = await run(["search", "lead", "--vault", dir, "--json"]);
+      expect(search.code).toBe(0);
+      const feed = await run(["task-events", "--since", "now", "--vault", dir, "--json"]);
+      expect(feed.code).toBe(0);
+    } finally {
+      writer.close();
+    }
+    expect((await run(["add", "Now allowed", "--vault", dir])).code).toBe(0);
   });
 });
 

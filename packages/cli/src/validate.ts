@@ -77,7 +77,8 @@ export async function validateVault(dir: string): Promise<ValidationResult> {
     }
   }
 
-  const vault = await Vault.open(dir);
+  // A read: works while another process (an MCP server) writes the vault.
+  const vault = await Vault.open(dir, { readOnly: true });
   try {
     for (const edge of vault.edges()) {
       if (vault.getConcept(edge.to) === null) {

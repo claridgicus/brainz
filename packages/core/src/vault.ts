@@ -87,7 +87,7 @@ import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import { openDb } from "./db.js";
-import { withNoteLock } from "./note-lock.js";
+import { acquireWriterLock, type WriterLock } from "./writer-lock.js";
 import { writeFileAtomic } from "./atomic-write.js";
 import { serializeDreamConcept, type LocalDreamOp, type LocalDreamRecord } from "./dream.js";
 import { createEmbedder, type Embedder, type EmbeddingConfig } from "./embeddings.js";
@@ -135,10 +135,15 @@ function parseFeedLine(line: string): TaskFeedEvent | null {
   }
 }
 
-/** Writes inside a note's lock: ownership-checked, atomic, indexed at once. */
-interface NoteWriter {
+/** Raw note file writes on the write queue: atomic, indexed at once, no history. */
+interface NoteFiles {
   write(filePath: string, text: string): Promise<void>;
   remove(filePath: string): Promise<void>;
+}
+
+/** NoteFiles plus `commit`: a task/concept write whose history is appended first. */
+interface NoteWriter extends NoteFiles {
+  commit(id: string, filePath: string, text: string | null): Promise<void>;
 }
 
 /** A note's current state as a DreamConcept (the third side of a dream merge). */
@@ -224,6 +229,15 @@ export class Vault {
   #embeddingStatus: "ready" | "unavailable";
   #embedderPromise: Promise<Embedder | null> | null = null;
   #closed = false;
+  /** The vault-wide writer lock; null for a read-only open. */
+  #writer: WriterLock | null = null;
+  /** In-process write queue: one note write at a time per vault. */
+  #writeQueue: Promise<void> = Promise.resolve();
+
+  /** True when opened with `{readOnly: true}`: every write throws. */
+  get readOnly(): boolean {
+    return this.#writer === null;
+  }
 
   /** "ready" while embeddings are (believed) usable; "unavailable" once the
    * provider is "none", missing, or has failed. Extra field beyond SPEC.md. */
@@ -254,11 +268,26 @@ export class Vault {
     }
   }
 
-  /** Open (creating dirs/config if missing) and reindex a vault directory. */
-  static async open(dir: string): Promise<Vault> {
+  /**
+   * Open (creating dirs/config if missing) and reindex a vault directory.
+   * Write mode (the default) takes the vault-wide writer lock: local vaults
+   * have ONE writer process, and a second one gets {@link VaultLockedError}
+   * naming the holder. `{readOnly: true}` takes no lock; its writes throw.
+   */
+  static async open(dir: string, opts: { readOnly?: boolean } = {}): Promise<Vault> {
     const abs = path.resolve(dir);
     await fsp.mkdir(path.join(abs, "concepts"), { recursive: true });
     await fsp.mkdir(path.join(abs, ".brainz"), { recursive: true });
+    const writer = opts.readOnly ? null : acquireWriterLock(abs);
+    try {
+      return await Vault.#openLocked(abs, writer, opts.readOnly === true);
+    } catch (err) {
+      writer?.release();
+      throw err;
+    }
+  }
+
+  static async #openLocked(abs: string, writer: WriterLock | null, readOnly: boolean): Promise<Vault> {
 
     const configPath = path.join(abs, "brainz.config.json");
     let config: VaultConfig;
@@ -271,13 +300,20 @@ export class Vault {
       };
     } else {
       config = { name: path.basename(abs), embedding: { provider: "cloudflare" } };
-      await fsp.writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`);
+      if (!readOnly) await fsp.writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`);
     }
 
     const db = openDb(path.join(abs, ".brainz", "index.db"));
     const vault = new Vault(abs, db, config);
+    vault.#writer = writer;
     await vault.reindex();
     return vault;
+  }
+
+  /** Throw unless this Vault holds the writer lock. */
+  #assertWritable(): void {
+    if (this.#closed) throw new Error("vault is closed");
+    if (!this.#writer) throw new Error(`vault ${this.dir} is open read-only; open it for writing to change it`);
   }
 
   // ---------------------------------------------------------------- indexing
@@ -451,6 +487,7 @@ export class Vault {
     if (pending.length === 0) return;
     const embedder = await this.#getEmbedder();
     if (!embedder) return;
+    const currentHash = this.#db.prepare("SELECT hash FROM concepts WHERE id = ?");
     const insert = this.#db.prepare(
       `INSERT INTO embeddings (id, vector, hash) VALUES (?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET vector = excluded.vector, hash = excluded.hash`,
@@ -459,6 +496,10 @@ export class Vault {
       // Providers batch internally (Cloudflare chunks texts per request).
       const vectors = await embedder.embed(pending.map((p) => p.text));
       pending.forEach((p, j) => {
+        // Store a vector only for the content it was computed from: a newer
+        // write may have changed the note while this request was in flight.
+        const current = currentHash.get(p.id) as { hash: string } | undefined;
+        if (current?.hash !== p.hash) return;
         const packed = packVector(vectors[j]);
         // better-sqlite3 requires Buffer for BLOBs; this is a no-copy view.
         insert.run(p.id, Buffer.from(packed.buffer, packed.byteOffset, packed.byteLength), p.hash);
@@ -724,9 +765,8 @@ export class Vault {
     if (input.relations !== undefined) data.relations = input.relations;
 
     const body = input.body.endsWith("\n") ? input.body : `${input.body}\n`;
-    const before = this.#taskState(id);
-    await w.write(filePath, serializeNote(data, body));
-    this.#recordTaskDiff(before, this.#taskState(id));
+    this.#keepCreated(data, filePath);
+    await w.commit(id, filePath, serializeNote(data, body));
 
     const saved = this.getConcept(id);
     if (!saved) throw new Error(`failed to index upserted concept: ${id}`);
@@ -747,10 +787,8 @@ export class Vault {
   async #deleteLocked(w: NoteWriter, id: string): Promise<{ deleted: boolean }> {
     const existing = this.getConcept(id);
     if (!existing) return { deleted: false };
-    const before = this.#taskState(id);
     // File gone → indexing drops the concept's rows (edges/FTS/embedding).
-    await w.remove(existing.filePath);
-    this.#recordTaskDiff(before, null);
+    await w.commit(id, existing.filePath, null);
     return { deleted: true };
   }
 
@@ -781,9 +819,8 @@ export class Vault {
     relations[relation] = list;
     data.relations = relations;
 
-    const before = this.#taskState(from);
-    await w.write(source.filePath, replaceFrontmatter(data, parsed.content));
-    this.#recordTaskDiff(before, this.#taskState(from));
+    this.#keepCreated(data, source.filePath);
+    await w.commit(from, source.filePath, replaceFrontmatter(data, parsed.content));
   }
 
   // ---------------------------------------------------------- task history
@@ -820,13 +857,27 @@ export class Vault {
     const row = this.#db.prepare("SELECT body FROM concepts WHERE id = ?").get(meta.id) as
       | { body: string }
       | undefined;
-    const touching = (
+    const out = (
+      this.#db.prepare("SELECT from_id, to_id, relation FROM edges WHERE from_id = ?").all(meta.id) as {
+        from_id: string;
+        to_id: string;
+        relation: string;
+      }[]
+    ).map((r) => ({ from: r.from_id, to: r.to_id, relation: r.relation }));
+    return this.#feedSnapshotOf(meta, row?.body ?? "", out);
+  }
+
+  /** A feed snapshot from a body and outgoing edges (stored or predicted); incoming edges come from the index. */
+  #feedSnapshotOf(meta: ConceptMeta, body: string, outEdges: Edge[]): FeedSnapshot | null {
+    if (meta.type !== "task" && !DECISION_TYPES.includes(meta.type)) return null;
+    const incoming = (
       this.#db
-        .prepare("SELECT from_id, to_id, relation FROM edges WHERE from_id = ? OR to_id = ?")
+        .prepare("SELECT from_id, to_id, relation FROM edges WHERE to_id = ? AND from_id != ?")
         .all(meta.id, meta.id) as { from_id: string; to_id: string; relation: string }[]
     ).map((r) => ({ from: r.from_id, to: r.to_id, relation: r.relation }));
+    const touching = [...outEdges, ...incoming];
     const typeStmt = this.#db.prepare("SELECT type FROM concepts WHERE id = ?");
-    return feedSnapshot(meta, row?.body ?? "", touching, (other) => {
+    return feedSnapshot(meta, body, touching, (other) => {
       const r = typeStmt.get(other) as { type: string } | undefined;
       return r?.type;
     });
@@ -844,22 +895,40 @@ export class Vault {
     }
   }
 
-  #recordTaskDiff(before: TaskState | null, after: TaskState | null): void {
-    const at = new Date().toISOString();
+  /**
+   * The state a note WILL have once `text` is written, predicted with the
+   * same parser and edge rules the index uses (#indexFile), so history can be
+   * appended before the write (intent first).
+   */
+  #stateFromText(filePath: string, text: string): TaskState {
+    const { meta: m, body, wikiLinks, relations } = parseNote(text, {
+      fallbackId: path.basename(filePath).replace(/\.md$/i, ""),
+    });
+    const meta: ConceptMeta = { ...m, filePath };
+    const seen = new Set<string>();
+    const edges: Edge[] = [];
+    const add = (to: string, relation: string): void => {
+      const key = `${relation}\u0000${to}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      edges.push({ from: meta.id, to, relation });
+    };
+    for (const [relation, targets] of Object.entries(relations)) for (const to of targets) add(to, relation);
+    for (const to of wikiLinks) if (to !== meta.id) add(to, "references");
+    return { meta, edges, snap: taskSnapshot(meta, edges), feed: this.#feedSnapshotOf(meta, body, edges) };
+  }
+
+  /**
+   * The history lines for a write from `before` to `after`: any pre-log
+   * history the fields can still rebuild (missingTaskHistory, see SPEC.md
+   * "One diff, two stores"), then the lifecycle events, then the feed-only
+   * ones. Strictly append-only: synthesized pre-log events carry
+   * `backfilled`, which keeps their replay order wherever they land.
+   */
+  #historyFor(before: TaskState | null, after: TaskState | null, at: string): (TaskEvent | TaskFeedEvent)[] {
     const events = diffTaskEvents(before?.snap ?? null, after?.snap ?? null, at);
     const feed = diffFeedEvents(before?.feed ?? null, after?.feed ?? null, at);
-    if (events.length === 0 && feed.length === 0) return;
-    // Any recorded change overwrites (or deletes) the frontmatter backfill
-    // reads: status, claim, memberships, estimate. First persist the history
-    // it can still rebuild (a note from before the log has none recorded), so
-    // its past contribution survives the edit. `before` was captured while the
-    // note still had those fields, so its file dates it too. Once the log
-    // agrees with the frontmatter this adds nothing.
-    // Strictly append-only (several processes may write this log): the
-    // synthesized pre-log events carry `backfilled`, which keeps their replay
-    // order however they land in the file (engine sortTaskEvents).
-    // Feed-only events (edited / decision / lane) follow the lifecycle ones;
-    // burndown never reads them.
+    if (events.length === 0 && feed.length === 0) return [];
     const missing =
       before?.snap && events.length > 0
         ? missingTaskHistory(
@@ -868,11 +937,59 @@ export class Vault {
             this.taskEvents().filter((e) => e.task === before.meta.id),
           )
         : [];
+    return [...missing, ...events, ...feed];
+  }
+
+  #appendHistory(lines: (TaskEvent | TaskFeedEvent)[]): void {
+    if (lines.length === 0) return;
     fs.mkdirSync(path.dirname(this.taskEventsPath), { recursive: true });
-    fs.appendFileSync(
-      this.taskEventsPath,
-      [...missing, ...events, ...feed].map((e) => `${JSON.stringify(e)}\n`).join(""),
-    );
+    fs.appendFileSync(this.taskEventsPath, lines.map((e) => `${JSON.stringify(e)}\n`).join(""));
+  }
+
+  /**
+   * Commit one note write (or removal, `text` null) intent-first: its history
+   * is appended BEFORE the file changes, so no lane or task change can land
+   * without its event (a crash after the append leaves an event whose write
+   * didn't happen; the note is the truth and backfill reconciles burndown).
+   * If the write itself fails, the reverse transition is appended so the feed
+   * ends where the note is.
+   */
+  async #commitNote(w: NoteFiles, id: string, filePath: string, text: string | null): Promise<void> {
+    const before = this.#taskState(id);
+    const after = text === null ? null : this.#stateFromText(filePath, text);
+    const at = new Date().toISOString();
+    this.#appendHistory(this.#historyFor(before, after, at));
+    try {
+      if (text === null) await w.remove(filePath);
+      else await w.write(filePath, text);
+    } catch (err) {
+      const back = new Date().toISOString();
+      try {
+        this.#appendHistory([
+          ...diffTaskEvents(after?.snap ?? null, before?.snap ?? null, back),
+          ...diffFeedEvents(after?.feed ?? null, before?.feed ?? null, back),
+        ]);
+      } catch {
+        /* the original error is the one to report */
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Keep a note's creation date across an atomic replace (a new inode): when
+   * the frontmatter has no `createdAt`, stamp the file's birth time (its
+   * mtime where birth time is unsupported) before rewriting it, so burndown
+   * keeps dating the task from when it was really created.
+   */
+  #keepCreated(data: Record<string, unknown>, filePath: string): void {
+    if (data.createdAt !== undefined) return;
+    try {
+      const st = fs.statSync(filePath);
+      data.createdAt = new Date(st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs).toISOString();
+    } catch {
+      /* a new note: nothing to keep */
+    }
   }
 
   /** The recorded task history (malformed lines are skipped), in file order. */
@@ -1004,10 +1121,9 @@ export class Vault {
       if (lane) data.lane = lane;
       else delete data.lane;
       if (state !== undefined) data.tags = laneStateTags(task.tags, state);
-      const before = this.#taskState(id);
+      this.#keepCreated(data, task.filePath);
       // Frontmatter only: the body bytes after the closing `---` are kept verbatim.
-      await w.write(task.filePath, replaceFrontmatter(data, content));
-      this.#recordTaskDiff(before, this.#taskState(id));
+      await w.commit(id, task.filePath, replaceFrontmatter(data, content));
       const saved = this.getConcept(id);
       if (!saved) throw new Error(`failed to index lane write: ${id}`);
       return saved;
@@ -1015,32 +1131,47 @@ export class Vault {
   }
 
   /**
-   * Run a note write under its per-note lock (./note-lock.ts), after bringing
-   * this process's index in line with the file on disk: another process may
-   * have written it since, and the history diff must start from what is
-   * really there.
+   * Run a note write on this vault's write queue (one at a time in this
+   * process; other processes can't write at all: the writer lock), after
+   * re-indexing the note from disk to pick up hand edits. Writes go through
+   * `w`: atomic, indexed at once, and `commit` records history intent-first.
+   * Embeddings (a network call) run after the queue slot is released.
    */
   async #withNoteLock<T>(filePath: string, fn: (w: NoteWriter) => Promise<T>): Promise<T> {
-    // Embeddings (a network call) are queued inside and run after the lock is
-    // released, so no long await sits in the locked section.
+    this.#assertWritable();
     const pending: PendingEmbedding[] = [];
-    const result = await withNoteLock(path.join(this.dir, ".brainz", "locks"), filePath, async (assertOwned) => {
+    const result = await this.#serial(async () => {
+      this.#assertWritable();
       this.#indexNow(filePath, pending);
-      return fn({
+      const files: NoteFiles = {
         write: async (target, text) => {
-          await assertOwned();
           await writeFileAtomic(target, text);
           this.#indexNow(target, pending);
         },
         remove: async (target) => {
-          await assertOwned();
           await fsp.rm(target, { force: true });
           this.#indexNow(target, pending);
         },
-      });
+      };
+      return fn({ ...files, commit: (id, target, text) => this.#commitNote(files, id, target, text) });
     });
     await this.#embedPending(pending);
     return result;
+  }
+
+  /** Run `fn` after every earlier queued write of this vault. */
+  async #serial<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = this.#writeQueue;
+    let done!: () => void;
+    this.#writeQueue = new Promise<void>((r) => {
+      done = r;
+    });
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      done();
+    }
   }
 
   /**
@@ -1088,9 +1219,8 @@ export class Vault {
       data.task_status = "taken";
       data.taken_by = takenBy;
       data.taken_at = new Date().toISOString();
-      const before = this.#taskState(id);
-      await w.write(task.filePath, replaceFrontmatter(data, content));
-      this.#recordTaskDiff(before, this.#taskState(id));
+      this.#keepCreated(data, task.filePath);
+      await w.commit(id, task.filePath, replaceFrontmatter(data, content));
       return this.getConcept(id);
     });
   }
@@ -1114,9 +1244,8 @@ export class Vault {
       data.task_status = "done";
       data.done_at = new Date().toISOString();
       const base = task.body.endsWith("\n") ? task.body.replace(/\n+$/, "\n") : `${task.body}\n`;
-      const before = this.#taskState(id);
-      await w.write(task.filePath, serializeNote(data, `${base}\n## Outcome\n\n${text}\n`));
-      this.#recordTaskDiff(before, this.#taskState(id));
+      this.#keepCreated(data, task.filePath);
+      await w.commit(id, task.filePath, serializeNote(data, `${base}\n## Outcome\n\n${text}\n`));
       const saved = this.getConcept(id);
       if (!saved) throw new Error(`failed to index completed task: ${id}`);
       return saved;
@@ -1235,6 +1364,7 @@ export class Vault {
     if (iso === null) delete this.#config.onboardedAt;
     else this.#config.onboardedAt = iso;
     const configPath = path.join(this.dir, "brainz.config.json");
+    this.#assertWritable();
     await fsp.writeFile(configPath, `${JSON.stringify(this.#config, null, 2)}\n`);
   }
 
@@ -1272,6 +1402,7 @@ export class Vault {
     if (iso === null) delete this.#config.lastSyncedAt;
     else this.#config.lastSyncedAt = iso;
     const configPath = path.join(this.dir, "brainz.config.json");
+    this.#assertWritable();
     await fsp.writeFile(configPath, `${JSON.stringify(this.#config, null, 2)}\n`);
   }
 
@@ -1327,7 +1458,9 @@ export class Vault {
   }
 
   async #writeConfig(): Promise<void> {
+    this.#assertWritable();
     const configPath = path.join(this.dir, "brainz.config.json");
+    this.#assertWritable();
     await fsp.writeFile(configPath, `${JSON.stringify(this.#config, null, 2)}\n`);
   }
 
@@ -1389,6 +1522,7 @@ export class Vault {
   async dream(
     opts: { llm?: DreamLlm | null; trigger?: DreamTrigger; options?: Partial<DreamOptions> } = {},
   ): Promise<{ status: "done" | "idle"; id: string | null; entry?: DreamDiaryEntry }> {
+    this.#assertWritable();
     const now = new Date().toISOString();
     const { snapshot, files } = await this.#dreamSnapshot();
     let id = dreamId(now);
@@ -1455,6 +1589,11 @@ export class Vault {
           let afterRaw: string | null = null;
           if (op.after) {
             const current = beforeRaw === null ? null : dreamConceptOf(beforeRaw, op.id);
+            // Keep the creation date across the atomic replace (out-of-band notes date from their inode).
+            if (current && current.createdAt === undefined) {
+              const st = fs.statSync(filePath);
+              current.createdAt = new Date(st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs).toISOString();
+            }
             afterRaw = serializeDreamConcept(mergeDreamConcept(op.before, op.after, current), beforeRaw);
             await w.write(filePath, afterRaw);
           } else {
@@ -1482,6 +1621,7 @@ export class Vault {
     rejected: number;
     entry: DreamDiaryEntry;
   }> {
+    this.#assertWritable();
     const record = await this.#readDream(id);
     if (!record) throw new Error(`no dream with id "${id}"`);
     if (record.entry.status !== "proposed" || !record.pending) {
@@ -1558,6 +1698,7 @@ export class Vault {
   async revertDream(
     id: string,
   ): Promise<{ id: string; reverted: boolean; restored: number; conflicts: string[] }> {
+    this.#assertWritable();
     const record = await this.#readDream(id);
     if (!record) throw new Error(`no dream with id "${id}"`);
     if (record.entry.revertedAt) throw new Error(`dream "${id}" was already reverted`);
@@ -1595,5 +1736,7 @@ export class Vault {
     if (this.#closed) return;
     this.#closed = true;
     this.#db.close();
+    this.#writer?.release();
+    this.#writer = null;
   }
 }

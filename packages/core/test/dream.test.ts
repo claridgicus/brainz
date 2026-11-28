@@ -193,6 +193,7 @@ describe("Vault.dream (local)", () => {
       // The loss rail can only be tightened.
       lossRail: { maxTouchFraction: 0.2 },
     });
+    vault.close(); // one writer at a time
     const reopened = await Vault.open(dir);
     cleanups.push(async () => reopened.close());
     expect(reopened.dreamSettings().mode).toBe("propose");

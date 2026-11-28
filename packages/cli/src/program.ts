@@ -27,6 +27,7 @@ import {
   BurndownInputError,
   UnknownScopeError,
   Vault,
+  VaultLockedError,
 } from "@brainz/core";
 import { Command, CommanderError, InvalidArgumentError, Option } from "commander";
 import * as fs from "node:fs";
@@ -214,9 +215,25 @@ function requireVault(dir: string): void {
   throw new CliError(`not a brainz vault: ${dir} (run \`brainz init\` to create one)`);
 }
 
-async function withVault<T>(dir: string, fn: (vault: Vault) => Promise<T>): Promise<T> {
+/**
+ * Open the vault for one command. Read-only commands take no writer lock, so
+ * they work while an MCP server writes the vault; writing commands take it
+ * and fail with a clear error naming the writer (local vaults have one
+ * writer at a time).
+ */
+async function withVault<T>(
+  dir: string,
+  fn: (vault: Vault) => Promise<T>,
+  opts: { readOnly?: boolean } = {},
+): Promise<T> {
   requireVault(dir);
-  const vault = await Vault.open(dir);
+  let vault: Vault;
+  try {
+    vault = await Vault.open(dir, opts);
+  } catch (err) {
+    if (err instanceof VaultLockedError) throw new CliError(err.message);
+    throw err;
+  }
   try {
     return await fn(vault);
   } finally {
@@ -593,7 +610,7 @@ export function buildProgram(ctx: Ctx): Command {
                 `${pad(hit.score.toFixed(3), scoreW)}  ${flattenSnippet(hit.snippet)}\n`,
             );
           }
-        });
+        }, { readOnly: true });
       },
     );
 
@@ -633,7 +650,7 @@ export function buildProgram(ctx: Ctx): Command {
           ctx.out(`  ${arrow} ${pad(n.relation, relW)}  ${pc.cyan(pad(n.id, idW))}  ${title}\n`);
         }
       }
-    });
+    }, { readOnly: true });
   });
 
   // ---- related ---------------------------------------------------------------
@@ -660,7 +677,7 @@ export function buildProgram(ctx: Ctx): Command {
             `${pad(String(node.distance), 4)}  ${pc.cyan(pad(node.concept.id, idW))}  ${pc.dim(via)}\n`,
           );
         }
-      });
+      }, { readOnly: true });
     });
 
   // ---- burndown --------------------------------------------------------------
@@ -718,7 +735,7 @@ export function buildProgram(ctx: Ctx): Command {
             return;
           }
           ctx.out(renderBurndown(r));
-        });
+        }, { readOnly: true });
       },
     );
 
@@ -766,7 +783,7 @@ export function buildProgram(ctx: Ctx): Command {
             ctx.out(`${e.at}  ${pc.cyan(e.task)}  ${e.kind}${detail ? `  ${pc.dim(detail)}` : ""}\n`);
           }
           ctx.out(`cursor: ${r.cursor}${r.hasMore ? " (more)" : ""}\n`);
-        });
+        }, { readOnly: true });
       },
     );
 
@@ -836,7 +853,7 @@ export function buildProgram(ctx: Ctx): Command {
                 `(budget ${opts.budget})${bundle.truncated ? " · truncated" : ""}\n`,
             ),
           );
-        });
+        }, { readOnly: true });
       },
     );
 
@@ -868,7 +885,7 @@ export function buildProgram(ctx: Ctx): Command {
                 "CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN)\n",
             ),
       );
-    });
+    }, { readOnly: true });
   });
 
   // ---- validate --------------------------------------------------------------
@@ -1005,7 +1022,7 @@ export function buildProgram(ctx: Ctx): Command {
             return;
           }
           ctx.out(playbook.endsWith("\n") ? playbook : `${playbook}\n`);
-        });
+        }, { readOnly: !opts.complete });
       },
     );
 
@@ -1104,7 +1121,7 @@ export function buildProgram(ctx: Ctx): Command {
             return;
           }
           ctx.out(playbook.endsWith("\n") ? playbook : `${playbook}\n`);
-        });
+        }, { readOnly: !opts.complete });
       },
     );
 
@@ -1216,7 +1233,7 @@ export function buildProgram(ctx: Ctx): Command {
               `${status.lastDreamAt ?? "never"}; no LLM provider locally (light phase only)\n`,
           );
           if (lastEntry) ctx.out(`\n${lastEntry.markdown}`);
-        });
+        }, { readOnly: act === "status" || act === "diary" });
       },
     );
 

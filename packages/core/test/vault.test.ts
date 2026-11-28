@@ -283,6 +283,36 @@ describe("cloudflare embeddings", () => {
     expect(vault.embeddingStatus).toBe("ready");
   });
 
+  it("an embedding that returns after a newer edit is not stored over it (hash guard)", async () => {
+    stubCreds();
+    // The request for the FIRST edit is held until after the second edit's embedding lands.
+    let releaseFirst!: () => void;
+    const firstHeld = new Promise<void>((r) => (releaseFirst = r));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body)) as { text: string[] };
+        if (body.text.some((t) => t.includes("first edit"))) await firstHeld;
+        return okResponse(body.text);
+      }),
+    );
+    const vault = await Vault.open(await makeCloudflareDir());
+    cleanups.push(async () => vault.close());
+    const first = vault.upsertConcept({ id: "a", title: "Alpha", body: "first edit" });
+    // Let the first write commit and start its (held) embedding, then write again.
+    await new Promise((r) => setTimeout(r, 50));
+    await vault.upsertConcept({ id: "a", title: "Alpha", body: "second edit" });
+    releaseFirst();
+    await first;
+    const db = new Database(path.join(vault.dir, ".brainz", "index.db"));
+    const row = db.prepare("SELECT e.hash AS eh, c.hash AS ch FROM embeddings e JOIN concepts c ON c.id = e.id WHERE e.id = 'a'").get() as {
+      eh: string;
+      ch: string;
+    };
+    db.close();
+    expect(row.eh).toBe(row.ch);
+  });
+
   it("missing credentials → unavailable, keyword fallback, and no network calls", async () => {
     const fetchSpy = vi.fn();
     vi.stubGlobal("fetch", fetchSpy);
@@ -624,7 +654,8 @@ describe("onboarding state", () => {
     expect(config.onboardedAt).toBe("2026-07-10T00:00:00.000Z");
     expect(config.name).toBe("test"); // other config keys untouched
 
-    // A fresh open sees the persisted state; clearing removes the key.
+    // A fresh open (one writer at a time: close first) sees the persisted state; clearing removes the key.
+    vault.close();
     const reopened = await Vault.open(vault.dir);
     cleanups.push(async () => reopened.close());
     expect(reopened.onboardedAt).toBe("2026-07-10T00:00:00.000Z");
@@ -663,6 +694,7 @@ describe("sync state", () => {
     );
     expect(config.lastSyncedAt).toBe("2026-07-10T00:00:00.000Z");
 
+    vault.close(); // one writer at a time
     const reopened = await Vault.open(vault.dir);
     cleanups.push(async () => reopened.close());
     expect(reopened.lastSyncedAt).toBe("2026-07-10T00:00:00.000Z");

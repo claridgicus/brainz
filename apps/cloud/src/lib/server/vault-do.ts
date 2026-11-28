@@ -1152,6 +1152,11 @@ export class VaultDO {
       if (!Array.isArray(vector) || vector.length === 0) throw new Error("no embedding returned");
       const packed = packVector(Float32Array.from(vector));
       const blob = packed.buffer.slice(packed.byteOffset, packed.byteOffset + packed.byteLength);
+      // Only for the content it was computed from: a newer write may have
+      // changed the concept while this request was in flight (its own embed
+      // stores the current vector).
+      const current = this.#sql.exec<{ hash: string }>(`SELECT hash FROM concept WHERE id = ?`, id).toArray()[0];
+      if (current?.hash !== hash) return;
       this.#sql.exec(
         `INSERT INTO embedding (concept_id, vector, hash) VALUES (?, ?, ?)
          ON CONFLICT(concept_id) DO UPDATE SET vector = excluded.vector, hash = excluded.hash`,

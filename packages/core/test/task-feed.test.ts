@@ -3,14 +3,18 @@
  * events in append order with a byte-offset cursor, reset on a rewritten or
  * foreign cursor, filters, a torn last line, and set_lane / clear_lane.
  */
-import { appendFile, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
-import { createHash } from "node:crypto";
+import { appendFile, chmod, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { createRequire } from "node:module";
+import * as os from "node:os";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { taskFeedResultSchema } from "@brainz/contracts";
 import { readFrontmatter } from "@brainz/engine";
 import { UnknownScopeError, Vault } from "../src/index.js";
+import { VaultLockedError, writerLockPath } from "../src/writer-lock.js";
 
 const cleanups: (() => Promise<void>)[] = [];
 beforeEach(() => {
@@ -182,22 +186,22 @@ describe("lane writes keep the note intact under concurrent writers", () => {
     expect(bodyBytes(await readFile(t.filePath, "utf8"))).toBe(before);
   });
 
-  it("overlapping lane patches both land (one instance and two instances on one vault)", async () => {
+  it("overlapping lane patches all land (the vault's write queue)", async () => {
     const vault = await makeVault();
     await vault.upsertConcept({ id: "t1", title: "T1", body: "x", type: "task" });
-    await Promise.all([vault.setLane("t1", { head: "h1" }), vault.setLane("t1", { gate: { status: "pass" } })]);
-    expect(vault.getConcept("t1")?.lane).toMatchObject({ head: "h1", gate: { status: "pass" } });
-
-    const other = await makeVault(vault.dir);
     await Promise.all([
+      vault.setLane("t1", { head: "h1" }),
+      vault.setLane("t1", { gate: { status: "pass" } }),
       vault.setLane("t1", { branch: "b1" }),
-      other.setLane("t1", { review: { verdict: "approve" } }),
-      vault.setLane("t1", { terminal: "%3" }),
+      vault.setLane("t1", { review: { verdict: "approve" } }),
     ]);
-    const lane = other.getConcept("t1")?.lane;
-    expect(lane).toMatchObject({ head: "h1", branch: "b1", terminal: "%3", review: { verdict: "approve" }, gate: { status: "pass" } });
-    // The second instance read the first's writes before diffing: one lane event per write.
-    expect(vault.taskFeed().events.filter((e) => e.kind === "lane")).toHaveLength(5);
+    expect(vault.getConcept("t1")?.lane).toMatchObject({
+      head: "h1",
+      branch: "b1",
+      review: { verdict: "approve" },
+      gate: { status: "pass" },
+    });
+    expect(vault.taskFeed().events.filter((e) => e.kind === "lane")).toHaveLength(4);
   });
 
   it("clear_lane racing a body edit keeps both: the new body and no lane", async () => {
@@ -222,30 +226,6 @@ describe("lane writes keep the note intact under concurrent writers", () => {
     expect(u.body.trim()).toBe("newer body");
     expect(u.lane).toBeUndefined();
     expect(u.tags).toEqual(["ready"]);
-  });
-
-  it("waits for another process's lockfile, and takes over a stale one", async () => {
-    const vault = await makeVault();
-    const t = await vault.upsertConcept({ id: "t1", title: "T1", body: "x", type: "task" });
-    const key = createHash("sha1").update(path.resolve(t.filePath)).digest("hex").slice(0, 20);
-    const lock = path.join(vault.dir, ".brainz", "locks", `${key}.lock`);
-    await mkdir(path.dirname(lock), { recursive: true });
-    await writeFile(lock, "99999 other process\n");
-    let done = false;
-    const pending = vault.setLane("t1", { branch: "waited" }).then((r) => {
-      done = true;
-      return r;
-    });
-    await new Promise((r) => setTimeout(r, 150));
-    expect(done).toBe(false);
-    await rm(lock);
-    expect((await pending).lane?.branch).toBe("waited");
-
-    // A lockfile left by a crashed writer (older than the stale limit) is taken over.
-    await writeFile(lock, "99999 crashed\n");
-    const old = new Date(Date.now() - 60_000);
-    await utimes(lock, old, old);
-    expect((await vault.setLane("t1", { branch: "after-crash" })).lane?.branch).toBe("after-crash");
   });
 
   it("a log read error other than a missing file is surfaced, never read as an empty log", async () => {
@@ -277,9 +257,9 @@ describe("locked task lifecycle and verbatim lane writes", () => {
     }
   });
 
-  it("two writers claiming one task: exactly one wins (the status check runs under the lock)", async () => {
+  it("two callers claiming one task: exactly one wins (the status check runs on the write queue)", async () => {
     const vault = await makeVault();
-    const other = await makeVault(vault.dir);
+    const other = vault;
     await vault.upsertConcept({ id: "t1", title: "T1", body: "x", type: "task" });
     const results = await Promise.allSettled([
       vault.takeTask({ id: "t1", takenBy: "a" }),
@@ -323,5 +303,107 @@ describe("locked task lifecycle and verbatim lane writes", () => {
     const page = vault.taskFeed({ since: c });
     expect(taskFeedResultSchema.safeParse(page).success).toBe(true);
     expect(page.events).toEqual([{ at: "2026-11-21T00:00:01.000Z", task: "t1", kind: "decision", concept: "d1", change: "linked" }]);
+  });
+});
+
+describe("single-writer local vaults", () => {
+  it("a second write-mode open is refused, naming the holder; read-only opens work and refuse writes", async () => {
+    const vault = await makeVault();
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "x", type: "task" });
+    const err = await Vault.open(vault.dir).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(VaultLockedError);
+    expect((err as Error).message).toContain(`pid ${process.pid} on ${os.hostname()}`);
+    const reader = await Vault.open(vault.dir, { readOnly: true });
+    cleanups.push(async () => reader.close());
+    expect(reader.readOnly).toBe(true);
+    expect(reader.getConcept("t1")?.title).toBe("T1");
+    expect(reader.taskFeed().events.length).toBeGreaterThan(0);
+    await expect(reader.upsertConcept({ id: "t2", title: "T2", body: "" })).rejects.toThrow(/read-only/);
+    await expect(reader.setLane("t1", { branch: "b" })).rejects.toThrow(/read-only/);
+    await expect(reader.takeTask({ id: "t1" })).rejects.toThrow(/read-only/);
+    // Closing the writer frees the vault.
+    vault.close();
+    const next = await Vault.open(vault.dir);
+    cleanups.push(async () => next.close());
+    expect(next.readOnly).toBe(false);
+  });
+
+  it("reclaims a lock whose process is dead on this host; never one from another host", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "brainz-writer-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    await mkdir(path.join(dir, ".brainz"), { recursive: true });
+    await writeFile(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "t", embedding: { provider: "none" } }));
+    const deadPid = await new Promise<number>((resolve) => {
+      const p = spawn(process.execPath, ["-e", ""]);
+      p.on("exit", () => resolve(p.pid!));
+    });
+    const lock = writerLockPath(dir);
+    await writeFile(lock, JSON.stringify({ pid: deadPid, host: os.hostname(), token: "dead", since: "2026-01-01" }));
+    const v = await Vault.open(dir);
+    expect(JSON.parse(await readFile(lock, "utf8"))).toMatchObject({ pid: process.pid });
+    v.close();
+    await expect(readFile(lock, "utf8")).rejects.toThrow(); // released on close
+
+    await writeFile(lock, JSON.stringify({ pid: deadPid, host: "some-other-host", token: "x", since: "2026-01-01" }));
+    await expect(Vault.open(dir)).rejects.toThrow(/pid \d+ on some-other-host/);
+  });
+
+  it("another process holding the vault refuses this one", async () => {
+    const vault = await makeVault();
+    const dir = vault.dir;
+    vault.close();
+    const tsx = createRequire(import.meta.url).resolve("tsx");
+    const src = fileURLToPath(new URL("../src/index.ts", import.meta.url));
+    const child = spawn(
+      process.execPath,
+      ["--import", tsx, "-e", `const { Vault } = await import(${JSON.stringify(src)}); await Vault.open(${JSON.stringify(dir)}); console.log("open"); setTimeout(() => {}, 30000);`],
+      { stdio: ["ignore", "pipe", "inherit"] },
+    );
+    cleanups.push(async () => {
+      child.kill();
+    });
+    await new Promise<void>((resolve) => child.stdout!.on("data", () => resolve()));
+    await expect(Vault.open(dir)).rejects.toThrow(new RegExp(`pid ${child.pid} on `));
+    child.kill();
+    await new Promise((r) => child.on("exit", r));
+    // The holder died without closing: its lock is reclaimed.
+    const v = await Vault.open(dir);
+    v.close();
+  }, 30_000);
+});
+
+describe("intent-first history and safe replacement", () => {
+  // A read-only directory is what makes the write fail; root ignores it.
+  it.skipIf(process.getuid?.() === 0)("the feed event is in the log before the note changes; a failed write appends the reverse", async () => {
+    const vault = await makeVault();
+    const t = await vault.upsertConcept({ id: "t1", title: "T1", body: "x", type: "task" });
+    const c = vault.taskFeed().cursor;
+    // Make the note's directory unwritable so the atomic replace fails.
+    const dir = path.dirname(t.filePath);
+    await chmod(dir, 0o500);
+    try {
+      await expect(vault.setLane("t1", { branch: "b" }, "running")).rejects.toThrow();
+    } finally {
+      await chmod(dir, 0o755);
+    }
+    const kinds = vault.taskFeed({ since: c }).events.map((e) => `${e.kind}:${e.scope ?? (e.lane === null ? "null" : e.lane?.branch ?? "")}`);
+    // Intent (lane set + job tag) then its reversal: the feed ends where the note is.
+    expect(kinds).toEqual(["scope_added:tag:job-running", "lane:b", "scope_removed:tag:job-running", "lane:null"]);
+    expect(vault.getConcept("t1")?.lane).toBeUndefined();
+  });
+
+  it("an atomic replace keeps the note's mode and its creation date", async () => {
+    const vault = await makeVault();
+    const raw = "---\nid: legacy\ntitle: Legacy\ntype: task\n---\nOld task.\n";
+    const file = path.join(vault.dir, "concepts", "legacy.md");
+    await writeFile(file, raw);
+    await chmod(file, 0o600);
+    const born = await stat(file);
+    const bornIso = new Date(born.birthtimeMs > 0 ? born.birthtimeMs : born.mtimeMs).toISOString();
+    await vault.reindex();
+    await new Promise((r) => setTimeout(r, 20));
+    const after = await vault.setLane("legacy", { branch: "b" });
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    expect(after.createdAt).toBe(bornIso);
   });
 });
