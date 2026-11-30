@@ -34,8 +34,7 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  // The graph view only reads: no writer lock, so it runs beside an MCP server.
-  const vault = await Vault.open(dir, { readOnly: true });
+  const vault = await Vault.open(dir);
   const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "public");
   const server = createApp(vault, publicDir);
 

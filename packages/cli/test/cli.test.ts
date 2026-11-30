@@ -7,7 +7,6 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   burndownResultSchema,
-  taskFeedResultSchema,
   dreamDiaryOutputSchema,
   dreamRunOutputSchema,
   dreamStatusOutputSchema,
@@ -17,7 +16,6 @@ import {
   cliValidateJsonSchema,
 } from "@brainz/contracts";
 import type { z } from "zod";
-import { Vault } from "@brainz/core";
 import { runCli } from "../src/program.js";
 import { resolvePackageDir } from "../src/spawn.js";
 
@@ -667,46 +665,13 @@ describe("brainz dream", () => {
   });
 });
 
-describe("single writer", () => {
-  it("a writing command is refused while another writer holds the vault; reads still work", async () => {
+describe("brainz task-events (cloud-only for now)", () => {
+  it("exits 1 with a clear not-supported message on a local vault", async () => {
     const dir = await copyDemoVault();
-    const writer = await Vault.open(dir); // stands in for a running MCP server
-    try {
-      const add = await run(["add", "Blocked", "--vault", dir]);
-      expect(add.code).toBe(1);
-      expect(add.err).toMatch(/already open for writing by pid \d+/);
-      const search = await run(["search", "lead", "--vault", dir, "--json"]);
-      expect(search.code).toBe(0);
-      const feed = await run(["task-events", "--since", "now", "--vault", dir, "--json"]);
-      expect(feed.code).toBe(0);
-    } finally {
-      writer.close();
-    }
-    expect((await run(["add", "Now allowed", "--vault", dir])).code).toBe(0);
-  });
-});
-
-describe("brainz task-events", () => {
-  it("prints the feed with a cursor that resumes after it", async () => {
-    const dir = await copyDemoVault();
-    const head = await run(["task-events", "--since", "now", "--vault", dir, "--json"]);
-    expect(head.code).toBe(0);
-    const h = JSON.parse(head.out);
-    expectContract(taskFeedResultSchema, h);
-    const t = await run(["add", "Feed task", "--type", "task", "--vault", dir, "--json"]);
-    expect(t.code).toBe(0);
-    const json = await run(["task-events", "--since", h.cursor, "--vault", dir, "--json"]);
-    const r = JSON.parse(json.out);
-    expectContract(taskFeedResultSchema, r);
-    expect(r.events.map((e: { kind: string }) => e.kind)).toEqual(["created"]);
-    const human = await run(["task-events", "--since", h.cursor, "--vault", dir]);
-    expect(human.code).toBe(0);
-    expect(human.out).toContain("feed-task  created");
-    expect(human.out).toContain(`cursor: ${r.cursor}`);
-    const reset = await run(["task-events", "--since", "bogus", "--vault", dir]);
-    expect(reset.out).toContain("reset:");
-    const bad = await run(["task-events", "--epic", "no-such-epic", "--vault", dir]);
-    expect(bad.code).toBe(1);
+    const r = await run(["task-events", "--since", "now", "--vault", dir, "--json"]);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("not supported on local vaults yet");
+    expect(r.err).toContain("local-store-design");
   });
 });
 

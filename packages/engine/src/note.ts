@@ -1,6 +1,5 @@
 import matter from "gray-matter";
 import { slugify } from "./slugify.js";
-import { normalizeLane } from "./task-feed.js";
 import type { ConceptMeta, ConceptStatus, ConceptType, TaskStatus } from "./types.js";
 
 const CONCEPT_TYPES: readonly ConceptType[] = [
@@ -126,7 +125,6 @@ export function parseNote(markdown: string, opts: ParseNoteOptions): ParsedNote 
   const startDate = normalizeDay(fm.start_date);
   const endDate = normalizeDay(fm.end_date);
   const estimate = normalizeEstimate(fm.estimate);
-  const lane = normalizeLane(fm.lane);
 
   const meta: NoteMeta = {
     id,
@@ -143,7 +141,6 @@ export function parseNote(markdown: string, opts: ParseNoteOptions): ParsedNote 
     ...(startDate !== undefined ? { startDate } : {}),
     ...(endDate !== undefined ? { endDate } : {}),
     ...(estimate !== undefined ? { estimate } : {}),
-    ...(lane !== undefined ? { lane } : {}),
     createdAt: asIso(fm.createdAt),
     updatedAt: asIso(fm.updatedAt),
   };
@@ -169,22 +166,7 @@ export function readFrontmatter(markdown: string): {
  * through untouched) followed by the body.
  */
 export function serializeNote(frontmatter: Record<string, unknown>, body: string): string {
-  // Never `matter.stringify(body, data)`: it parses `body` as a whole file
-  // first, so a body that itself opens with a `---` rule was read as
-  // frontmatter and lost. Render the header alone and append the body bytes
-  // untouched (output is otherwise identical: a missing final newline is added).
-  const header = matter.stringify("", frontmatter).replace(/\n$/, "");
-  return header + (body.endsWith("\n") ? body : `${body}\n`);
-}
-
-/**
- * Replace a note's frontmatter and keep its body exactly: `content` is the
- * raw text after the closing `---` (readFrontmatter's `content`) and is
- * appended byte for byte, with no newline added. For writes that change only
- * fields (lanes), so a hand-written body is never touched.
- */
-export function replaceFrontmatter(frontmatter: Record<string, unknown>, content: string): string {
-  return matter.stringify("", frontmatter).replace(/\n$/, "") + content;
+  return matter.stringify(body, frontmatter);
 }
 
 /**

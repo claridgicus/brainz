@@ -6,32 +6,21 @@
  * stdout is the MCP protocol channel; all logging goes to stderr.
  */
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { Vault, VaultLockedError } from "@brainz/core";
+import { Vault } from "@brainz/core";
 import { createServer, resolveVaultDir } from "./server.js";
 
 async function main(): Promise<void> {
   const dir = resolveVaultDir(process.argv.slice(2), process.env);
-  let vault: Vault;
-  try {
-    // The MCP server is the vault's writer: one writer process per local vault.
-    vault = await Vault.open(dir);
-  } catch (err) {
-    if (err instanceof VaultLockedError) {
-      process.stderr.write(`brainz-mcp: ${err.message}\n`);
-      process.exit(1);
-    }
-    throw err;
-  }
+  const vault = await Vault.open(dir);
   const server = createServer(vault);
 
   const shutdown = (): void => {
-    // Let in-flight writes finish before the writer lock goes (close drains them).
-    vault
-      .close()
-      .catch(() => {
-        // ignore — exiting anyway
-      })
-      .finally(() => process.exit(0));
+    try {
+      vault.close();
+    } catch {
+      // ignore — exiting anyway
+    }
+    process.exit(0);
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);

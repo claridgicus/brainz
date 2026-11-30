@@ -1,14 +1,5 @@
 import Database from "better-sqlite3";
 
-/**
- * Open an existing index for reading only (a read-only Vault): no schema
- * changes, no writes. Columns a newer index would have may be missing; the
- * row readers treat absent columns as unset.
- */
-export function openReadOnlyDb(path: string): Database.Database {
-  return new Database(path, { readonly: true, fileMustExist: true });
-}
-
 export function openDb(path: string): Database.Database {
   const db = new Database(path);
   db.pragma("journal_mode = WAL");
@@ -28,7 +19,6 @@ export function openDb(path: string): Database.Database {
       start_date TEXT,
       end_date   TEXT,
       estimate   REAL,
-      lane       TEXT,
       file_path  TEXT NOT NULL,
       created_at TEXT,
       updated_at TEXT,
@@ -74,8 +64,6 @@ export function openDb(path: string): Database.Database {
     `ALTER TABLE concepts ADD COLUMN start_date TEXT`,
     `ALTER TABLE concepts ADD COLUMN end_date TEXT`,
     `ALTER TABLE concepts ADD COLUMN estimate REAL`,
-    // Orchestration lane (frontmatter `lane`, JSON).
-    `ALTER TABLE concepts ADD COLUMN lane TEXT`,
   ]) {
     try {
       db.exec(stmt);

@@ -7,12 +7,7 @@ import type {
   CliShowNeighbor,
   DreamSettingsPatchWire,
 } from "@brainz/contracts";
-import {
-  BURNDOWN_METRIC_NAMES,
-  burndownInputSchema,
-  dreamSettingsPatchSchema,
-  taskEventsInputSchema,
-} from "@brainz/contracts";
+import { BURNDOWN_METRIC_NAMES, burndownInputSchema, dreamSettingsPatchSchema } from "@brainz/contracts";
 import type { BurndownResult, Concept, ConceptType, SessionHookClient } from "@brainz/core";
 import {
   claudeCodeSessionHook,
@@ -27,7 +22,6 @@ import {
   BurndownInputError,
   UnknownScopeError,
   Vault,
-  VaultLockedError,
 } from "@brainz/core";
 import { Command, CommanderError, InvalidArgumentError, Option } from "commander";
 import * as fs from "node:fs";
@@ -215,29 +209,13 @@ function requireVault(dir: string): void {
   throw new CliError(`not a brainz vault: ${dir} (run \`brainz init\` to create one)`);
 }
 
-/**
- * Open the vault for one command. Read-only commands take no writer lock, so
- * they work while an MCP server writes the vault; writing commands take it
- * and fail with a clear error naming the writer (local vaults have one
- * writer at a time).
- */
-async function withVault<T>(
-  dir: string,
-  fn: (vault: Vault) => Promise<T>,
-  opts: { readOnly?: boolean } = {},
-): Promise<T> {
+async function withVault<T>(dir: string, fn: (vault: Vault) => Promise<T>): Promise<T> {
   requireVault(dir);
-  let vault: Vault;
-  try {
-    vault = await Vault.open(dir, opts);
-  } catch (err) {
-    if (err instanceof VaultLockedError) throw new CliError(err.message);
-    throw err;
-  }
+  const vault = await Vault.open(dir);
   try {
     return await fn(vault);
   } finally {
-    await vault.close();
+    vault.close();
   }
 }
 
@@ -610,7 +588,7 @@ export function buildProgram(ctx: Ctx): Command {
                 `${pad(hit.score.toFixed(3), scoreW)}  ${flattenSnippet(hit.snippet)}\n`,
             );
           }
-        }, { readOnly: true });
+        });
       },
     );
 
@@ -650,7 +628,7 @@ export function buildProgram(ctx: Ctx): Command {
           ctx.out(`  ${arrow} ${pad(n.relation, relW)}  ${pc.cyan(pad(n.id, idW))}  ${title}\n`);
         }
       }
-    }, { readOnly: true });
+    });
   });
 
   // ---- related ---------------------------------------------------------------
@@ -677,7 +655,7 @@ export function buildProgram(ctx: Ctx): Command {
             `${pad(String(node.distance), 4)}  ${pc.cyan(pad(node.concept.id, idW))}  ${pc.dim(via)}\n`,
           );
         }
-      }, { readOnly: true });
+      });
     });
 
   // ---- burndown --------------------------------------------------------------
@@ -735,57 +713,26 @@ export function buildProgram(ctx: Ctx): Command {
             return;
           }
           ctx.out(renderBurndown(r));
-        }, { readOnly: true });
+        });
       },
     );
 
   // ---- task-events -----------------------------------------------------------
+  // The task event feed and lanes are cloud-only for now
+  // (decision-task-feed-cloud-only-first); same wording as the stdio server's
+  // localFeedUnsupported.
   withGlobals(
     program
       .command("task-events")
-      .description("task event feed in recorded order; pass the printed cursor back as --since (see SPEC.md)"),
+      .description("task event feed (cloud vaults only for now: not supported on local vaults yet)"),
   )
-    .option("--since <cursor>", 'cursor from a previous call ("now" = the head)')
-    .option("--limit <n>", "most events to return (1-500, default 100)", parsePositiveInt)
-    .option("--tags <list>", "only tasks with any of these tags (comma-separated)", parseList)
-    .option("--epic <id>", "only tasks inside this epic or container")
-    .action(
-      async (opts: { since?: string; limit?: number; tags?: string[]; epic?: string }, cmd: Command) => {
-        const g = getGlobals(cmd);
-        const parsed = taskEventsInputSchema.safeParse(opts);
-        if (!parsed.success) {
-          throw new CliError(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
-        }
-        await withVault(g.vaultDir, async (vault) => {
-          let r: ReturnType<typeof vault.taskFeed>;
-          try {
-            r = vault.taskFeed(parsed.data);
-          } catch (err) {
-            if (err instanceof UnknownScopeError) throw new CliError(err.message);
-            throw err;
-          }
-          if (g.json) {
-            printJson(ctx, r);
-            return;
-          }
-          if (r.reset) ctx.out(`reset: the cursor is no longer valid; reconcile from the task list\n`);
-          for (const e of r.events) {
-            const detail = [
-              e.by,
-              e.scope,
-              e.points !== undefined ? `points=${e.points}` : undefined,
-              e.fields ? `fields=${e.fields.join(",")}` : undefined,
-              e.concept ? `${e.change} ${e.concept}` : undefined,
-              e.kind === "lane" ? (e.lane ? `branch=${e.lane.branch ?? "-"}` : "cleared") : undefined,
-            ]
-              .filter(Boolean)
-              .join(" ");
-            ctx.out(`${e.at}  ${pc.cyan(e.task)}  ${e.kind}${detail ? `  ${pc.dim(detail)}` : ""}\n`);
-          }
-          ctx.out(`cursor: ${r.cursor}${r.hasMore ? " (more)" : ""}\n`);
-        }, { readOnly: true });
-      },
-    );
+    .allowUnknownOption()
+    .action(async () => {
+      throw new CliError(
+        "task-events is not supported on local vaults yet (the task event feed and lanes are cloud-only for now); " +
+          "see the local-store-design task: local-store-design-safe-multi-process-writes-and-a-local-task-feed",
+      );
+    });
 
   // ---- link ------------------------------------------------------------------
   withGlobals(
@@ -853,7 +800,7 @@ export function buildProgram(ctx: Ctx): Command {
                 `(budget ${opts.budget})${bundle.truncated ? " · truncated" : ""}\n`,
             ),
           );
-        }, { readOnly: true });
+        });
       },
     );
 
@@ -1022,7 +969,7 @@ export function buildProgram(ctx: Ctx): Command {
             return;
           }
           ctx.out(playbook.endsWith("\n") ? playbook : `${playbook}\n`);
-        }, { readOnly: !opts.complete });
+        });
       },
     );
 
@@ -1121,7 +1068,7 @@ export function buildProgram(ctx: Ctx): Command {
             return;
           }
           ctx.out(playbook.endsWith("\n") ? playbook : `${playbook}\n`);
-        }, { readOnly: !opts.complete });
+        });
       },
     );
 
@@ -1233,7 +1180,7 @@ export function buildProgram(ctx: Ctx): Command {
               `${status.lastDreamAt ?? "never"}; no LLM provider locally (light phase only)\n`,
           );
           if (lastEntry) ctx.out(`\n${lastEntry.markdown}`);
-        }, { readOnly: act === "status" || act === "diary" });
+        });
       },
     );
 

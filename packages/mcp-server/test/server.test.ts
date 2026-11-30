@@ -662,28 +662,17 @@ describe("task tools", () => {
     expect(viaFeature.type).toBe("task");
   });
 
-  it("task_events pages the local log; set_lane / clear_lane write the lane and show up in it", async () => {
-    const t = await callJson("create_task", { title: "Feed me", body: "x", tags: ["ready"] });
-    const head = await callJson("task_events", { since: "now" });
-    expect(getMcpTool("task_events").outputSchema.safeParse(head).success).toBe(true);
-    const set = await callJson("set_lane", { id: t.id, lane: { branch: "feed", runner: "test" }, state: "running" });
-    expect(getMcpTool("set_lane").outputSchema.safeParse(set).success).toBe(true);
-    expect(set.task.lane).toMatchObject({ branch: "feed", runner: "test" });
-    expect(set.task.tags).toEqual(["ready", "job-running"]);
-    const cleared = await callJson("clear_lane", { id: t.id });
-    expect(getMcpTool("clear_lane").outputSchema.safeParse(cleared).success).toBe(true);
-    expect(cleared.task.lane).toBeUndefined();
-    const feed = await callJson("task_events", { since: head.cursor, tags: ["ready"] });
-    expect(feed.events.map((e: { kind: string }) => e.kind)).toEqual([
-      "scope_added",
-      "lane",
-      "scope_removed",
-      "lane",
-    ]);
-    const reset = await callJson("task_events", { since: "tf1.do.1" });
-    expect(reset).toMatchObject({ reset: true, events: [] });
-    expect((await callTool("task_events", { epic: "no-such-epic" })).isError).toBe(true);
-    expect((await callTool("set_lane", { id: "no-such-task" })).isError).toBe(true);
+  it("task_events / set_lane / clear_lane are cloud-only for now: a clear isError locally", async () => {
+    for (const [name, args] of [
+      ["task_events", { since: "now" }],
+      ["set_lane", { id: "x", state: "running" }],
+      ["clear_lane", { id: "x" }],
+    ] as const) {
+      const result = await callTool(name, args);
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain(`${name} is not supported on local vaults yet`);
+      expect(result.content[0].text).toContain("local-store-design");
+    }
   });
 
   it("burndown on an unknown scope is an isError result", async () => {

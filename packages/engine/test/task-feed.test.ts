@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { UnknownScopeError, backfillTaskEvents, type TaskEvent } from "../src/burndown.js";
-import { parseNote } from "../src/note.js";
 import {
   applyLanePatch,
   claimHeartbeat,
@@ -152,14 +151,6 @@ describe("lane helpers", () => {
     expect(laneStateOf(["a", "job-pr"])).toBe("pr");
     expect(laneStateOf(["job-other"])).toBeNull();
   });
-
-  it("the frontmatter `lane` map parses into meta.lane", () => {
-    const md = "---\nid: t\ntitle: T\ntype: task\nlane:\n  branch: feat\n  head: abc1234\n  gate:\n    status: pass\n---\n";
-    expect(parseNote(md, { fallbackId: "t" }).meta.lane).toEqual({
-      branch: "feat",
-      head: "abc1234",
-      gate: { status: "pass" },
-    });
   });
 });
 
