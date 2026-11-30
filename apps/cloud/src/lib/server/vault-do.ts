@@ -904,12 +904,27 @@ export class VaultDO {
   }
 
   /**
+   * Run a row change together with its history insert as ONE transaction
+   * (DO `storage.transactionSync`): if anything inside throws (a failed
+   * history insert, say), every statement in it rolls back, so a lane or task
+   * change never lands without its feed event. Never await inside `fn`.
+   */
+  #atomic<T>(fn: () => T): T {
+    const storage = this.#state.storage as unknown as { transactionSync?: <R>(f: () => R) => R };
+    return storage.transactionSync ? storage.transactionSync(fn) : fn();
+  }
+
+  /**
    * Write one concept from an upsert input: read the stored row, keep every
    * field the input leaves out, write, rebuild edges/FTS and record history,
    * all synchronously (no await), so nothing can land between the read and
    * the write. `hash` is the content hash of `title` + `body`.
    */
   #writeConcept(id: string, title: string, body: string, hash: string, input: UpsertInput): void {
+    this.#atomic(() => this.#writeConceptNow(id, title, body, hash, input));
+  }
+
+  #writeConceptNow(id: string, title: string, body: string, hash: string, input: UpsertInput): void {
     const existing = this.#getRow(id);
     const now = new Date().toISOString();
     // Registry-based type validation (Wave TR): the incoming type must resolve
@@ -1012,9 +1027,15 @@ export class VaultDO {
   }
 
   deleteConcept(id: string): { ok: true; deleted: boolean } {
+    return this.#atomic(() => this.#deleteConceptNow(id));
+  }
+
+  #deleteConceptNow(id: string): { ok: true; deleted: boolean } {
     const existing = this.#getRow(id);
     if (!existing) return { ok: true, deleted: false };
     const before = this.#taskState(id);
+    // A deleted task's lanes: drop the host and path details from its history.
+    if (existing.type === "task") this.#scrubLaneHistory(id);
     // FTS first: its rowid is the concept row's, which is gone after the DELETE.
     if (this.#fts) this.#sql.exec(`DELETE FROM concept_fts WHERE rowid = ?`, this.#rowidOf(id));
     this.#sql.exec(`DELETE FROM concept WHERE id = ?`, id);
@@ -1037,16 +1058,18 @@ export class VaultDO {
     const list = relations[relation] ?? [];
     if (!list.includes(args.to)) list.push(args.to);
     relations[relation] = list;
-    const before = this.#taskState(args.from);
-    const at = new Date().toISOString();
-    this.#sql.exec(
-      `UPDATE concept SET relations_json = ?, updated_at = ? WHERE id = ?`,
-      JSON.stringify(relations),
-      at,
-      args.from,
-    );
-    this.#rebuildEdges(args.from, relations, row.body);
-    this.#recordTaskDiff(before, this.#taskState(args.from), at);
+    this.#atomic(() => {
+      const before = this.#taskState(args.from);
+      const at = new Date().toISOString();
+      this.#sql.exec(
+        `UPDATE concept SET relations_json = ?, updated_at = ? WHERE id = ?`,
+        JSON.stringify(relations),
+        at,
+        args.from,
+      );
+      this.#rebuildEdges(args.from, relations, row.body);
+      this.#recordTaskDiff(before, this.#taskState(args.from), at);
+    });
     return { ok: true, from: args.from, to: args.to, relation };
   }
 
@@ -1324,15 +1347,18 @@ export class VaultDO {
 
     const takenBy = args.takenBy?.trim() || "an agent";
     const takenAt = new Date().toISOString();
-    const before = this.#taskState(row.id);
-    this.#sql.exec(
-      `UPDATE concept SET task_status = 'taken', taken_by = ?, taken_at = ?, updated_at = ? WHERE id = ?`,
-      takenBy,
-      takenAt,
-      takenAt,
-      row.id,
-    );
-    this.#recordTaskDiff(before, this.#taskState(row.id), takenAt);
+    const target = row;
+    this.#atomic(() => {
+      const before = this.#taskState(target.id);
+      this.#sql.exec(
+        `UPDATE concept SET task_status = 'taken', taken_by = ?, taken_at = ?, updated_at = ? WHERE id = ?`,
+        takenBy,
+        takenAt,
+        takenAt,
+        target.id,
+      );
+      this.#recordTaskDiff(before, this.#taskState(target.id), takenAt);
+    });
 
     const claimed = this.#getRow(row.id);
     if (!claimed) throw new Error(`failed to claim task: ${row.id}`);
@@ -1434,6 +1460,15 @@ export class VaultDO {
     type: string;
     target: string | null;
   }): { concept: WireConcept } {
+    return this.#atomic(() => this.#setMembershipNow(args));
+  }
+
+  #setMembershipNow(args: {
+    id: string;
+    relation?: string;
+    type: string;
+    target: string | null;
+  }): { concept: WireConcept } {
     const relation = args.relation ?? "part_of";
     if (relation !== "part_of" && relation !== "realizes" && relation !== "any") {
       throw new Error(`membership relation must be part_of, realizes or any, not "${relation}"`);
@@ -1497,6 +1532,12 @@ export class VaultDO {
 
   /** Reopen a task: back to open, clear takenBy/takenAt (board "move to Open"). */
   reopenTask(args: { id: string }): {
+    task: ReturnType<typeof compactMeta> & { createdAt?: string; updatedAt?: string };
+  } {
+    return this.#atomic(() => this.#reopenTaskNow(args));
+  }
+
+  #reopenTaskNow(args: { id: string }): {
     task: ReturnType<typeof compactMeta> & { createdAt?: string; updatedAt?: string };
   } {
     const row = this.#getRow(args.id);
@@ -2146,6 +2187,10 @@ export class VaultDO {
 
   /** Upsert a full concept row verbatim and rebuild its derived state (edges, FTS). */
   #putRow(row: ConceptRow): void {
+    this.#atomic(() => this.#putRowNow(row));
+  }
+
+  #putRowNow(row: ConceptRow): void {
     const before = this.#taskState(row.id);
     this.#sql.exec(
       `INSERT INTO concept (id, title, type, status, product, tags_json, code_areas_json, task_status, taken_by, taken_at, done_at, start_date, end_date, estimate, lane_json, relations_json, body, hash, created_at, updated_at)
@@ -2441,9 +2486,10 @@ export class VaultDO {
     );
   }
 
-  #insertTaskEvent(e: TaskEvent | TaskFeedEvent): void {
+  #insertTaskEvent(e: TaskEvent | TaskFeedEvent, reconciled = false): void {
     const f = e as TaskFeedEvent;
     const data: Record<string, unknown> = {};
+    if (reconciled) data.reconciled = true;
     if (f.fields !== undefined) data.fields = f.fields;
     if (f.concept !== undefined) data.concept = f.concept;
     if (f.change !== undefined) data.change = f.change;
@@ -2476,7 +2522,9 @@ export class VaultDO {
     // sortTaskEvents) though they are inserted after older rows.
     if (before?.snap && events.length > 0) {
       const logged = this.taskEvents(before.meta.id);
-      for (const e of missingTaskHistory(before.meta, before.edges, logged)) this.#insertTaskEvent(e);
+      // Reconstructed now, not newly happening: tagged so the feed never
+      // delivers it as fresh work (burndown reads it as usual).
+      for (const e of missingTaskHistory(before.meta, before.edges, logged)) this.#insertTaskEvent(e, true);
     }
     for (const e of events) this.#insertTaskEvent(e);
     for (const e of feed) this.#insertTaskEvent(e);
@@ -2540,9 +2588,11 @@ export class VaultDO {
       if (r.scope !== null) e.scope = r.scope;
       if (r.kind === "estimated") e.points = r.points === null ? null : Number(r.points);
       if (r.backfilled) e.backfilled = true;
+      let hidden = false;
       if (r.data) {
         try {
-          const d = JSON.parse(r.data) as Partial<TaskFeedEvent>;
+          const d = JSON.parse(r.data) as Partial<TaskFeedEvent> & { reconciled?: boolean };
+          hidden = d.reconciled === true;
           if (Array.isArray(d.fields)) e.fields = d.fields.map(String);
           if (typeof d.concept === "string") e.concept = d.concept;
           if (typeof d.change === "string") e.change = d.change;
@@ -2553,7 +2603,7 @@ export class VaultDO {
       } else if (r.kind === "lane") {
         e.lane = null;
       }
-      return { pos: Number(r.seq), event: e };
+      return { pos: Number(r.seq), event: e, ...(hidden ? { hidden: true } : {}) };
     });
     const page = selectFeedPage(entries, feedLimit(opts.limit), match);
     return {
@@ -2594,6 +2644,10 @@ export class VaultDO {
    * are not touched.
    */
   #writeLane(row: ConceptRow, lane: TaskLane | null, tags: string[]): WireConcept {
+    return this.#atomic(() => this.#writeLaneNow(row, lane, tags));
+  }
+
+  #writeLaneNow(row: ConceptRow, lane: TaskLane | null, tags: string[]): WireConcept {
     const before = this.#taskState(row.id);
     const at = new Date().toISOString();
     this.#sql.exec(
@@ -2605,9 +2659,40 @@ export class VaultDO {
     );
     if (JSON.stringify(tags) !== row.tags_json) this.#updateFts(row.id, row.title, row.body, tags);
     this.#recordTaskDiff(before, this.#taskState(row.id), at);
+    // Clearing a lane drops the host and path details its earlier lane events carried.
+    if (lane === null) this.#scrubLaneHistory(row.id);
     const saved = this.#getRow(row.id);
     if (!saved) throw new Error(`failed to store lane: ${row.id}`);
     return this.#rowToWire(saved);
+  }
+
+  /**
+   * Privacy (SPEC-CLOUD.md "Task event feed and lanes"): once a task's lane is
+   * cleared, or the task is deleted, its retained `lane` events keep the
+   * lane's state (branch, head, review, gate, runner) but no longer the
+   * machine name, worktree path or terminal handle. Only the payload column
+   * changes; event order, cursors and burndown (which never reads lane
+   * events) are unaffected.
+   */
+  #scrubLaneHistory(task: string): void {
+    const rows = this.#sql
+      .exec<{ seq: number; data: string | null }>(
+        `SELECT seq, data FROM task_event WHERE task = ? AND kind = 'lane' AND data IS NOT NULL`,
+        task,
+      )
+      .toArray();
+    for (const r of rows) {
+      let d: { lane?: Record<string, unknown> | null } & Record<string, unknown>;
+      try {
+        d = JSON.parse(r.data as string);
+      } catch {
+        continue;
+      }
+      if (!d.lane || typeof d.lane !== "object") continue;
+      const { machine: _m, worktree: _w, terminal: _t, ...kept } = d.lane;
+      if (Object.keys(kept).length === Object.keys(d.lane).length) continue;
+      this.#sql.exec(`UPDATE task_event SET data = ? WHERE seq = ?`, JSON.stringify({ ...d, lane: kept }), r.seq);
+    }
   }
 
   /** The recorded task history (of one task when `task` is given), in append order. */

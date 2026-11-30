@@ -30,6 +30,10 @@ function fakeState() {
   const state = {
     storage: {
       sql,
+      // DO transactionSync: everything inside commits or rolls back together.
+      transactionSync<T>(fn: () => T): T {
+        return db.transaction(fn)();
+      },
       getAlarm: async () => null,
       setAlarm: async () => {},
       deleteAlarm: async () => {},
@@ -244,6 +248,63 @@ describe("VaultDO embedding guard", () => {
     releaseGone();
     await gone.catch(() => {});
     expect(fake.db.prepare("SELECT COUNT(*) AS n FROM embedding WHERE concept_id = 'b'").get()).toEqual({ n: 0 });
+  });
+});
+
+describe("VaultDO writes are one transaction with their history", () => {
+  it("a failed history insert rolls the lane change back; a retry publishes the event", async () => {
+    const { vault, fake } = await freshVault();
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task" });
+    vault.setLane({ id: "t1", lane: { branch: "b" }, state: "running" });
+    const c = vault.taskFeed({ since: "now" }).cursor;
+    fake.db.exec(`CREATE TRIGGER fail_history BEFORE INSERT ON task_event BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
+    expect(() => vault.clearLane({ id: "t1" })).toThrow(/disk full/);
+    // Nothing landed: the lane and its tag are still there.
+    expect(vault.getConcept("t1").concept).toMatchObject({ tags: ["job-running"], lane: expect.objectContaining({ branch: "b" }) });
+    fake.db.exec(`DROP TRIGGER fail_history`);
+    vault.clearLane({ id: "t1" });
+    expect(kinds(vault.taskFeed({ since: c }))).toEqual(["t1:scope_removed", "t1:lane"]);
+    // A take is atomic the same way.
+    fake.db.exec(`CREATE TRIGGER fail_history BEFORE INSERT ON task_event BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
+    await expect(vault.takeTask({ id: "t1", takenBy: "w" })).rejects.toThrow(/disk full/);
+    expect(vault.getConcept("t1").concept?.taskStatus ?? "open").toBe("open");
+    fake.db.exec(`DROP TRIGGER fail_history`);
+  });
+
+  it("history reconstructed from a pre-log task isn't delivered as new work", async () => {
+    const { vault, fake } = await freshVault();
+    await vault.upsertConcept({ id: "old", title: "Old", body: "", type: "task", taskStatus: "done", doneAt: "2026-01-01T00:00:00.000Z" });
+    fake.db.exec(`DELETE FROM task_event`); // a task from before the history table
+    // A later event, so the head isn't an emptied (pruned-looking) table.
+    await vault.upsertConcept({ id: "other", title: "Other", body: "", type: "task" });
+    const c = vault.taskFeed({ since: "now" }).cursor;
+    vault.reopenTask({ id: "old" });
+    expect(kinds(vault.taskFeed({ since: c }))).toEqual(["old:reopened"]);
+    // Burndown still sees the reconstructed past.
+    expect(vault.taskEvents("old").map((e) => e.kind)).toContain("done");
+  });
+
+  it("clearing a lane or deleting its task drops machine, worktree and terminal from its lane history", async () => {
+    const { vault } = await freshVault();
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task" });
+    await vault.upsertConcept({ id: "t2", title: "T2", body: "", type: "task" });
+    const where = { branch: "b", machine: "james-box", worktree: "/home/james/code/x", terminal: "%3", runner: "herdr" };
+    vault.setLane({ id: "t1", lane: where });
+    vault.setLane({ id: "t2", lane: where });
+    const lanes = (task: string) =>
+      vault.taskFeed().events.filter((e) => e.task === task && e.kind === "lane").map((e) => e.lane);
+    expect(lanes("t1")[0]).toMatchObject({ machine: "james-box" });
+    vault.clearLane({ id: "t1" });
+    vault.deleteConcept("t2");
+    for (const t of ["t1", "t2"]) {
+      for (const lane of lanes(t)) {
+        if (!lane) continue;
+        expect(lane).not.toHaveProperty("machine");
+        expect(lane).not.toHaveProperty("worktree");
+        expect(lane).not.toHaveProperty("terminal");
+        expect(lane).toMatchObject({ branch: "b", runner: "herdr" });
+      }
+    }
   });
 });
 

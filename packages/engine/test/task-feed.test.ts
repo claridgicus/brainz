@@ -243,6 +243,9 @@ describe("filters and paging", () => {
     const t2 = selectFeedPage(entries, 10, (e) => e.task === "t2", 2);
     expect(t2).toEqual({ events: [], lastPos: 2, hasMore: true });
     expect(selectFeedPage([], 10, all)).toEqual({ events: [], lastPos: undefined, hasMore: false });
+    // Hidden (reconstructed) entries are skipped too, and still move the cursor.
+    const withHidden: FeedEntry[] = [{ pos: 5, event: ev("t1", "done"), hidden: true }, { pos: 6, event: ev("t1", "reopened") }];
+    expect(selectFeedPage(withHidden, 10, all)).toEqual({ events: [withHidden[1]!.event], lastPos: 6, hasMore: false });
   });
 });
 

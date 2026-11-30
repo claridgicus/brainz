@@ -4,7 +4,7 @@
 	// $lib/markdown), meta badges, incoming/outgoing edges, edit/delete.
 	import type { ApiConcept, Edge, GraphNode } from "@brainz/contracts";
 	import { paintForType } from "$lib/graph-data";
-	import { isClaimFresh } from "@brainz/engine";
+	import { TASK_CLAIM_TTL_MS, claimHeartbeat, isClaimFresh } from "@brainz/engine";
 	import { renderMarkdown } from "$lib/markdown";
 
 	let {
@@ -42,6 +42,25 @@
 	} = $props();
 
 	const bodyHtml = $derived(concept ? renderMarkdown(concept.body) : "");
+
+	// The takenBy pulse shows only while the claim is live. `now` is re-read
+	// whenever the concept (and so its heartbeat) changes, and once more right
+	// when the claim's TTL runs out, so an open panel stops pulsing on time.
+	let now = $state(Date.now());
+	$effect(() => {
+		const c = concept;
+		now = Date.now();
+		if (!c || (c.taskStatus ?? "open") !== "taken") return;
+		const beat = claimHeartbeat(c.takenAt, c.lane);
+		const expires = beat ? Date.parse(beat) + TASK_CLAIM_TTL_MS : Number.NaN;
+		const wait = expires - Date.now();
+		if (!(wait > 0)) return;
+		const timer = setTimeout(() => (now = Date.now()), wait + 50);
+		return () => clearTimeout(timer);
+	});
+	const liveClaim = $derived(
+		concept !== null && (concept.taskStatus ?? "open") === "taken" && isClaimFresh(concept.takenAt, concept.lane, now),
+	);
 
 	/** Intercept in-app wiki-links ("#concept:<id>"); external links get a new tab. */
 	function onBodyClick(ev: MouseEvent) {
@@ -88,7 +107,7 @@
 			{@const ts = concept.taskStatus ?? "open"}
 			<span class="badge task-badge task-{ts}">{ts}</span>
 			{#if ts === "taken" && concept.takenBy}
-				{@const live = isClaimFresh(concept.takenAt, concept.lane, Date.now())}
+				{@const live = liveClaim}
 				<!-- The pulse only for a live claim (heartbeat within the claim TTL), as on the board. -->
 				<span class="lane-badge" data-live={live ? "true" : "false"} title="Taken by {concept.takenBy}{live ? '' : ' (claim stale: no heartbeat)'}"
 					>{#if live}<span class="live-dot"></span>{/if}{concept.takenBy}</span

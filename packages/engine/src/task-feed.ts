@@ -480,6 +480,12 @@ export function taskFeedFilter(
 export interface FeedEntry {
   pos: number;
   event: TaskFeedEvent;
+  /**
+   * Recorded but not news: history a store reconstructed from a task's
+   * fields while writing (pre-log completions and the like). Skipped by the
+   * feed like `backfilled`, still read by burndown.
+   */
+  hidden?: boolean;
 }
 
 /**
@@ -499,9 +505,9 @@ export function selectFeedPage(
   let lastPos: number | undefined;
   let i = 0;
   for (; i < entries.length && i < maxScan && events.length < limit; i++) {
-    const { pos, event } = entries[i]!;
+    const { pos, event, hidden } = entries[i]!;
     lastPos = pos;
-    if (event.backfilled || !isTaskFeedKind(event.kind)) continue;
+    if (hidden || event.backfilled || !isTaskFeedKind(event.kind)) continue;
     if (match(event)) events.push(event);
   }
   return { events, lastPos, hasMore: i < entries.length };

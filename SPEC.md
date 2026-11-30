@@ -279,16 +279,28 @@ AUTH="Authorization: Bearer $BRAINZ_KEY"               # a bz_ key for the vault
 VAULT=$(curl -fsS -H "$AUTH" "$ORIGIN/api/keys/self" | jq -r .vaultId)
 CUR_FILE=~/.cache/myrunner/brainz.cursor
 
+# GET a feed page; prints the body only when the request succeeded and the body is a feed page
+feed() {
+  local out code
+  out=$(curl -sS -G -H "$AUTH" -w '\n%{http_code}' "$ORIGIN/api/vaults/$VAULT/task-events" "$@") || return 1
+  code=${out##*$'\n'}; out=${out%$'\n'*}
+  [ "$code" = 200 ] && jq -e '.cursor | type == "string"' >/dev/null <<<"$out" && printf '%s' "$out"
+}
+# replace the saved cursor atomically, never truncating it
+save_cursor() { printf '%s\n' "$1" > "$CUR_FILE.tmp" && mv "$CUR_FILE.tmp" "$CUR_FILE"; }
+
 # first start: capture the head FIRST, then reconcile, then consume from the captured cursor
-[ -s "$CUR_FILE" ] || curl -fsS -H "$AUTH" "$ORIGIN/api/vaults/$VAULT/task-events?since=now" | jq -r .cursor > "$CUR_FILE"
+if [ ! -s "$CUR_FILE" ]; then
+  head=$(feed --data-urlencode "since=now") || exit 1     # no head, no start: retry later
+  save_cursor "$(jq -r .cursor <<<"$head")"
+fi
 curl -fsS -H "$AUTH" "$ORIGIN/api/vaults/$VAULT/tasks?taskStatus=taken" | jq '.tasks[] | {id, tags, lane}'
 
-# one poll: handle each event, then store the cursor
-page=$(curl -fsS -G -H "$AUTH" "$ORIGIN/api/vaults/$VAULT/task-events" \
-  --data-urlencode "since=$(cat "$CUR_FILE")" --data-urlencode "limit=200")
+# one poll: fetch, check, handle every event, and only then store the new cursor
+page=$(feed --data-urlencode "since=$(cat "$CUR_FILE")" --data-urlencode "limit=200") \
+  || { echo "poll failed; cursor kept, retrying later" >&2; exit 1; }
 if [ "$(jq -r '.reset // false' <<<"$page")" = true ]; then
-  jq -r .cursor <<<"$page" > "$CUR_FILE"   # the head, captured before reconciling
-  echo "reset: reconcile from the task list, then keep polling"
+  echo "reset: reconcile from the task list, then keep polling from the new head"
 fi
 jq -c '.events[]' <<<"$page" | while read -r ev; do
   case "$(jq -r .kind <<<"$ev")" in
@@ -296,7 +308,7 @@ jq -c '.events[]' <<<"$page" | while read -r ev; do
     decision)    echo "decision $(jq -r '.change + " " + .concept' <<<"$ev") on $(jq -r .task <<<"$ev")" ;;
   esac
 done
-jq -r .cursor <<<"$page" > "$CUR_FILE"    # hasMore=true ⇒ poll again now
+save_cursor "$(jq -r .cursor <<<"$page")"    # hasMore=true ⇒ poll again now
 
 # lane state and heartbeat
 curl -fsS -X PUT -H "$AUTH" -H 'content-type: application/json' \

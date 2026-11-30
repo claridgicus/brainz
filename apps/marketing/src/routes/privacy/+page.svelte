@@ -35,7 +35,10 @@
 			<strong>Vault content:</strong> everything you or your agents write to a vault — concepts,
 			tasks, links, tags, code-area paths — and the derived search index and text embeddings.
 			Dreaming also stores a Dream Diary and before-images of the concepts it changed, so a dream can
-			be reverted.
+			be reverted. Each vault also keeps a history of its tasks' changes, including the lane details
+			an orchestrating agent records (such as a branch name, machine name and folder path); the
+			machine name, folder path and terminal are removed from that history when the lane is cleared
+			or the task is deleted.
 		</li>
 		<li>
 			<strong>API keys:</strong> a SHA-256 hash of each key, its first characters (so you can tell
