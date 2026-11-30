@@ -151,7 +151,6 @@ describe("lane helpers", () => {
     expect(laneStateOf(["a", "job-pr"])).toBe("pr");
     expect(laneStateOf(["job-other"])).toBeNull();
   });
-  });
 });
 
 describe("claimHeartbeat", () => {
