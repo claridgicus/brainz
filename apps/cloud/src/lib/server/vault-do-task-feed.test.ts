@@ -308,6 +308,44 @@ describe("VaultDO writes are one transaction with their history", () => {
   });
 });
 
+describe("lane details never outlive the task (privacy)", () => {
+  const where = { branch: "b", machine: "james-box", worktree: "/home/james/code/x", terminal: "%3", runner: "herdr" };
+  const scrubbed = (vault: VaultDO, task: string) => {
+    for (const e of vault.taskFeed().events.filter((x) => x.task === task && x.kind === "lane")) {
+      if (!e.lane) continue;
+      expect(e.lane).not.toHaveProperty("machine");
+      expect(e.lane).not.toHaveProperty("worktree");
+      expect(e.lane).not.toHaveProperty("terminal");
+    }
+  };
+
+  it("retyping a task away from `task` drops its lane, publishes a lane clear and scrubs its history", async () => {
+    const { vault } = await freshVault();
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task" });
+    vault.setLane({ id: "t1", lane: where });
+    const c = vault.taskFeed({ since: "now" }).cursor;
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "story" });
+    const now = vault.getConcept("t1").concept!;
+    expect(now.type).toBe("story");
+    expect(now).not.toHaveProperty("lane");
+    expect(vault.taskFeed({ since: c }).events.filter((e) => e.kind === "lane")).toEqual([
+      expect.objectContaining({ task: "t1", kind: "lane", lane: null }),
+    ]);
+    scrubbed(vault, "t1");
+  });
+
+  it("deleting scrubs the id's lane history whatever its current type", async () => {
+    const { vault, fake } = await freshVault();
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task" });
+    vault.setLane({ id: "t1", lane: where });
+    // Retyped outside the upsert path (a hand edit, an old write): lane history still raw.
+    fake.db.prepare(`UPDATE concept SET type = 'story' WHERE id = 't1'`).run();
+    expect(vault.taskFeed().events.find((e) => e.kind === "lane")?.lane).toMatchObject({ machine: "james-box" });
+    vault.deleteConcept("t1");
+    scrubbed(vault, "t1");
+  });
+});
+
 describe("VaultDO lease: the lane heartbeat keeps a claim alive", () => {
   it("a claim past the TTL is reclaimable only when its lane heartbeat is old too", async () => {
     const { vault, fake } = await freshVault();

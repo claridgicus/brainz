@@ -49,13 +49,16 @@
 	let now = $state(Date.now());
 	$effect(() => {
 		const c = concept;
-		now = Date.now();
+		// One clock reading for both the pulse and the delay to expiry.
+		const t0 = Date.now();
+		now = t0;
 		if (!c || (c.taskStatus ?? "open") !== "taken") return;
 		const beat = claimHeartbeat(c.takenAt, c.lane);
 		const expires = beat ? Date.parse(beat) + TASK_CLAIM_TTL_MS : Number.NaN;
-		const wait = expires - Date.now();
+		const wait = expires - t0;
 		if (!(wait > 0)) return;
-		const timer = setTimeout(() => (now = Date.now()), wait + 50);
+		// Fires at (never before) expiry; freshness is exclusive at the TTL.
+		const timer = setTimeout(() => (now = Math.max(Date.now(), expires)), wait);
 		return () => clearTimeout(timer);
 	});
 	const liveClaim = $derived(

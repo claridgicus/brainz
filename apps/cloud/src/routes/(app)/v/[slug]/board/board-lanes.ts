@@ -359,3 +359,20 @@ export function lanePillTitle(t: TaskMeta, badge: LaneBadge | null): string {
 	if (badge) lines.push(badge.title);
 	return lines.join("\n");
 }
+
+/**
+ * The board's open concept panel shows the task as the board last polled it
+ * (claim, heartbeat, lane, tags), not as it was fetched when the panel opened,
+ * so its live pulse and lane follow the board.
+ */
+export function withPolledTask<C extends { id: string; type: string }>(concept: C | null, tasks: readonly TaskMeta[]): C | null {
+	if (!concept || concept.type !== "task") return concept;
+	const t = tasks.find((x) => x.id === concept.id);
+	if (!t) return concept;
+	const next: Record<string, unknown> = { ...concept, tags: t.tags };
+	for (const k of ["taskStatus", "takenBy", "takenAt", "doneAt", "lane"] as const) {
+		if (t[k] === undefined) delete next[k];
+		else next[k] = t[k];
+	}
+	return next as C;
+}

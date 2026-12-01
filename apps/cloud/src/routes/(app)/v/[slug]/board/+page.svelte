@@ -23,6 +23,7 @@
 		cardTags,
 		isLiveClaim,
 		lanePillTitle,
+		withPolledTask,
 		computeLanes,
 		epicIdsIn,
 		laneBadgeOf,
@@ -625,7 +626,7 @@
 		<div class="panel-host">
 			<ConceptPanel
 				node={selectedNode}
-				{concept}
+				concept={withPolledTask(concept, tasks)}
 				loading={conceptLoading}
 				error={conceptError}
 				edges={selectedEdges}

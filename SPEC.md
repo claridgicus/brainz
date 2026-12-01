@@ -274,41 +274,50 @@ A runner keeps one opaque cursor (a file such as `~/.cache/<runner>/<repo>.curso
 A bash client, against Brainz Cloud with an API key:
 
 ```sh
+set -euo pipefail
 ORIGIN=https://brainz.brownmatter.ai
 AUTH="Authorization: Bearer $BRAINZ_KEY"               # a bz_ key for the vault
 VAULT=$(curl -fsS -H "$AUTH" "$ORIGIN/api/keys/self" | jq -r .vaultId)
 CUR_FILE=~/.cache/myrunner/brainz.cursor
 
-# GET a feed page; prints the body only when the request succeeded and the body is a feed page
+# GET a feed page; print it only if the request succeeded and it is a feed page
 feed() {
   local out code
   out=$(curl -sS -G -H "$AUTH" -w '\n%{http_code}' "$ORIGIN/api/vaults/$VAULT/task-events" "$@") || return 1
   code=${out##*$'\n'}; out=${out%$'\n'*}
-  [ "$code" = 200 ] && jq -e '.cursor | type == "string"' >/dev/null <<<"$out" && printf '%s' "$out"
+  [ "$code" = 200 ] || return 1
+  jq -e '(.cursor | type == "string") and (.events | type == "array")' >/dev/null <<<"$out" || return 1
+  printf '%s' "$out"
 }
 # replace the saved cursor atomically, never truncating it
 save_cursor() { printf '%s\n' "$1" > "$CUR_FILE.tmp" && mv "$CUR_FILE.tmp" "$CUR_FILE"; }
+# rebuild the runner's view from the graph: the open (ready) pile and the running lanes
+reconcile() {
+  curl -fsS -H "$AUTH" "$ORIGIN/api/vaults/$VAULT/tasks?taskStatus=open" | jq -c '.tasks[] | select(.tags | index("ready")) | {id, tags}'
+  curl -fsS -H "$AUTH" "$ORIGIN/api/vaults/$VAULT/tasks?taskStatus=taken" | jq -c '.tasks[] | {id, takenBy, tags, lane}'
+}
+handle() {   # one event; any failure aborts the poll before the cursor moves
+  case "$(jq -r .kind <<<"$1")" in
+    scope_added) if [ "$(jq -r .scope <<<"$1")" = tag:ready ]; then echo "launch $(jq -r .task <<<"$1")"; fi ;;
+    decision)    echo "decision $(jq -r '.change + " " + .concept' <<<"$1") on $(jq -r .task <<<"$1")" ;;
+  esac
+}
 
 # first start: capture the head FIRST, then reconcile, then consume from the captured cursor
 if [ ! -s "$CUR_FILE" ]; then
-  head=$(feed --data-urlencode "since=now") || exit 1     # no head, no start: retry later
+  head=$(feed --data-urlencode "since=now")      # set -e: no head, no start (retry later)
+  reconcile
   save_cursor "$(jq -r .cursor <<<"$head")"
 fi
-curl -fsS -H "$AUTH" "$ORIGIN/api/vaults/$VAULT/tasks?taskStatus=taken" | jq '.tasks[] | {id, tags, lane}'
 
-# one poll: fetch, check, handle every event, and only then store the new cursor
-page=$(feed --data-urlencode "since=$(cat "$CUR_FILE")" --data-urlencode "limit=200") \
-  || { echo "poll failed; cursor kept, retrying later" >&2; exit 1; }
+# one poll: fetch and check, handle every event, and only then store the new cursor
+page=$(feed --data-urlencode "since=$(cat "$CUR_FILE")" --data-urlencode "limit=200")
 if [ "$(jq -r '.reset // false' <<<"$page")" = true ]; then
-  echo "reset: reconcile from the task list, then keep polling from the new head"
+  reconcile                                     # the reset's cursor is the head; rebuild, then go on from it
+else
+  while IFS= read -r ev; do handle "$ev"; done < <(jq -c '.events[]' <<<"$page")
 fi
-jq -c '.events[]' <<<"$page" | while read -r ev; do
-  case "$(jq -r .kind <<<"$ev")" in
-    scope_added) [ "$(jq -r .scope <<<"$ev")" = tag:ready ] && echo "launch $(jq -r .task <<<"$ev")" ;;
-    decision)    echo "decision $(jq -r '.change + " " + .concept' <<<"$ev") on $(jq -r .task <<<"$ev")" ;;
-  esac
-done
-save_cursor "$(jq -r .cursor <<<"$page")"    # hasMore=true ⇒ poll again now
+save_cursor "$(jq -r .cursor <<<"$page")"        # hasMore=true ⇒ poll again now
 
 # lane state and heartbeat
 curl -fsS -X PUT -H "$AUTH" -H 'content-type: application/json' \

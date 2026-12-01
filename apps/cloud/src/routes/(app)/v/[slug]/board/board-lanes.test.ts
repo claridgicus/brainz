@@ -13,6 +13,7 @@ import {
 	isLiveClaim,
 	laneBadgeOf,
 	lanePillTitle,
+	withPolledTask,
 	nearestEpicOf,
 	parseCollapsed,
 	planEpicReparent,
@@ -381,5 +382,18 @@ describe("lane pill pulse", () => {
 			"Lane: review",
 			"branch b",
 		]);
+	});
+});
+
+describe("withPolledTask", () => {
+	it("overlays the board's latest claim, lane and tags onto the open task", () => {
+		const opened = { id: "a", type: "task", title: "A", taskStatus: "taken" as const, takenBy: "w", takenAt: "old", tags: ["job-running"], body: "b" };
+		const polled = task({ id: "a", title: "A", taskStatus: "taken", takenBy: "w", takenAt: "new", tags: ["job-review"], lane: { branch: "x", updatedAt: "beat" } });
+		expect(withPolledTask(opened, [polled])).toEqual({ ...opened, takenAt: "new", tags: ["job-review"], lane: { branch: "x", updatedAt: "beat" } });
+		const released = task({ id: "a", title: "A", taskStatus: "open" });
+		expect(withPolledTask(opened, [released])).toMatchObject({ taskStatus: "open" });
+		expect(withPolledTask(opened, [released])).not.toHaveProperty("takenBy");
+		expect(withPolledTask({ id: "f", type: "feature" }, [polled])).toEqual({ id: "f", type: "feature" });
+		expect(withPolledTask(null, [polled])).toBeNull();
 	});
 });

@@ -983,6 +983,10 @@ export class VaultDO {
               return lane ? JSON.stringify(lane) : null;
             })()
           : (existing?.lane_json ?? null);
+    // A lane belongs to a task: a concept retyped away from `task` loses it.
+    const retypedAway = existing?.type === "task" && type !== "task";
+    const droppedLane = retypedAway && existing?.lane_json ? existing.lane_json : null;
+    const finalLaneJson = type === "task" ? laneJson : null;
     const before = this.#taskState(id);
     const createdAt = existing?.created_at ?? now;
 
@@ -1013,7 +1017,7 @@ export class VaultDO {
       startDate,
       endDate,
       estimate,
-      laneJson,
+      finalLaneJson,
       JSON.stringify(relations),
       body,
       hash,
@@ -1024,6 +1028,11 @@ export class VaultDO {
     this.#rebuildEdges(id, relations, body);
     this.#updateFts(id, title, body, tags);
     this.#recordTaskDiff(before, this.#taskState(id), now);
+    if (retypedAway) {
+      // The feed sees the lane cleared, and its history keeps no host or path.
+      if (droppedLane) this.#insertTaskEvent({ at: now, task: id, kind: "lane", lane: null });
+      this.#scrubLaneHistory(id);
+    }
   }
 
   deleteConcept(id: string): { ok: true; deleted: boolean } {
@@ -1034,8 +1043,9 @@ export class VaultDO {
     const existing = this.#getRow(id);
     if (!existing) return { ok: true, deleted: false };
     const before = this.#taskState(id);
-    // A deleted task's lanes: drop the host and path details from its history.
-    if (existing.type === "task") this.#scrubLaneHistory(id);
+    // Whatever the concept is now (a task retyped to a story keeps its id's
+    // lane history), drop the host and path details from that history.
+    this.#scrubLaneHistory(id);
     // FTS first: its rowid is the concept row's, which is gone after the DELETE.
     if (this.#fts) this.#sql.exec(`DELETE FROM concept_fts WHERE rowid = ?`, this.#rowidOf(id));
     this.#sql.exec(`DELETE FROM concept WHERE id = ?`, id);
@@ -2190,7 +2200,11 @@ export class VaultDO {
     this.#atomic(() => this.#putRowNow(row));
   }
 
-  #putRowNow(row: ConceptRow): void {
+  #putRowNow(input: ConceptRow): void {
+    // A lane belongs to a task: a row that isn't one (now) carries none.
+    const prior = this.#getRow(input.id);
+    const retypedAway = prior?.type === "task" && input.type !== "task";
+    const row: ConceptRow = input.type === "task" ? input : { ...input, lane_json: null };
     const before = this.#taskState(row.id);
     this.#sql.exec(
       `INSERT INTO concept (id, title, type, status, product, tags_json, code_areas_json, task_status, taken_by, taken_at, done_at, start_date, end_date, estimate, lane_json, relations_json, body, hash, created_at, updated_at)
@@ -2232,7 +2246,12 @@ export class VaultDO {
       row.body,
     );
     this.#updateFts(row.id, row.title, row.body, JSON.parse(row.tags_json) as string[]);
-    this.#recordTaskDiff(before, this.#taskState(row.id), new Date().toISOString());
+    const at = new Date().toISOString();
+    this.#recordTaskDiff(before, this.#taskState(row.id), at);
+    if (retypedAway) {
+      if (prior?.lane_json) this.#insertTaskEvent({ at, task: row.id, kind: "lane", lane: null });
+      this.#scrubLaneHistory(row.id);
+    }
   }
 
   async #reembedIfStale(id: string): Promise<void> {

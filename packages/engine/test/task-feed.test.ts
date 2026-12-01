@@ -171,6 +171,9 @@ describe("isClaimFresh", () => {
     expect(isClaimFresh(old, undefined, now)).toBe(false);
     expect(isClaimFresh(old, { updatedAt: "2026-11-19T23:45:00.000Z" }, now)).toBe(true);
     expect(isClaimFresh(undefined, undefined, now)).toBe(false);
+    // The boundary is exclusive, as on the server: stale at exactly the TTL.
+    expect(isClaimFresh(AT, undefined, now + 30 * 60 * 1000 - 1)).toBe(true);
+    expect(isClaimFresh(AT, undefined, now + 30 * 60 * 1000)).toBe(false);
   });
 });
 

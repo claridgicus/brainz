@@ -214,7 +214,8 @@ export function isClaimFresh(
 ): boolean {
   const beat = claimHeartbeat(takenAt, lane);
   const t = beat ? Date.parse(beat) : Number.NaN;
-  return !Number.isNaN(t) && now - t <= ttlMs;
+  // Exclusive, like the server's stale rule (stale once now - t >= ttl).
+  return !Number.isNaN(t) && now - t < ttlMs;
 }
 
 function laneKey(lane: TaskLane | undefined): string {
