@@ -10,6 +10,7 @@ import {
   apiConceptSchema,
   burndownResponseSchema,
   type BurndownResultWire,
+  type TaskCreateResponse,
   apiErrorSchema,
   apiKeyCreateResponseSchema,
   apiKeyListResponseSchema,
@@ -21,6 +22,7 @@ import {
   searchResponseSchema,
   statsResponseSchema,
   taskListResponseSchema,
+  taskCreateResponseSchema,
   taskMoveResponseSchema,
   inviteCreateResponseSchema,
   inviteListResponseSchema,
@@ -99,10 +101,16 @@ export interface CreateTaskBody {
   title: string;
   body: string;
   domain?: string;
+  epic?: string;
   realizes?: string[];
   governedBy?: string[];
   codeAreas?: string[];
   tags?: string[];
+  /** Fold this report into an existing task (SPEC.md "create_task guard"). */
+  duplicateOf?: string;
+  reopen?: boolean;
+  /** Create despite a conflict (unique id, related_to the candidates). */
+  force?: boolean;
 }
 
 export interface VaultStats {
@@ -119,6 +127,7 @@ export interface VaultStats {
 }
 
 export type Task = TaskMeta;
+export type { TaskCreateResponse };
 
 /** POST create/resend invite response: the ONLY place the invite URL appears. */
 export type InviteWithUrl = z.infer<typeof inviteCreateResponseSchema>;
@@ -295,8 +304,9 @@ export function createApi(fetchFn: Fetch) {
       const path = `/api/vaults/${enc(vaultId)}/tasks${qs ? `?${qs}` : ""}`;
       return (await request(taskListResponseSchema, path)).tasks;
     },
-    createTask(vaultId: string, body: CreateTaskBody): Promise<Task> {
-      return request(taskMoveResponseSchema, `/api/vaults/${enc(vaultId)}/tasks`, {
+    /** A guard refusal throws ApiError with status 409 (the error names the conflict). */
+    createTask(vaultId: string, body: CreateTaskBody): Promise<TaskCreateResponse> {
+      return request(taskCreateResponseSchema, `/api/vaults/${enc(vaultId)}/tasks`, {
         method: "POST",
         body,
       });

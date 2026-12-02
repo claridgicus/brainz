@@ -9,6 +9,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   claimOutputSchema,
   CLOUD_MCP_TOOLS,
+  createTaskConflictSchema,
   DIRECTORY_HIDDEN_TOOL_NAMES,
   DIRECTORY_MCP_TOOL_NAMES,
   getMcpTool,
@@ -32,7 +33,7 @@ import {
   TASK_COMPLETE_NOTICE,
   TASK_COMPLETE_REMINDER,
 } from "@brainz/engine";
-import { normalizeDreamSettings } from "@brainz/engine";
+import { firstFreeTaskId, normalizeDreamSettings, normalizeTaskGuardSettings, runCreateTask } from "@brainz/engine";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   buildMcpServer,
@@ -127,7 +128,7 @@ function fakeVault(): FakeVault {
     updatedAt: "2026-01-02T00:00:00.000Z",
     body: "Scores leads. [[auth-system]]\n",
   };
-  return {
+  const vault: FakeVault = {
     state,
     upsertConcept: async (input) => {
       state.upserts.push(input);
@@ -145,6 +146,59 @@ function fakeVault(): FakeVault {
         },
       };
     },
+    // The real engine guard over the fake's task pile (VaultDO.createTask runs the same code).
+    createTask: (req) => {
+      const record = (t: FakeTask) => ({
+        id: t.id,
+        title: t.title,
+        type: t.type,
+        body: t.body,
+        tags: t.tags,
+        codeAreas: [],
+        relations: {},
+        taskStatus: t.taskStatus,
+      });
+      const self = vault;
+      return runCreateTask<Awaited<ReturnType<VaultClient["upsertConcept"]>>["concept"]>(req, {
+        get: (id) => {
+          const t = state.tasks.find((x) => x.id === id);
+          return t ? record(t) : null;
+        },
+        search: async () => state.tasks.map((t) => ({ id: t.id })),
+        commitCreate: async (base, fields, { unique }) => {
+          const has = (x: string) => state.tasks.some((t) => t.id === x);
+          if (!unique && has(base)) return { existing: record(state.tasks.find((t) => t.id === base)!) };
+          const id = unique ? firstFreeTaskId(base, has) : base;
+          const { concept: saved } = await self.upsertConcept({ ...fields, id });
+          state.tasks.push({
+            id,
+            title: fields.title,
+            type: "task",
+            status: "active",
+            tags: fields.tags ?? [],
+            taskStatus: "open",
+            createdAt: "2026-03-01T00:00:00.000Z",
+            body: fields.body,
+          });
+          return { task: saved };
+        },
+        commitMerge: async (id, plan) => {
+          const t = state.tasks.find((x) => x.id === id);
+          if (!t) return null;
+          const w = plan(record(t));
+          await self.upsertConcept({ id, title: w.title, body: w.body, type: "task", tags: w.tags, codeAreas: w.codeAreas, relations: w.relations });
+          t.body = w.body;
+          t.tags = w.tags;
+          if (w.reopen) {
+            t.taskStatus = "open";
+            delete t.doneAt;
+          }
+          return { task: { ...concept, ...taskMeta(t), body: t.body }, reopened: w.reopen };
+        },
+      });
+    },
+    taskGuard: async () => normalizeTaskGuardSettings({}),
+    configureTaskGuard: async (patch) => normalizeTaskGuardSettings(patch),
     deleteConcept: async (id) => {
       state.deletes.push(id);
       // Idempotent, exactly like VaultDO.deleteConcept: removing the concept and
@@ -349,6 +403,7 @@ function fakeVault(): FakeVault {
       return { task: { ...taskMeta(t), tags: [], body: "b" } };
     },
   };
+  return vault;
 }
 
 const DREAM_STATUS = {
@@ -496,9 +551,11 @@ describe("remote MCP server (contract registry)", () => {
 });
 
 describe("task tools", () => {
+  let vault: FakeVault;
   let client: Client;
   beforeEach(async () => {
-    client = await connect();
+    vault = fakeVault();
+    client = await connect(vault);
   });
 
   it("burndown passes the scope through and maps an unknown scope to isError", async () => {
@@ -584,6 +641,77 @@ describe("task tools", () => {
     expect(payload.type).toBe("task");
     expect(payload.taskStatus).toBe("open");
     expect(getMcpTool("create_task").outputSchema.safeParse(payload).success).toBe(true);
+  });
+
+  it("create_task refuses an existing id as isError content carrying the conflict", async () => {
+    const result = await client.callTool({ name: "create_task", arguments: { title: "Task A", body: "again" } });
+    expect(result.isError).toBe(true);
+    const text = textBlocks(result)[0];
+    expect(text).toMatch(/^Error: a concept with id "task-a" already exists/);
+    const conflict = createTaskConflictSchema.parse(JSON.parse(text.slice(text.indexOf("\n") + 1)));
+    expect(conflict).toMatchObject({ conflict: "exists", existing: { id: "task-a", taskStatus: "open" } });
+    // Nothing was written.
+    expect(vault.state.upserts).toHaveLength(0);
+  });
+
+  it("create_task refuses a similar task, and force creates it under a deduped id related_to the conflicts", async () => {
+    vault.state.tasks.push({
+      id: "rotate-the-webhook-signing-secret",
+      title: "Rotate the webhook signing secret",
+      type: "task",
+      status: "active",
+      tags: [],
+      taskStatus: "taken",
+      createdAt: "2026-01-03T00:00:00.000Z",
+      body: "The webhook signing secret never rotates.\n",
+    });
+    const similar = await client.callTool({
+      name: "create_task",
+      arguments: { title: "Rotate webhook signing secret nightly", body: "The signing secret should rotate." },
+    });
+    expect(similar.isError).toBe(true);
+    const text = textBlocks(similar)[0];
+    expect(text).toMatch(/^Error: similar task already in the vault: "rotate-the-webhook-signing-secret" \(taken/);
+    const conflict = createTaskConflictSchema.parse(JSON.parse(text.slice(text.indexOf("\n") + 1)));
+    expect(conflict.conflict).toBe("similar");
+    if (conflict.conflict === "similar") {
+      expect(conflict.candidates.map((c) => c.id)).toEqual(["rotate-the-webhook-signing-secret"]);
+    }
+    expect(vault.state.upserts).toHaveLength(0);
+
+    const forced = await client.callTool({
+      name: "create_task",
+      arguments: { title: "Task A", body: "distinct", force: true },
+    });
+    const payload = JSON.parse(textBlocks(forced)[0]);
+    expect(payload).toMatchObject({ id: "task-a-2", resolution: "forced", relatedTo: ["task-a"] });
+    expect(getMcpTool("create_task").outputSchema.safeParse(payload).success).toBe(true);
+    expect((vault.state.upserts.at(-1) as { relations?: unknown }).relations).toEqual({ related_to: ["task-a"] });
+  });
+
+  it("create_task duplicateOf merges into the existing task and reopens only with reopen", async () => {
+    vault.state.tasks[0].taskStatus = "done";
+    const merged = await client.callTool({
+      name: "create_task",
+      arguments: { title: "Task A seen again", body: "More detail.", tags: ["ops"], duplicateOf: "task-a" },
+    });
+    const payload = JSON.parse(textBlocks(merged)[0]);
+    expect(payload).toMatchObject({ id: "task-a", resolution: "merged", reopened: false });
+    expect(getMcpTool("create_task").outputSchema.safeParse(payload).success).toBe(true);
+    const write = vault.state.upserts.at(-1) as { body: string; tags: string[]; taskStatus?: string };
+    expect(write.body).toMatch(/Do the first thing\.\n\n## Also reported \(\d{4}-\d{2}-\d{2}\)\n\n\*\*Task A seen again\*\*\n\nMore detail\./);
+    expect(write.tags).toEqual(["high", "ops"]);
+    expect(write.taskStatus).toBeUndefined();
+
+    const reopened = await client.callTool({
+      name: "create_task",
+      arguments: { title: "Task A third", body: "x", duplicateOf: "task-a", reopen: true },
+    });
+    expect(JSON.parse(textBlocks(reopened)[0])).toMatchObject({ resolution: "merged", reopened: true, taskStatus: "open" });
+
+    const missing = await client.callTool({ name: "create_task", arguments: { title: "y", body: "", duplicateOf: "nope" } });
+    expect(missing.isError).toBe(true);
+    expect(textBlocks(missing)[0]).toContain('no task with id "nope"');
   });
 
   it("create_task with an epic makes it a second part_of target", async () => {

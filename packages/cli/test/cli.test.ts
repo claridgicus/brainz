@@ -11,6 +11,8 @@ import {
   dreamRunOutputSchema,
   dreamStatusOutputSchema,
   cliContextJsonSchema,
+  cliCreateTaskJsonSchema,
+  createTaskConflictSchema,
   cliRelatedJsonSchema,
   cliSearchJsonSchema,
   cliValidateJsonSchema,
@@ -672,6 +674,50 @@ describe("brainz task-events (cloud-only for now)", () => {
     expect(r.code).toBe(1);
     expect(r.err).toContain("not supported on local vaults yet");
     expect(r.err).toContain("local-store-design");
+  });
+});
+
+describe("brainz create-task", () => {
+  it("creates, refuses a re-file and a near-duplicate, then resolves with --duplicate-of and --force", async () => {
+    const dir = await copyDemoVault();
+    const first = await run([
+      "create-task",
+      "Contact import drops rows with unicode names",
+      "--body",
+      "Importing a CSV with unicode contact names drops those rows.",
+      "--tags",
+      "bug",
+      "--vault",
+      dir,
+      "--json",
+    ]);
+    expect(first.code).toBe(0);
+    const task = JSON.parse(first.out);
+    expectContract(cliCreateTaskJsonSchema, task);
+    expect(task).toMatchObject({ type: "task", taskStatus: "open", resolution: "created" });
+
+    const again = await run(["create-task", "Contact import drops rows with unicode names", "--vault", dir, "--json"]);
+    expect(again.code).toBe(1);
+    expectContract(createTaskConflictSchema, JSON.parse(again.out));
+    expect(JSON.parse(again.out)).toMatchObject({ conflict: "exists", existing: { id: task.id } });
+
+    const near = ["create-task", "Contact import drops unicode names rows", "--body", "Unicode contact names are dropped by the CSV import."];
+    const similar = await run([...near, "--vault", dir]);
+    expect(similar.code).toBe(1);
+    expect(similar.err).toContain("similar task");
+    expect(similar.err).toContain(task.id);
+    expect(similar.err).toContain("--duplicate-of");
+
+    const merged = await run([...near, "--duplicate-of", task.id, "--tags", "import", "--vault", dir, "--json"]);
+    expect(merged.code).toBe(0);
+    const m = JSON.parse(merged.out);
+    expectContract(cliCreateTaskJsonSchema, m);
+    expect(m).toMatchObject({ id: task.id, resolution: "merged", reopened: false, tags: ["bug", "import"] });
+    expect(m.body).toContain("## Also reported");
+
+    const forced = await run([...near, "--force", "--vault", dir]);
+    expect(forced.code).toBe(0);
+    expect(forced.out).toContain("created (forced");
   });
 });
 

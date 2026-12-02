@@ -544,6 +544,95 @@ export function buildProgram(ctx: Ctx): Command {
       },
     );
 
+  // ---- create-task ---------------------------------------------------------
+  withGlobals(
+    program
+      .command("create-task <title>")
+      .description("file a task (never overwrites; a similar task is refused with candidates)"),
+  )
+    .option("--body <markdown>", "task body (markdown)")
+    .addOption(new Option("--stdin", "read the body from stdin").conflicts("body"))
+    .option("--domain <id>", "domain concept the task is part_of")
+    .option("--epic <id>", "epic concept the task is part_of")
+    .option("--realizes <ids>", "comma-separated stories/features it realizes", parseList)
+    .option("--governed-by <ids>", "comma-separated specs that govern it", parseList)
+    .option("--tags <tags>", "comma-separated tags", parseList)
+    .option("--code-areas <paths>", "comma-separated paths/globs where the work lands", parseList)
+    .option("--duplicate-of <id>", "fold this report into an existing task instead")
+    .option("--reopen", "with --duplicate-of: reopen that task if it is done")
+    .option("--force", "create anyway: unique id, related_to the conflicting tasks")
+    .action(
+      async (
+        title: string,
+        opts: {
+          body?: string;
+          stdin?: boolean;
+          domain?: string;
+          epic?: string;
+          realizes?: string[];
+          governedBy?: string[];
+          tags?: string[];
+          codeAreas?: string[];
+          duplicateOf?: string;
+          reopen?: boolean;
+          force?: boolean;
+        },
+        cmd: Command,
+      ) => {
+        const g = getGlobals(cmd);
+        await withVault(g.vaultDir, async (vault) => {
+          const body = opts.stdin ? await ctx.readStdin() : (opts.body ?? "");
+          const outcome = await vault.createTask({
+            title,
+            body,
+            domain: opts.domain,
+            epic: opts.epic,
+            realizes: opts.realizes,
+            governedBy: opts.governedBy,
+            tags: opts.tags,
+            codeAreas: opts.codeAreas,
+            duplicateOf: opts.duplicateOf,
+            reopen: opts.reopen,
+            force: opts.force,
+          });
+          if (!outcome.ok) {
+            if (!("conflict" in outcome)) throw new CliError(outcome.invalid);
+            const c = outcome.conflict;
+            ctx.exitCode = 1;
+            if (g.json) {
+              printJson(ctx, c);
+              return;
+            }
+            ctx.err(`${pc.red("✗")} ${c.error}\n`);
+            const rows =
+              c.conflict === "exists"
+                ? [`${c.existing.id}  ${c.existing.title}  (${c.existing.taskStatus ?? c.existing.type})`]
+                : c.candidates.map((x) => `${x.id}  ${x.title}  (${x.taskStatus ?? "open"}, ${x.score})`);
+            for (const r of rows) ctx.err(`  ${pc.cyan(r)}\n`);
+            ctx.err(pc.dim("resolve with --duplicate-of <id> [--reopen] or --force\n"));
+            return;
+          }
+          const result = {
+            ...outcome.task,
+            resolution: outcome.resolution,
+            ...(outcome.reopened !== undefined ? { reopened: outcome.reopened } : {}),
+            ...(outcome.relatedTo !== undefined ? { relatedTo: outcome.relatedTo } : {}),
+          };
+          if (g.json) {
+            printJson(ctx, result);
+            return;
+          }
+          const verb =
+            outcome.resolution === "merged"
+              ? `merged into${outcome.reopened ? " (reopened)" : ""}`
+              : outcome.resolution === "forced"
+                ? `created (forced, related_to ${outcome.relatedTo?.join(", ")})`
+                : "created";
+          ctx.out(`${pc.green("✓")} ${verb} ${pc.cyan(outcome.task.id)}\n`);
+        });
+      },
+    );
+
   // ---- search --------------------------------------------------------------
   withGlobals(program.command("search <query>").description("search concepts"))
     .addOption(

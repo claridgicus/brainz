@@ -12,6 +12,7 @@ import {
   searchHitSchema,
   vaultStatsSchema,
 } from "./domain.js";
+import { createTaskResolutionFields } from "./mcp.js";
 
 /** `brainz search <query> --json` → SearchHit[] (full metas, incl. filePath). */
 export const cliSearchJsonSchema = z.array(searchHitSchema);
@@ -33,6 +34,13 @@ export const cliShowJsonSchema = conceptSchema.extend({
   neighbors: z.array(cliShowNeighborSchema),
 });
 export type CliShowJson = z.infer<typeof cliShowJsonSchema>;
+
+/**
+ * `brainz create-task <title> --json` → the saved Concept plus how the guard
+ * resolved it. A refusal exits 1 and prints createTaskConflictSchema (mcp.ts).
+ */
+export const cliCreateTaskJsonSchema = conceptSchema.extend(createTaskResolutionFields);
+export type CliCreateTaskJson = z.infer<typeof cliCreateTaskJsonSchema>;
 
 /** `brainz related <id> --json` → RelatedNode[]. */
 export const cliRelatedJsonSchema = z.array(relatedNodeSchema);

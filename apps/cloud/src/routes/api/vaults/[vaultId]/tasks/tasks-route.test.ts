@@ -11,6 +11,7 @@
  * already-taken conflict are asserted against the actual HTTP surface.
  */
 import type { RequestEvent } from "@sveltejs/kit";
+import { createTaskConflictSchema, taskCreateResponseSchema } from "@brainz/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // --- Cloudflare seams: a chainable drizzle stub + an in-memory vault client ---
@@ -41,6 +42,9 @@ vi.mock("$lib/server/db", () => {
 
 interface FakeTask {
   id: string;
+  title?: string;
+  body?: string;
+  tags?: string[];
   taskStatus: "open" | "taken" | "done";
   takenBy?: string;
   takenAt?: string;
@@ -64,9 +68,45 @@ vi.mock("$lib/server/vault-client", async () => {
     ...(t.takenAt !== undefined ? { takenAt: t.takenAt } : {}),
     ...(t.doneAt !== undefined ? { doneAt: t.doneAt } : {}),
   });
+  const { runCreateTask } = await import("@brainz/engine");
+  const wire = (t: FakeTask) => ({ ...meta(t), title: t.title ?? t.id, tags: t.tags ?? [], body: t.body ?? "" });
   return {
     ...actual,
     vaultClient: () => ({
+      // The real engine guard over the in-memory pile (VaultDO.createTask runs the same code).
+      createTask: (req: Parameters<typeof runCreateTask>[0]) =>
+        runCreateTask(req, {
+          get: (id) => {
+            const t = fakeTasks[id];
+            return t
+              ? { id, title: t.title ?? id, type: "task", body: t.body ?? "", tags: t.tags ?? [], codeAreas: [], relations: {}, taskStatus: t.taskStatus }
+              : null;
+          },
+          search: async () => Object.keys(fakeTasks).map((id) => ({ id })),
+          commitCreate: async (base, fields, { unique }) => {
+            if (!unique && fakeTasks[base]) {
+              const t = fakeTasks[base];
+              return {
+                existing: { id: base, title: t.title ?? base, type: "task", body: t.body ?? "", tags: t.tags ?? [], codeAreas: [], relations: {}, taskStatus: t.taskStatus },
+              };
+            }
+            let id = base;
+            for (let n = 2; unique && fakeTasks[id]; n++) id = `${base}-${n}`;
+            fakeTasks[id] = { id, title: fields.title, body: fields.body, tags: fields.tags ?? [], taskStatus: "open" };
+            return { task: wire(fakeTasks[id]) };
+          },
+          commitMerge: async (id, plan) => {
+            const t = fakeTasks[id];
+            if (!t) return null;
+            const w = plan({ id, title: t.title ?? id, type: "task", body: t.body ?? "", tags: t.tags ?? [], codeAreas: [], relations: {}, taskStatus: t.taskStatus });
+            Object.assign(t, { title: w.title, body: w.body, tags: w.tags });
+            if (w.reopen) {
+              t.taskStatus = "open";
+              delete t.doneAt;
+            }
+            return { task: wire(t), reopened: w.reopen };
+          },
+        }),
       takeTask: async (args: { id?: string; takenBy?: string } = {}) => {
         const t = fakeTasks[args.id ?? ""];
         if (!t) throw new actual.VaultDoError(`no task with id "${args.id}"`, 404);
@@ -103,6 +143,7 @@ vi.mock("$lib/server/vault-client", async () => {
 
 // Imported AFTER the mocks so the route binds to the stubbed modules.
 const { PATCH } = await import("./[id]/+server");
+const { POST } = await import("./+server");
 
 // ---------------------------------------------------------------- test helpers
 
@@ -240,5 +281,109 @@ describe("PATCH /api/vaults/:vaultId/tasks/:id", () => {
       patchEvent({ vaultId: "vault-1", id: "task-a", body: { action: "bogus" }, user: { id: "user-1" } }),
     );
     expect(res.status).toBe(400);
+  });
+});
+
+/** Build a minimal RequestEvent for the POST route. */
+function postEvent(opts: { vaultId: string; body: unknown; user?: { id: string } | null }): RequestEvent {
+  const request = new Request(`https://x/api/vaults/${opts.vaultId}/tasks`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(opts.body),
+  });
+  return {
+    request,
+    params: { vaultId: opts.vaultId },
+    url: new URL(request.url),
+    locals: { user: opts.user ?? null },
+    platform: { env: { DB: {}, VAULT_DO: {} }, context: { waitUntil: () => {} } },
+  } as unknown as RequestEvent;
+}
+
+describe("POST /api/vaults/:vaultId/tasks (create_task guard)", () => {
+  const user = { id: "user-1" };
+  beforeEach(() => {
+    vaultRows = [{ vault: { id: "vault-1", ownerId: "user-1" }, role: "owner" }];
+    fakeTasks = {
+      "ship-the-board": {
+        id: "ship-the-board",
+        title: "Ship the board",
+        body: "Build the Kanban view.",
+        tags: ["high"],
+        taskStatus: "done",
+        doneAt: "2026-07-11T01:00:00.000Z",
+      },
+    };
+  });
+  afterEach(() => vi.clearAllMocks());
+
+  it("creates a new task → 201 with resolution created (parses with the contract)", async () => {
+    const res = await POST(postEvent({ vaultId: "vault-1", body: { title: "Rework auth flow", body: "x" }, user }));
+    expect(res.status).toBe(201);
+    const body = taskCreateResponseSchema.parse(await res.json());
+    expect(body).toMatchObject({ id: "rework-auth-flow", resolution: "created", taskStatus: "open" });
+  });
+
+  it("an existing id → 409 with the exists conflict; the done task is untouched", async () => {
+    const res = await POST(postEvent({ vaultId: "vault-1", body: { title: "Ship the board", body: "again" }, user }));
+    expect(res.status).toBe(409);
+    const body = await res.json();
+    expect(createTaskConflictSchema.parse(body)).toMatchObject({
+      conflict: "exists",
+      existing: { id: "ship-the-board", taskStatus: "done" },
+    });
+    expect(body.error).toContain("never overwrites");
+    expect(fakeTasks["ship-the-board"]).toMatchObject({ taskStatus: "done", body: "Build the Kanban view." });
+  });
+
+  it("a similar task → 409 with candidates", async () => {
+    const res = await POST(
+      postEvent({ vaultId: "vault-1", body: { title: "Ship the Kanban board", body: "Build the Kanban board view." }, user }),
+    );
+    expect(res.status).toBe(409);
+    const body = createTaskConflictSchema.parse(await res.json());
+    expect(body.conflict).toBe("similar");
+    if (body.conflict === "similar") expect(body.candidates[0]).toMatchObject({ id: "ship-the-board", taskStatus: "done" });
+    expect(Object.keys(fakeTasks)).toEqual(["ship-the-board"]);
+  });
+
+  it("duplicateOf → 200 merged, reopening only with reopen: true", async () => {
+    const res = await POST(
+      postEvent({
+        vaultId: "vault-1",
+        body: { title: "Ship the Kanban board", body: "Seen again.", duplicateOf: "ship-the-board", reopen: true },
+        user,
+      }),
+    );
+    expect(res.status).toBe(200);
+    const body = taskCreateResponseSchema.parse(await res.json());
+    expect(body).toMatchObject({ id: "ship-the-board", resolution: "merged", reopened: true, taskStatus: "open" });
+    expect(body.body).toContain("## Also reported");
+  });
+
+  it("force → 201 forced under a deduped id", async () => {
+    const res = await POST(
+      postEvent({ vaultId: "vault-1", body: { title: "Ship the board", body: "A second board.", force: true }, user }),
+    );
+    expect(res.status).toBe(201);
+    expect(taskCreateResponseSchema.parse(await res.json())).toMatchObject({
+      id: "ship-the-board-2",
+      resolution: "forced",
+      relatedTo: ["ship-the-board"],
+    });
+  });
+
+  it("duplicateOf a missing task → 404", async () => {
+    const res = await POST(
+      postEvent({ vaultId: "vault-1", body: { title: "x", body: "", duplicateOf: "nope" }, user }),
+    );
+    expect(res.status).toBe(404);
+    expect((await res.json()).error).toContain('no task with id "nope"');
+  });
+
+  it("a viewer is refused with 403", async () => {
+    vaultRows = [{ vault: { id: "vault-1", ownerId: "user-2" }, role: "viewer" }];
+    const res = await POST(postEvent({ vaultId: "vault-1", body: { title: "New", body: "x" }, user }));
+    expect(res.status).toBe(403);
   });
 });

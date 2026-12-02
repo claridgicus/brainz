@@ -10,6 +10,9 @@ import {
 } from "@brainz/engine";
 import {
   BUILTIN_CONCEPT_TYPES,
+  createTaskConflictSchema,
+  taskGuardPatchSchema,
+  taskGuardSettingsSchema,
   CANONICAL_RELATIONS,
   claimInputSchema,
   claimOutputSchema,
@@ -52,7 +55,13 @@ import {
 } from "../src/index.js";
 
 describe("CONTRACTS_VERSION", () => {
-  it('is "28"', () => {
+  it('is "29"', () => {
+    // 29: create guard — create_task gains duplicateOf / reopen / force; its
+    //     output carries `resolution` (+ reopened / relatedTo); a refusal is
+    //     createTaskConflictSchema (exists | similar with candidates); REST
+    //     POST .../tasks answers taskCreateResponseSchema or 409; new
+    //     taskGuardSettingsSchema (GET/PATCH .../task-guard). Breaking: the
+    //     create_task output's `resolution` is required.
     // 28: task event feed + lane state — new `task_events`, `set_lane` and
     //     `clear_lane` MCP tools (taskEventsInputSchema / taskFeedResultSchema,
     //     setLaneInputSchema / clearLaneInputSchema / laneOutputSchema), REST
@@ -120,7 +129,7 @@ describe("CONTRACTS_VERSION", () => {
     //     MCP tool (remove a concept + its edges; idempotent no-op on missing id).
     // 8: Wave M — vault membership & email invites (role on vault shapes,
     //    member/invite schemas + endpoints).
-    expect(CONTRACTS_VERSION).toBe("28");
+    expect(CONTRACTS_VERSION).toBe("29");
   });
 });
 
@@ -403,6 +412,43 @@ describe("product ontology (v3)", () => {
     expect(createTask.inputSchema.safeParse({ title: "T", body: "" }).success).toBe(true);
     expect(createTask.inputSchema.safeParse({ title: "T", body: "", epic: 7 }).success).toBe(false);
     expect(createTask.description).toContain("epic");
+  });
+
+  it("create_task takes duplicateOf / reopen / force and reports a resolution", () => {
+    const createTask = MCP_TOOLS.find((t) => t.name === "create_task")!;
+    expect(createTask.inputSchema.safeParse({ title: "T", body: "", duplicateOf: "t", reopen: true }).success).toBe(true);
+    expect(createTask.inputSchema.safeParse({ title: "T", body: "", force: true }).success).toBe(true);
+    expect(createTask.inputSchema.safeParse({ title: "T", body: "", force: "yes" }).success).toBe(false);
+    const task = { id: "t", title: "T", type: "task", status: "active", tags: [], taskStatus: "open", filePath: "concepts/t.md" };
+    expect(createTask.outputSchema.safeParse({ ...task, resolution: "created" }).success).toBe(true);
+    expect(createTask.outputSchema.safeParse({ ...task, resolution: "merged", reopened: true }).success).toBe(true);
+    expect(createTask.outputSchema.safeParse({ ...task, resolution: "forced", relatedTo: ["t-old"] }).success).toBe(true);
+    expect(createTask.outputSchema.safeParse(task).success).toBe(false);
+    expect(createTask.description).toMatch(/duplicateOf/);
+    expect(createTask.description).toMatch(/force/);
+  });
+
+  it("createTaskConflictSchema parses both refusals and rejects an empty candidate list", () => {
+    expect(
+      createTaskConflictSchema.safeParse({
+        conflict: "exists",
+        error: "exists",
+        existing: { id: "t", title: "T", type: "task", taskStatus: "done" },
+      }).success,
+    ).toBe(true);
+    const candidate = { id: "t", title: "T", type: "task", taskStatus: "open", score: 0.8, basis: "lexical" };
+    expect(
+      createTaskConflictSchema.safeParse({ conflict: "similar", error: "similar", candidates: [candidate], context: [] }).success,
+    ).toBe(true);
+    expect(
+      createTaskConflictSchema.safeParse({ conflict: "similar", error: "similar", candidates: [], context: [] }).success,
+    ).toBe(false);
+  });
+
+  it("task guard settings bound their thresholds", () => {
+    expect(taskGuardSettingsSchema.safeParse({ similarity: true, lexicalThreshold: 0.7, semanticThreshold: 0.9 }).success).toBe(true);
+    expect(taskGuardPatchSchema.safeParse({ lexicalThreshold: 0.1 }).success).toBe(false);
+    expect(taskGuardPatchSchema.safeParse({}).success).toBe(true);
   });
 
   it("upsert_concept input accepts the built-in types and codeAreas", () => {

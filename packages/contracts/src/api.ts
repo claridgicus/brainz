@@ -20,6 +20,7 @@ import {
 } from "./domain.js";
 import {
   createTaskInputSchema,
+  createTaskResolutionFields,
   dreamDiaryEntrySchema,
   dreamKillSwitchSchema,
   dreamSpendSchema,
@@ -231,6 +232,31 @@ export type TaskMeta = z.infer<typeof taskMetaSchema>;
 
 /** POST .../tasks body — same shape as the create_task tool input. */
 export const taskCreateRequestSchema = createTaskInputSchema;
+
+/**
+ * POST .../tasks response (201 created/forced, 200 merged): the task with its
+ * body plus how the call resolved. A refusal is 409 with
+ * {@link createTaskConflictSchema} as the body.
+ */
+export const taskCreateResponseSchema = taskMetaSchema.extend({
+  body: z.string(),
+  ...createTaskResolutionFields,
+});
+export type TaskCreateResponse = z.infer<typeof taskCreateResponseSchema>;
+
+/** GET/PATCH .../task-guard — the vault's create_task guard settings. */
+export const taskGuardSettingsSchema = z
+  .object({
+    /** Refuse similar tasks (the exists check is always on). */
+    similarity: z.boolean(),
+    /** Lexical similarity (0.3..1) at/above which a task is "similar". */
+    lexicalThreshold: z.number().min(0.3).max(1),
+    /** Embedding cosine (0.5..1) at/above which a task is "similar". */
+    semanticThreshold: z.number().min(0.5).max(1),
+  })
+  .strict();
+export type TaskGuardSettingsWire = z.infer<typeof taskGuardSettingsSchema>;
+export const taskGuardPatchSchema = taskGuardSettingsSchema.partial();
 
 /**
  * PATCH .../tasks/:id body — a card move on the board. `action` maps to a task

@@ -56,6 +56,7 @@ export function sessionInstructions(opts: SessionInstructionsOptions = {}): stri
   lines.push(
     "- **Looking for work:** `list_tasks` to survey, `take_task` to claim (it returns a briefing), `complete_task` when done.",
     "- **After the work:** write back what changed or what you learned with `upsert_concept` (anchor it with `codeAreas`), and file follow-ups with `create_task`. A graph that lags the code misleads the next agent.",
+    "- **Before filing a task:** look first (`search_concepts` / `list_tasks`). `create_task` never overwrites: a task whose id exists, or that looks like an existing one, is refused with the candidates. Resolve it with `duplicateOf: <id>` (adds your report to that task) or, for genuinely distinct work, `force: true`.",
     "- **If a result says the vault isn't onboarded or is stale:** run `onboard` / `sync`.",
     "",
     "Skip Brainz only for work that doesn't touch the product (e.g. a one-off shell question).",

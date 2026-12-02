@@ -1,8 +1,11 @@
-/** GET/POST /api/vaults/:vaultId/tasks — list task concepts and create a task. */
+/**
+ * GET/POST /api/vaults/:vaultId/tasks — list task concepts and create a task.
+ * POST runs the create_task guard (SPEC.md "create_task guard"): 201 created
+ * or forced, 200 merged (duplicateOf), 409 with the conflict (exists | similar).
+ */
 import { json } from "@sveltejs/kit";
 import { taskCreateRequestSchema, tasksQuerySchema } from "@brainz/contracts";
-import { createTaskRelations } from "@brainz/engine";
-import { guarded, parseBody, parseQuery, requirePlatform } from "$lib/server/api-util";
+import { guarded, HttpError, parseBody, parseQuery, requirePlatform } from "$lib/server/api-util";
 import { requireVaultAccess } from "$lib/server/vault-access";
 import { vaultClient } from "$lib/server/vault-client";
 
@@ -22,14 +25,18 @@ export const POST = guarded(async (event) => {
   });
   const input = await parseBody(event, taskCreateRequestSchema);
   const client = vaultClient(requirePlatform(event).env.VAULT_DO, vault.id);
-  const { concept } = await client.upsertConcept({
-    title: input.title,
-    body: input.body,
-    type: "task",
-    taskStatus: "open",
-    tags: input.tags,
-    codeAreas: input.codeAreas,
-    relations: createTaskRelations(input),
-  });
-  return json(concept, { status: 201 });
+  const outcome = await client.createTask(input);
+  if (!outcome.ok) {
+    if ("conflict" in outcome) return json(outcome.conflict, { status: 409 });
+    throw new HttpError(outcome.status, outcome.invalid);
+  }
+  return json(
+    {
+      ...outcome.task,
+      resolution: outcome.resolution,
+      ...(outcome.reopened !== undefined ? { reopened: outcome.reopened } : {}),
+      ...(outcome.relatedTo !== undefined ? { relatedTo: outcome.relatedTo } : {}),
+    },
+    { status: outcome.resolution === "merged" ? 200 : 201 },
+  );
 });

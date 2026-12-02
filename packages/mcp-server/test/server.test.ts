@@ -5,7 +5,13 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { MCP_TOOLS, getContextOutputSchema, getMcpTool, type McpToolName } from "@brainz/contracts";
+import {
+  MCP_TOOLS,
+  createTaskConflictSchema,
+  getContextOutputSchema,
+  getMcpTool,
+  type McpToolName,
+} from "@brainz/contracts";
 import { Vault } from "@brainz/core";
 import { createServer, resolveVaultDir } from "../src/server.js";
 
@@ -673,6 +679,86 @@ describe("task tools", () => {
       expect(result.content[0].text).toContain(`${name} is not supported on local vaults yet`);
       expect(result.content[0].text).toContain("local-store-design");
     }
+  });
+
+  it("create_task never overwrites: an existing id is refused with the conflict", async () => {
+    const first = await callJson("create_task", { title: "Guard exists probe", body: "Original body." });
+    expect(first.resolution).toBe("created");
+    await callJson("complete_task", { id: first.id, outcome: "Shipped." });
+    const again = await callTool("create_task", { title: "Guard exists probe", body: "Replacement." });
+    expect(again.isError).toBe(true);
+    const text = again.content[0].text;
+    expect(text).toMatch(/^Error: .*guard-exists-probe.*never overwrites/);
+    const payload = createTaskConflictSchema.parse(JSON.parse(text.slice(text.indexOf("\n") + 1)));
+    expect(payload).toMatchObject({ conflict: "exists", existing: { id: first.id, taskStatus: "done" } });
+    // The done task and its outcome are intact.
+    const kept = vault.getConcept(first.id)!;
+    expect(kept.taskStatus).toBe("done");
+    expect(kept.body).toContain("## Outcome");
+    expect(kept.body).not.toContain("Replacement.");
+  });
+
+  it("create_task refuses a similar task with candidates; force creates it related_to them", async () => {
+    const first = await callJson("create_task", {
+      title: "Stripe webhook retries drop duplicate invoice events",
+      body: "Retries of the Stripe invoice webhook create duplicate invoices.",
+    });
+    const near = {
+      title: "Stripe webhook retries drop duplicate invoice events on replay",
+      body: "Replayed Stripe invoice webhook retries create duplicate invoices.",
+    };
+    const refused = await callTool("create_task", near);
+    expect(refused.isError).toBe(true);
+    const text = refused.content[0].text;
+    const payload = createTaskConflictSchema.parse(JSON.parse(text.slice(text.indexOf("\n") + 1)));
+    expect(payload.conflict).toBe("similar");
+    if (payload.conflict !== "similar") throw new Error("unreachable");
+    expect(payload.candidates[0]).toMatchObject({ id: first.id, taskStatus: "open", basis: "lexical" });
+    expect(text).toMatch(/duplicateOf/);
+
+    const forced = await callJson("create_task", { ...near, force: true });
+    expect(forced).toMatchObject({ resolution: "forced", relatedTo: [first.id] });
+    const rel = await callJson("get_related", { id: forced.id, relations: ["related_to"] });
+    expect(JSON.stringify(rel)).toContain(first.id);
+  });
+
+  it("create_task duplicateOf appends an Also reported section, merges, and reopens only on request", async () => {
+    const first = await callJson("create_task", {
+      title: "Guard merge target",
+      body: "First report.",
+      tags: ["area-a"],
+      codeAreas: ["src/a.ts"],
+    });
+    await callJson("complete_task", { id: first.id, outcome: "Fixed." });
+    const merged = await callJson("create_task", {
+      title: "Guard merge second report",
+      body: "Second report.",
+      tags: ["area-b"],
+      codeAreas: ["src/b.ts"],
+      domain: "auth-system",
+      duplicateOf: first.id,
+    });
+    expect(merged).toMatchObject({ id: first.id, resolution: "merged", reopened: false, taskStatus: "done" });
+    expect(merged.tags).toEqual(["area-a", "area-b"]);
+    expect(merged.codeAreas).toEqual(["src/a.ts", "src/b.ts"]);
+    const body = vault.getConcept(first.id)!.body;
+    expect(body).toContain("## Outcome");
+    expect(body).toMatch(/## Also reported \(\d{4}-\d{2}-\d{2}\)\n\n\*\*Guard merge second report\*\*\n\nSecond report\./);
+    const rel = await callJson("get_related", { id: first.id, relations: ["part_of"] });
+    expect(JSON.stringify(rel)).toContain("auth-system");
+
+    const reopened = await callJson("create_task", {
+      title: "Guard merge third report",
+      body: "Third.",
+      duplicateOf: first.id,
+      reopen: true,
+    });
+    expect(reopened).toMatchObject({ resolution: "merged", reopened: true, taskStatus: "open" });
+    expect(reopened.doneAt).toBeUndefined();
+
+    const missing = await callTool("create_task", { title: "x", body: "", duplicateOf: "no-such-task" });
+    expect(missing.isError).toBe(true);
+    expect(missing.content[0].text).toContain('no task with id "no-such-task"');
   });
 
   it("burndown on an unknown scope is an isError result", async () => {

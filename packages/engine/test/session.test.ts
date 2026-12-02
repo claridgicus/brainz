@@ -19,6 +19,14 @@ describe("sessionInstructions", () => {
     expect(text).toContain("`upsert_concept`");
   });
 
+  it("teaches the create_task guard: look first, resolve with duplicateOf or force", () => {
+    const text = sessionInstructions();
+    expect(text).toContain("never overwrites");
+    expect(text).toContain("`duplicateOf: <id>`");
+    expect(text).toContain("`force: true`");
+    expect(sessionHookPlaybook()).toContain("`duplicateOf: <id>`");
+  });
+
   it("echoes a custom server name", () => {
     expect(sessionInstructions({ serverName: " acme-brain " })).toContain("`acme-brain` MCP server");
   });

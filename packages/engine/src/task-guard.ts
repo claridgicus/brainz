@@ -1,0 +1,483 @@
+/**
+ * The create-task guard (SPEC.md "create_task guard"): `create_task` never
+ * overwrites an existing concept, and a task that looks like one already in
+ * the vault is refused with the candidates. The caller resolves a refusal
+ * with `duplicateOf` (fold the report into the existing task) or `force`
+ * (create a separate task anyway, under a unique id, linked `related_to` the
+ * candidates).
+ *
+ * The whole decision lives here so the local stdio server / CLI (core
+ * `Vault.createTask`) and Brainz Cloud (VaultDO `createTask`, used by the
+ * remote MCP and REST `POST …/tasks`) behave the same. Hosts supply storage
+ * reads, the hybrid search and the write through {@link TaskGuardHost}.
+ * Pure TypeScript: no fs/sqlite/node-only APIs (Workers-compatible).
+ */
+import { slugify } from "./slugify.js";
+import { createTaskRelations, type CreateTaskLinks } from "./tasks.js";
+import type { TaskStatus, UpsertInput } from "./types.js";
+
+// ----------------------------------------------------------------- settings
+
+/** Per-vault guard settings (local `brainz.config.json` `taskGuard`; cloud VaultDO meta). */
+export interface TaskGuardSettings {
+  /** Refuse similar tasks (the exists check is always on). */
+  similarity: boolean;
+  /** Lexical similarity (0..1, title-weighted token Dice) at/above which a task is "similar". */
+  lexicalThreshold: number;
+  /** Embedding cosine at/above which a task is "similar" (used when embeddings are available). */
+  semanticThreshold: number;
+}
+
+export const DEFAULT_TASK_GUARD_SETTINGS: TaskGuardSettings = {
+  similarity: true,
+  lexicalThreshold: 0.7,
+  semanticThreshold: 0.9,
+};
+
+/** Bounds a configured threshold is clamped to. */
+export const TASK_GUARD_BOUNDS = {
+  lexicalThreshold: { min: 0.3, max: 1 },
+  semanticThreshold: { min: 0.5, max: 1 },
+} as const;
+
+function clamp(n: unknown, min: number, max: number, fallback: number): number {
+  if (typeof n !== "number" || !Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+/** Normalize stored/partial settings: unknown keys dropped, thresholds clamped, defaults filled. */
+export function normalizeTaskGuardSettings(input?: unknown): TaskGuardSettings {
+  const raw = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
+  const d = DEFAULT_TASK_GUARD_SETTINGS;
+  const b = TASK_GUARD_BOUNDS;
+  return {
+    similarity: typeof raw.similarity === "boolean" ? raw.similarity : d.similarity,
+    lexicalThreshold: clamp(raw.lexicalThreshold, b.lexicalThreshold.min, b.lexicalThreshold.max, d.lexicalThreshold),
+    semanticThreshold: clamp(
+      raw.semanticThreshold,
+      b.semanticThreshold.min,
+      b.semanticThreshold.max,
+      d.semanticThreshold,
+    ),
+  };
+}
+
+/** Apply a partial change to the current settings (then normalize). */
+export function patchTaskGuardSettings(
+  current: TaskGuardSettings,
+  patch: Partial<TaskGuardSettings>,
+): TaskGuardSettings {
+  const next: Record<string, unknown> = { ...current };
+  for (const [k, v] of Object.entries(patch)) if (v !== undefined) next[k] = v;
+  return normalizeTaskGuardSettings(next);
+}
+
+// --------------------------------------------------------------- similarity
+
+/** How much of the body joins the title in the similarity query and score. */
+export const TASK_GUARD_BODY_HEAD = 400;
+
+const STOPWORDS = new Set([
+  "the", "and", "for", "with", "that", "this", "from", "are", "was", "were", "into", "its",
+  "has", "have", "not", "but", "you", "your", "can", "all", "any", "our", "out", "use",
+  // Task verbs and filler that nearly every task title shares.
+  "add", "fix", "make", "update", "new", "task", "should", "when", "then", "also", "via",
+  "per", "using", "need", "needs", "support", "allow", "handle", "now",
+]);
+
+function tokens(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const t of text.toLowerCase().split(/[^a-z0-9]+/)) {
+    if (t.length >= 3 && !STOPWORDS.has(t)) out.add(t);
+  }
+  return out;
+}
+
+function dice(a: Set<string>, b: Set<string>): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  let inter = 0;
+  for (const t of a) if (b.has(t)) inter++;
+  return (2 * inter) / (a.size + b.size);
+}
+
+/** The text a new task is searched and embedded by: its title plus the head of its body. */
+export function taskGuardQuery(title: string, body: string): string {
+  return `${title.trim()}\n${body.trim().slice(0, TASK_GUARD_BODY_HEAD)}`.trim();
+}
+
+/**
+ * Lexical similarity of two tasks in 0..1: identical title slugs ⇒ 1,
+ * otherwise 0.6 × token Dice of the titles + 0.4 × token Dice of title plus
+ * the body's head. Stopwords and common task verbs ("add", "fix", …) are
+ * ignored, so titles that only share a verb don't match.
+ */
+export function taskSimilarity(
+  a: { title: string; body: string },
+  b: { title: string; body: string },
+): number {
+  const sa = slugify(a.title);
+  if (sa !== "" && sa === slugify(b.title)) return 1;
+  const title = dice(tokens(a.title), tokens(b.title));
+  const head = dice(
+    tokens(`${a.title} ${a.body.slice(0, TASK_GUARD_BODY_HEAD)}`),
+    tokens(`${b.title} ${b.body.slice(0, TASK_GUARD_BODY_HEAD)}`),
+  );
+  return 0.6 * title + 0.4 * head;
+}
+
+// --------------------------------------------------------------- the guard
+
+/** A `create_task` request (MCP tool input, REST body, CLI flags). */
+export interface CreateTaskRequest extends CreateTaskLinks {
+  title: string;
+  body: string;
+  codeAreas?: string[];
+  tags?: string[];
+  /** Fold this report into an existing task instead of creating one. */
+  duplicateOf?: string;
+  /** With duplicateOf: reopen the existing task if it is done. */
+  reopen?: boolean;
+  /** Create anyway (unique id, `related_to` the conflicting concepts). */
+  force?: boolean;
+}
+
+/** What the guard reads of a stored concept. */
+export interface TaskGuardRecord {
+  id: string;
+  title: string;
+  type: string;
+  body: string;
+  tags: string[];
+  codeAreas: string[];
+  relations: Record<string, string[]>;
+  taskStatus?: TaskStatus;
+}
+
+/**
+ * What a `duplicateOf` merge writes, computed by {@link planDuplicateReport}
+ * from the target's CURRENT stored revision (the host calls it inside its
+ * commit, so concurrent merges never lose a report).
+ */
+export interface DuplicateMergeWrite {
+  title: string;
+  body: string;
+  tags: string[];
+  codeAreas: string[];
+  relations: Record<string, string[]>;
+  /** Reopen in the same commit (only ever true when the current status is done). */
+  reopen: boolean;
+}
+
+/** The fields of a new task; the host commits them under the id it settles on. */
+export type TaskCreateFields = Omit<UpsertInput, "id">;
+
+/**
+ * Storage seam: core's Vault and the cloud VaultDO each implement it. Reads
+ * (`get`, `search`, `cosine`) feed the checks; the two `commit*` calls are
+ * where the guarantees live — each re-reads and writes with no other writer
+ * able to interleave, so a check made earlier can never turn into an overwrite.
+ */
+export interface TaskGuardHost<T> {
+  get(id: string): TaskGuardRecord | null | Promise<TaskGuardRecord | null>;
+  /** The vault's hybrid search, unfiltered: ranked concept ids. */
+  search(query: string, limit: number): Promise<{ id: string }[]>;
+  /** Embedding cosine of `text` against each id's stored vector; null/absent when embeddings are unavailable. */
+  cosine?(text: string, ids: string[]): Promise<Map<string, number> | null>;
+  /**
+   * Insert a new task, never overwriting. Without `unique`, the id is `base`
+   * and the host returns `{existing}` (the concept that claims the id, or its
+   * file) when it is taken at commit time. With `unique`, the host picks the
+   * first free id of `base`, `base-2`, `base-3`, … in the same atomic step.
+   */
+  commitCreate(
+    base: string,
+    fields: TaskCreateFields,
+    opts: { unique: boolean },
+  ): Promise<{ task: T } | { existing: TaskGuardRecord }>;
+  /**
+   * Re-read task `id`, apply `plan` to that current revision and write the
+   * result atomically (retrying if the revision changed while it waited).
+   * `null` when the id is gone or no longer a task.
+   */
+  commitMerge(
+    id: string,
+    plan: (current: TaskGuardRecord) => DuplicateMergeWrite,
+  ): Promise<{ task: T; reopened: boolean } | null>;
+}
+
+/** A conflicting concept, as reported to the caller. */
+export interface TaskGuardCandidate {
+  id: string;
+  title: string;
+  type: string;
+  taskStatus?: TaskStatus;
+  /** 0..1; the larger of the lexical and semantic scores. */
+  score: number;
+  /** Which measure crossed its threshold. */
+  basis: "lexical" | "semantic";
+}
+
+export type CreateTaskConflict =
+  | {
+      conflict: "exists";
+      error: string;
+      existing: { id: string; title: string; type: string; taskStatus?: TaskStatus };
+    }
+  | {
+      conflict: "similar";
+      error: string;
+      /** Similar tasks (any status), best first. */
+      candidates: TaskGuardCandidate[];
+      /** Similar features/stories, for context only (they never cause a refusal). */
+      context: TaskGuardCandidate[];
+    };
+
+export type CreateTaskOutcome<T> =
+  | {
+      ok: true;
+      /** created: a new task; merged: folded into duplicateOf; forced: created despite a conflict. */
+      resolution: "created" | "merged" | "forced";
+      task: T;
+      /** merged only: whether the existing task was reopened. */
+      reopened?: boolean;
+      /** forced only: the conflicting concepts the new task is `related_to`. */
+      relatedTo?: string[];
+    }
+  | { ok: false; conflict: CreateTaskConflict }
+  | { ok: false; invalid: string; status: 400 | 404 };
+
+/** How many search hits are rescored, and how many candidates are reported. */
+const SEARCH_LIMIT = 20;
+const MAX_CANDIDATES = 5;
+const CONTEXT_TYPES = new Set(["feature", "story"]);
+
+function union(a: readonly string[] | undefined, b: readonly string[] | undefined): string[] {
+  return [...new Set([...(a ?? []), ...(b ?? [])])];
+}
+
+function round(n: number): number {
+  return Math.round(n * 1000) / 1000;
+}
+
+/** The "Also reported" section appended to a task by `duplicateOf`. */
+export function alsoReportedSection(title: string, body: string, day: string): string {
+  const text = body.trim();
+  return `## Also reported (${day})\n\n**${title.trim()}**${text ? `\n\n${text}` : ""}\n`;
+}
+
+/** Merge relation maps, de-duplicating each target list (a's order first). */
+export function mergeRelations(
+  a: Record<string, string[]>,
+  b: Record<string, string[]> | undefined,
+): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const [k, v] of Object.entries(a)) out[k] = [...new Set(v)];
+  for (const [k, v] of Object.entries(b ?? {})) out[k] = union(out[k], v);
+  return out;
+}
+
+/** The n-th id a forced create tries: `base`, then `base-2`, `base-3`, … */
+export function taskIdCandidate(base: string, n: number): string {
+  return n <= 1 ? base : `${base}-${n}`;
+}
+
+/**
+ * The first id of `base`, `base-2`, `base-3`, … that `exists` rejects.
+ * Synchronous, so a host can pick and insert in one step.
+ */
+export function firstFreeTaskId(base: string, exists: (id: string) => boolean): string {
+  for (let n = 1; ; n++) {
+    const id = taskIdCandidate(base, n);
+    if (!exists(id)) return id;
+  }
+}
+
+/**
+ * Score search hits against the new task: tasks at/above a threshold are
+ * `candidates`, features/stories at/above it are `context`. Ids in `exclude`
+ * (the task's own link targets) are skipped.
+ */
+export async function findSimilarTasks<T>(
+  req: { title: string; body: string },
+  host: TaskGuardHost<T>,
+  settings: TaskGuardSettings,
+  exclude: ReadonlySet<string> = new Set(),
+): Promise<{ candidates: TaskGuardCandidate[]; context: TaskGuardCandidate[] }> {
+  const query = taskGuardQuery(req.title, req.body);
+  const hits = await host.search(query, SEARCH_LIMIT);
+  const records: TaskGuardRecord[] = [];
+  const seen = new Set<string>();
+  for (const { id } of hits) {
+    if (seen.has(id) || exclude.has(id)) continue;
+    seen.add(id);
+    const rec = await host.get(id);
+    if (rec && (rec.type === "task" || CONTEXT_TYPES.has(rec.type))) records.push(rec);
+  }
+  if (records.length === 0) return { candidates: [], context: [] };
+  const cosines = host.cosine ? await host.cosine(query, records.map((r) => r.id)) : null;
+
+  const candidates: TaskGuardCandidate[] = [];
+  const context: TaskGuardCandidate[] = [];
+  for (const rec of records) {
+    const lexical = taskSimilarity(req, rec);
+    const semantic = cosines?.get(rec.id);
+    const lexHit = lexical >= settings.lexicalThreshold;
+    const semHit = semantic !== undefined && semantic >= settings.semanticThreshold;
+    if (!lexHit && !semHit) continue;
+    const basis: TaskGuardCandidate["basis"] =
+      semHit && (!lexHit || (semantic ?? 0) > lexical) ? "semantic" : "lexical";
+    const entry: TaskGuardCandidate = {
+      id: rec.id,
+      title: rec.title,
+      type: rec.type,
+      ...(rec.type === "task" ? { taskStatus: rec.taskStatus ?? "open" } : {}),
+      score: round(Math.max(lexical, semantic ?? 0)),
+      basis,
+    };
+    (rec.type === "task" ? candidates : context).push(entry);
+  }
+  const order = (x: TaskGuardCandidate, y: TaskGuardCandidate) => y.score - x.score || x.id.localeCompare(y.id);
+  return {
+    candidates: candidates.sort(order).slice(0, MAX_CANDIDATES),
+    context: context.sort(order).slice(0, MAX_CANDIDATES),
+  };
+}
+
+const RESOLVE_HINT =
+  'Pass duplicateOf: "<id>" to add this report to an existing task, or force: true if it is distinct work.';
+
+/** A title for a one-line message: JSON-quoted, so line breaks and quotes are escaped. */
+function quoted(text: string): string {
+  return JSON.stringify(text);
+}
+
+/** The `exists` refusal for the concept that claims the id. */
+export function existsConflict(existing: TaskGuardRecord): CreateTaskConflict {
+  const isTask = existing.type === "task";
+  return {
+    conflict: "exists",
+    error:
+      `a concept with id ${quoted(existing.id)} already exists (${quoted(existing.title)}, ${existing.type}` +
+      `${isTask ? ` ${existing.taskStatus ?? "open"}` : ""}); create_task never overwrites. ` +
+      (isTask
+        ? `Pass duplicateOf: ${quoted(existing.id)} to add this report to it, or force: true to create a separate task under a new id.`
+        : "Pick a different title, or pass force: true to create the task under a new id."),
+    existing: {
+      id: existing.id,
+      title: existing.title,
+      type: existing.type,
+      ...(isTask ? { taskStatus: existing.taskStatus ?? "open" } : {}),
+    },
+  };
+}
+
+/**
+ * What folding a report into `current` writes: the body with a dated "Also
+ * reported" section appended, unions of tags / codeAreas / each relation, the
+ * title kept, and `reopen` only when asked for AND the task is done right now.
+ */
+export function planDuplicateReport(
+  current: TaskGuardRecord,
+  report: {
+    title: string;
+    body: string;
+    tags?: string[];
+    codeAreas?: string[];
+    relations?: Record<string, string[]>;
+    reopen?: boolean;
+  },
+  day: string,
+): DuplicateMergeWrite {
+  const base = current.body.replace(/\s+$/, "");
+  return {
+    title: current.title,
+    body: `${base}${base ? "\n\n" : ""}${alsoReportedSection(report.title, report.body, day)}`,
+    tags: union(current.tags, report.tags),
+    codeAreas: union(current.codeAreas, report.codeAreas),
+    relations: mergeRelations(current.relations, report.relations),
+    reopen: report.reopen === true && current.taskStatus === "done",
+  };
+}
+
+/**
+ * Run `create_task` through the guard. Order:
+ * 1. `duplicateOf` → merge into that task (no other check runs).
+ * 2. The derived id exists → refuse `exists` (unless `force`).
+ * 3. Similar tasks (settings.similarity) → refuse `similar` (unless `force`).
+ * 4. Commit insert-only; with `force` under a unique id and `related_to` the
+ *    conflicts. Losing a race at commit is the same `exists` refusal.
+ */
+export async function runCreateTask<T>(
+  req: CreateTaskRequest,
+  host: TaskGuardHost<T>,
+  opts: { settings?: TaskGuardSettings; now?: string } = {},
+): Promise<CreateTaskOutcome<T>> {
+  const settings = opts.settings ?? DEFAULT_TASK_GUARD_SETTINGS;
+  const title = req.title?.trim() ?? "";
+  if (!title) return { ok: false, invalid: "create_task requires a non-empty title", status: 400 };
+  const body = req.body ?? "";
+  const links = createTaskRelations(req) ?? {};
+
+  // 1. duplicateOf: fold the report into the existing task (the destination
+  // id is given, so the title needs no slug).
+  if (req.duplicateOf !== undefined) {
+    const target = await host.get(req.duplicateOf);
+    if (!target) return { ok: false, invalid: `no task with id ${quoted(req.duplicateOf)}`, status: 404 };
+    if (target.type !== "task") {
+      return { ok: false, invalid: `concept ${quoted(target.id)} is not a task; duplicateOf must name a task`, status: 400 };
+    }
+    const day = (opts.now ?? new Date().toISOString()).slice(0, 10);
+    const report = { title, body, tags: req.tags, codeAreas: req.codeAreas, relations: links, reopen: req.reopen };
+    const merged = await host.commitMerge(target.id, (current) => planDuplicateReport(current, report, day));
+    if (!merged) return { ok: false, invalid: `no task with id ${quoted(target.id)}`, status: 404 };
+    return { ok: true, resolution: "merged", task: merged.task, reopened: merged.reopened };
+  }
+
+  const baseId = slugify(title);
+  if (!baseId) return { ok: false, invalid: `could not derive an id from title: ${quoted(req.title)}`, status: 400 };
+
+  // 2. Never overwrite.
+  const existing = await host.get(baseId);
+  if (existing && !req.force) return { ok: false, conflict: existsConflict(existing) };
+
+  // 3. Similar tasks.
+  let similar: TaskGuardCandidate[] = [];
+  if (settings.similarity) {
+    const exclude = new Set(Object.values(links).flat());
+    const found = await findSimilarTasks({ title, body }, host, settings, exclude);
+    similar = found.candidates;
+    if (similar.length > 0 && !req.force) {
+      const list = similar.map((c) => `${quoted(c.id)} (${c.taskStatus ?? "open"}, score ${c.score})`).join(", ");
+      return {
+        ok: false,
+        conflict: {
+          conflict: "similar",
+          error: `similar task${similar.length === 1 ? "" : "s"} already in the vault: ${list}. ${RESOLVE_HINT}`,
+          candidates: similar,
+          context: found.context,
+        },
+      };
+    }
+  }
+
+  // 4. Commit, insert-only.
+  const relatedTo = union(existing ? [existing.id] : [], similar.map((c) => c.id));
+  const relations = relatedTo.length > 0 ? mergeRelations(links, { related_to: relatedTo }) : links;
+  const committed = await host.commitCreate(
+    baseId,
+    {
+      title,
+      body,
+      type: "task",
+      taskStatus: "open",
+      tags: req.tags,
+      codeAreas: req.codeAreas,
+      relations: Object.keys(relations).length > 0 ? relations : undefined,
+    },
+    { unique: req.force === true },
+  );
+  if ("existing" in committed) return { ok: false, conflict: existsConflict(committed.existing) };
+  return relatedTo.length > 0
+    ? { ok: true, resolution: "forced", task: committed.task, relatedTo }
+    : { ok: true, resolution: "created", task: committed.task };
+}

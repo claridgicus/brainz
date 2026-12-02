@@ -447,6 +447,24 @@ export const createTaskInputSchema = z.object({
     .optional()
     .describe("Rough codebase paths/globs where the work lands."),
   tags: z.array(z.string()).optional().describe("Tags, e.g. a priority tag like \"high\" or an area tag."),
+  duplicateOf: z
+    .string()
+    .optional()
+    .describe(
+      "Resolve a conflict by folding this report into an existing task: the body is appended as a dated " +
+        "\"Also reported\" section, tags/codeAreas/relations are merged, and that task is returned.",
+    ),
+  reopen: z
+    .boolean()
+    .optional()
+    .describe("With duplicateOf: reopen the existing task if it is done (otherwise its status is kept)."),
+  force: z
+    .boolean()
+    .optional()
+    .describe(
+      "Create anyway despite a conflict: the task gets a unique id (dedupe suffix) and `related_to` edges " +
+        "to the existing/similar tasks.",
+    ),
 });
 
 // ------------------------------------------------------------ output schemas
@@ -884,9 +902,62 @@ export const laneOutputSchema = z
   })
   .strict();
 
+/** How a create_task call resolved (SPEC.md "create_task guard"). */
+export const createTaskResolutionSchema = z.enum(["created", "merged", "forced"]);
+
+/** Fields every successful create_task result carries next to the task. */
+export const createTaskResolutionFields = {
+  /** created: a new task; merged: folded into `duplicateOf`; forced: created despite a conflict. */
+  resolution: createTaskResolutionSchema,
+  /** merged only: whether the existing (done) task was reopened. */
+  reopened: z.boolean().optional(),
+  /** forced only: the conflicting concepts the new task is `related_to`. */
+  relatedTo: z.array(z.string()).optional(),
+};
+
 export const createTaskOutputSchema = taskMetaSchema.extend({
   filePath: z.string(),
+  ...createTaskResolutionFields,
 });
+
+/** One conflicting concept in a create_task refusal. */
+export const createTaskCandidateSchema = z
+  .object({
+    id: z.string(),
+    title: z.string(),
+    type: z.string(),
+    taskStatus: taskStatusSchema.optional(),
+    /** 0..1: the larger of the lexical and semantic similarity. */
+    score: z.number(),
+    basis: z.enum(["lexical", "semantic"]),
+  })
+  .strict();
+
+/**
+ * A refused create_task: the MCP `isError` result's text is `Error: <error>`
+ * followed by this object as JSON; REST answers 409 with it as the body.
+ */
+export const createTaskConflictSchema = z.discriminatedUnion("conflict", [
+  z
+    .object({
+      conflict: z.literal("exists"),
+      error: z.string(),
+      existing: z
+        .object({ id: z.string(), title: z.string(), type: z.string(), taskStatus: taskStatusSchema.optional() })
+        .strict(),
+    })
+    .strict(),
+  z
+    .object({
+      conflict: z.literal("similar"),
+      error: z.string(),
+      candidates: z.array(createTaskCandidateSchema).min(1),
+      /** Similar features/stories, for context only (they never cause a refusal). */
+      context: z.array(createTaskCandidateSchema),
+    })
+    .strict(),
+]);
+export type CreateTaskConflictWire = z.infer<typeof createTaskConflictSchema>;
 
 // -------------------------------------------------------------- annotations
 
@@ -1207,7 +1278,10 @@ export const MCP_TOOLS = [
       "given relations — part_of a domain and/or an epic, `realizes` stories/features, `governed_by` specs — plus " +
       "codeAreas pointing at where the work lands. Use when you discover work that isn't reflected in the " +
       "codebase yet (a gap, a needed fix, a follow-up). The task then shows up in list_tasks / take_task " +
-      "and on the Kanban board.",
+      "and on the Kanban board. It never overwrites: when the title's id already exists, or the vault holds " +
+      "a similar task, the call is refused with an error listing the existing task or the candidates (id, " +
+      "title, taskStatus, score). `duplicateOf: <id>` instead appends the report to that task (`reopen: true` " +
+      "also reopens it if done); `force: true` creates a separate task, linked related_to the candidates.",
     inputSchema: createTaskInputSchema,
     outputSchema: createTaskOutputSchema,
     annotations: ADDITIVE_WRITE_TOOL,

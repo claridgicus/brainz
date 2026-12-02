@@ -43,6 +43,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import {
+  createTaskConflictSchema,
   BUILTIN_CONCEPT_TYPES,
   apiKeyCreateResponseSchema,
   oauthAuthorizationServerMetadataSchema,
@@ -1140,7 +1141,63 @@ async function main() {
       `status ${laneDel.status}`,
     );
     await mcp.callTool({ name: "complete_task", arguments: { id: laneTask.id, outcome: "e2e lane landed" } });
+
+    // create_task guard: re-filing the (now done) task is refused, never overwrites.
+    const refile = await mcp.callTool({
+      name: "create_task",
+      arguments: { title: "E2E task: wire billing", body: "Filed again." },
+    });
+    const refileText = refile.content.find((c) => c.type === "text")?.text ?? "";
+    const refileConflict = (() => {
+      try {
+        return createTaskConflictSchema.safeParse(JSON.parse(refileText.slice(refileText.indexOf("\n") + 1)));
+      } catch {
+        return { success: false };
+      }
+    })();
+    step(
+      "MCP create_task refuses an existing id as isError with the exists conflict (task untouched)",
+      refile.isError === true &&
+        refileConflict.success &&
+        refileConflict.data.conflict === "exists" &&
+        refileConflict.data.existing.id === taskId &&
+        refileConflict.data.existing.taskStatus === "done",
+      refileText.slice(0, 300),
+    );
+    const merged = await mcp.callTool({
+      name: "create_task",
+      arguments: { title: "E2E billing again", body: "Filed again.", duplicateOf: taskId, reopen: true },
+    });
+    const mergedPayload = JSON.parse(merged.content.find((c) => c.type === "text").text);
+    step(
+      "MCP create_task duplicateOf merges into the task and reopens it (parses w/ contract schema)",
+      getMcpTool("create_task").outputSchema.safeParse(mergedPayload).success &&
+        mergedPayload.id === taskId &&
+        mergedPayload.resolution === "merged" &&
+        mergedPayload.reopened === true &&
+        mergedPayload.taskStatus === "open",
+      JSON.stringify(mergedPayload),
+    );
+    await mcp.callTool({ name: "complete_task", arguments: { id: taskId, outcome: "Done again." } });
     await mcp.close();
+
+    // REST POST /tasks runs the same guard: an existing id is 409 with the conflict body.
+    const restRefile = await api("POST", `/api/vaults/${vaultId}/tasks`, {
+      body: { title: "E2E task: wire billing", body: "Via REST." },
+    });
+    step(
+      "REST POST /tasks on an existing id → 409 with the exists conflict",
+      restRefile.status === 409 &&
+        createTaskConflictSchema.safeParse(restRefile.json).success &&
+        restRefile.json.conflict === "exists",
+      `status ${restRefile.status} ${restRefile.text?.slice(0, 200)}`,
+    );
+    const guard = await api("GET", `/api/vaults/${vaultId}/task-guard`);
+    step(
+      "REST GET /task-guard returns the default guard settings",
+      guard.status === 200 && guard.json?.similarity === true && guard.json?.lexicalThreshold === 0.7,
+      `status ${guard.status}`,
+    );
 
     // task REST surface: GET /tasks lists task metas (session cookie)
     const tasksRest = await api("GET", `/api/vaults/${vaultId}/tasks`);

@@ -25,6 +25,12 @@ describe("onboardingPlaybook", () => {
     expect(playbook).toContain("group by epic");
   });
 
+  it("teaches the create_task guard (look first; duplicateOf or force)", () => {
+    expect(playbook).toContain("never overwrites");
+    expect(playbook).toContain("`duplicateOf: <id>`");
+    expect(playbook).toContain("`force: true`");
+  });
+
   it("teaches the canonical relations and code areas", () => {
     for (const rel of ["part_of", "realized_by", "governs", "depends_on"]) {
       expect(playbook).toContain(rel);

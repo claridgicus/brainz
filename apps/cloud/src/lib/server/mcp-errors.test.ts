@@ -62,6 +62,11 @@ function vaultWith(overrides: Partial<VaultClient>): VaultClient {
     },
     completeTask: async () => notFound("ghost"),
     reopenTask: async () => notFound("ghost"),
+    createTask: async () => {
+      throw new VaultDoError("VaultDO createTask failed", 500);
+    },
+    taskGuard: async () => ({ similarity: true, lexicalThreshold: 0.7, semanticThreshold: 0.9 }),
+    configureTaskGuard: async () => ({ similarity: true, lexicalThreshold: 0.7, semanticThreshold: 0.9 }),
     onboarding: async () => ({ onboardedAt: "2026-07-10T00:00:00.000Z" }),
     setOnboardedAt: async (at) => ({ ok: true, onboardedAt: at }),
     syncState: async () => ({ lastSyncedAt: "2026-07-10T00:00:00.000Z" }),
@@ -172,6 +177,19 @@ describe("DO failures on other tools stay inside the MCP boundary", () => {
     });
     expect(result.isError).toBe(true);
     expect(texts(result)[0]).toContain("title");
+  });
+
+  it("create_task DO failure (e.g. a concurrent create) → isError, never thrown", async () => {
+    const client = await connect(
+      vaultWith({
+        createTask: async () => {
+          throw new VaultDoError('a concept with id "t" was created concurrently; create_task never overwrites', 409);
+        },
+      }),
+    );
+    const result = await client.callTool({ name: "create_task", arguments: { title: "T", body: "x" } });
+    expect(result.isError).toBe(true);
+    expect(texts(result)[0]).toContain("never overwrites");
   });
 
   it("vault_stats failure → isError", async () => {

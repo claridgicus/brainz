@@ -24,8 +24,12 @@ import {
   packVector,
   parseNote,
   readFrontmatter,
+  normalizeTaskGuardSettings,
+  patchTaskGuardSettings,
   rrfFuse,
+  runCreateTask,
   serializeNote,
+  taskIdCandidate,
   slugify,
   unpackVector,
 } from "@brainz/engine";
@@ -33,6 +37,10 @@ import type {
   BurndownOptions,
   BurndownResult,
   Concept,
+  CreateTaskOutcome,
+  CreateTaskRequest,
+  DuplicateMergeWrite,
+  TaskCreateFields,
   ConceptMeta,
   ConceptType,
   ContextBundle,
@@ -52,6 +60,8 @@ import type {
   SearchHit,
   SearchOptions,
   TaskEvent,
+  TaskGuardRecord,
+  TaskGuardSettings,
   TaskSnapshot,
   UpsertInput,
   VaultStats,
@@ -76,6 +86,8 @@ interface VaultConfig {
   lastDreamAt?: string;
   /** Per-vault dreaming settings (engine DreamSettings; every field optional, defaults apply). */
   dreaming?: Partial<DreamSettings>;
+  /** Per-vault create_task guard settings (engine TaskGuardSettings; defaults apply). */
+  taskGuard?: Partial<TaskGuardSettings>;
   [key: string]: unknown;
 }
 
@@ -575,6 +587,22 @@ export class Vault {
       data = {};
     }
 
+    this.#applyUpsertFields(data, input, id, title);
+
+    const body = input.body.endsWith("\n") ? input.body : `${input.body}\n`;
+    const before = this.#taskState(id);
+    await fsp.mkdir(path.dirname(filePath), { recursive: true });
+    await fsp.writeFile(filePath, serializeNote(data, body));
+    await this.#reindexFile(filePath);
+    this.#recordTaskDiff(before, this.#taskState(id));
+
+    const saved = this.getConcept(id);
+    if (!saved) throw new Error(`failed to index upserted concept: ${id}`);
+    return saved;
+  }
+
+  /** Write an upsert's fields into frontmatter `data` (undefined keeps, null clears dates/estimate). */
+  #applyUpsertFields(data: Record<string, unknown>, input: UpsertInput, id: string, title: string): void {
     data.id = id;
     data.title = title;
     if (input.type !== undefined) data.type = input.type;
@@ -597,17 +625,6 @@ export class Vault {
       else if (value !== undefined) data[key] = value;
     }
     if (input.relations !== undefined) data.relations = input.relations;
-
-    const body = input.body.endsWith("\n") ? input.body : `${input.body}\n`;
-    const before = this.#taskState(id);
-    await fsp.mkdir(path.dirname(filePath), { recursive: true });
-    await fsp.writeFile(filePath, serializeNote(data, body));
-    await this.#reindexFile(filePath);
-    this.#recordTaskDiff(before, this.#taskState(id));
-
-    const saved = this.getConcept(id);
-    if (!saved) throw new Error(`failed to index upserted concept: ${id}`);
-    return saved;
   }
 
   /**
@@ -946,6 +963,218 @@ export class Vault {
     this.#config.dreaming = next;
     await this.#writeConfig();
     return next;
+  }
+
+  // -------------------------------------------------------------- task guard
+
+  /** The create_task guard settings (brainz.config.json `taskGuard`), defaults filled in. */
+  taskGuardSettings(): TaskGuardSettings {
+    return normalizeTaskGuardSettings(this.#config.taskGuard);
+  }
+
+  /** Merge a change into brainz.config.json `taskGuard`. */
+  async configureTaskGuard(patch: Partial<TaskGuardSettings>): Promise<TaskGuardSettings> {
+    const next = patchTaskGuardSettings(this.taskGuardSettings(), patch);
+    this.#config.taskGuard = next;
+    await this.#writeConfig();
+    return next;
+  }
+
+  /**
+   * `create_task` through the engine guard (SPEC.md "create_task guard"):
+   * never overwrites, refuses similar tasks with candidates, and resolves
+   * with `duplicateOf` / `force`. Used by the stdio MCP server and the CLI.
+   */
+  async createTask(req: CreateTaskRequest): Promise<CreateTaskOutcome<Concept>> {
+    return runCreateTask<Concept>(
+      req,
+      {
+        get: (id) => this.#guardRecord(id),
+        search: async (query, limit) =>
+          (await this.search({ query, limit })).map((h) => ({ id: h.concept.id })),
+        cosine: (text, ids) => this.#cosineTo(text, ids),
+        commitCreate: (base, fields, { unique }) => this.#commitTaskCreate(base, fields, unique),
+        commitMerge: (id, plan) => this.#withTaskLock(id, () => this.#commitTaskMerge(id, plan)),
+      },
+      { settings: this.taskGuardSettings() },
+    );
+  }
+
+  /** Per-id promise chain: merges of one task in this process run one at a time. */
+  #taskLocks = new Map<string, Promise<unknown>>();
+
+  async #withTaskLock<R>(id: string, fn: () => Promise<R>): Promise<R> {
+    const prev = this.#taskLocks.get(id) ?? Promise.resolve();
+    const run = prev.then(fn, fn);
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.#taskLocks.set(id, settled);
+    try {
+      return await run;
+    } finally {
+      if (this.#taskLocks.get(id) === settled) this.#taskLocks.delete(id);
+    }
+  }
+
+  /**
+   * Insert a new task note with an exclusive create (`wx`), so it never
+   * truncates a file: a taken filename, or an indexed concept with the id,
+   * refuses (or, with `unique`, moves on to the next `-N` suffix).
+   */
+  async #commitTaskCreate(
+    base: string,
+    fields: TaskCreateFields,
+    unique: boolean,
+  ): Promise<{ task: Concept } | { existing: TaskGuardRecord }> {
+    const title = fields.title.trim();
+    const body = fields.body.endsWith("\n") ? fields.body : `${fields.body}\n`;
+    await fsp.mkdir(path.join(this.dir, "concepts"), { recursive: true });
+    for (let n = 1; n < 10_000; n++) {
+      const id = taskIdCandidate(base, n);
+      const filePath = path.join(this.dir, "concepts", `${id}.md`);
+      const claimed = this.getConcept(id);
+      if (claimed) {
+        if (!unique) return { existing: (await this.#guardRecord(id))! };
+        continue;
+      }
+      const data: Record<string, unknown> = {};
+      this.#applyUpsertFields(data, { ...fields, id }, id, title);
+      const before = this.#taskState(id);
+      try {
+        await fsp.writeFile(filePath, serializeNote(data, body), { flag: "wx" });
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+        if (!unique) return { existing: await this.#fileClaimant(filePath, id) };
+        continue;
+      }
+      await this.#reindexFile(filePath);
+      this.#recordTaskDiff(before, this.#taskState(id));
+      const saved = this.getConcept(id);
+      if (!saved) throw new Error(`failed to index created task: ${id}`);
+      return { task: saved };
+    }
+    throw new Error(`no free task id for "${base}"`);
+  }
+
+  /** The concept that owns `filePath` (indexed, else parsed from the file). */
+  async #fileClaimant(filePath: string, id: string): Promise<TaskGuardRecord> {
+    const row = this.#db.prepare("SELECT id FROM concepts WHERE file_path = ?").get(filePath) as
+      | { id: string }
+      | undefined;
+    if (row) {
+      const rec = await this.#guardRecord(row.id);
+      if (rec) return rec;
+    }
+    try {
+      return this.#recordFromRaw(await fsp.readFile(filePath, "utf8"), id);
+    } catch {
+      return { id, title: id, type: "concept", body: "", tags: [], codeAreas: [], relations: {} };
+    }
+  }
+
+  /**
+   * Fold a report into task `id` against the CURRENT file: read it, apply the
+   * plan, and write only if the file is unchanged since that read (else retry).
+   * Reopening happens in the same write and only from done.
+   */
+  async #commitTaskMerge(
+    id: string,
+    plan: (current: TaskGuardRecord) => DuplicateMergeWrite,
+  ): Promise<{ task: Concept; reopened: boolean } | null> {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const c = this.getConcept(id);
+      if (!c) return null;
+      let raw: string;
+      try {
+        raw = await fsp.readFile(c.filePath, "utf8");
+      } catch {
+        return null;
+      }
+      const current = this.#recordFromRaw(raw, id);
+      if (current.type !== "task") return null;
+      const write = plan(current);
+      const data = readFrontmatter(raw).frontmatter;
+      this.#applyUpsertFields(
+        data,
+        { id, title: write.title, body: write.body, type: "task", tags: write.tags, codeAreas: write.codeAreas, relations: write.relations },
+        id,
+        write.title,
+      );
+      if (write.reopen) {
+        data.task_status = "open";
+        delete data.taken_by;
+        delete data.taken_at;
+        delete data.done_at;
+      }
+      const body = write.body.endsWith("\n") ? write.body : `${write.body}\n`;
+      // Another process may have written the file meanwhile: compare, then write.
+      if ((await fsp.readFile(c.filePath, "utf8")) !== raw) continue;
+      const before = this.#taskState(id);
+      await fsp.writeFile(c.filePath, serializeNote(data, body));
+      await this.#reindexFile(c.filePath);
+      this.#recordTaskDiff(before, this.#taskState(id));
+      const saved = this.getConcept(id);
+      if (!saved) throw new Error(`failed to index merged task: ${id}`);
+      return { task: saved, reopened: write.reopen };
+    }
+    throw new Error(`task "${id}" kept changing while a report was merged into it; retry`);
+  }
+
+  /** A guard record parsed from a note's current file content (not the index). */
+  #recordFromRaw(raw: string, id: string): TaskGuardRecord {
+    const note = parseNote(raw, { fallbackId: id });
+    return {
+      id: note.meta.id,
+      title: note.meta.title,
+      type: note.meta.type,
+      body: note.body,
+      tags: note.meta.tags,
+      codeAreas: note.meta.codeAreas ?? [],
+      relations: note.relations,
+      ...(note.meta.taskStatus !== undefined ? { taskStatus: note.meta.taskStatus } : {}),
+    };
+  }
+
+  /** The guard's view of `id`, read from its current file (the index only locates it). */
+  async #guardRecord(id: string): Promise<TaskGuardRecord | null> {
+    const c = this.getConcept(id);
+    if (!c) return null;
+    try {
+      return { ...this.#recordFromRaw(await fsp.readFile(c.filePath, "utf8"), id), id: c.id };
+    } catch {
+      return {
+        id: c.id,
+        title: c.title,
+        type: c.type,
+        body: c.body,
+        tags: c.tags,
+        codeAreas: c.codeAreas ?? [],
+        relations: {},
+        ...(c.taskStatus !== undefined ? { taskStatus: c.taskStatus } : {}),
+      };
+    }
+  }
+
+  /** Cosine of `text` against each id's stored embedding; null when embeddings are unavailable. */
+  async #cosineTo(text: string, ids: string[]): Promise<Map<string, number> | null> {
+    if (ids.length === 0) return new Map();
+    const embedder = await this.#getEmbedder();
+    if (!embedder) return null;
+    let vec: Float32Array;
+    try {
+      [vec] = await embedder.embed([text]);
+    } catch {
+      return null;
+    }
+    const out = new Map<string, number>();
+    const stmt = this.#db.prepare("SELECT vector FROM embeddings WHERE id = ?");
+    for (const id of ids) {
+      const row = stmt.get(id) as { vector: Buffer } | undefined;
+      if (row) out.set(id, cosineSim(vec, unpackVector(row.vector)));
+    }
+    return out;
   }
 
   async #writeConfig(): Promise<void> {

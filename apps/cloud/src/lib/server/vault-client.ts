@@ -8,6 +8,9 @@ import type {
   BurndownOptions,
   BurndownResult,
   ConceptType,
+  CreateTaskOutcome,
+  CreateTaskRequest,
+  TaskGuardSettings,
   DreamDiaryEntry,
   DreamSettingsPatch,
   LaneState,
@@ -94,6 +97,10 @@ export interface VaultClient {
   reopenTask(args: { id: string }): Promise<{
     task: ToolConceptMeta & { createdAt?: string; updatedAt?: string };
   }>;
+  /** create_task through the guard; a refusal resolves (ok: false), it does not throw. */
+  createTask(req: CreateTaskRequest): Promise<CreateTaskOutcome<WireConcept>>;
+  taskGuard(): Promise<TaskGuardSettings>;
+  configureTaskGuard(patch: Partial<TaskGuardSettings>): Promise<TaskGuardSettings>;
   setMembership(args: {
     id: string;
     relation?: "part_of" | "realizes" | "any";
@@ -164,6 +171,9 @@ export function vaultClient(ns: DurableObjectNamespace, vaultId: string): VaultC
     takeTask: (args = {}) => call("takeTask", args),
     completeTask: (args) => call("completeTask", args),
     reopenTask: (args) => call("reopenTask", args),
+    createTask: (req) => call("createTask", req),
+    taskGuard: () => call("taskGuard"),
+    configureTaskGuard: (patch) => call("configureTaskGuard", patch),
     setMembership: (args) => call("setMembership", args),
     search: (args) => call("search", args),
     related: (args) => call("related", args),
