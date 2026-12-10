@@ -18,7 +18,8 @@ const GIT_ENV = {
 
 let tmp;
 before(() => {
-  tmp = fs.mkdtempSync(path.join(os.tmpdir(), "brainz-orch-"));
+  // realpath: on macOS os.tmpdir() is /var/... but git reports /private/var/...
+  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "brainz-orch-")));
 });
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
