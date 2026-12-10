@@ -5,6 +5,20 @@ export function safeNextPath(raw: string | null, fallback = "/dashboard"): strin
   return raw;
 }
 
+/**
+ * The `callbackURL` to hand Better Auth for a ?next= target: the sanitized
+ * path made absolute on this page's origin. Better Auth only accepts a
+ * *relative* callbackURL whose query is plain `[\w-.+/=&%@]`, so a decoded
+ * next like `/oauth/authorize?...&redirect_uri=https://claude.ai/...` (the
+ * MCP consent bounce) failed with INVALID_CALLBACK_URL. Absolute URLs are
+ * checked by origin only, and our own origin is in trustedOrigins.
+ */
+export function authCallbackURL(rawNext: string | null, origin: string, fallback = "/dashboard"): string {
+  const url = new URL(safeNextPath(rawNext, fallback), origin);
+  // The URL parser drops tabs/newlines ("/\t/evil" → "//evil"): re-check the origin.
+  return url.origin === new URL(origin).origin ? url.href : new URL(fallback, origin).href;
+}
+
 /** The vault workspace's views, in nav order (the pink shell bar in (app)/+layout.svelte). */
 export const VAULT_TABS = [
   { id: "graph", label: "Graph", path: "" },

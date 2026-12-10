@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { page } from "$app/state";
 	import { authClient } from "$lib/auth-client";
-	import { safeNextPath } from "$lib/nav";
+	import { authCallbackURL } from "$lib/nav";
 	import AuthCard from "$lib/components/AuthCard.svelte";
 
 	let { data } = $props();
@@ -18,7 +18,7 @@
 		// creates the account when the link is opened.
 		const res = await authClient.signIn.magicLink({
 			email,
-			callbackURL: safeNextPath(page.url.searchParams.get("next")),
+			callbackURL: authCallbackURL(page.url.searchParams.get("next"), page.url.origin),
 		});
 		busy = false;
 		if (res.error) {
@@ -32,7 +32,7 @@
 		error = null;
 		const res = await authClient.signIn.social({
 			provider: "github",
-			callbackURL: safeNextPath(page.url.searchParams.get("next")),
+			callbackURL: authCallbackURL(page.url.searchParams.get("next"), page.url.origin),
 		});
 		if (res.error) error = res.error.message ?? "GitHub sign up failed.";
 	}

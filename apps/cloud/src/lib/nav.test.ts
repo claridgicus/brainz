@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { safeNextPath, VAULT_TABS, vaultTabOf } from "./nav";
+import { authCallbackURL, safeNextPath, VAULT_TABS, vaultTabOf } from "./nav";
 
 describe("safeNextPath", () => {
   it("accepts same-origin relative paths", () => {
@@ -10,6 +10,30 @@ describe("safeNextPath", () => {
     expect(safeNextPath("https://evil.example")).toBe("/dashboard");
     expect(safeNextPath("//evil.example")).toBe("/dashboard");
     expect(safeNextPath("/\\evil.example")).toBe("/dashboard");
+  });
+});
+
+describe("authCallbackURL", () => {
+  // Better Auth's rule for relative callbackURLs (better-auth/dist/auth/trusted-origins.mjs).
+  const RELATIVE_OK = /^\/(?!\/|\\|%2f|%5c)[\w\-.\+/@]*(?:\?[\w\-.\+/=&%@]*)?$/;
+  const ORIGIN = "https://brainz.brownmatter.ai";
+  const consent =
+    "/oauth/authorize?response_type=code&client_id=abc&redirect_uri=https://claude.ai/api/mcp/auth_callback&state=s";
+
+  it("makes the OAuth consent bounce absolute on our origin (its relative form is rejected)", () => {
+    expect(RELATIVE_OK.test(consent)).toBe(false);
+    const url = new URL(authCallbackURL(consent, ORIGIN));
+    expect(url.origin).toBe(ORIGIN);
+    expect(url.pathname).toBe("/oauth/authorize");
+    expect(url.searchParams.get("redirect_uri")).toBe("https://claude.ai/api/mcp/auth_callback");
+  });
+  it("defaults to the dashboard", () => {
+    expect(authCallbackURL(null, ORIGIN)).toBe(`${ORIGIN}/dashboard`);
+  });
+  it("never leaves our origin", () => {
+    for (const evil of ["https://evil.example", "//evil.example", "/\\evil.example", "/\t/evil.example", "/\n/evil.example"]) {
+      expect(new URL(authCallbackURL(evil, ORIGIN)).origin).toBe(ORIGIN);
+    }
   });
 });
 
