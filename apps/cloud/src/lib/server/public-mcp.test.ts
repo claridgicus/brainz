@@ -125,6 +125,21 @@ describe("agent self-signup server (unauthenticated /mcp/agent)", () => {
     }
   });
 
+  it("sends directive instructions: signup → reconnect on /mcp with the key → claim, never OAuth", async () => {
+    const client = await connect(fakeDeps().deps);
+    const instructions = client.getInstructions() ?? "";
+    const signup = instructions.indexOf("`signup`");
+    const reconnect = instructions.indexOf("Authorization: Bearer <apiKey>");
+    const claim = instructions.indexOf("call `claim`");
+    expect(signup).toBeGreaterThan(-1);
+    expect(reconnect).toBeGreaterThan(signup);
+    expect(claim).toBeGreaterThan(reconnect);
+    expect(instructions).toMatch(/Do NOT ask your human to run an OAuth/);
+    expect(instructions).toMatch(/never print, log or echo it/);
+    // Host-relative: the same text serves dev, preview and production.
+    expect(instructions).not.toMatch(/https?:\/\//);
+  });
+
   it("anonymous signup provisions a provisional user + vault + key — no email needed", async () => {
     const { deps, persisted, claimRequests, attempts } = fakeDeps();
     const client = await connect(deps);
@@ -200,6 +215,10 @@ describe("agent self-signup server (unauthenticated /mcp/agent)", () => {
     );
     expect(guidance).toMatch(/`claim`/);
     expect(guidance).toMatch(/EMAILED/);
+    // Says how to use the key (the step agents used to improvise as an OAuth detour).
+    expect(guidance).toMatch(/RECONNECT WITH THE KEY/);
+    expect(guidance).toContain("`/mcp` endpoint (drop `/agent`)");
+    expect(guidance).toMatch(/Do NOT send your human to an OAuth/);
   });
 
   it("with email: fires the claim request for the new owner, claimEmailSent true", async () => {

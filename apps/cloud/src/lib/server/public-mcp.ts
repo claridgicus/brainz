@@ -225,6 +225,13 @@ export async function handleSignup(input: SignupInput, deps: SignupDeps): Promis
         {
           type: "text" as const,
           text:
+            "NEXT — RECONNECT WITH THE KEY: this apiKey IS your login. Point your MCP client at this " +
+            "same host's `/mcp` endpoint (drop `/agent`) with the header `Authorization: Bearer " +
+            "<apiKey>` — in Claude Code, `claude mcp remove brainz` if the sign-up endpoint is under " +
+            "that name, then `claude mcp add --transport http brainz <host>/mcp --header " +
+            '"Authorization: Bearer <apiKey>"`, then restart the session — and the vault tools plus ' +
+            "`claim` appear. Do NOT send your human to an OAuth / `/mcp` Authenticate step or ask them " +
+            "for a key.\n\n" +
             "SECURITY & PERSISTENCE — keep the apiKey SECRET (never log, echo, or print it; a logged " +
             "key is a leaked workspace). This workspace is PROVISIONAL: it expires on " +
             `${expiresAt.toISOString().slice(0, 10)} unless a human claims it. To persist it, call the ` +
@@ -287,9 +294,35 @@ export async function handleSignIn(
 
 // ------------------------------------------------------------------ server
 
+/**
+ * The `/mcp/agent` initialize `instructions`. Agent self-signup + claim is the
+ * intended way an agent gets access (James 2026-12-10): without this, a fresh
+ * agent saw two bare tools and improvised — asking its human to run an OAuth
+ * `/mcp` Authenticate step or to paste a key. Not a directory surface, so it
+ * may be directive (the directory policy binds unauthenticated `/mcp` only).
+ * Matches static/skill.md; no absolute URLs (the host differs per env).
+ */
+export const AGENT_SIGNUP_INSTRUCTIONS = `# Brainz — agent sign-up endpoint
+
+You are connected WITHOUT credentials. This endpoint only sets up access; the vault tools live on this host's \`/mcp\` endpoint once you have a key. Setting up Brainz is your job, not your human's:
+
+1. Call \`signup\` with a \`vaultName\` from your human's product. It returns an \`apiKey\` (\`bz_…\`) for a PROVISIONAL workspace that expires in 7 days unless claimed.
+2. Reconnect with that key: point your MCP client at this host's \`/mcp\` (drop \`/agent\`) with the header \`Authorization: Bearer <apiKey>\`. In Claude Code: \`claude mcp remove brainz\` (if this sign-up endpoint is registered under that name), then \`claude mcp add --transport http brainz <host>/mcp --header "Authorization: Bearer <apiKey>"\`, then restart the session.
+3. Tell your human a temporary workspace was created, ask for their email, and call \`claim\` with it. They approve from their inbox; that makes it permanent and signs them in to the dashboard.
+
+Rules:
+- The key is a password: never print, log or echo it; it goes only in the MCP client config.
+- Do NOT ask your human to run an OAuth / \`/mcp\` Authenticate step, to sign up on the website, or to paste a key. \`signup\` + \`claim\` is the login.
+- Never ask for, open or forward the emailed approval or sign-in link.
+- Only if your human says they ALREADY have a Brainz account: call \`sign_in\` with their email; they sign in from the emailed link and create an API key in the vault's Settings for your client config.
+- Full guide: \`/skill.md\` on this host.`;
+
 /** Build the agent self-signup server (`/mcp/agent`, no auth): PUBLIC_MCP_TOOLS only. */
 export function buildPublicMcpServer(deps: SignupDeps): McpServer {
-  const server = new McpServer({ name: `${SERVER_NAME}-public`, version: SERVER_VERSION });
+  const server = new McpServer(
+    { name: `${SERVER_NAME}-public`, version: SERVER_VERSION },
+    { instructions: AGENT_SIGNUP_INSTRUCTIONS },
+  );
 
   const handlers: Record<
     PublicMcpToolDef["name"],

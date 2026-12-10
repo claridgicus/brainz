@@ -31,16 +31,19 @@
 
 	<section class="mcp" aria-label="MCP endpoint">
 		<p class="mcp-label">
-			Remote MCP endpoint — auto-discoverable at
-			<a href="/.well-known/mcp.json"><code>/.well-known/mcp.json</code></a>, or wire it by hand:
+			Agents set Brainz up themselves. Tell yours:
 		</p>
-		<pre><code>claude mcp add --transport http brainz https://brainz.brownmatter.ai/mcp \
-  --header "Authorization: Bearer bz_..."</code></pre>
+		<pre><code>Set up Brainz by following https://brainz.brownmatter.ai/skill.md</code></pre>
+		<p class="mcp-label">
+			Or connect it to the sign-up endpoint. It calls <code>signup</code>, reconnects with its own
+			key, and asks for your email so you can claim the workspace:
+		</p>
+		<pre><code>claude mcp add --transport http brainz https://brainz.brownmatter.ai/mcp/agent</code></pre>
 		<p class="mcp-note muted">
-			Claude, ChatGPT and Claude Code can also connect <em>without</em> the header and sign in
-			with OAuth. Agents with no account yet can self-provision at
-			<code>https://brainz.brownmatter.ai/mcp/agent</code> (the <code>signup</code> tool). Full
-			wiring in the
+			Already have a key? Use <code>https://brainz.brownmatter.ai/mcp</code> with
+			<code>--header "Authorization: Bearer bz_..."</code>. The Claude and ChatGPT apps connect to
+			<code>/mcp</code> and sign in with OAuth. Discovery:
+			<a href="/.well-known/mcp.json"><code>/.well-known/mcp.json</code></a>. Full wiring in the
 			<a href="https://brownmatter.ai/docs" rel="noopener">docs</a>.
 		</p>
 	</section>

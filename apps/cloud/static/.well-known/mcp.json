@@ -79,7 +79,7 @@
       "agentEndpointApiKeyExtraTools": [
         "create_vault"
       ],
-      "signupFlow": "Agents connect to https://brainz.brownmatter.ai/mcp/agent without Authorization and call signup {vaultName?, email?}; it returns {apiKey, vaultSlug, expiresAt, claimEmailSent}. The key works on /mcp and /mcp/agent. The workspace is provisional (7 days); persist it with the authenticated claim {email} tool, which emails your human an approval link. /mcp itself never hands out API keys.",
+      "signupFlow": "Agents set Brainz up themselves; full guide: https://brainz.brownmatter.ai/skill.md. They connect to https://brainz.brownmatter.ai/mcp/agent without Authorization and call signup {vaultName?, email?}; it returns {apiKey, vaultSlug, expiresAt, claimEmailSent}. The key is the agent's login: reconnect to /mcp with Authorization: Bearer <apiKey> (it also works on /mcp/agent); no OAuth step and no human-supplied key are needed. The workspace is provisional (7 days); persist it with the authenticated claim {email} tool, which emails your human an approval link. /mcp itself never hands out API keys.",
       "oauth": "OAuth 2.1 (PKCE S256, dynamic client registration, client ID metadata documents). Protected-resource metadata: https://brainz.brownmatter.ai/.well-known/oauth-protected-resource/mcp; one grant covers the vaults ticked at consent (one, several, or all including later ones); a multi-vault grant adds list_vaults and a required vault argument on every vault tool.",
       "agentSetupPrompt": "https://brainz.brownmatter.ai/skill.md",
       "docs": "https://brownmatter.ai/docs",
