@@ -4,6 +4,7 @@
  * so a new route can never be forgotten. Runs as part of `npm run build`
  * (after `vite build`); check-build.mjs verifies the result stays in sync.
  */
+import { execFileSync } from "node:child_process";
 import { readdirSync, statSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,11 +40,29 @@ try {
 	process.exit(1);
 }
 
-const lastmod = new Date().toISOString().slice(0, 10);
+// lastmod is when the page's own source last changed (its last commit), not
+// the build date: crawlers ignore a lastmod that moves on every deploy.
+// Falls back to today when git isn't available (e.g. a source tarball).
+const appDir = fileURLToPath(new URL("..", import.meta.url));
+const today = new Date().toISOString().slice(0, 10);
+function lastmodFor(path) {
+	const file = path === "/" ? "src/routes/+page.svelte" : `src/routes${path}/+page.svelte`;
+	try {
+		const date = execFileSync("git", ["log", "-1", "--format=%cs", "--", file], {
+			cwd: appDir,
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "ignore"],
+		}).trim();
+		return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : today;
+	} catch {
+		return today;
+	}
+}
+
 const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${paths
-	.map((p) => `  <url><loc>${SITE_URL}${p}</loc><lastmod>${lastmod}</lastmod></url>`)
+	.map((p) => `  <url><loc>${SITE_URL}${p}</loc><lastmod>${lastmodFor(p)}</lastmod></url>`)
 	.join("\n")}
 </urlset>
 `;

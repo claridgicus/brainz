@@ -10,7 +10,8 @@
 		"What Brainz stores, who processes it (Cloudflare, GitHub, your own LLM provider), how long it is kept and how to delete it.";
 </script>
 
-<Seo {title} {description} path="/privacy" type="article" />
+<!-- modified tracks the "Last updated" date below: change both together. -->
+<Seo {title} {description} path="/privacy" type="article" modified="2026-10-30" />
 
 <LegalPage heading="Privacy Policy" updated="30 October 2026">
 	<p>

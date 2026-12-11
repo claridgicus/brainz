@@ -1,8 +1,10 @@
 <!doctype html>
 <!--
-	Source for static/og.png (1200×630) — the social share card for every page.
-	Rendered with `node scripts/generate-og.mjs` (headless Chrome); re-run only
-	when the card design changes, then commit the regenerated PNG.
+	Source for every page's social share card (1200×630). One card per route in
+	src/lib/og-cards.json; `node scripts/generate-og.mjs` (headless Chrome)
+	renders this file once per card with ?eyebrow=…&title=… and commits the PNGs
+	(static/og.png for the home page, static/og/<page>.png for the rest). With
+	no query string it renders the home card. The headline shrinks to fit.
 	Autopsy Plate (DESIGN.md): the pink field, condensed caps, ink specimen tile.
 -->
 <html lang="en">
@@ -58,6 +60,17 @@
 			.tile svg {
 				display: block;
 			}
+			.eyebrow {
+				font: 500 26px/1 "Martian Mono", monospace;
+				font-stretch: 85%;
+				text-transform: uppercase;
+				padding-left: 18px;
+				border-left: 2px solid #111111;
+				margin-left: 2px;
+			}
+			.eyebrow:empty {
+				display: none;
+			}
 			h1 {
 				font-size: 150px;
 				font-weight: 850;
@@ -95,11 +108,30 @@
 				</svg>
 			</span>
 			Brainz
+			<span class="eyebrow" id="eyebrow"></span>
 		</div>
-		<h1>Give your agent fleet a shared brain</h1>
+		<h1 id="title">Give your agent fleet a shared brain</h1>
 		<div class="foot">
 			<span>brownmatter.ai</span>
 			<span>free · open source · MCP-native</span>
 		</div>
+		<script>
+			const params = new URLSearchParams(location.search);
+			if (params.has("title")) document.getElementById("title").textContent = params.get("title");
+			document.getElementById("eyebrow").textContent = params.get("eyebrow") ?? "";
+			// Shrink the headline until it fits the space between wordmark and foot
+			// (at most four lines, no word wider than the card).
+			document.fonts.ready.then(() => {
+				const h1 = document.getElementById("title");
+				let size = 150;
+				const fits = () =>
+					h1.scrollWidth <= h1.clientWidth && h1.getBoundingClientRect().height <= 380;
+				while (!fits() && size > 60) {
+					size -= 4;
+					h1.style.fontSize = `${size}px`;
+				}
+				document.body.dataset.ready = "1";
+			});
+		</script>
 	</body>
 </html>

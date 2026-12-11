@@ -9,7 +9,8 @@
 		"The terms for using Brainz at brainz.brownmatter.ai: your account and keys, your agents, your content, acceptable use and liability.";
 </script>
 
-<Seo {title} {description} path="/terms" type="article" />
+<!-- modified tracks the "Last updated" date below: change both together. -->
+<Seo {title} {description} path="/terms" type="article" modified="2026-10-28" />
 
 <LegalPage heading="Terms of Service" updated="28 October 2026">
 	<p>

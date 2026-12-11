@@ -8,7 +8,7 @@
 		"Get help with Brainz: email support, setup docs, lost API keys, account and workspace deletion.";
 </script>
 
-<Seo {title} {description} path="/support" />
+<Seo {title} {description} path="/support" pageType="ContactPage" />
 
 <LegalPage heading="Support">
 	<p>

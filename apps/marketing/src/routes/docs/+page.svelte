@@ -1,6 +1,6 @@
 <script lang="ts">
 	import Seo from "$lib/components/Seo.svelte";
-	import { AGENT_MCP_URL, MCP_URL, SIGNUP_URL, SITE_URL, SKILL_URL } from "$lib/links";
+	import { AGENT_MCP_URL, APP_URL, MCP_URL, SIGNUP_URL, SITE_URL, SKILL_URL } from "$lib/links";
 
 	const title = "Docs — Get started with Brainz";
 	const description =
@@ -287,10 +287,16 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
 	schema={[
 		{
 			"@type": "TechArticle",
+			"@id": `${SITE_URL}/docs#article`,
 			headline: title,
 			description,
 			url: `${SITE_URL}/docs`,
+			inLanguage: "en",
+			image: { "@id": `${SITE_URL}/docs#primaryimage` },
+			mainEntityOfPage: { "@id": `${SITE_URL}/docs#webpage` },
 			author: { "@id": `${SITE_URL}/#organization` },
+			publisher: { "@id": `${SITE_URL}/#organization` },
+			about: { "@type": "SoftwareApplication", name: "Brainz", url: APP_URL },
 		},
 	]}
 />

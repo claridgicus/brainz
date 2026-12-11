@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 /**
  * Renders the committed social-card sources in assets/ to PNGs in static/:
- *   assets/og.html         → static/og.png              (1200×630)
+ *   assets/og.html         → one 1200×630 share card per route in
+ *                            src/lib/og-cards.json (static/og.png for "/",
+ *                            static/og/<page>.png for the rest)
  *   assets/touch-icon.html → static/apple-touch-icon.png (180×180)
  *
  * Uses headless Chrome (CHROME_BIN overrides the binary path). This is a
@@ -9,9 +11,9 @@
  * only when a card source changes, then commit the result.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
@@ -28,8 +30,15 @@ if (!chrome) {
 	process.exit(1);
 }
 
+const cards = JSON.parse(readFileSync(join(root, "src/lib/og-cards.json"), "utf8"));
 const SHOTS = [
-	{ src: "assets/og.html", out: "static/og.png", width: 1200, height: 630 },
+	...cards.map((card) => ({
+		src: "assets/og.html",
+		query: new URLSearchParams({ eyebrow: card.eyebrow, title: card.title }).toString(),
+		out: `static/${card.image}`,
+		width: 1200,
+		height: 630,
+	})),
 	{ src: "assets/touch-icon.html", out: "static/apple-touch-icon.png", width: 180, height: 180 },
 ];
 
@@ -39,8 +48,11 @@ function pngSize(path) {
 	return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
 }
 
-for (const { src, out, width, height } of SHOTS) {
+for (const { src, query, out, width, height } of SHOTS) {
 	const outPath = join(root, out);
+	mkdirSync(dirname(outPath), { recursive: true });
+	const url = pathToFileURL(join(root, src));
+	if (query) url.search = query;
 	execFileSync(
 		chrome,
 		[
@@ -51,7 +63,7 @@ for (const { src, out, width, height } of SHOTS) {
 			`--window-size=${width},${height}`,
 			`--screenshot=${outPath}`,
 			"--virtual-time-budget=5000",
-			pathToFileURL(join(root, src)).href,
+			url.href,
 		],
 		{ stdio: "pipe" },
 	);

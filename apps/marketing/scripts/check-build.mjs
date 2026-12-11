@@ -34,6 +34,12 @@ try {
 	process.exit(1);
 }
 
+/** Width/height from a PNG's IHDR chunk (bytes 16-23). */
+function pngSize(path) {
+	const buf = readFileSync(path);
+	return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+}
+
 const htmlFiles = files.filter((f) => extname(f) === ".html");
 const cssFiles = files.filter((f) => extname(f) === ".css");
 const errors = [];
@@ -172,16 +178,21 @@ for (const file of cssFiles) {
 // --- 3. SEO head on every prerendered page ----------------------------------
 // 404.html is the client-rendered fallback shell — its head is empty by design.
 const SITE_URL = "https://brownmatter.ai";
-const OG_IMAGE = `${SITE_URL}/og.png`;
 const prerendered = htmlFiles.filter((f) => !f.endsWith("404.html"));
+/** og:image URL → the page that uses it (every page gets its own card). */
+const ogImages = new Map();
+const attr = (html, re) => html.match(re)?.[1];
 for (const file of prerendered) {
 	const name = file.slice(buildDir.length + 1);
 	const html = readFileSync(file, "utf8");
 	const required = [
 		['<link rel="canonical"', "canonical link"],
+		['<meta name="robots" content="index, follow, max-image-preview:large', "robots meta"],
 		['property="og:title"', "og:title"],
 		['property="og:description"', "og:description"],
-		[`property="og:image" content="${OG_IMAGE}"`, `og:image pointing at ${OG_IMAGE}`],
+		['property="og:url"', "og:url"],
+		['property="og:image"', "og:image"],
+		['property="og:image:alt"', "og:image:alt"],
 		['name="twitter:card" content="summary_large_image"', "twitter:card summary_large_image"],
 		['<script type="application/ld+json">', "JSON-LD structured data"],
 		['<meta name="description"', "meta description"],
@@ -190,17 +201,78 @@ for (const file of prerendered) {
 		if (!html.includes(needle)) errors.push(`${name}: missing ${label}`);
 	}
 	// Every canonical/og:url must be a SITE_URL page, never a *.pages.dev or localhost.
-	const canonical = html.match(/<link rel="canonical" href="([^"]*)"/)?.[1];
-	if (canonical && !canonical.startsWith(SITE_URL)) {
+	const canonical = attr(html, /<link rel="canonical" href="([^"]*)"/);
+	if (canonical && !canonical.startsWith(`${SITE_URL}/`)) {
 		errors.push(`${name}: canonical points off-site: ${canonical}`);
+	}
+	const ogUrl = attr(html, /<meta property="og:url" content="([^"]*)"/);
+	if (canonical && ogUrl !== canonical) errors.push(`${name}: og:url ${ogUrl} ≠ canonical ${canonical}`);
+
+	// Share card: this page's own image, self-hosted, present at 1200×630.
+	const ogImage = attr(html, /<meta property="og:image" content="([^"]*)"/);
+	if (ogImage) {
+		const twitterImage = attr(html, /<meta name="twitter:image" content="([^"]*)"/);
+		if (twitterImage !== ogImage) errors.push(`${name}: twitter:image ${twitterImage} ≠ og:image ${ogImage}`);
+		if (ogImages.has(ogImage)) errors.push(`${name}: reuses ${ogImages.get(ogImage)}'s og:image ${ogImage}`);
+		ogImages.set(ogImage, name);
+		if (!ogImage.startsWith(`${SITE_URL}/`)) {
+			errors.push(`${name}: og:image is not on ${SITE_URL}: ${ogImage}`);
+		} else {
+			const rel = ogImage.slice(SITE_URL.length + 1);
+			try {
+				const got = pngSize(join(buildDir, rel));
+				if (got.width !== 1200 || got.height !== 630) {
+					errors.push(`${name}: og:image ${rel} is ${got.width}×${got.height}, expected 1200×630`);
+				}
+			} catch {
+				errors.push(`${name}: og:image ${rel} missing from build/ — run \`node scripts/generate-og.mjs\` and commit`);
+			}
+		}
+	}
+
+	// JSON-LD: parses, and describes the site, the publisher and THIS page.
+	const ld = attr(html, /<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
+	if (ld && canonical) {
+		let graph = [];
+		try {
+			graph = JSON.parse(ld)["@graph"] ?? [];
+		} catch (e) {
+			errors.push(`${name}: JSON-LD does not parse: ${e.message}`);
+		}
+		// @ids defined at any depth (e.g. the logo inside Organization) count.
+		const byId = new Map();
+		const collect = (node) => {
+			if (Array.isArray(node)) node.forEach(collect);
+			else if (node && typeof node === "object") {
+				if (node["@id"] && Object.keys(node).length > 1) byId.set(node["@id"], node);
+				Object.values(node).forEach(collect);
+			}
+		};
+		collect(graph);
+		const types = new Set(graph.map((n) => n["@type"]));
+		for (const t of ["Organization", "WebSite", "ImageObject"]) {
+			if (!types.has(t)) errors.push(`${name}: JSON-LD missing ${t}`);
+		}
+		const pageNode = byId.get(`${canonical}#webpage`);
+		if (!pageNode) {
+			errors.push(`${name}: JSON-LD has no page entity with @id ${canonical}#webpage`);
+		} else {
+			if (pageNode.url !== canonical) errors.push(`${name}: JSON-LD page url ${pageNode.url} ≠ canonical`);
+			const img = byId.get(pageNode.primaryImageOfPage?.["@id"]);
+			if (!img || img.url !== ogImage) errors.push(`${name}: JSON-LD primaryImageOfPage ≠ og:image`);
+		}
+		if (canonical !== `${SITE_URL}/` && !types.has("BreadcrumbList")) {
+			errors.push(`${name}: JSON-LD missing BreadcrumbList`);
+		}
+		// Every {"@id": …} reference must resolve inside the graph.
+		const refs = [...ld.matchAll(/\{"@id":"([^"]+)"\}/g)].map((m) => m[1]);
+		for (const ref of refs) {
+			if (!byId.has(ref)) errors.push(`${name}: JSON-LD reference to unknown @id ${ref}`);
+		}
 	}
 }
 
 // --- 4. social-card PNGs exist at the expected dimensions --------------------
-function pngSize(path) {
-	const buf = readFileSync(path);
-	return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
-}
 for (const [file, width, height] of [
 	["og.png", 1200, 630],
 	["apple-touch-icon.png", 180, 180],

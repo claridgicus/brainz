@@ -1,20 +1,24 @@
 <script lang="ts">
 	import GraphMotif from "$lib/components/GraphMotif.svelte";
 	import Seo from "$lib/components/Seo.svelte";
-	import { AGENT_MCP_URL, APP_URL, GITHUB_URL, MCP_URL, SIGNUP_URL } from "$lib/links";
+	import { AGENT_MCP_URL, APP_URL, GITHUB_URL, MCP_URL, SIGNUP_URL, SITE_URL } from "$lib/links";
 
 	const title = "Brownmatter — Brainz gives your agent fleet a shared brain";
 	const description =
 		"Brownmatter makes Brainz: a free product-knowledge graph for AI agent orchestration. Orchestrators query it over MCP; get_context returns a token-budgeted markdown briefing for every coding subagent.";
 
+	// No sameAs to GITHUB_URL until the repository is public (it 404s today).
 	const schema = [
 		{
 			"@type": "SoftwareApplication",
+			"@id": `${SITE_URL}/#brainz`,
 			name: "Brainz",
 			applicationCategory: "DeveloperApplication",
 			operatingSystem: "Web",
 			url: APP_URL,
-			sameAs: [GITHUB_URL],
+			image: `${SITE_URL}/og.png`,
+			publisher: { "@id": `${SITE_URL}/#organization` },
+			mainEntityOfPage: { "@id": `${SITE_URL}/#webpage` },
 			description:
 				"A product-knowledge graph for AI agent orchestration, queried over MCP. Hosted free at brainz.brownmatter.ai or local-first via the open source CLI.",
 			offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },

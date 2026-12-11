@@ -1,0 +1,37 @@
+[
+	{
+		"path": "/",
+		"image": "og.png",
+		"eyebrow": "",
+		"title": "Give your agent fleet a shared brain",
+		"crumb": "Home"
+	},
+	{
+		"path": "/docs",
+		"image": "og/docs.png",
+		"eyebrow": "Docs",
+		"title": "Get started with Brainz",
+		"crumb": "Docs"
+	},
+	{
+		"path": "/support",
+		"image": "og/support.png",
+		"eyebrow": "Support",
+		"title": "Get help with Brainz",
+		"crumb": "Support"
+	},
+	{
+		"path": "/privacy",
+		"image": "og/privacy.png",
+		"eyebrow": "Legal",
+		"title": "Privacy policy",
+		"crumb": "Privacy policy"
+	},
+	{
+		"path": "/terms",
+		"image": "og/terms.png",
+		"eyebrow": "Legal",
+		"title": "Terms of service",
+		"crumb": "Terms of service"
+	}
+]
