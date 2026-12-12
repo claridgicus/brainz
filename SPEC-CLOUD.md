@@ -55,6 +55,8 @@ Stack: Svelte 5 (runes), SvelteKit, `@sveltejs/adapter-cloudflare`, wrangler.jso
 
 ### Storage architecture: one Durable Object per vault
 
+> **Planned: git inside the VaultDO** (`decision-git-in-the-do-lifecycle-on-main`, James, 2026-12-13). A pure-TS git core in `@brainz/engine` will keep git objects and refs in each VaultDO's SQLite, with compare-and-swap ref updates, and today's tables will become caches rebuilt from commits. Until it lands, the layout below is the contract. Design: the Brainz spec `spec-git-native-datamodel`; build: epic `epic-git-native-datamodel`.
+
 **Vault content lives in a per-vault Durable Object (`VaultDO`) using DO SQLite storage (`ctx.storage.sql`).** D1 is only the shared control plane. Isolation comes from the DO boundary, not WHERE clauses.
 
 **D1 (control plane, drizzle):**
