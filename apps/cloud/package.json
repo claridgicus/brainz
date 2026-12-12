@@ -4,6 +4,9 @@
   "private": true,
   "description": "Brainz Cloud: SvelteKit app deployed as one Cloudflare Worker — dashboard, REST API, and remote MCP over per-vault Durable Objects.",
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "dev:vite-only": "vite dev",

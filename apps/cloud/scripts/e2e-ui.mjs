@@ -29,6 +29,9 @@ import { createServer } from "node:http";
 import { readFileSync, rmSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { requireWranglerNode } from "./require-node.mjs";
+
+requireWranglerNode("The cloud UI E2E (wrangler dev)");
 
 const appDir = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const PORT = Number(process.env.E2E_UI_PORT ?? 8791);

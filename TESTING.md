@@ -5,7 +5,10 @@
 `apps/marketing` have npm `predeploy` hooks, so **`npm run deploy` cannot
 proceed if the gate fails** (npm runs `predeploy` automatically before
 `deploy`). CI (`.github/workflows/ci.yml`) runs the same command on every
-push/PR: Node 20, `npm ci`, one job.
+push/PR on Node 22 (wrangler requires it; the script stops with a clear
+message on older Node). A second job, `packages-node20`, builds and
+unit-tests the published packages (engine, contracts, core, mcp-server, cli)
+on Node 20, which their `engines` still promise.
 
 ## What the gate runs (in order, fail-fast)
 

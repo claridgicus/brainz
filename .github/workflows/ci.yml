@@ -8,6 +8,8 @@ on:
   pull_request:
 
 jobs:
+  # The full gate. Node 22: wrangler (apps/cloud dev, E2E, deploy) refuses
+  # anything older.
   test-all:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -15,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
       - run: npm ci
       # Warn-only: a demo clip whose sources changed since it was recorded
@@ -24,3 +26,23 @@ jobs:
         run: npm run demos:check
         continue-on-error: true
       - run: npm run test:all
+
+  # The published packages promise `engines: node >=20`. Build and unit-test
+  # them on Node 20 so a Node 22-only global can't creep into the CLI or the
+  # MCP server. No apps/cloud or wrangler steps here.
+  packages-node20:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: build (engine, contracts, core, mcp-server, cli)
+        run: npm run build -w @brainz/engine -w @brainz/contracts -w @brainz/core -w @brainz/mcp-server -w @brainz/cli
+      - name: unit tests (engine, contracts, core, mcp-server, cli)
+        run: npm test -w @brainz/engine -w @brainz/contracts -w @brainz/core -w @brainz/mcp-server -w @brainz/cli
+      - name: CLI smoke (demo vault)
+        run: node packages/cli/dist/bin.js validate --vault examples/demo-vault
