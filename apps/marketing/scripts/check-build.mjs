@@ -300,6 +300,24 @@ for (const [file, width, height] of [
 	try {
 		const xml = readFileSync(join(buildDir, "sitemap.xml"), "utf8");
 		inSitemap = [...xml.matchAll(/<loc>([^<]*)<\/loc>/g)].map((m) => m[1]).sort();
+		// A page that declares its modified date (the legal pages' "Last updated")
+		// must carry the same date in sitemap lastmod and JSON-LD dateModified.
+		const lastmods = new Map(
+			[...xml.matchAll(/<loc>([^<]*)<\/loc><lastmod>([^<]*)<\/lastmod>/g)].map((m) => [m[1], m[2]]),
+		);
+		for (const file of prerendered) {
+			const html = readFileSync(file, "utf8");
+			const declared = html.match(/<meta property="article:modified_time" content="([^"]*)"/)?.[1];
+			if (!declared) continue;
+			const name = file.slice(buildDir.length + 1);
+			const canonical = html.match(/<link rel="canonical" href="([^"]*)"/)?.[1];
+			if (lastmods.get(canonical) !== declared) {
+				errors.push(`${name}: sitemap lastmod ${lastmods.get(canonical)} ≠ declared modified ${declared}`);
+			}
+			if (!html.includes(`"dateModified":"${declared}"`)) {
+				errors.push(`${name}: JSON-LD dateModified ≠ declared modified ${declared}`);
+			}
+		}
 	} catch {
 		errors.push("sitemap.xml: missing from build/ — `npm run build` generates it");
 	}

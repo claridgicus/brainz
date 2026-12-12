@@ -5,7 +5,7 @@
  * (after `vite build`); check-build.mjs verifies the result stays in sync.
  */
 import { execFileSync } from "node:child_process";
-import { readdirSync, statSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -40,12 +40,25 @@ try {
 	process.exit(1);
 }
 
-// lastmod is when the page's own source last changed (its last commit), not
-// the build date: crawlers ignore a lastmod that moves on every deploy.
-// Falls back to today when git isn't available (e.g. a source tarball).
+// lastmod is when the page's CONTENT last changed, never the build date
+// (crawlers ignore a lastmod that moves on every deploy): the page's declared
+// `article:modified_time` (the legal pages' "Last updated", which the JSON-LD
+// dateModified also uses) when it has one, else its source's last commit,
+// else today (no git, e.g. a source tarball).
 const appDir = fileURLToPath(new URL("..", import.meta.url));
 const today = new Date().toISOString().slice(0, 10);
+function declaredModified(path) {
+	const file = path === "/" ? "index.html" : `${path.slice(1)}.html`;
+	try {
+		const html = readFileSync(join(buildDir, file), "utf8");
+		return html.match(/<meta property="article:modified_time" content="(\d{4}-\d{2}-\d{2})"/)?.[1];
+	} catch {
+		return undefined;
+	}
+}
 function lastmodFor(path) {
+	const declared = declaredModified(path);
+	if (declared) return declared;
 	const file = path === "/" ? "src/routes/+page.svelte" : `src/routes${path}/+page.svelte`;
 	try {
 		const date = execFileSync("git", ["log", "-1", "--format=%cs", "--", file], {
