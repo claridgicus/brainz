@@ -187,8 +187,10 @@ async function burndownJourney(vaultId, task) {
       agentBrowser(["screenshot", "--full", process.env.E2E_UI_SCREENSHOT.replace(/(\.png)?$/, "-burndown.png")]);
     }
 
-    // The unit chips are real links (they work before hydration too).
-    agentBrowser(["click", 'a.chip[data-unit="points"]']);
+    // The unit chips are real links (they work before hydration too). The
+    // hover above scrolled the chart to the middle, which puts the toolbar
+    // above the fold.
+    clickInView('a.chip[data-unit="points"]');
     const unitUrl = await browserUntil(
       `location.search.includes('unit=points') && document.querySelector('a.chip[data-unit="points"]')?.getAttribute('aria-current') === 'true' ? location.search : ''`,
     );
@@ -200,7 +202,7 @@ async function burndownJourney(vaultId, task) {
       `(() => { const b = document.querySelector('[data-testid="new-iteration"]'); return !!b && !b.disabled; })()`,
     );
     step("browser: New iteration is enabled once hydrated", enabled !== null);
-    agentBrowser(["click", '[data-testid="new-iteration"]']);
+    clickInView('[data-testid="new-iteration"]');
     const formOpen = await browserUntil(`!!document.querySelector('#bd-title')`);
     step("browser: the iteration form opens", formOpen !== null);
     // Set values the way a user's typing lands for Svelte's bind:value (native
@@ -213,7 +215,7 @@ async function burndownJourney(vaultId, task) {
     setValue("#bd-title", "Sprint 2");
     setValue("#bd-start", new Date().toISOString().slice(0, 10));
     setValue("#bd-end", new Date(Date.now() + 13 * 86_400_000).toISOString().slice(0, 10));
-    agentBrowser(["click", ".draft button[type=submit]"]);
+    clickInView(".draft button[type=submit]");
     let created = { status: 0, json: null };
     const savedDeadline = Date.now() + BROWSER_DEADLINE_MS;
     while (Date.now() < savedDeadline) {
@@ -744,7 +746,8 @@ async function dreamingJourney(vaultId, settingsHtml) {
     const shown = (await browserUntil(`document.querySelector('select[aria-label="Dreaming mode"]')?.value ?? ''`)) ?? "";
     step("browser: the card shows the saved mode", shown === "propose", shown);
     agentBrowser(["select", 'select[aria-label="Dreaming mode"]', "light-only"]);
-    agentBrowser(["click", '[data-testid="vault-dreaming"] button[type="submit"]']);
+    // The card sits far below the fold of the settings page.
+    clickInView('[data-testid="vault-dreaming"] button[type="submit"]');
     let after = { status: 0, json: null };
     const savedDeadline = Date.now() + BROWSER_DEADLINE_MS;
     while (Date.now() < savedDeadline) {
@@ -785,6 +788,18 @@ function agentBrowser(args) {
   const res = spawnSync("agent-browser", ["--session", "brainz-e2e-ui", ...args], { encoding: "utf8" });
   if (res.status !== 0) throw new Error(`agent-browser ${args[0]} failed: ${res.stderr || res.stdout}`);
   return res.stdout.trim();
+}
+
+/**
+ * Click `sel` after scrolling it on screen. agent-browser's click aims at the
+ * element's current viewport box and does not scroll nested scroll containers:
+ * the (app) shell pins the header and scrolls `.content` (overflow-y: auto), so
+ * a target outside that box takes a click at off-screen coordinates that hits
+ * nothing. `scrollintoview` does scroll the container.
+ */
+function clickInView(sel) {
+  agentBrowser(["scrollintoview", sel]);
+  agentBrowser(["click", sel]);
 }
 
 const BROWSER_DEADLINE_MS = Number(process.env.E2E_UI_BROWSER_DEADLINE_MS ?? 120_000);
