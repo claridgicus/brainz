@@ -22,7 +22,7 @@ SaaS product (Acme CRM).
 
 ## Quickstart
 
-Requires Node >= 20.
+Requires Node >= 26 (the current LTS; `nvm use` reads `.nvmrc`).
 
 ```sh
 npm install

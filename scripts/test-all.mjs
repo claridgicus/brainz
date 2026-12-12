@@ -30,7 +30,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { requireWranglerNode } from "../apps/cloud/scripts/require-node.mjs";
+import { requireNode } from "./require-node.mjs";
 
 const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const cloudDir = path.join(root, "apps", "cloud");
@@ -144,9 +144,8 @@ function fmt(ms) {
 }
 
 const steps = scope === "marketing" ? MARKETING_STEPS : FULL_STEPS;
-// The full gate boots wrangler (cloud E2E), which needs Node 22: stop now
-// with a clear message rather than ~10 minutes in. Marketing needs no wrangler.
-if (scope !== "marketing") requireWranglerNode("test:all (it runs the cloud E2E on wrangler dev)");
+// Stop now with a clear message on an older Node, rather than minutes in.
+requireNode("test:all");
 console.log(`== Brainz test:all gate (scope: ${scope}) — ${steps.length} steps ==\n`);
 if (scope !== "marketing") console.log(`-- ${ensureDevVars()}\n`);
 

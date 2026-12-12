@@ -19,7 +19,7 @@ brainz/
     demo-vault/           # seeded example vault (a fictional SaaS product)
 ```
 
-- Node >= 20, TypeScript ~5.5, ESM throughout (`"type": "module"`).
+- Node >= 26 (the current LTS: root `.nvmrc`, every package's `engines`, CI), TypeScript ~5.5, ESM throughout (`"type": "module"`).
 - Build: `tsc -b` per package; web frontend bundled with `esbuild`.
 - Tests: `vitest` in each package. Root scripts: `build`, `test`, `typecheck`.
 

@@ -5,7 +5,7 @@
 
 ## Layout
 
-npm workspaces monorepo (Node >= 20 for the published packages, Node >= 22 for `apps/cloud` because wrangler requires it; TypeScript ~5.5, ESM throughout; workspaces `packages/*` + `apps/*` + `demos`):
+npm workspaces monorepo (Node >= 26, the current LTS: root `.nvmrc`, every package's `engines`, CI's setup-node; TypeScript ~5.5, ESM throughout; workspaces `packages/*` + `apps/*` + `demos`):
 
 - `packages/engine` — `@brainz/engine`, pure platform-agnostic logic (parse, slugify, RRF/cosine, BFS, context assembly, graph validation) — no fs/sqlite/node-only APIs, must stay Cloudflare Workers-compatible
 - `packages/contracts` — `@brainz/contracts`, zod source of truth for every wire shape (MCP tool registry `MCP_TOOLS`, cloud REST API, CLI `--json`); mcp-server/cli consume it — Workers-compatible like engine
@@ -19,7 +19,6 @@ npm workspaces monorepo (Node >= 20 for the published packages, Node >= 22 for `
 
 ### apps/cloud specifics
 
-- Needs **Node >= 22** (wrangler refuses older; `engines` says so, and `scripts/e2e*.mjs` / root `scripts/test-all.mjs` stop with a clear message). CI runs `test:all` on Node 22 and a `packages-node20` job that builds and unit-tests engine/contracts/core/mcp-server/cli on Node 20, so keep those packages free of Node 22-only APIs.
 - Commands (run in `apps/cloud`): `npm run dev` (vite HMR + a sidecar wrangler dev hosting VaultDO), `npm run preview:local` (build + wrangler dev, no CF login), `npm test` (vitest), `npm run e2e` (full journey vs wrangler dev), `npm run db:generate` / `db:migrate:local` (drizzle → D1). Copy `.dev.vars.example` → `.dev.vars` and migrate before first run.
 - `npm run build` = `vite build` + `scripts/patch-worker.mjs`, which appends the `VaultDO` export to the adapter-generated `.svelte-kit/cloudflare/_worker.js` (adapter-cloudflare can't export DO classes). Never edit `_worker.js` by hand; never point wrangler `main` at a source file (the adapter overwrites whatever `main` names).
 - Wire shapes come from `@brainz/contracts` (`MCP_TOOLS`, `api.ts`) — REST/MCP responses must safeParse against them; don't invent shapes.

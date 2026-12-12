@@ -51,10 +51,9 @@ default export only has `fetch`, so the same script also attaches the cron
 
 ## Commands
 
-Needs **Node >= 22**: wrangler (dev, D1 migrations, deploy) refuses older
-Node, and `scripts/e2e.mjs`, `scripts/e2e-ui.mjs` and the root
-`scripts/test-all.mjs` stop with a clear message if you run them on it. The
-published packages (`packages/*`) still support Node 20.
+Needs **Node >= 26** (the repo's `.nvmrc`, the current LTS; wrangler itself
+needs >= 22). `scripts/e2e.mjs`, `scripts/e2e-ui.mjs` and the root
+`scripts/test-all.mjs` stop with a clear message on an older Node.
 
 ```sh
 npm run dev            # vite dev (HMR) + a sidecar wrangler dev hosting VaultDO
