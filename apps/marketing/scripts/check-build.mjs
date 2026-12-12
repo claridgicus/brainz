@@ -246,6 +246,21 @@ for (const [file, width, height] of [
 	}
 }
 
+// --- 6. www → apex redirect (worker/redirect.js) -----------------------------
+{
+	const { canonicalRedirect } = await import("../worker/redirect.js");
+	const cases = [
+		["https://www.brownmatter.ai/docs?x=1", "https://brownmatter.ai/docs?x=1"],
+		["http://www.brownmatter.ai/", "https://brownmatter.ai/"],
+		["https://brownmatter.ai/docs", null],
+		["https://brainz.brownmatter.ai/", null],
+	];
+	for (const [from, want] of cases) {
+		const got = canonicalRedirect(from);
+		if (got !== want) errors.push(`www redirect: ${from} → ${got}, expected ${want}`);
+	}
+}
+
 if (errors.length > 0) {
 	console.error(`check-build: FAILED (${errors.length} problem${errors.length === 1 ? "" : "s"})`);
 	for (const e of errors) console.error(`  - ${e}`);
