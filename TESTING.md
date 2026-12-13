@@ -89,7 +89,7 @@ the unit rows date from the passwordless-auth gate.
 | packages/web (vitest) | 21 |
 | apps/cloud unit (vitest) | 95 |
 | **unit total** | **330** |
-| cloud backend E2E steps | 387 |
+| cloud backend E2E steps | 391 |
 | cloud UI E2E steps (with the browser sections) | 146 |
 | cloud graph E2E steps | 44 |
 | marketing check-build | 1 script |
