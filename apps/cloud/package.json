@@ -50,6 +50,7 @@
     "@types/better-sqlite3": "^7.6.13",
     "@types/d3-force": "^3.0.10",
     "@types/node": "^20.17.0",
+    "agent-browser": "^0.38.1",
     "better-sqlite3": "^12.11.1",
     "drizzle-kit": "^0.31.0",
     "svelte": "^5.30.0",

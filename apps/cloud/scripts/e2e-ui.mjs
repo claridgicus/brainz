@@ -36,9 +36,11 @@ import { requireNode } from "../../../scripts/require-node.mjs";
 import { pickPort, requireAgentBrowser } from "../../../scripts/e2e-preflight.mjs";
 
 requireNode("The cloud UI E2E (wrangler dev)");
-// Checked once, before anything boots: a missing agent-browser fails the run
-// here instead of silently dropping the browser sections.
-const BROWSER = requireAgentBrowser("The cloud UI E2E");
+// Checked once, before anything boots: a missing agent-browser (or a Chrome it
+// can't launch) fails the run here instead of silently dropping the browser
+// sections. The repo's own binary (devDependency) wins over PATH.
+const AGENT_BROWSER = requireAgentBrowser("The cloud UI E2E");
+const BROWSER = AGENT_BROWSER !== null;
 
 const appDir = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const PORT = await pickPort(Number(process.env.E2E_UI_PORT ?? 8791), { label: "UI E2E wrangler dev" });
@@ -249,7 +251,7 @@ async function burndownJourney(vaultId, task) {
     );
     step("browser: parallel iterations each get a velocity row", relHydrated !== null && rows !== null, rows ?? "(timed out)");
   } finally {
-    spawnSync("agent-browser", ["--session", "brainz-e2e-ui", "close"]);
+    spawnSync(AGENT_BROWSER, ["--session", "brainz-e2e-ui", "close"]);
   }
 }
 
@@ -373,7 +375,7 @@ async function epicJourney(vaultId) {
     );
     step("browser: a collapsed epic lane stays collapsed after reload", collapsed !== null);
   } finally {
-    spawnSync("agent-browser", ["--session", "brainz-e2e-ui", "close"]);
+    spawnSync(AGENT_BROWSER, ["--session", "brainz-e2e-ui", "close"]);
   }
 }
 
@@ -494,7 +496,7 @@ async function featuresJourney() {
     // Theme toggle persistence, still in this signed-in session.
     await themeSteps();
   } finally {
-    spawnSync("agent-browser", ["--session", "brainz-e2e-ui", "close"]);
+    spawnSync(AGENT_BROWSER, ["--session", "brainz-e2e-ui", "close"]);
   }
 }
 
@@ -771,7 +773,7 @@ async function dreamingJourney(vaultId, settingsHtml) {
       agentBrowser(["screenshot", "--full", process.env.E2E_UI_SCREENSHOT.replace(/(\.png)?$/, "-dreaming.png")]);
     }
   } finally {
-    spawnSync("agent-browser", ["--session", "brainz-e2e-ui", "close"]);
+    spawnSync(AGENT_BROWSER, ["--session", "brainz-e2e-ui", "close"]);
   }
 }
 
@@ -792,7 +794,7 @@ async function callbackServer() {
 }
 
 function agentBrowser(args) {
-  const res = spawnSync("agent-browser", ["--session", "brainz-e2e-ui", ...args], { encoding: "utf8" });
+  const res = spawnSync(AGENT_BROWSER, ["--session", "brainz-e2e-ui", ...args], { encoding: "utf8" });
   if (res.status !== 0) throw new Error(`agent-browser ${args[0]} failed: ${res.stderr || res.stdout}`);
   return res.stdout.trim();
 }
@@ -979,7 +981,7 @@ async function consentJourney() {
     step("browser: that code exchanges for tokens", token.status === 200, `status ${token.status}`);
   } finally {
     callbacks.close();
-    if (hasAgentBrowser()) spawnSync("agent-browser", ["--session", "brainz-e2e-ui", "close"]);
+    if (hasAgentBrowser()) spawnSync(AGENT_BROWSER, ["--session", "brainz-e2e-ui", "close"]);
   }
 }
 

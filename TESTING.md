@@ -43,18 +43,26 @@ The cloud UI E2E drives a real browser through
 [`agent-browser`](https://www.npmjs.com/package/agent-browser), and the graph
 E2E drives headless Chrome. A missing tool **fails** the run with an
 install hint; it never passes with fewer steps. `test:all` checks for
-agent-browser before it starts.
+agent-browser and a launchable Chrome before it starts.
 
-agent-browser is a global npm binary, so it is per Node install: switching
-to the repo's Node (the `.nvmrc` major, 26) leaves it behind. Install it
-under that Node:
+agent-browser is an `apps/cloud` devDependency (pinned in the lockfile), so
+`npm install` / `npm ci` provides it under the repo's Node (the `.nvmrc`
+major, 26) on any box; the scripts run the repo's copy
+(`node_modules/.bin/agent-browser`) and fall back to one on PATH. Its Chrome
+is not an npm package: the preflight (`scripts/e2e-preflight.mjs`, run by
+`test:all` and the UI E2E) launches it headless, and when that fails runs
+`agent-browser install` once, which caches Chrome in
+`~/.agent-browser/browsers`. By hand:
 
 ```sh
-nvm use                                   # the repo's Node (.nvmrc)
-npm install -g agent-browser@0.38.1       # the version CI pins (scripts/e2e-preflight.mjs)
-agent-browser install                     # its Chrome (Linux CI: --with-deps)
-agent-browser --version                   # must print, under this Node
+nvm use                          # the repo's Node (.nvmrc)
+npm install                      # brings agent-browser
+npx agent-browser install        # its Chrome (Debian/Ubuntu: --with-deps adds system libs)
 ```
+
+If Chrome still can't launch, it is missing system libraries: the error
+names them (Amazon Linux 2023 / RHEL `dnf` packages, or `--with-deps` on
+Debian/Ubuntu).
 
 `E2E_UI_ALLOW_SKIP=1` lets `scripts/e2e-ui.mjs` / `e2e-graph.mjs` run
 without their browser, loudly, for a local run that knowingly proves less.

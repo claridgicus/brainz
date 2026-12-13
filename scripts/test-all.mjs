@@ -37,7 +37,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { requireNode } from "./require-node.mjs";
-import { AGENT_BROWSER_INSTALL, agentBrowserOnPath } from "./e2e-preflight.mjs";
+import { requireAgentBrowser } from "./e2e-preflight.mjs";
 
 const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const cloudDir = path.join(root, "apps", "cloud");
@@ -163,15 +163,9 @@ function fmt(ms) {
 const steps = scope === "marketing" ? MARKETING_STEPS : FULL_STEPS;
 // Stop now with a clear message on an older Node, rather than minutes in.
 requireNode("test:all");
-// The gate never skips the browser checks (E2E_UI_ALLOW_SKIP doesn't apply
-// here): stop now rather than after the build.
-if (scope !== "marketing" && !agentBrowserOnPath()) {
-  console.error(
-    `test:all needs agent-browser on PATH for the cloud UI E2E; it isn't (node ${process.versions.node}).\n` +
-      `Install: ${AGENT_BROWSER_INSTALL}`,
-  );
-  process.exit(1);
-}
+// The UI E2E's browser, checked (and its Chrome fetched, once per box) before
+// minutes of build. The gate never skips it: E2E_UI_ALLOW_SKIP doesn't apply.
+if (scope !== "marketing") requireAgentBrowser("test:all (cloud UI E2E)", { skippable: false });
 console.log(`== Brainz test:all gate (scope: ${scope}) — ${steps.length} steps ==\n`);
 if (scope !== "marketing") console.log(`-- ${ensureDevVars()}\n`);
 
