@@ -1,0 +1,136 @@
+{
+  "title": "Brainz changelog",
+  "mchangelog": "bc9b394f91d61cb190999b6235aace0ac8863bf2",
+  "days": [
+    {
+      "date": "2026-12-13",
+      "added": [
+        {
+          "text": "Published the design for git-native vaults: concepts, tasks and their history kept in a plain git repository",
+          "pr": 1,
+          "breaking": false,
+          "sha": "bc9b394f91d61cb190999b6235aace0ac8863bf2"
+        }
+      ],
+      "fixed": [],
+      "improved": [],
+      "changed": [
+        {
+          "text": "The CLI, MCP server and every package now require Node 26 (the current LTS)",
+          "pr": 2,
+          "breaking": true,
+          "sha": "7d85f712df6f500387d97c3347e392480bcc1a4c"
+        }
+      ]
+    },
+    {
+      "date": "2026-12-10",
+      "added": [],
+      "fixed": [
+        {
+          "text": "Sign-in and sign-up links bring you back to the same Brainz address you started from",
+          "pr": null,
+          "breaking": false,
+          "sha": "7d2d28ff4bb5cc249c52e298fc2fc4c74b90ca9c"
+        }
+      ],
+      "improved": [],
+      "changed": []
+    },
+    {
+      "date": "2026-12-01",
+      "added": [
+        {
+          "text": "Task event feed: every task keeps a history of edits, decisions and lane changes, readable with the task_events tool",
+          "pr": null,
+          "breaking": false,
+          "sha": "6ff0a4e4196d00eeee1ff0c6e959eb1a60d87ef9"
+        },
+        {
+          "text": "A runner-agnostic orchestration protocol: agents report the lane working a task with set_lane and clear_lane, and the board shows it live",
+          "pr": null,
+          "breaking": false,
+          "sha": "430cf002a58759b7cca013d36beb8b93be3b4c96"
+        }
+      ],
+      "fixed": [],
+      "improved": [],
+      "changed": []
+    },
+    {
+      "date": "2026-11-28",
+      "added": [
+        {
+          "text": "Autopsy Plate: a new look for the app, this site and our emails, with light and dark themes and a theme toggle",
+          "pr": null,
+          "breaking": false,
+          "sha": "cecd433dc66f49c3714f68736f13094f633db3d5"
+        }
+      ],
+      "fixed": [],
+      "improved": [
+        {
+          "text": "Graph and task-state colours re-tuned for contrast in both themes",
+          "pr": null,
+          "breaking": false,
+          "sha": "7d67402a373d8cab8ae484d80aa9ea00b0a349ea"
+        }
+      ],
+      "changed": []
+    },
+    {
+      "date": "2026-11-16",
+      "added": [],
+      "fixed": [
+        {
+          "text": "Opening a concept from search or the graph moves the view to it, even while a focused concept is held in the centre",
+          "pr": null,
+          "breaking": false,
+          "sha": "a96ac4e43e189de54b8c3535d458d8e38c03f0fc"
+        },
+        {
+          "text": "Burndown history is append-only, so charts never rewrite past days",
+          "pr": null,
+          "breaking": false,
+          "sha": "bbe059859874afba4cbeac51c3def229583a30be"
+        }
+      ],
+      "improved": [
+        {
+          "text": "The feature tree keeps a focused concept centred and zooms with the mouse wheel from the first render",
+          "pr": null,
+          "breaking": false,
+          "sha": "22cd1fe58049aa14e2aaab1a43ccb05eced71a23"
+        }
+      ],
+      "changed": []
+    },
+    {
+      "date": "2026-11-15",
+      "added": [
+        {
+          "text": "Feature tree: see project state as a top-down tree with progress rolled up from tasks to epics",
+          "pr": null,
+          "breaking": false,
+          "sha": "651c4fb77f99e16c5a4f55d5c08bedac48f00814"
+        },
+        {
+          "text": "Epics: a built-in epic type and a board grouped by epic, with status columns per epic",
+          "pr": null,
+          "breaking": false,
+          "sha": "573f8e0077ac6e70391cb32935518f79c475feb1"
+        }
+      ],
+      "fixed": [
+        {
+          "text": "Burndown keeps earlier history when a task is edited and judges lateness by in-scope completions",
+          "pr": null,
+          "breaking": false,
+          "sha": "97dffe00b5363e14c0621bf8264bba35babc80c4"
+        }
+      ],
+      "improved": [],
+      "changed": []
+    }
+  ]
+}

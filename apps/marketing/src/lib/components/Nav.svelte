@@ -8,6 +8,7 @@
 		<a href="/" class="home" aria-label="Brownmatter home"><Wordmark /></a>
 		<nav aria-label="Main">
 			<a href="/docs" class="navlink">Docs</a>
+			<a href="/changelog" class="navlink hide-sm">Changelog</a>
 			<a href={GITHUB_URL} class="navlink hide-sm" rel="noopener">GitHub</a>
 			<a href={LOGIN_URL} class="navlink hide-sm">Sign in</a>
 			<a href={SIGNUP_URL} class="btn btn-primary">Sign up</a>
