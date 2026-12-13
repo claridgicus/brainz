@@ -19,7 +19,6 @@ import {
   sessionInstructions,
   syncPlaybook,
   TASK_COMPLETE_REMINDER,
-  createTaskRelations,
   BurndownInputError,
   UnknownScopeError,
   type ConceptMeta,
@@ -83,6 +82,14 @@ function ok(data: unknown): ToolResult {
 
 function fail(message: string): ToolResult {
   return { isError: true, content: [{ type: "text", text: `Error: ${message}` }] };
+}
+
+/**
+ * A refused create_task (SPEC.md "create_task guard"): an isError result whose
+ * text is the error line followed by the conflict object as JSON.
+ */
+function conflict(c: { error: string }): ToolResult {
+  return { isError: true, content: [{ type: "text", text: `Error: ${c.error}\n${JSON.stringify(c, null, 2)}` }] };
 }
 
 /** Run a tool handler; any thrown error becomes an isError result instead of crossing the MCP boundary. */
@@ -680,22 +687,22 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
         });
       }),
 
-    create_task: async ({ title, body, domain, epic, realizes, governedBy, codeAreas, tags }) =>
+    create_task: async (args) =>
       guarded(async () => {
-        const saved = await vault.upsertConcept({
-          title,
-          body,
-          type: "task",
-          taskStatus: "open",
-          tags,
-          codeAreas,
-          relations: createTaskRelations({ domain, epic, realizes, governedBy }),
-        });
+        const outcome = await vault.createTask(args);
+        if (!outcome.ok) {
+          if ("conflict" in outcome) return conflict(outcome.conflict);
+          return fail(outcome.invalid);
+        }
+        const saved = outcome.task;
         return ok({
           ...compactMeta(saved),
           ...(saved.createdAt !== undefined ? { createdAt: saved.createdAt } : {}),
           ...(saved.updatedAt !== undefined ? { updatedAt: saved.updatedAt } : {}),
           filePath: saved.filePath,
+          resolution: outcome.resolution,
+          ...(outcome.reopened !== undefined ? { reopened: outcome.reopened } : {}),
+          ...(outcome.relatedTo !== undefined ? { relatedTo: outcome.relatedTo } : {}),
         });
       }),
   };

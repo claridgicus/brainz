@@ -7,7 +7,7 @@
  */
 
 /** Bump on breaking wire-shape changes. */
-export const CONTRACTS_VERSION = "28";
+export const CONTRACTS_VERSION = "29";
 
 export * from "./domain.js";
 export * from "./burndown.js";

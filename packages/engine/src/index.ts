@@ -60,6 +60,35 @@ export { TASK_COMPLETE_NOTICE, TASK_COMPLETE_REMINDER, createTaskRelations } fro
 export type { CreateTaskLinks } from "./tasks.js";
 
 export {
+  DEFAULT_TASK_GUARD_SETTINGS,
+  TASK_GUARD_BODY_HEAD,
+  TASK_GUARD_BOUNDS,
+  alsoReportedSection,
+  existsConflict,
+  findSimilarTasks,
+  firstFreeTaskId,
+  mergeRelations,
+  normalizeTaskGuardSettings,
+  patchTaskGuardSettings,
+  planDuplicateReport,
+  runCreateTask,
+  taskGuardQuery,
+  taskIdCandidate,
+  taskSimilarity,
+} from "./task-guard.js";
+export type {
+  CreateTaskConflict,
+  CreateTaskOutcome,
+  CreateTaskRequest,
+  DuplicateMergeWrite,
+  TaskCreateFields,
+  TaskGuardCandidate,
+  TaskGuardHost,
+  TaskGuardRecord,
+  TaskGuardSettings,
+} from "./task-guard.js";
+
+export {
   BURNDOWN_DEFAULT_STALE_HOURS,
   BURNDOWN_METRICS,
   BurndownInputError,

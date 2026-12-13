@@ -72,7 +72,11 @@ import {
   extractWikiLinks,
   isEmptySweep,
   nextDreamDue,
+  firstFreeTaskId,
   normalizeDreamSettings,
+  normalizeTaskGuardSettings,
+  patchTaskGuardSettings,
+  runCreateTask,
   patchDreamSettings,
   packVector,
   planDeep,
@@ -86,6 +90,10 @@ import {
 } from "@brainz/engine";
 import type {
   AnyConceptType,
+  CreateTaskOutcome,
+  CreateTaskRequest,
+  TaskGuardRecord,
+  TaskGuardSettings,
   Concept,
   ConceptMeta,
   ConceptStatus,
@@ -780,6 +788,12 @@ export class VaultDO {
           return json(await this.completeTask(args as { id: string; outcome: string }));
         case "reopenTask":
           return json(this.reopenTask(args as { id: string }));
+        case "createTask":
+          return json(await this.createTask(args as unknown as CreateTaskRequest));
+        case "taskGuard":
+          return json(this.taskGuardSettings());
+        case "configureTaskGuard":
+          return json(this.configureTaskGuard(args as Partial<TaskGuardSettings>));
         case "setMembership":
           return json(
             this.setMembership(
@@ -924,8 +938,20 @@ export class VaultDO {
     this.#atomic(() => this.#writeConceptNow(id, title, body, hash, input));
   }
 
-  #writeConceptNow(id: string, title: string, body: string, hash: string, input: UpsertInput): void {
+  /**
+   * With `insertOnly` (create_task's commit) an existing id writes nothing and
+   * returns false, and the write is a plain INSERT, never ON CONFLICT DO UPDATE.
+   */
+  #writeConceptNow(
+    id: string,
+    title: string,
+    body: string,
+    hash: string,
+    input: UpsertInput,
+    opts: { insertOnly?: boolean } = {},
+  ): boolean {
     const existing = this.#getRow(id);
+    if (opts.insertOnly && existing) return false;
     const now = new Date().toISOString();
     // Registry-based type validation (Wave TR): the incoming type must resolve
     // to a key in this vault's concept-type registry; an unknown/removed type
@@ -992,7 +1018,10 @@ export class VaultDO {
 
     this.#sql.exec(
       `INSERT INTO concept (id, title, type, status, product, tags_json, code_areas_json, task_status, taken_by, taken_at, done_at, start_date, end_date, estimate, lane_json, relations_json, body, hash, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)` +
+        (opts.insertOnly
+          ? ""
+          : `
        ON CONFLICT(id) DO UPDATE SET
          title = excluded.title, type = excluded.type, status = excluded.status,
          product = excluded.product, tags_json = excluded.tags_json,
@@ -1002,7 +1031,7 @@ export class VaultDO {
          start_date = excluded.start_date, end_date = excluded.end_date,
          estimate = excluded.estimate, lane_json = excluded.lane_json,
          relations_json = excluded.relations_json, body = excluded.body,
-         hash = excluded.hash, created_at = excluded.created_at, updated_at = excluded.updated_at`,
+         hash = excluded.hash, created_at = excluded.created_at, updated_at = excluded.updated_at`),
       id,
       title,
       type,
@@ -1033,6 +1062,7 @@ export class VaultDO {
       if (droppedLane) this.#insertTaskEvent({ at: now, task: id, kind: "lane", lane: null });
       this.#scrubLaneHistory(id);
     }
+    return true;
   }
 
   deleteConcept(id: string): { ok: true; deleted: boolean } {
@@ -1205,7 +1235,15 @@ export class VaultDO {
     }
   }
 
-  async #embedQuery(query: string): Promise<Float32Array | null> {
+  /** `memo` is request-local (createTask passes one so a call embeds its query once). */
+  async #embedQuery(query: string, memo?: Map<string, Float32Array | null>): Promise<Float32Array | null> {
+    if (memo?.has(query)) return memo.get(query) ?? null;
+    const vec = await this.#embedQueryUncached(query);
+    memo?.set(query, vec);
+    return vec;
+  }
+
+  async #embedQueryUncached(query: string): Promise<Float32Array | null> {
     // No AI binding, or embeddings hard-degraded to unavailable → keyword-only.
     if (!this.#env.AI || this.#metaGet("embeddings") === "unavailable") return null;
     // Over the cap: skip the query embed too (query embeds count against the
@@ -1540,6 +1578,153 @@ export class VaultDO {
     return { concept: this.#rowToWire(saved) };
   }
 
+  // ------------------------------------------------------- create_task guard
+
+  /** The create_task guard settings (meta `task_guard` JSON), defaults filled in. */
+  taskGuardSettings(): TaskGuardSettings {
+    let raw: unknown = {};
+    try {
+      raw = JSON.parse(this.#metaGet("task_guard") ?? "{}");
+    } catch {
+      raw = {};
+    }
+    return normalizeTaskGuardSettings(raw);
+  }
+
+  configureTaskGuard(patch: Partial<TaskGuardSettings>): TaskGuardSettings {
+    const next = patchTaskGuardSettings(this.taskGuardSettings(), patch ?? {});
+    this.#metaSet("task_guard", JSON.stringify(next));
+    return next;
+  }
+
+  /**
+   * Test seam: awaited after a create_task commit's last await, right before
+   * its `#atomic` section, so tests can interleave other writes there (the
+   * commit must re-check, never act on what it read earlier).
+   */
+  beforeTaskCommit?: (op: "create" | "merge", id: string) => Promise<void>;
+
+  /**
+   * `create_task` through the engine guard (SPEC.md "create_task guard"),
+   * shared by the remote MCP tool and REST POST .../tasks. A refusal is a
+   * normal (200) result with `ok: false`; callers map it to isError / 409.
+   * Each commit hashes first, then re-reads and writes inside one `#atomic`
+   * section (row, FTS, edges and history in one transaction, no await).
+   */
+  async createTask(req: CreateTaskRequest): Promise<CreateTaskOutcome<WireConcept>> {
+    // Request-local: search and the cosine rescoring share one query embed.
+    const memo = new Map<string, Float32Array | null>();
+    return runCreateTask<WireConcept>(
+      req,
+      {
+        get: (id) => this.#guardRecord(id),
+        search: async (query, limit) =>
+          (await this.#searchWith({ query, limit }, memo)).hits.map((h) => ({ id: h.id })),
+        cosine: (text, ids) => this.#cosineTo(text, ids, memo),
+        commitCreate: async (base, fields, { unique }) => {
+          const title = fields.title.trim();
+          const body = fields.body.endsWith("\n") ? fields.body : `${fields.body}\n`;
+          const hash = await sha256Hex(`${title}\n\n${body}`);
+          await this.beforeTaskCommit?.("create", base);
+          const committed = this.#atomic((): { id: string } | { existing: TaskGuardRecord } => {
+            const id = unique ? firstFreeTaskId(base, (x) => this.#getRow(x) !== null) : base;
+            if (!this.#writeConceptNow(id, title, body, hash, { ...fields, id }, { insertOnly: true })) {
+              return { existing: this.#guardRecord(id)! };
+            }
+            return { id };
+          });
+          if ("existing" in committed) return committed;
+          await this.#embedIfChanged(committed.id);
+          const row = this.#getRow(committed.id);
+          if (!row) throw new Error(`failed to store task: ${committed.id}`);
+          return { task: this.#rowToWire(row) };
+        },
+        commitMerge: async (id, plan) => {
+          for (let attempt = 0; attempt < 8; attempt++) {
+            const before = this.#getRow(id);
+            if (!before || before.type !== "task") return null;
+            const write = plan(this.#guardRecord(id)!);
+            const body = write.body.endsWith("\n") ? write.body : `${write.body}\n`;
+            const hash = await sha256Hex(`${write.title}\n\n${body}`);
+            await this.beforeTaskCommit?.("merge", id);
+            const result = this.#atomic((): "gone" | "changed" | "ok" => {
+              const now = this.#getRow(id);
+              if (!now || now.type !== "task") return "gone";
+              // Apply only to the revision the plan read (else re-plan).
+              if (JSON.stringify(now) !== JSON.stringify(before)) return "changed";
+              this.#writeConceptNow(id, write.title, body, hash, {
+                id,
+                title: write.title,
+                body,
+                type: "task",
+                tags: write.tags,
+                codeAreas: write.codeAreas,
+                relations: write.relations,
+              });
+              // Reopen in the same transaction, only from done (the plan read it just now).
+              if (write.reopen) this.#reopenTaskNow({ id });
+              return "ok";
+            });
+            if (result === "gone") return null;
+            if (result === "changed") continue;
+            await this.#embedIfChanged(id);
+            const row = this.#getRow(id);
+            if (!row) return null;
+            return { task: this.#rowToWire(row), reopened: write.reopen };
+          }
+          throw new ConflictError(`task "${id}" kept changing while a report was merged into it; retry`);
+        },
+      },
+      { settings: this.taskGuardSettings() },
+    );
+  }
+
+  /** Re-embed a stored concept when its content changed; failures never fail the write. */
+  async #embedIfChanged(id: string): Promise<void> {
+    const row = this.#getRow(id);
+    if (!row) return;
+    const prev = this.#sql
+      .exec<{ hash: string }>(`SELECT hash FROM embedding WHERE concept_id = ?`, id)
+      .toArray();
+    if (prev.length === 0 || prev[0].hash !== row.hash) {
+      await this.#tryEmbed(id, `${row.title}\n\n${row.body}`, row.hash);
+    }
+  }
+
+  #guardRecord(id: string): TaskGuardRecord | null {
+    const row = this.#getRow(id);
+    if (!row) return null;
+    return {
+      id: row.id,
+      title: row.title,
+      type: row.type,
+      body: row.body,
+      tags: JSON.parse(row.tags_json) as string[],
+      codeAreas: JSON.parse(row.code_areas_json) as string[],
+      relations: JSON.parse(row.relations_json) as Record<string, string[]>,
+      ...(row.task_status ? { taskStatus: row.task_status as TaskStatus } : {}),
+    };
+  }
+
+  /** Cosine of `text` against each id's stored embedding; null when embeddings are unavailable. */
+  async #cosineTo(
+    text: string,
+    ids: string[],
+    memo?: Map<string, Float32Array | null>,
+  ): Promise<Map<string, number> | null> {
+    if (ids.length === 0) return new Map();
+    const vec = await this.#embedQuery(text, memo);
+    if (!vec) return null;
+    const out = new Map<string, number>();
+    for (const id of ids) {
+      const row = this.#sql
+        .exec<{ vector: ArrayBuffer }>(`SELECT vector FROM embedding WHERE concept_id = ?`, id)
+        .toArray()[0];
+      if (row) out.set(id, cosineSim(vec, unpackVector(row.vector)));
+    }
+    return out;
+  }
+
   /** Reopen a task: back to open, clear takenBy/takenAt (board "move to Open"). */
   reopenTask(args: { id: string }): {
     task: ReturnType<typeof compactMeta> & { createdAt?: string; updatedAt?: string };
@@ -1607,6 +1792,11 @@ export class VaultDO {
   }
 
   async search(opts: SearchArgs): Promise<{ hits: WireHit[] }> {
+    return this.#searchWith(opts);
+  }
+
+  /** `memo` is a request-local query-vector cache (createTask passes one). */
+  async #searchWith(opts: SearchArgs, memo?: Map<string, Float32Array | null>): Promise<{ hits: WireHit[] }> {
     const mode = opts.mode ?? "hybrid";
     const limit = opts.limit ?? 10;
     const fetchN = Math.max(limit * 3, 50);
@@ -1616,7 +1806,7 @@ export class VaultDO {
     if (mode === "keyword") {
       hits = this.#keywordSearch(query, fetchN);
     } else {
-      const semantic = await this.#semanticSearch(query, fetchN);
+      const semantic = await this.#semanticSearch(query, fetchN, memo);
       if (semantic === null) {
         // Embeddings unavailable: hybrid/semantic silently fall back to keyword.
         hits = this.#keywordSearch(query, fetchN);
@@ -1702,8 +1892,12 @@ export class VaultDO {
   }
 
   /** null → embeddings unavailable (caller falls back to keyword). */
-  async #semanticSearch(query: string, limit: number): Promise<InternalHit[] | null> {
-    const queryVec = await this.#embedQuery(query);
+  async #semanticSearch(
+    query: string,
+    limit: number,
+    memo?: Map<string, Float32Array | null>,
+  ): Promise<InternalHit[] | null> {
+    const queryVec = await this.#embedQuery(query, memo);
     if (!queryVec) return null;
     const rows = this.#sql
       .exec<{ concept_id: string; vector: ArrayBuffer }>(

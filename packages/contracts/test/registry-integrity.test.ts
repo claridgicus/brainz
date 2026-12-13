@@ -211,6 +211,7 @@ const OUTPUT_SAMPLES: Record<AnyToolName, unknown> = {
     type: "task",
     taskStatus: "open",
     filePath: "concepts/task-a.md",
+    resolution: "created",
   },
   signup: {
     apiKey: "bz_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",

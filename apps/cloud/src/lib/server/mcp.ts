@@ -32,7 +32,6 @@ import {
   SYNC_STALENESS_NUDGE,
   TASK_COMPLETE_NOTICE,
   computeCoverage,
-  createTaskRelations,
   isSyncStale,
   onboardingPlaybook,
   serverInstructions,
@@ -683,17 +682,17 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
         }
       }),
 
-    create_task: async ({ title, body, domain, epic, realizes, governedBy, codeAreas, tags }) =>
+    create_task: async (args) =>
       guarded(async () => {
-        const { concept } = await vault.upsertConcept({
-          title,
-          body,
-          type: "task",
-          taskStatus: "open",
-          tags,
-          codeAreas,
-          relations: createTaskRelations({ domain, epic, realizes, governedBy }),
-        });
+        const outcome = await vault.createTask(args);
+        if (!outcome.ok) {
+          // A refusal names the conflict, then carries it as JSON (SPEC.md "create_task guard").
+          if ("conflict" in outcome) {
+            return fail(`${outcome.conflict.error}\n${JSON.stringify(outcome.conflict, null, 2)}`);
+          }
+          return fail(outcome.invalid);
+        }
+        const concept = outcome.task;
         return ok({
           id: concept.id,
           title: concept.title,
@@ -703,9 +702,15 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
           tags: concept.tags,
           ...(concept.codeAreas !== undefined ? { codeAreas: concept.codeAreas } : {}),
           ...(concept.taskStatus !== undefined ? { taskStatus: concept.taskStatus } : {}),
+          ...(concept.takenBy !== undefined ? { takenBy: concept.takenBy } : {}),
+          ...(concept.takenAt !== undefined ? { takenAt: concept.takenAt } : {}),
+          ...(concept.doneAt !== undefined ? { doneAt: concept.doneAt } : {}),
           ...(concept.createdAt !== undefined ? { createdAt: concept.createdAt } : {}),
           ...(concept.updatedAt !== undefined ? { updatedAt: concept.updatedAt } : {}),
           filePath: syntheticFilePath(concept.id),
+          resolution: outcome.resolution,
+          ...(outcome.reopened !== undefined ? { reopened: outcome.reopened } : {}),
+          ...(outcome.relatedTo !== undefined ? { relatedTo: outcome.relatedTo } : {}),
         });
       }),
   };
