@@ -19,6 +19,11 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      # The cloud UI E2E drives a real browser and FAILS without agent-browser
+      # (CI never sets E2E_UI_ALLOW_SKIP). Keep the version in step with
+      # AGENT_BROWSER_VERSION in scripts/e2e-preflight.mjs.
+      - name: agent-browser for the cloud UI E2E
+        run: npm install -g agent-browser@0.38.1 && agent-browser install --with-deps
       # Warn-only: a demo clip whose sources changed since it was recorded
       # (demos/README.md). Shows as a failed step; never fails the job.
       - name: demos are fresh

@@ -17,12 +17,15 @@
  * burndown scope; in a browser the card's epic picker and a remembered
  * collapsed lane) → the features tree (SSR, the board's ?scope= filter, and
  * in a browser collapse/expand, the node panel and Show on board) → theme
- * toggle persistence across reloads with the OS on the opposite scheme. When
- * `agent-browser` is on PATH (E2E_UI_BROWSER=0 skips it) a real browser also
- * drives the consent search, chips and a double-clicked Allow, which must
- * reach the client's callback exactly once.
+ * toggle persistence across reloads with the OS on the opposite scheme. A
+ * real browser (`agent-browser`, required on PATH) also drives the consent
+ * search, chips and a double-clicked Allow, which must reach the client's
+ * callback exactly once. Without agent-browser the run FAILS at once;
+ * E2E_UI_ALLOW_SKIP=1 skips the browser checks knowingly (never in CI, and
+ * test-all's step-count floor still fails such a run).
  *
- * Run: node scripts/e2e-ui.mjs   (set E2E_UI_SKIP_BUILD=1 to reuse a build)
+ * Run: node scripts/e2e-ui.mjs   (set E2E_UI_SKIP_BUILD=1 to reuse a build;
+ * the port is E2E_UI_PORT or 8791, or the next free one above it)
  */
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
@@ -30,11 +33,15 @@ import { readFileSync, rmSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { requireNode } from "../../../scripts/require-node.mjs";
+import { pickPort, requireAgentBrowser } from "../../../scripts/e2e-preflight.mjs";
 
 requireNode("The cloud UI E2E (wrangler dev)");
+// Checked once, before anything boots: a missing agent-browser fails the run
+// here instead of silently dropping the browser sections.
+const BROWSER = requireAgentBrowser("The cloud UI E2E");
 
 const appDir = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
-const PORT = Number(process.env.E2E_UI_PORT ?? 8791);
+const PORT = await pickPort(Number(process.env.E2E_UI_PORT ?? 8791), { label: "UI E2E wrangler dev" });
 const BASE = `http://127.0.0.1:${PORT}`;
 const STATE_DIR = path.join(appDir, ".wrangler", "e2e-ui-state");
 
@@ -150,7 +157,7 @@ async function burndownJourney(vaultId, task) {
   step("workspace links to the burndown", ws.html.includes("/v/ui-vault/burndown"));
 
   if (!hasAgentBrowser()) {
-    console.log("  [SKIP] browser burndown panel (agent-browser not on PATH, or E2E_UI_BROWSER=0)");
+    console.log("  [SKIP] browser burndown panel (E2E_UI_ALLOW_SKIP=1, agent-browser missing)");
     return;
   }
   try {
@@ -323,7 +330,7 @@ async function epicJourney(vaultId) {
   );
 
   if (!hasAgentBrowser()) {
-    console.log("  [SKIP] browser epic board (agent-browser not on PATH, or E2E_UI_BROWSER=0)");
+    console.log("  [SKIP] browser epic board (E2E_UI_ALLOW_SKIP=1, agent-browser missing)");
     return;
   }
   try {
@@ -474,7 +481,7 @@ async function featuresJourney() {
   );
 
   if (!hasAgentBrowser()) {
-    console.log("  [SKIP] browser features tree (agent-browser not on PATH, or E2E_UI_BROWSER=0)");
+    console.log("  [SKIP] browser features tree (E2E_UI_ALLOW_SKIP=1, agent-browser missing)");
     return;
   }
   try {
@@ -730,7 +737,7 @@ async function dreamingJourney(vaultId, settingsHtml) {
   step("apply an unknown dream → 404", missing.status === 404, `status ${missing.status}`);
 
   if (!hasAgentBrowser()) {
-    console.log("  [SKIP] browser dreaming card (agent-browser not on PATH, or E2E_UI_BROWSER=0)");
+    console.log("  [SKIP] browser dreaming card (E2E_UI_ALLOW_SKIP=1, agent-browser missing)");
     return;
   }
   try {
@@ -830,8 +837,7 @@ function browserDiagnostics() {
 }
 
 function hasAgentBrowser() {
-  if (process.env.E2E_UI_BROWSER === "0") return false;
-  return spawnSync("agent-browser", ["--version"], { encoding: "utf8" }).status === 0;
+  return BROWSER;
 }
 
 async function consentJourney() {
@@ -907,7 +913,7 @@ async function consentJourney() {
     );
 
     if (!hasAgentBrowser()) {
-      console.log("  [SKIP] browser consent checks (agent-browser not on PATH, or E2E_UI_BROWSER=0)");
+      console.log("  [SKIP] browser consent checks (E2E_UI_ALLOW_SKIP=1, agent-browser missing)");
       return;
     }
     const base = new URL(BASE);

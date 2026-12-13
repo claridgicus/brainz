@@ -14,12 +14,14 @@
  * Expand all / Collapse all control (budget-aware, remembered per vault) and
  * link-community clusters (no "Unfiled <type>" buckets).
  *
- * Run: node scripts/e2e-graph.mjs   (E2E_GRAPH_SKIP_BUILD=1 reuses a build)
+ * Run: node scripts/e2e-graph.mjs   (E2E_GRAPH_SKIP_BUILD=1 reuses a build).
+ * Without Chrome the run fails (E2E_UI_ALLOW_SKIP=1 skips it knowingly).
  */
 import { spawnSync } from "node:child_process";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { findChrome, launch, serveDir } from "../bench/graph/cdp.mjs";
+import { requireTool } from "../../../scripts/e2e-preflight.mjs";
 
 const appDir = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -35,8 +37,16 @@ function step(name, ok, detail = "") {
 	}
 }
 
-if (!findChrome()) {
-	console.log("e2e-graph: no Chrome/Chromium found (set CHROME_BIN) — skipped");
+// No Chrome fails the run (E2E_UI_ALLOW_SKIP=1 skips it knowingly, never in CI).
+if (
+	!requireTool({
+		what: "e2e-graph",
+		found: Boolean(findChrome()),
+		missing: "no Chrome/Chromium found",
+		fix: "install Google Chrome or Chromium, or point CHROME_BIN at one",
+	})
+) {
+	console.log("e2e-graph: 0 passed, 0 failed (skipped)");
 	process.exit(0);
 }
 if (!process.env.E2E_GRAPH_SKIP_BUILD) {
