@@ -38,6 +38,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { requireNode } from "../../../scripts/require-node.mjs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -84,6 +85,8 @@ import {
   vaultSchema,
 } from "@brainz/contracts";
 import { ONBOARDING_NUDGE, ONBOARDING_SUMMARY_ID } from "@brainz/engine";
+
+requireNode("The cloud backend E2E (wrangler dev)");
 
 const appDir = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const PORT = Number(process.env.E2E_PORT ?? 8788);

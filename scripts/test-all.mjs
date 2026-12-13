@@ -30,6 +30,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { requireNode } from "./require-node.mjs";
 
 const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const cloudDir = path.join(root, "apps", "cloud");
@@ -143,6 +144,8 @@ function fmt(ms) {
 }
 
 const steps = scope === "marketing" ? MARKETING_STEPS : FULL_STEPS;
+// Stop now with a clear message on an older Node, rather than minutes in.
+requireNode("test:all");
 console.log(`== Brainz test:all gate (scope: ${scope}) — ${steps.length} steps ==\n`);
 if (scope !== "marketing") console.log(`-- ${ensureDevVars()}\n`);
 

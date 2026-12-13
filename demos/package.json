@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
   "description": "Screencast demos of Brainz Cloud, recorded by Playwright against a local compose stack and rendered Screen Studio style for the marketing site.",
   "scripts": {
     "typecheck": "tsc --noEmit",

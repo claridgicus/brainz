@@ -5,7 +5,7 @@
 
 ## Layout
 
-npm workspaces monorepo (Node >= 20, TypeScript ~5.5, ESM throughout; workspaces `packages/*` + `apps/*` + `demos`):
+npm workspaces monorepo (Node >= 26, the current LTS: root `.nvmrc`, every package's `engines`, CI's setup-node; TypeScript ~5.5, ESM throughout; workspaces `packages/*` + `apps/*` + `demos`):
 
 - `packages/engine` — `@brainz/engine`, pure platform-agnostic logic (parse, slugify, RRF/cosine, BFS, context assembly, graph validation) — no fs/sqlite/node-only APIs, must stay Cloudflare Workers-compatible
 - `packages/contracts` — `@brainz/contracts`, zod source of truth for every wire shape (MCP tool registry `MCP_TOOLS`, cloud REST API, CLI `--json`); mcp-server/cli consume it — Workers-compatible like engine

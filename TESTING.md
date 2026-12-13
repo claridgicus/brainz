@@ -5,7 +5,9 @@
 `apps/marketing` have npm `predeploy` hooks, so **`npm run deploy` cannot
 proceed if the gate fails** (npm runs `predeploy` automatically before
 `deploy`). CI (`.github/workflows/ci.yml`) runs the same command on every
-push/PR: Node 20, `npm ci`, one job.
+push/PR: the Node major in the root `.nvmrc` (the current LTS, also every
+package's `engines`), `npm ci`, one job. The script stops with a clear
+message on an older Node.
 
 ## What the gate runs (in order, fail-fast)
 
