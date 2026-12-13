@@ -9,6 +9,8 @@
  *      og:image, large twitter card, JSON-LD), the social-card PNGs exist at
  *      their expected dimensions, and sitemap.xml covers exactly the
  *      prerendered pages.
+ *   4. /changelog renders src/lib/changelog.json (mchangelog's json shape),
+ *      the Atom feed has one entry per day, nav + footer link it everywhere.
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, extname } from "node:path";
@@ -141,6 +143,83 @@ for (const file of htmlFiles.filter((f) => !f.endsWith("404.html"))) {
 	const html = readFileSync(file, "utf8");
 	for (const href of ['href="/privacy"', 'href="/terms"', 'href="/support"']) {
 		if (!html.includes(href)) errors.push(`${file.slice(buildDir.length + 1)}: footer missing ${href}`);
+	}
+}
+
+// --- 1e. changelog -----------------------------------------------------------
+// /changelog renders src/lib/changelog.json, which the merge orchestrator's
+// `mchangelog` (format: json) rewrites after every landing: check the data
+// keeps mchangelog's shape, the page renders every day with an item, the nav
+// and footer link the page everywhere, and the Atom feed carries one entry per day.
+{
+	const GROUP_KEYS = ["added", "fixed", "improved", "changed"];
+	const dataFile = fileURLToPath(new URL("../src/lib/changelog.json", import.meta.url));
+	let data;
+	try {
+		data = JSON.parse(readFileSync(dataFile, "utf8"));
+	} catch (e) {
+		errors.push(`src/lib/changelog.json: unreadable (${e.message})`);
+	}
+	const days = [];
+	if (data) {
+		if (typeof data !== "object" || Array.isArray(data) || !Array.isArray(data.days)) {
+			errors.push("src/lib/changelog.json: must be an object with a `days` array (mchangelog format: json)");
+		} else {
+			if (typeof data.mchangelog !== "string" || !/^[0-9a-f]{7,40}$/.test(data.mchangelog)) {
+				errors.push("src/lib/changelog.json: `mchangelog` must be the sha marker of the last commit read");
+			}
+			data.days.forEach((day, i) => {
+				const where = `src/lib/changelog.json days[${i}]`;
+				if (!/^\d{4}-\d{2}-\d{2}$/.test(day?.date ?? "")) errors.push(`${where}: date must be YYYY-MM-DD`);
+				let n = 0;
+				for (const key of GROUP_KEYS) {
+					const items = day?.[key] ?? [];
+					if (!Array.isArray(items)) {
+						errors.push(`${where}.${key}: must be an array`);
+						continue;
+					}
+					for (const it of items) {
+						n++;
+						if (typeof it?.text !== "string" || !it.text) errors.push(`${where}.${key}: item without text`);
+						if (!(it?.pr === null || Number.isInteger(it?.pr))) errors.push(`${where}.${key}: pr must be a number or null`);
+						if (typeof it?.breaking !== "boolean") errors.push(`${where}.${key}: breaking must be a boolean`);
+						if (typeof it?.sha !== "string" || !/^[0-9a-f]{7,40}$/.test(it.sha)) errors.push(`${where}.${key}: sha must be a commit hash`);
+					}
+				}
+				if (n > 0) days.push(day);
+			});
+			if (days.length === 0) errors.push("src/lib/changelog.json: no entries; the page would be empty");
+		}
+	}
+
+	const page = htmlFiles.find((f) => f.endsWith("/changelog.html") || f.endsWith("\\changelog.html"));
+	if (!page) {
+		errors.push("expected prerendered page missing: changelog.html");
+	} else {
+		const html = readFileSync(page, "utf8");
+		for (const day of days) {
+			if (!html.includes(`<time datetime="${day.date}"`)) errors.push(`changelog.html: missing the ${day.date} section`);
+		}
+		const prs = days.flatMap((d) => GROUP_KEYS.flatMap((k) => d[k] ?? [])).filter((it) => it.pr);
+		for (const it of prs) {
+			if (!html.includes(`/pull/${it.pr}"`)) errors.push(`changelog.html: missing the link to PR #${it.pr}`);
+		}
+		if (!html.includes('type="application/atom+xml"')) errors.push("changelog.html: missing the Atom feed <link rel=alternate>");
+	}
+
+	try {
+		const xml = readFileSync(join(buildDir, "changelog.xml"), "utf8");
+		if (!xml.includes('<feed xmlns="http://www.w3.org/2005/Atom">')) errors.push("changelog.xml: not an Atom feed");
+		const entries = (xml.match(/<entry>/g) ?? []).length;
+		if (entries !== days.length) errors.push(`changelog.xml: ${entries} entries, expected ${days.length} (one per day)`);
+	} catch {
+		errors.push("changelog.xml: missing from build/");
+	}
+
+	for (const file of htmlFiles.filter((f) => !f.endsWith("404.html"))) {
+		const html = readFileSync(file, "utf8");
+		const links = (html.match(/href="\/changelog"/g) ?? []).length;
+		if (links < 2) errors.push(`${file.slice(buildDir.length + 1)}: nav and footer must both link /changelog (found ${links})`);
 	}
 }
 

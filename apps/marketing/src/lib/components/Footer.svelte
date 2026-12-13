@@ -18,6 +18,7 @@
 				<a href={SIGNUP_URL}>Sign up</a>
 				<a href={LOGIN_URL}>Sign in</a>
 				<a href="/docs">Docs</a>
+				<a href="/changelog">Changelog</a>
 			</div>
 			<div class="col">
 				<h4>Open source</h4>

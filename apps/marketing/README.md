@@ -14,6 +14,13 @@ npm test         # scripts/check-build.mjs — post-build assertions (CTA links,
 npm run deploy   # GATED: predeploy runs the marketing test subset first, then build + wrangler deploy
 ```
 
+## Changelog
+
+`/changelog` and the Atom feed `/changelog.xml` render `src/lib/changelog.json`.
+The merge orchestrator's `mchangelog` (format: json) appends each landing's
+`feat` / `fix` / `perf` / breaking commits to it, so don't restructure the
+file; fix wording by hand if needed. See SPEC-CLOUD.md "Public changelog".
+
 ## SEO
 
 - Every page renders `src/lib/components/Seo.svelte` exactly once — title,
