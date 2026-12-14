@@ -1,0 +1,14 @@
+Subject: An agent set up a Brainz workspace for you — review and approve
+
+Brainz
+
+AN AGENT SET UP A BRAINZ WORKSPACE
+
+An AI agent created a Brainz workspace (vault "Agent Vault") and wants to attach it to your email. The agent keeps access through its API key "agent-signup" (bz_a1B2c…). If you approve, the workspace becomes yours and stays; if you do nothing, it expires on its own. Review the details and decide below.
+
+This link expires in 24 hours and works once. If you didn't expect this, you can ignore it — nothing was attached to your email.
+
+Or paste this link:
+https://brainz.brownmatter.ai/claim/preview-token
+
+Brainz is a Brownmatter product.

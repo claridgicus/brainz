@@ -1,0 +1,14 @@
+Subject: Sign in to Brainz
+
+Brainz
+
+SIGN IN TO BRAINZ
+
+Click the button below to sign in. This link is single-use and expires in about 15 minutes. If you didn't request it, you can safely ignore this email.
+
+This link works once. Requesting a new one invalidates older links.
+
+Or paste this link:
+https://brainz.brownmatter.ai/api/auth/magic-link/verify?token=preview-token
+
+Brainz is a Brownmatter product.

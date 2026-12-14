@@ -24,7 +24,8 @@
     "test": "svelte-kit sync && vitest run",
     "e2e": "node scripts/e2e.mjs",
     "e2e:graph": "svelte-kit sync && node scripts/e2e-graph.mjs",
-    "perf:graph": "node scripts/graph-perf.mjs"
+    "perf:graph": "node scripts/graph-perf.mjs",
+    "email:preview": "email dev --dir src/lib/emails --port 3001"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.3.0",
@@ -33,6 +34,8 @@
     "@hono/mcp": "^0.1.4",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@opentelemetry/api": "^1.9.1",
+    "@react-email/components": "^1.0.12",
+    "@react-email/render": "2.3.1",
     "better-auth": "^1.3.0",
     "d3-force": "^3.0.0",
     "drizzle-orm": "^0.45.2",
@@ -40,6 +43,8 @@
     "marked": "^13.0.3",
     "mimetext": "^3.0.28",
     "postal-mime": "^2.7.6",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "zod": "^3.25.76"
   },
   "devDependencies": {
@@ -50,9 +55,12 @@
     "@types/better-sqlite3": "^7.6.13",
     "@types/d3-force": "^3.0.10",
     "@types/node": "^20.17.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
     "agent-browser": "^0.38.1",
     "better-sqlite3": "^12.11.1",
     "drizzle-kit": "^0.31.0",
+    "react-email": "^6.11.17",
     "svelte": "^5.30.0",
     "svelte-check": "^4.2.0",
     "typescript": "~5.5.4",
