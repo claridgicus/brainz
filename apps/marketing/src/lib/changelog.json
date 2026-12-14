@@ -1,7 +1,34 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "bc9b394f91d61cb190999b6235aace0ac8863bf2",
+  "mchangelog": "aeea9379726debfe09b8834de478903cd46f5285",
   "days": [
+    {
+      "date": "2026-12-14",
+      "added": [
+        {
+          "text": "Add a public changelog page and Atom feed",
+          "pr": 6,
+          "breaking": false,
+          "sha": "c1dd31f9aa5f4f5813f82bbe48fdeaacf47801dd"
+        },
+        {
+          "text": "Refuse duplicate tasks in create_task",
+          "pr": 4,
+          "breaking": true,
+          "sha": "2b538041e277f71c5bd9dc722fdbcbcc8773cae8"
+        }
+      ],
+      "fixed": [
+        {
+          "text": "Fail the cloud UI e2e when its browser is missing",
+          "pr": 5,
+          "breaking": false,
+          "sha": "aeea9379726debfe09b8834de478903cd46f5285"
+        }
+      ],
+      "improved": [],
+      "changed": []
+    },
     {
       "date": "2026-12-13",
       "added": [
