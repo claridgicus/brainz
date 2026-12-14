@@ -599,6 +599,19 @@ async function featuresTreeBrowserSteps() {
   })()`;
   const focused = await browserUntil(focusedExpr);
   step("browser: Open in graph selects, focuses and centres the node", focused === "centred", focused ?? browserDiagnostics());
+
+  // The Radial/Force toggle is the account pref graph.layoutKind: Force reaches
+  // GET /api/prefs, the next server render already highlights it, and Radial
+  // (the default) clears the row.
+  agentBrowser(["eval", `document.querySelector('[data-testid="layout-toggle"] button:nth-child(2)')?.click()`]);
+  const forced = await prefsUntil((p) => p["graph.layoutKind"] === "force");
+  step("browser: choosing Force stores graph.layoutKind in the account's prefs", forced !== null, JSON.stringify(forced));
+  const ssr = await api("GET", "/v/ui-vault");
+  const forceOn = typeof ssr.text === "string" && /aria-pressed="true"[^>]*>\s*Force/.test(ssr.text.replace(/<!--[^>]*-->/g, ""));
+  step("SSR: the workspace renders the stored layout (Force highlighted on first paint)", ssr.status === 200 && forceOn, `status ${ssr.status}`);
+  agentBrowser(["eval", `document.querySelector('[data-testid="layout-toggle"] button:nth-child(1)')?.click()`]);
+  const cleared = await prefsUntil((p) => !("graph.layoutKind" in p));
+  step("browser: back to Radial (the default) clears the pref", cleared !== null, JSON.stringify(cleared));
 }
 
 /**
@@ -695,7 +708,7 @@ async function api(method, pathname, { body, cookie = true } = {}) {
   } catch {
     /* non-JSON */
   }
-  return { status: res.status, json };
+  return { status: res.status, json, text };
 }
 
 // ------------------------------------------------------------------ wrangler

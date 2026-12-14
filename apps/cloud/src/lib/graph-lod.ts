@@ -211,6 +211,13 @@ export interface ViewState {
 	height: number;
 }
 
+/** Overrides for the auto-expansion thresholds (defaults: MIN_AUTO_K, EXPAND_PX, COLLAPSE_PX). */
+export interface AutoThresholds {
+	minAutoK?: number;
+	expandPx?: number;
+	collapsePx?: number;
+}
+
 export interface ExpansionCandidate {
 	id: string;
 	/** lower = higher priority */
@@ -222,7 +229,7 @@ export interface ExpansionCandidate {
  * cluster's footprint disc must intersect the (margined) viewport and, under the
  * `auto` policy, be big enough on screen — EXPAND_PX to open, COLLAPSE_PX to stay
  * open (hysteresis) — at a zoom of at least MIN_AUTO_K. `all` drops the size test; `none` admits only `manual`
- * (clicked-open) clusters. Lone concepts (size 1) qualify whenever on screen
+ * (clicked-open) clusters. `thresholds` override the zoom floor and px sizes (the radial layout's are lower). Lone concepts (size 1) qualify whenever on screen
  * (except under `none`). Sorted by priority: the distance from the viewport
  * centre to the disc's edge, minus a size bonus (bigger on screen first), a
  * sticky bonus for clusters already open and a large bonus for ones the user
@@ -235,7 +242,11 @@ export function expansionCandidates(
 	manual: ReadonlySet<string> = new Set(),
 	margin = 120,
 	policy: ExpandPolicy = "auto",
+	thresholds: AutoThresholds = {},
 ): ExpansionCandidate[] {
+	const minAutoK = thresholds.minAutoK ?? MIN_AUTO_K;
+	const expandPx = thresholds.expandPx ?? EXPAND_PX;
+	const collapsePx = thresholds.collapsePx ?? COLLAPSE_PX;
 	const cx = view.width / 2;
 	const cy = view.height / 2;
 	const out: ExpansionCandidate[] = [];
@@ -249,7 +260,7 @@ export function expansionCandidates(
 		if (sx + rho < -m || sx - rho > view.width + m || sy + rho < -m || sy - rho > view.height + m) continue;
 		if (!isManual) {
 			if (policy === "none") continue;
-			if (policy === "auto" && c.size > 1 && (rho < (was ? COLLAPSE_PX : EXPAND_PX) || view.k < MIN_AUTO_K * (was ? 0.85 : 1))) continue;
+			if (policy === "auto" && c.size > 1 && (rho < (was ? collapsePx : expandPx) || view.k < minAutoK * (was ? 0.85 : 1))) continue;
 		}
 		const d = Math.max(0, Math.hypot(sx - cx, sy - cy) - rho);
 		out.push({ id: c.id, score: d - SIZE_PRIORITY * rho - (was ? STICKY_PX : 0) - (isManual ? 1e6 : 0) });

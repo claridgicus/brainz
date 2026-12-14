@@ -527,6 +527,8 @@ export const PREF_REGISTRY = {
     scope: "account",
     value: z.enum(["status", "concept", "priority", "takenBy", "epic"]),
   },
+  /** The graph workspace's layout; absent = radial (the default). */
+  "graph.layoutKind": { scope: "account", value: z.enum(["radial", "force"]) },
   /** Type chips switched on in the graph's manual filter mode. */
   "graph.typeFilters": { scope: "vault", value: z.array(z.string().min(1).max(64)).max(64) },
   /** Semantic-zoom LOD ("auto") or the chips ("manual"). */

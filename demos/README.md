@@ -59,7 +59,7 @@ embeds them with `$lib/components/Demo.svelte`:
 | id | what it shows |
 |---|---|
 | `consent-and-connect` | An app registers over OAuth (DCR) and opens the consent page; seven vaults put the picker in search mode; search, pick Brainz demo and Mobile app, drop the pre-ticked one, Allow; the app's callback gets a code (asserted). |
-| `dashboard-graph` | Dashboard → the vault's graph settling → search "lead scoring" → the spec's panel and links → hop along one → the task board. |
+| `dashboard-graph` | Dashboard → the vault's radial graph (vault at the centre, domain sectors) → a look at the Force toggle and back → search "lead scoring" → the spec's panel: its path to the vault, then its links → hop along one → the task board. |
 | `openai-review` | The Brainz-side shots of the OpenAI review video: title card, the PostHog decision (what test case P5 writes) in the graph linked to Lead Scoring, end card. The ChatGPT shots are recorded by hand — see `docs/submissions/openai.md`, "Recording the demo video". |
 
 ## Adding a demo

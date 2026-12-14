@@ -55,6 +55,15 @@ describe("validatePref", () => {
     expect(validatePref("nope", 1)).toEqual({ ok: false, error: 'unknown preference "nope"' });
   });
 
+  it("graph.layoutKind is an account pref: radial or force", () => {
+    expect(parsePrefKey("graph.layoutKind")).toEqual({ name: "graph.layoutKind", vaultId: null });
+    expect(parsePrefKey("vault:v1:graph.layoutKind")).toBeNull(); // not per vault
+    expect(validatePref("graph.layoutKind", "force")).toMatchObject({ ok: true, value: "force" });
+    expect(validatePref("graph.layoutKind", "radial")).toMatchObject({ ok: true, value: "radial" });
+    expect(validatePref("graph.layoutKind", "tree")).toMatchObject({ ok: false });
+    expect(validatePref("graph.layoutKind", null)).toMatchObject({ ok: false });
+  });
+
   it("refuses values over the size cap", () => {
     const anchors: Record<string, { x: number; y: number }> = {};
     for (let i = 0; prefValueBytes(anchors) <= PREF_VALUE_MAX_BYTES; i++) {

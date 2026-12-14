@@ -1,5 +1,5 @@
 <script lang="ts">
-	import GraphMotif from "$lib/components/GraphMotif.svelte";
+	import RadialMotif from "$lib/components/RadialMotif.svelte";
 	import Seo from "$lib/components/Seo.svelte";
 	import { AGENT_MCP_URL, APP_URL, GITHUB_URL, MCP_URL, SIGNUP_URL } from "$lib/links";
 
@@ -74,8 +74,8 @@ Scores leads 0-100. Recomputed on every
 		</div>
 		<div class="hero-visual" aria-hidden="false">
 			<div class="specimen">
-				<div class="specimen-bar"><span>brainz.brownmatter.ai</span><span>/ billing</span></div>
-				<GraphMotif />
+				<div class="specimen-bar"><span>brainz.brownmatter.ai</span><span>/ brainz-demo</span></div>
+				<RadialMotif />
 			</div>
 		</div>
 	</div>
