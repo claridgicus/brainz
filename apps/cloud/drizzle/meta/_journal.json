@@ -120,6 +120,13 @@
       "when": 1793340565321,
       "tag": "0016_support_inbox",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1797151726838,
+      "tag": "0017_user_prefs",
+      "breakpoints": true
     }
   ]
 }

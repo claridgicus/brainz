@@ -7,6 +7,8 @@
 import type { z } from "zod";
 import {
   accountDreamingSchema,
+  prefResponseSchema,
+  prefsResponseSchema,
   apiConceptSchema,
   burndownResponseSchema,
   type BurndownResultWire,
@@ -376,6 +378,20 @@ export function createApi(fetchFn: Fetch) {
     },
     async revokeKey(keyId: string): Promise<void> {
       await expectNoContent(await fetchFn(`/api/keys/${enc(keyId)}`, { method: "DELETE" }));
+    },
+
+    // --------------------------------------------------- view preferences
+    /** Every view preference of the signed-in account, key → value. */
+    async getPrefs(): Promise<Record<string, unknown>> {
+      return (await request(prefsResponseSchema, "/api/prefs")).prefs;
+    },
+    /** Set one view preference (key/value shapes: PREF_REGISTRY in contracts). */
+    putPref(key: string, value: unknown) {
+      return request(prefResponseSchema, `/api/prefs/${enc(key)}`, { method: "PUT", body: { value } });
+    },
+    /** Clear one view preference. */
+    deletePref(key: string) {
+      return request(prefResponseSchema, `/api/prefs/${enc(key)}`, { method: "DELETE" });
     },
 
     // ---------------------------------------------- account dreaming / BYOK

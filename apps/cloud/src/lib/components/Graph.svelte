@@ -27,6 +27,7 @@
 		type SimulationNodeDatum,
 	} from "d3-force";
 	import type { ConceptTypeEntry, Edge, GraphNode, GraphPayload } from "@brainz/contracts";
+	import { usePrefs } from "$lib/prefs";
 	import {
 		ALL_TYPES,
 		adjacency,
@@ -47,6 +48,7 @@
 		isEdgeDimmed,
 		radiusForTypeDegree,
 		registryView,
+		roundAnchors,
 		serializeAnchors,
 		setAnchor,
 		typesVisibleAtZoom,
@@ -67,7 +69,6 @@
 		buildClusters,
 		clusterFootprint,
 		clusterLinks,
-		expandPolicyKey,
 		expandScaleFor,
 		expansionCandidates,
 		parseExpandPolicy,
@@ -139,6 +140,8 @@
 		 * the parent can reflect which types the LOD is currently showing. */
 		onlodchange?: (types: string[]) => void;
 	} = $props();
+	/** View preferences (expand policy, anchors): the account's, or local on the public viewer. */
+	const prefs = usePrefs();
 
 	// Registry-derived views: `regView` feeds weight-based LOD ranks + node sizing;
 	// `colors` maps type key → hex (custom types included). Recomputed only when the
@@ -286,13 +289,7 @@
 	function loadExpandPolicy(): void {
 		if (policyFor === vaultId) return;
 		policyFor = vaultId;
-		let raw: string | null = null;
-		try {
-			raw = typeof localStorage === "undefined" ? null : localStorage.getItem(expandPolicyKey(vaultId));
-		} catch {
-			/* storage disabled */
-		}
-		expandPolicy = parseExpandPolicy(raw);
+		expandPolicy = parseExpandPolicy(prefs.get("graph.expandPolicy", vaultId));
 	}
 	/**
 	 * Set the cluster expansion policy (exported for parents/tests): "all" opens
@@ -303,14 +300,8 @@
 		expandPolicy = next;
 		policyFor = vaultId;
 		if (next !== "none") manualOpen.clear();
-		try {
-			if (typeof localStorage !== "undefined") {
-				if (next === "auto") localStorage.removeItem(expandPolicyKey(vaultId));
-				else localStorage.setItem(expandPolicyKey(vaultId), next);
-			}
-		} catch {
-			/* storage full/disabled — in-memory policy still applies */
-		}
+		if (next === "auto") prefs.remove("graph.expandPolicy", vaultId);
+		else prefs.set("graph.expandPolicy", next, vaultId);
 		if (mode === "tree") scheduleLod();
 	}
 	/** The control's buttons: clicking the active one returns to auto. */
@@ -371,10 +362,14 @@
 
 	// ------------------------------------------------------------ drag anchors
 	// User-dropped nodes are pinned (fx/fy kept) and their position persisted per
-	// vault in localStorage, restored on mount so the layout survives reloads.
-	// Cluster discs anchor under their `@c:` unit id (never a concept slug).
+	// vault as an account view preference (see $lib/prefs), restored on mount so
+	// the layout survives reloads. A map too big for a preference stays in this
+	// browser's localStorage instead. Cluster discs anchor under their `@c:` unit
+	// id (never a concept slug).
 	let anchors: AnchorMap = {};
 	function loadAnchors(): AnchorMap {
+		const stored = prefs.get("graph.anchors", vaultId);
+		if (stored) return { ...stored };
 		if (typeof localStorage === "undefined") return {};
 		try {
 			return deserializeAnchors(localStorage.getItem(anchorStorageKey(vaultId)));
@@ -383,9 +378,14 @@
 		}
 	}
 	function saveAnchors(): void {
+		const rounded = roundAnchors(anchors);
+		const empty = Object.keys(rounded).length === 0;
+		const inPrefs = !empty && prefs.set("graph.anchors", rounded, vaultId);
+		if (!inPrefs) prefs.remove("graph.anchors", vaultId);
 		if (typeof localStorage === "undefined") return;
 		try {
-			localStorage.setItem(anchorStorageKey(vaultId), serializeAnchors(anchors));
+			if (inPrefs || empty) localStorage.removeItem(anchorStorageKey(vaultId));
+			else localStorage.setItem(anchorStorageKey(vaultId), serializeAnchors(rounded));
 		} catch {
 			/* storage full/disabled — in-memory anchors still hold for this session */
 		}
@@ -1820,6 +1820,7 @@
 	 */
 	export function resetGraph(): void {
 		anchors = {};
+		prefs.remove("graph.anchors", vaultId);
 		if (typeof localStorage !== "undefined") {
 			try {
 				localStorage.removeItem(anchorStorageKey(vaultId));

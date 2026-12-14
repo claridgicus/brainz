@@ -1,35 +1,37 @@
 <script lang="ts">
 	import { onMount } from "svelte";
+	import { usePrefs } from "$lib/prefs";
 
 	type Pref = "system" | "light" | "dark";
 	const ORDER: Pref[] = ["system", "light", "dark"];
 	const LABEL: Record<Pref, string> = { system: "Auto", light: "Light", dark: "Dark" };
-	const KEY = "brainz-theme";
 
-	let pref = $state<Pref>("system");
+	// The theme is an account view preference (see $lib/prefs); the (app) layout
+	// applies it to <html data-theme>, and the store mirrors it to localStorage
+	// for app.html's pre-paint script.
+	const prefs = usePrefs();
+	let pref = $state<Pref>(prefs.get("theme") ?? "system");
 	let hydrated = $state(false);
 
 	onMount(() => {
-		try {
-			const v = localStorage.getItem(KEY);
-			if (v === "light" || v === "dark") pref = v;
-		} catch {
-			/* storage blocked: follow the OS */
-		}
+		const unsubscribe = prefs.subscribe((p) => {
+			pref = p.get("theme") ?? "system";
+		});
 		hydrated = true;
+		return unsubscribe;
 	});
 
 	function cycle(): void {
-		pref = ORDER[(ORDER.indexOf(pref) + 1) % ORDER.length]!;
+		const next = ORDER[(ORDER.indexOf(pref) + 1) % ORDER.length]!;
 		const root = document.documentElement;
-		if (pref === "system") delete root.dataset["theme"];
-		else root.dataset["theme"] = pref;
-		try {
-			if (pref === "system") localStorage.removeItem(KEY);
-			else localStorage.setItem(KEY, pref);
-		} catch {
-			/* not persisted; still applies for this page */
+		if (next === "system") {
+			delete root.dataset["theme"];
+			prefs.remove("theme");
+		} else {
+			root.dataset["theme"] = next;
+			prefs.set("theme", next);
 		}
+		pref = next;
 	}
 </script>
 

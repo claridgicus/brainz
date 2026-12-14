@@ -1,11 +1,23 @@
 import { redirect } from "@sveltejs/kit";
+import { loadPrefs, type PrefsDb } from "$lib/server/prefs";
 import type { LayoutServerLoad } from "./$types";
 
 /** Session guard for the whole (app) group: anonymous visitors go to /login
- * and come back to where they were headed via ?next=. */
-export const load: LayoutServerLoad = async ({ locals, url }) => {
-  if (!locals.user) {
+ * and come back to where they were headed via ?next=. Also hands the account's
+ * view preferences to the prefs store (null when D1 can't be read: the page
+ * still renders, on the browser's cached copy). */
+export const load: LayoutServerLoad = async ({ locals, url, platform }) => {
+  // `url` is read only for anonymous visitors, so a signed-in client navigation
+  // doesn't re-run this load (or re-query the prefs).
+  const user = locals.user;
+  if (!user) {
     redirect(302, `/login?next=${encodeURIComponent(url.pathname + url.search)}`);
   }
-  return { user: locals.user };
+  let prefs: Record<string, unknown> | null = null;
+  try {
+    if (platform?.env.DB) prefs = await loadPrefs(platform.env.DB as unknown as PrefsDb, user.id);
+  } catch (err) {
+    console.error("prefs load failed:", err);
+  }
+  return { user, prefs };
 };

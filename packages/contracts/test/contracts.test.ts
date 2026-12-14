@@ -55,7 +55,11 @@ import {
 } from "../src/index.js";
 
 describe("CONTRACTS_VERSION", () => {
-  it('is "29"', () => {
+  it('is "30"', () => {
+    // 30: per-account view preferences — PREF_REGISTRY / parsePrefKey /
+    //     validatePref, prefsResponseSchema, prefPutRequestSchema,
+    //     prefResponseSchema for GET /api/prefs and PUT|DELETE /api/prefs/:key.
+    //     Additive.
     // 29: create guard — create_task gains duplicateOf / reopen / force; its
     //     output carries `resolution` (+ reopened / relatedTo); a refusal is
     //     createTaskConflictSchema (exists | similar with candidates); REST
@@ -129,7 +133,7 @@ describe("CONTRACTS_VERSION", () => {
     //     MCP tool (remove a concept + its edges; idempotent no-op on missing id).
     // 8: Wave M — vault membership & email invites (role on vault shapes,
     //    member/invite schemas + endpoints).
-    expect(CONTRACTS_VERSION).toBe("29");
+    expect(CONTRACTS_VERSION).toBe("30");
   });
 });
 

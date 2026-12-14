@@ -23,6 +23,7 @@ import {
 	planEdges,
 	radiusForTypeDegree,
 	registryView,
+	roundAnchors,
 	serializeAnchors,
 	setAnchor,
 	signalRank,
@@ -402,6 +403,14 @@ describe("anchorStorageKey", () => {
 	it("namespaces the key per vault", () => {
 		expect(anchorStorageKey("v1")).toBe("brainz:graph:anchors:v1");
 		expect(anchorStorageKey("v2")).not.toBe(anchorStorageKey("v1"));
+	});
+});
+
+describe("roundAnchors", () => {
+	it("rounds every anchor to whole units without touching the input", () => {
+		const anchors: AnchorMap = { a: { x: 10.4, y: -20.6 }, b: { x: 3.5, y: 0 } };
+		expect(roundAnchors(anchors)).toEqual({ a: { x: 10, y: -21 }, b: { x: 4, y: 0 } });
+		expect(anchors.a).toEqual({ x: 10.4, y: -20.6 });
 	});
 });
 

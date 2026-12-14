@@ -71,6 +71,12 @@
 			of dreaming cost per account.
 		</li>
 		<li>
+			<strong>View preferences:</strong> your display settings in the app (theme, graph filters and
+			layout, pinned node positions, board grouping), so they follow you to any browser you sign in
+			on. They are kept until you change them; a vault's preferences are deleted with the vault, and
+			all of them with your account.
+		</li>
+		<li>
 			<strong>Abuse prevention:</strong> the email address and IP address of each sign-in link
 			request, and the IP address of each agent signup and each public-vault read, used for rate
 			limits. When an app registers for OAuth we record the IP address (for IPv6, its /48 network)

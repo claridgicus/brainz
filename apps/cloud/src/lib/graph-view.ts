@@ -579,6 +579,16 @@ export function deserializeAnchors(raw: string | null | undefined): AnchorMap {
 	return out;
 }
 
+/**
+ * Round every anchor to whole graph units: sub-pixel precision is noise, and
+ * the anchor map is stored as an account preference with a size cap.
+ */
+export function roundAnchors(anchors: AnchorMap): AnchorMap {
+	const out: AnchorMap = {};
+	for (const [id, a] of Object.entries(anchors)) out[id] = { x: Math.round(a.x), y: Math.round(a.y) };
+	return out;
+}
+
 /** Serialize an anchor map for storage (stable — plain JSON). */
 export function serializeAnchors(anchors: AnchorMap): string {
 	return JSON.stringify(anchors);

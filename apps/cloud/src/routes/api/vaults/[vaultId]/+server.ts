@@ -11,6 +11,7 @@ import { and, count, eq, ne } from "drizzle-orm";
 import { guarded, HttpError, parseBody, requirePlatform } from "$lib/server/api-util";
 import { createDb, schema } from "$lib/server/db";
 import { prepareGrantsForVaultDelete } from "$lib/server/oauth";
+import { deleteVaultPrefs, type PrefsDb } from "$lib/server/prefs";
 import { requireVaultAccess } from "$lib/server/vault-access";
 import { vaultClient } from "$lib/server/vault-client";
 
@@ -87,6 +88,8 @@ export const DELETE = guarded(async (event) => {
   // vault they cover; single/selected grants left with nothing are deleted;
   // an "all" grant left with nothing lives on (anchor → NULL).
   await prepareGrantsForVaultDelete(platform.env.DB, vault.id);
+  // Everyone's view preferences for this vault go with it.
+  await deleteVaultPrefs(platform.env.DB as unknown as PrefsDb, vault.id);
   await db.delete(schema.vault).where(eq(schema.vault.id, vault.id));
   return new Response(null, { status: 204 });
 });
