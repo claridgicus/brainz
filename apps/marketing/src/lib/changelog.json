@@ -1,6 +1,6 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "3319b64bf986ebdfc1c23f4786c937f61c1dc1a1",
+  "mchangelog": "943d4be996e348e13e52dbbfb5cb9bb12a9986dc",
   "days": [
     {
       "date": "2026-12-14",
@@ -25,6 +25,12 @@
         }
       ],
       "fixed": [
+        {
+          "text": "Rebuild emails on React Email so Outlook renders them",
+          "pr": 9,
+          "breaking": false,
+          "sha": "943d4be996e348e13e52dbbfb5cb9bb12a9986dc"
+        },
         {
           "text": "Fail the cloud UI e2e when its browser is missing",
           "pr": 5,
