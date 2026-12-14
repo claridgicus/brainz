@@ -79,6 +79,8 @@ export async function launch({ width = 1600, height = 1000, headless = true } = 
 		"about:blank",
 	];
 	if (headless) args.unshift("--headless=new");
+	// Chrome refuses to start as root without this (CI and check boxes run as root).
+	if (process.getuid?.() === 0) args.unshift("--no-sandbox");
 	// Extra flags, e.g. CHROME_FLAGS="--use-angle=vulkan --ignore-gpu-blocklist" for GPU raster.
 	if (process.env.CHROME_FLAGS) args.unshift(...process.env.CHROME_FLAGS.split(/\s+/).filter(Boolean));
 	const proc = spawn(bin, args, { stdio: ["ignore", "ignore", "pipe"] });
@@ -93,7 +95,7 @@ export async function launch({ width = 1600, height = 1000, headless = true } = 
 				resolve(m[1]);
 			}
 		});
-		proc.on("exit", (code) => reject(new Error(`Chrome exited (${code})`)));
+		proc.on("exit", (code) => reject(new Error(`Chrome exited (${code}): ${buf.trim().slice(-800)}`)));
 	});
 	const port = new URL(wsUrl).port;
 	const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
