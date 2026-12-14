@@ -1,10 +1,16 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "943d4be996e348e13e52dbbfb5cb9bb12a9986dc",
+  "mchangelog": "af0b305f510caf8e41f1f9c8c0ea1f44cb2ae602",
   "days": [
     {
       "date": "2026-12-14",
       "added": [
+        {
+          "text": "Radial layout — vault at the centre, domain sectors, path to the vault, Radial/Force toggle",
+          "pr": 3,
+          "breaking": false,
+          "sha": "af0b305f510caf8e41f1f9c8c0ea1f44cb2ae602"
+        },
         {
           "text": "Remember view preferences per account",
           "pr": 7,
