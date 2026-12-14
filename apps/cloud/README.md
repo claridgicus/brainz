@@ -84,16 +84,20 @@ manual fallback.
 Every green `ci` run of a push to `main` deploys that commit to production:
 
 1. **Guard** (`scripts/deploy-target.mjs`). The CI'd sha deploys when it is
-   the tip of main. When every later commit skips CI **and** only touches
+   the tip of main. Otherwise the newest later commit that runs CI decides:
+   - its `ci` run is still going: this run cancels itself, because that
+     commit's own deploy run ships everything;
+   - its `ci` run passed: this run ships the tip (that commit's queued deploy
+     may have been dropped, since a concurrency group keeps one pending run);
+   - its `ci` run failed, or it has none (it was pushed together under a
+     skip-ci head commit): the run is **blocked** and fails with the reason.
+
+   Commits after the newest CI'd one ship only if they skip CI and touch only
    `apps/marketing/src/lib/changelog.json` (the merge orchestrator's
-   `docs(changelog)` commit right after each landing), the run deploys the tip
-   instead, because no CI run will come for it. When a later commit has its
-   own `ci` run, this run cancels itself and that run deploys. Anything else
-   (a skip-ci commit touching other files, or a commit with no `ci` run
-   because it was pushed together under a skip-ci head commit) **blocks**
-   the run, which fails with the reason. So the changelog commit must be its
-   own push, after the landing's. Runs never overlap (concurrency group
-   `deploy-production`), and a burst of landings deploys once.
+   `docs(changelog)` commit right after each landing); anything else blocks.
+   So the changelog commit must be its own push, after the landing's. Runs
+   never overlap (concurrency group `deploy-production`), and a burst of
+   landings deploys once.
 2. **Backup.** The run summary records the D1 Time Travel bookmark taken
    before migrating. When migrations are pending, `wrangler d1 export brainz
    --remote` is encrypted with `age` to the `D1_BACKUP_AGE_RECIPIENT` public

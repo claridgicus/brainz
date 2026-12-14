@@ -54,9 +54,29 @@ describe("decideTarget", () => {
     expect(d.reason).toContain("outside");
   });
 
-  it("is superseded when a later commit has its own ci run", () => {
-    const d = decideTarget({ ...base, tip: C, later: [changelogCommit(B), featCommit(C)], ciRun: runs({ [C]: green }) });
+  it("is superseded while a later commit's ci run is still going", () => {
+    const running = { status: "in_progress", conclusion: null };
+    const d = decideTarget({ ...base, tip: C, later: [changelogCommit(B), featCommit(C)], ciRun: runs({ [C]: running }) });
     expect(d).toMatchObject({ action: "superseded", target: A });
+  });
+
+  it("ships the tip when a later commit's ci already passed (its own queued deploy may have been dropped)", () => {
+    // Y (=B) went green and queued; a re-run of older X (=A) replaced Y's pending deploy in the group.
+    const d = decideTarget({ ...base, tip: C, later: [featCommit(B), changelogCommit(C)], ciRun: runs({ [B]: green }) });
+    expect(d).toMatchObject({ action: "deploy", target: C });
+  });
+
+  it("blocks when main is red at a later commit", () => {
+    const red = { status: "completed", conclusion: "failure" };
+    const d = decideTarget({ ...base, later: [featCommit(B)], ciRun: runs({ [B]: red }) });
+    expect(d).toMatchObject({ action: "blocked", target: A });
+    expect(d.reason).toContain("main is red");
+  });
+
+  it("blocks an ungated skip-ci commit after a later green commit", () => {
+    const hotfix = { sha: C, message: "fix(cloud): hotfix [skip ci]", files: ["apps/cloud/src/x.ts"] };
+    const d = decideTarget({ ...base, tip: C, later: [featCommit(B), hotfix], ciRun: runs({ [B]: green }) });
+    expect(d).toMatchObject({ action: "blocked", target: A });
   });
 
   it("blocks when a later commit has no ci run (GitHub reads the skip marker only on a push's head commit)", () => {

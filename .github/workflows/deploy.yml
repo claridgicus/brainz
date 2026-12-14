@@ -3,10 +3,9 @@
 # Per the auto-deploy decision (James, 2026-12-14): every green `ci` run on a
 # push to main deploys main. In order:
 #   1. guard     apps/cloud/scripts/deploy-target.mjs picks the commit: the
-#                CI'd sha when it is the tip of main; the tip when every later
-#                commit skips CI (the merge orchestrator's changelog commit
-#                after each landing); superseded (cancels itself) when a later
-#                commit has its own CI run; blocked (fails) otherwise
+#                tip of main, unless the newest later commit that runs CI is
+#                still in CI (superseded: cancel) or red / has no CI run
+#                (blocked: fail). Changelog-only skip-ci commits ship along.
 #   2. backup    D1 Time Travel bookmark (always) and, when migrations are
 #                pending, an age-encrypted `wrangler d1 export` kept as a 7-day
 #                artifact (ciphertext only: this repo is public)
@@ -192,6 +191,8 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npx wrangler d1 migrations apply brainz --remote
 
+      # `deployed=true` is written the moment wrangler succeeds, so the smoke
+      # check and rollback still run if anything after it in the step fails.
       - name: Deploy apps/cloud
         id: cloud
         working-directory: apps/cloud
@@ -201,6 +202,7 @@ jobs:
           WRANGLER_OUTPUT_FILE_PATH: ${{ runner.temp }}/wrangler-cloud.ndjson
         run: |
           npx wrangler deploy --message "deploy.yml ${TARGET_SHA:0:7}"
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
           version=$(jq -r 'select(.type == "deploy") | .version_id' "$WRANGLER_OUTPUT_FILE_PATH" | tail -1)
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Deployed cloud version \`$version\`." >> "$GITHUB_STEP_SUMMARY"
@@ -219,6 +221,7 @@ jobs:
           WRANGLER_OUTPUT_FILE_PATH: ${{ runner.temp }}/wrangler-marketing.ndjson
         run: |
           npx wrangler deploy --message "deploy.yml ${TARGET_SHA:0:7}"
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
           version=$(jq -r 'select(.type == "deploy") | .version_id' "$WRANGLER_OUTPUT_FILE_PATH" | tail -1)
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Deployed marketing version \`$version\`." >> "$GITHUB_STEP_SUMMARY"
@@ -227,32 +230,38 @@ jobs:
       # so a broken cloud deploy is always caught and rolled back.
       - name: Smoke check production
         id: smoke
-        if: always() && steps.cloud.outcome == 'success'
+        if: always() && steps.cloud.outputs.deployed == 'true'
         run: node apps/cloud/scripts/smoke-prod.mjs
 
+      # Rolls back each Worker this run deployed; reports only what actually
+      # rolled back.
       - name: Roll back
+        id: rollback
         if: always() && steps.smoke.outcome == 'failure'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUD_DEPLOYED: ${{ steps.cloud.outcome == 'success' }}
-          MARKETING_DEPLOYED: ${{ steps.marketing.outcome == 'success' }}
+          CLOUD_DEPLOYED: ${{ steps.cloud.outputs.deployed }}
+          MARKETING_DEPLOYED: ${{ steps.marketing.outputs.deployed }}
           CLOUD_BEFORE: ${{ steps.before.outputs.cloud }}
           MARKETING_BEFORE: ${{ steps.before.outputs.marketing }}
         run: |
           status=0
-          for v in "$CLOUD_BEFORE" "$MARKETING_BEFORE"; do
-            [ -n "$v" ] && [ "$v" != "null" ] || { echo "::error::no recorded previous version to roll back to"; exit 1; }
-          done
-          if [ "$CLOUD_DEPLOYED" = "true" ]; then
-            (cd apps/cloud && npx wrangler rollback "$CLOUD_BEFORE" -y -m "smoke check failed for ${TARGET_SHA:0:7}") || status=1
-            echo "Rolled cloud back to \`$CLOUD_BEFORE\`." >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if [ "$MARKETING_DEPLOYED" = "true" ]; then
-            (cd apps/marketing && npx wrangler rollback "$MARKETING_BEFORE" -y -m "smoke check failed for ${TARGET_SHA:0:7}") || status=1
-            echo "Rolled marketing back to \`$MARKETING_BEFORE\`." >> "$GITHUB_STEP_SUMMARY"
-          fi
-          echo "::error title=Deploy rolled back::the smoke check failed for $TARGET_SHA; production is back on the previous Worker versions (D1 migrations stay applied)."
+          roll() { # <app dir> <name> <previous version>
+            if [ -z "$3" ] || [ "$3" = "null" ]; then
+              echo "::error::no recorded previous $2 version: $2 NOT rolled back, the new version is still live"
+              echo "$2: NOT rolled back (no recorded previous version)." >> "$GITHUB_STEP_SUMMARY"
+              status=1
+            elif (cd "$1" && npx wrangler rollback "$3" -y -m "smoke check failed for ${TARGET_SHA:0:7}"); then
+              echo "Rolled $2 back to \`$3\`." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::error::wrangler rollback of $2 to $3 failed: the new $2 version is still live"
+              echo "$2: rollback FAILED, the new version is still live." >> "$GITHUB_STEP_SUMMARY"
+              status=1
+            fi
+          }
+          [ "$CLOUD_DEPLOYED" != "true" ] || roll apps/cloud cloud "$CLOUD_BEFORE"
+          [ "$MARKETING_DEPLOYED" != "true" ] || roll apps/marketing marketing "$MARKETING_BEFORE"
           exit $status
 
       # Say plainly what is live. Marketing failing after cloud deployed (and
@@ -261,18 +270,22 @@ jobs:
       - name: Report failure
         if: failure()
         env:
-          CLOUD: ${{ steps.cloud.outcome }}
+          CLOUD_DEPLOYED: ${{ steps.cloud.outputs.deployed }}
           CLOUD_VERSION: ${{ steps.cloud.outputs.version }}
           MARKETING: ${{ steps.marketing.outcome }}
           SMOKE: ${{ steps.smoke.outcome }}
+          ROLLBACK: ${{ steps.rollback.outcome }}
         run: |
           sha=${TARGET_SHA:-$DEPLOY_SHA}
-          if [ "$CLOUD" = "success" ] && [ "$SMOKE" = "success" ]; then
-            echo "::error title=Deploy partly failed::the NEW cloud version $CLOUD_VERSION ($sha) is LIVE and passed the smoke check, but apps/marketing ($MARKETING) did not deploy: brownmatter.ai still serves the previous marketing version. Re-run or dispatch to finish."
-            echo "**Result: PARTIAL.** Cloud \`${sha:0:7}\` (version \`$CLOUD_VERSION\`) is LIVE; marketing is not deployed." >> "$GITHUB_STEP_SUMMARY"
-          elif [ "$SMOKE" = "failure" ]; then
-            echo "::error title=Deploy failed::$sha failed its smoke check; see Roll back for the versions now live."
+          if [ "$SMOKE" = "failure" ] && [ "$ROLLBACK" = "success" ]; then
+            echo "::error title=Deploy rolled back::$sha failed its smoke check; production is back on the previous Worker versions (D1 migrations stay applied)."
             echo "**Result: FAILED** (smoke check; rolled back)." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$SMOKE" = "failure" ]; then
+            echo "::error title=Deploy failed, rollback incomplete::$sha failed its smoke check and did not fully roll back; see Roll back for what is live. Act now."
+            echo "**Result: FAILED, rollback incomplete.**" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$CLOUD_DEPLOYED" = "true" ] && [ "$SMOKE" = "success" ]; then
+            echo "::error title=Deploy partly failed::the NEW cloud version $CLOUD_VERSION ($sha) is LIVE and passed the smoke check, but a later step failed (apps/marketing: $MARKETING); brownmatter.ai may still serve the previous marketing version. Re-run or dispatch to finish."
+            echo "**Result: PARTIAL.** Cloud \`${sha:0:7}\` (version \`$CLOUD_VERSION\`) is LIVE; marketing: $MARKETING." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "::error title=Deploy failed::$sha did not reach production; the previous Worker versions are still live."
             echo "**Result: FAILED.**" >> "$GITHUB_STEP_SUMMARY"

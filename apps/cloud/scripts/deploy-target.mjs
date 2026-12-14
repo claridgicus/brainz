@@ -8,18 +8,23 @@
  *   node apps/cloud/scripts/deploy-target.mjs --dispatch     (manual run)
  *
  * Outcomes (`action=`):
- * - deploy      ship `target`. The CI'd sha when it is the tip of main, or the
- *               tip when every later commit skips CI AND only touches
- *               SKIP_CI_PATHS (the merge orchestrator's `docs(changelog)`
- *               commit right after each landing): no CI run will come for it,
- *               and it carries no gated code.
- * - superseded  the newest later commit that runs CI has its own `ci` run,
- *               whose deploy run ships everything. This run cancels itself.
- * - blocked     main holds a commit that will never be gated (a skip-ci commit
- *               outside SKIP_CI_PATHS, or a commit with no `ci` run because it
- *               was pushed under a skip-ci head), or, on a manual run, main's
- *               newest CI'd commit failed or is still running. The run fails
- *               with the reason; a later green CI run (or a dispatch) retries.
+ * The newest later commit that runs CI ("next") decides:
+ * - deploy      ship `target` = the tip of main. Either the CI'd sha is the
+ *               tip, or next's `ci` run already passed (its own deploy run may
+ *               have been dropped from the concurrency queue, so this run ships
+ *               it rather than leave it stranded), or there is no next and the
+ *               later commits are all skip-ci. Commits after the gated sha must
+ *               skip CI AND only touch SKIP_CI_PATHS (the merge orchestrator's
+ *               `docs(changelog)` commit right after each landing): no CI run
+ *               will come for them, and they carry no gated code.
+ * - superseded  next's `ci` run is still going; its deploy run ships
+ *               everything. This run cancels itself.
+ * - blocked     next's `ci` run failed (main is red); next has no `ci` run (it
+ *               was pushed under a skip-ci head); a skip-ci commit after the
+ *               gated sha touches files outside SKIP_CI_PATHS; or, on a manual
+ *               run, main's newest CI'd commit failed or is still running. The
+ *               run fails with the reason; a later green CI run (or a dispatch)
+ *               retries.
  *
  * Writes `action`, `target`, `deploy_sha`, `tip` and `reason` to $GITHUB_OUTPUT
  * and stdout.
@@ -53,20 +58,30 @@ export function decideTarget({ deploySha, tip, onMain, later, ciRun }) {
   if (!onMain) return { action: "superseded", target: deploySha, reason: `${short(deploySha)} is not on main any more` };
   if (deploySha === tip) return { action: "deploy", target: tip, reason: "tip of main" };
 
-  const gated = later.filter((c) => !skipsCi(c.message));
-  if (gated.length > 0) {
-    const next = gated[gated.length - 1];
-    if (ciRun(next.sha)) {
-      return { action: "superseded", target: deploySha, reason: `${short(next.sha)} has its own ci run, whose deploy ships it` };
+  const gatedIdx = later.findLastIndex((c) => !skipsCi(c.message));
+  let gatedNote = "";
+  if (gatedIdx >= 0) {
+    const next = later[gatedIdx];
+    const run = ciRun(next.sha);
+    if (!run) {
+      return {
+        action: "blocked",
+        target: deploySha,
+        reason: `${short(next.sha)} on main has no ci run (pushed together with a skip-ci commit?); push a commit that runs ci`,
+      };
     }
-    return {
-      action: "blocked",
-      target: deploySha,
-      reason: `${short(next.sha)} on main has no ci run (pushed together with a skip-ci commit?); push a commit that runs ci`,
-    };
+    if (run.status !== "completed") {
+      return { action: "superseded", target: deploySha, reason: `ci is still running on ${short(next.sha)}; its deploy run ships it` };
+    }
+    if (run.conclusion !== "success") {
+      return { action: "blocked", target: deploySha, reason: `main is red: ci on ${short(next.sha)} is ${run.conclusion}` };
+    }
+    gatedNote = `ci on the later ${short(next.sha)} passed, and `;
   }
 
-  const ungated = later.filter((c) => c.files.some((f) => !SKIP_CI_PATHS.includes(f)));
+  // Commits after the newest gated one were never CI'd: only the changelog may ship.
+  const unchecked = later.slice(gatedIdx + 1);
+  const ungated = unchecked.filter((c) => c.files.some((f) => !SKIP_CI_PATHS.includes(f)));
   if (ungated.length > 0) {
     return {
       action: "blocked",
@@ -77,7 +92,7 @@ export function decideTarget({ deploySha, tip, onMain, later, ciRun }) {
   return {
     action: "deploy",
     target: tip,
-    reason: `the ${later.length} later commit(s) only update the changelog and skip ci, so the tip ships with this run`,
+    reason: `${gatedNote}the ${unchecked.length} commit(s) after it only update the changelog, so the tip ships with this run`,
   };
 }
 
@@ -158,6 +173,16 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
           files: git("diff-tree", "--no-commit-id", "--name-only", "-r", sha).trim().split("\n").filter(Boolean),
         }))
     : [];
-  const d = decideTarget({ deploySha, tip, onMain, later, ciRun: githubCiRun });
+  // A just-pushed commit's ci run can take a few seconds to appear: look again
+  // before calling it missing.
+  const ciRunWithRetry = (sha) => {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const run = githubCiRun(sha);
+      if (run || attempt === 3) return run;
+      execFileSync("sleep", ["15"]);
+    }
+    return null;
+  };
+  const d = decideTarget({ deploySha, tip, onMain, later, ciRun: ciRunWithRetry });
   emit({ action: d.action, target: d.target, deploy_sha: deploySha, tip, reason: d.reason });
 }
