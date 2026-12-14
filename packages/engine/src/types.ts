@@ -95,6 +95,13 @@ export interface ConceptMeta {
   filePath: string; // absolute path
   createdAt?: string; // ISO dates from frontmatter if present
   updatedAt?: string;
+  /**
+   * ISO time of the last access (SPEC.md "Last accessed"). Side metadata from
+   * the host's `concept_access` table — never read from or written to the note.
+   */
+  lastAccessedAt?: string;
+  /** Who made that access: an agent label (takenBy / accessedBy) or a user. */
+  lastAccessedBy?: string;
 }
 
 export interface Concept extends ConceptMeta {
@@ -114,6 +121,8 @@ export interface SearchOptions {
   tags?: string[];
   type?: AnyConceptType;
   limit?: number; // default 10
+  /** Only concepts not accessed since this point (parseNotAccessedSince: ISO day/date-time or "30d"). */
+  notAccessedSince?: string;
 }
 
 export interface SearchHit {

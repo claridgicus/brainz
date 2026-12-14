@@ -23,6 +23,14 @@
  */
 import type { DurableObjectState, SqlStorage } from "@cloudflare/workers-types";
 import {
+  ACCESS_TABLE_SQL,
+  ACCESS_UPSERT_SQL,
+  AccessThrottle,
+  accessIds,
+  accessUpsertParams,
+  isNotAccessedSince,
+  normalizeAccessor,
+  parseNotAccessedSince,
   advanceSweep,
   assembleContext,
   mergeDreamConcept,
@@ -135,7 +143,7 @@ import {
   type KillSwitch,
 } from "./dream-budget";
 
-const SCHEMA_VERSION = 12;
+const SCHEMA_VERSION = 13;
 const EMBEDDING_MODEL = "@cf/baai/bge-base-en-v1.5";
 
 /**
@@ -291,6 +299,8 @@ export class VaultDO {
   #env: VaultDOEnv;
   #sql: SqlStorage;
   #fts = false;
+  /** In-memory half of the last-accessed throttle (engine AccessThrottle). */
+  #accessThrottle = new AccessThrottle();
 
   constructor(state: DurableObjectState, env: unknown) {
     this.#state = state;
@@ -357,6 +367,7 @@ export class VaultDO {
       this.#createConceptTypeTable();
       this.#createDreamTable();
       this.#createTaskEventTable();
+      this.#sql.exec(ACCESS_TABLE_SQL);
       if (this.#metaGet("embeddings") === null) this.#metaSet("embeddings", "ready");
     } else {
       // Gated additive migrations for pre-existing vaults. Never edit past
@@ -455,6 +466,12 @@ export class VaultDO {
           this.#sql.exec<{ name: string }>(`PRAGMA table_info(task_event)`).toArray().map((c) => c.name),
         );
         if (!events.has("data")) this.#sql.exec(`ALTER TABLE task_event ADD COLUMN data TEXT`);
+      }
+      if (version < 13) {
+        // v12 → v13: last accessed (SPEC.md "Last accessed"). A side table, not
+        // concept columns: access is read-side metadata, never content
+        // (decision-git-native-datamodel). Additive; starts empty.
+        this.#sql.exec(ACCESS_TABLE_SQL);
       }
     }
     // Idempotent seed: if the registry table exists but is empty (fresh vault or
@@ -777,9 +794,14 @@ export class VaultDO {
         case "deleteConcept":
           return json(this.deleteConcept(String(args.id ?? "")));
         case "getConcept":
-          return json(this.getConcept(String(args.id ?? "")));
+          return json(
+            this.getConcept(
+              String(args.id ?? ""),
+              typeof args.accessedBy === "string" ? { accessedBy: args.accessedBy } : {},
+            ),
+          );
         case "list":
-          return json(this.list(args as { product?: string; type?: ConceptType; tag?: string }));
+          return json(this.list(args as ListArgs));
         case "listTasks":
           return json(this.listTasks(args as { taskStatus?: TaskStatus; domain?: string }));
         case "takeTask":
@@ -1081,6 +1103,8 @@ export class VaultDO {
     this.#sql.exec(`DELETE FROM concept WHERE id = ?`, id);
     this.#sql.exec(`DELETE FROM edge WHERE from_id = ?`, id);
     this.#sql.exec(`DELETE FROM embedding WHERE concept_id = ?`, id);
+    this.#sql.exec(`DELETE FROM concept_access WHERE id = ?`, id);
+    this.#accessThrottle.forget(id);
     this.#recordTaskDiff(before, null, new Date().toISOString());
     return { ok: true, deleted: true };
   }
@@ -1270,7 +1294,16 @@ export class VaultDO {
 
   // ------------------------------------------------------------------- reads
 
-  getConcept(id: string): { concept: (WireConcept & { neighbors: WireNeighbor[] }) | null } {
+  /**
+   * One concept + its neighbors. With `accessedBy` the read is recorded as an
+   * access (SPEC.md "Last accessed") AFTER the result is built, so the result
+   * carries the access before this one. Without it (public reads) nothing is
+   * recorded.
+   */
+  getConcept(
+    id: string,
+    opts: { accessedBy?: string } = {},
+  ): { concept: (WireConcept & { neighbors: WireNeighbor[] }) | null } {
     const row = this.#getRow(id);
     if (!row) return { concept: null };
     const neighbors = bfsRelated(this.#edges(), id, { depth: 1 }, (nid) => this.#getMeta(nid)).map(
@@ -1283,20 +1316,51 @@ export class VaultDO {
         };
       },
     );
-    return { concept: { ...this.#rowToWire(row), neighbors } };
+    const concept = { ...this.#rowToWire(row), neighbors };
+    if (opts.accessedBy !== undefined) this.recordAccess([id], opts.accessedBy);
+    return { concept };
   }
 
-  list(filter: { product?: string; type?: ConceptType; tag?: string } = {}): {
+  /**
+   * Record an access to these concepts (SPEC.md "Last accessed"). Unknown ids
+   * are skipped; one concept bumps at most once per ACCESS_THROTTLE_MS per
+   * accessor (in-memory throttle + the conditional ACCESS_UPSERT_SQL).
+   */
+  recordAccess(ids: Iterable<string>, by: string | undefined, now: Date = new Date()): void {
+    const accessor = normalizeAccessor(by);
+    const known = accessIds(ids).filter(
+      (id) => this.#sql.exec(`SELECT 1 FROM concept WHERE id = ?`, id).toArray().length > 0,
+    );
+    const due = this.#accessThrottle.take(known, accessor, now.getTime());
+    for (const id of due) this.#sql.exec(ACCESS_UPSERT_SQL, ...accessUpsertParams(id, now, accessor));
+  }
+
+  /** Every concept's last access, for bulk reads (one query instead of one per row). */
+  #accessMap(): Map<string, { at: string; by: string }> {
+    const map = new Map<string, { at: string; by: string }>();
+    for (const r of this.#sql
+      .exec<{ id: string; at: string; by: string }>(`SELECT id, at, by FROM concept_access`)
+      .toArray()) {
+      map.set(r.id, { at: r.at, by: r.by });
+    }
+    return map;
+  }
+
+  list(filter: ListArgs = {}): {
     count: number;
     concepts: ReturnType<typeof compactMeta>[];
   } {
+    const cutoff =
+      filter.notAccessedSince !== undefined ? parseNotAccessedSince(filter.notAccessedSince) : undefined;
     const rows = this.#sql.exec<ConceptRow>(`SELECT * FROM concept ORDER BY id`).toArray();
+    const access = this.#accessMap();
     const concepts = rows
-      .map((r) => this.#rowToMeta(r))
+      .map((r) => this.#rowToMeta(r, access))
       .filter((m) => {
         if (filter.product && m.product !== filter.product) return false;
         if (filter.type && m.type !== filter.type) return false;
         if (filter.tag && !m.tags.includes(filter.tag)) return false;
+        if (cutoff !== undefined && !isNotAccessedSince(m, cutoff)) return false;
         return true;
       })
       .map(compactMeta);
@@ -1319,8 +1383,9 @@ export class VaultDO {
     const edges = this.#edges();
     const domainOf = (id: string): string[] =>
       edges.filter((e) => e.from === id && e.relation === "part_of").map((e) => e.to);
+    const access = this.#accessMap();
     const tasks = rows
-      .map((r) => this.#rowToMeta(r))
+      .map((r) => this.#rowToMeta(r, access))
       .filter((m) => {
         const status = m.taskStatus ?? "open";
         if (filter.taskStatus && status !== filter.taskStatus) return false;
@@ -1421,6 +1486,9 @@ export class VaultDO {
     const context = this.#assemble(seedIds, 1, 4000);
 
     const meta = this.#rowToMeta(claimed);
+    // The claimed task and its briefing count as accessed by the claimer,
+    // recorded after the result is read (like getConcept).
+    this.recordAccess([claimed.id, ...context.included], takenBy);
     return {
       task: {
         ...compactMeta(meta),
@@ -1766,8 +1834,9 @@ export class VaultDO {
   ): { markdown: string; included: string[]; truncated: boolean; approxTokens: number } {
     const rows = this.#sql.exec<ConceptRow>(`SELECT * FROM concept`).toArray();
     const concepts = new Map<string, Concept>();
+    const access = this.#accessMap();
     for (const row of rows) {
-      concepts.set(row.id, { ...this.#rowToMeta(row), body: row.body });
+      concepts.set(row.id, { ...this.#rowToMeta(row, access), body: row.body });
     }
     const bundle = assembleContext(
       seedIds,
@@ -1819,8 +1888,11 @@ export class VaultDO {
       }
     }
 
+    const cutoff =
+      opts.notAccessedSince !== undefined ? parseNotAccessedSince(opts.notAccessedSince) : undefined;
     const filtered = hits
       .filter((h) => {
+        if (cutoff !== undefined && !isNotAccessedSince(h.meta, cutoff)) return false;
         if (opts.product && h.meta.product !== opts.product) return false;
         if (opts.type && h.meta.type !== opts.type) return false;
         if (opts.tags && opts.tags.length > 0) {
@@ -1941,10 +2013,11 @@ export class VaultDO {
   }
 
   graph(): ReturnType<typeof buildGraphPayload> & { types: ConceptTypeEntry[] } {
+    const access = this.#accessMap();
     const metas = this.#sql
       .exec<ConceptRow>(`SELECT * FROM concept ORDER BY id`)
       .toArray()
-      .map((r) => this.#rowToMeta(r));
+      .map((r) => this.#rowToMeta(r, access));
     // Carry the vault's type registry so the client renders custom types' chips/
     // colors and drives the semantic-zoom LOD + node sizing from vault weights.
     return { ...buildGraphPayload(metas, this.#edges()), types: this.#typeEntries() };
@@ -1968,8 +2041,9 @@ export class VaultDO {
     // Preload the (vault-local, synchronous) graph and drive engine logic.
     const rows = this.#sql.exec<ConceptRow>(`SELECT * FROM concept`).toArray();
     const concepts = new Map<string, Concept>();
+    const access = this.#accessMap();
     for (const row of rows) {
-      concepts.set(row.id, { ...this.#rowToMeta(row), body: row.body });
+      concepts.set(row.id, { ...this.#rowToMeta(row, access), body: row.body });
     }
     const bundle = assembleContext(
       seedIds,
@@ -1985,6 +2059,13 @@ export class VaultDO {
       },
       { depth: args.depth, tokenBudget: args.tokenBudget, product: args.product },
     );
+    // Every concept the briefing returned counts as accessed (after the read).
+    if (args.accessedBy !== undefined) {
+      this.recordAccess(
+        bundle.included.map((c) => c.id),
+        args.accessedBy,
+      );
+    }
     return {
       markdown: bundle.markdown,
       included: bundle.included.map(compactMeta),
@@ -2622,7 +2703,8 @@ export class VaultDO {
     return row ? this.#rowToMeta(row) : null;
   }
 
-  #rowToMeta(row: ConceptRow): ConceptMeta {
+  /** `access` is a preloaded #accessMap() for bulk reads; otherwise one point lookup. */
+  #rowToMeta(row: ConceptRow, access?: Map<string, { at: string; by: string }>): ConceptMeta {
     const meta: ConceptMeta = {
       id: row.id,
       title: row.title,
@@ -2652,6 +2734,15 @@ export class VaultDO {
     if (row.product !== null) meta.product = row.product;
     if (row.created_at !== null) meta.createdAt = row.created_at;
     if (row.updated_at !== null) meta.updatedAt = row.updated_at;
+    const last = access
+      ? access.get(row.id)
+      : this.#sql
+          .exec<{ at: string; by: string }>(`SELECT at, by FROM concept_access WHERE id = ?`, row.id)
+          .toArray()[0];
+    if (last) {
+      meta.lastAccessedAt = last.at;
+      meta.lastAccessedBy = last.by;
+    }
     return meta;
   }
 
@@ -2995,6 +3086,9 @@ export interface WireConcept {
   lane?: TaskLane;
   createdAt?: string;
   updatedAt?: string;
+  /** Last access (SPEC.md "Last accessed"); side metadata, never in the row. */
+  lastAccessedAt?: string;
+  lastAccessedBy?: string;
   body: string;
 }
 
@@ -3043,6 +3137,16 @@ export interface SearchArgs {
   tags?: string[];
   type?: ConceptType;
   limit?: number;
+  /** ISO day/date-time or "30d" (engine parseNotAccessedSince). */
+  notAccessedSince?: string;
+}
+
+export interface ListArgs {
+  product?: string;
+  type?: ConceptType;
+  tag?: string;
+  /** ISO day/date-time or "30d" (engine parseNotAccessedSince). */
+  notAccessedSince?: string;
 }
 
 export interface RelatedArgs {
@@ -3058,4 +3162,6 @@ export interface ContextArgs {
   product?: string;
   depth?: number;
   tokenBudget?: number;
+  /** Record the returned concepts as accessed by this label (omit: no record, e.g. public reads). */
+  accessedBy?: string;
 }

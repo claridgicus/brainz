@@ -31,7 +31,41 @@ export function compactMeta(meta: ConceptMeta): ToolConceptMeta {
     ...(meta.endDate !== undefined ? { endDate: meta.endDate } : {}),
     ...(meta.estimate !== undefined ? { estimate: meta.estimate } : {}),
     ...(meta.lane !== undefined ? { lane: meta.lane } : {}),
+    ...(meta.lastAccessedAt !== undefined ? { lastAccessedAt: meta.lastAccessedAt } : {}),
+    ...(meta.lastAccessedBy !== undefined ? { lastAccessedBy: meta.lastAccessedBy } : {}),
   };
+}
+
+// ------------------------------------------------------ last accessed
+
+/** The access fields a public (anonymous) reader must never see. */
+const ACCESS_KEYS = new Set(["lastAccessedAt", "lastAccessedBy"]);
+
+/**
+ * Deep copy of `data` without lastAccessedAt / lastAccessedBy anywhere
+ * (SPEC-CLOUD.md "Last accessed (cloud)"): public-token surfaces must not
+ * publish who read a concept (a member's name, a key's name) or when.
+ * `changed` says whether anything was removed.
+ */
+export function redactAccess<T>(data: T): { value: T; changed: boolean } {
+  let changed = false;
+  const walk = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(walk);
+    if (v !== null && typeof v === "object") {
+      const out: Record<string, unknown> = {};
+      for (const [k, x] of Object.entries(v)) {
+        if (ACCESS_KEYS.has(k)) {
+          changed = true;
+          continue;
+        }
+        out[k] = walk(x);
+      }
+      return out;
+    }
+    return v;
+  };
+  const value = walk(data) as T;
+  return { value, changed };
 }
 
 // ------------------------------------------------- embedding rate cap
@@ -161,6 +195,7 @@ export function buildGraphPayload(concepts: ConceptMeta[], edges: Edge[]): Graph
     ...(c.product !== undefined ? { product: c.product } : {}),
     tags: c.tags,
     degree: degree.get(c.id) ?? 0,
+    ...(c.lastAccessedAt !== undefined ? { lastAccessedAt: c.lastAccessedAt } : {}),
   }));
 
   const pendingIds = new Set<string>();

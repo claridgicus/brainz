@@ -396,6 +396,8 @@ export const searchQuerySchema = z.object({
   type: conceptTypeSchema.optional(),
   product: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(50).default(10),
+  /** Only concepts not accessed since then (ISO day/date-time or "30d"). */
+  notAccessedSince: z.string().optional(),
 });
 
 /** GET .../search response — same shape as the search_concepts tool output. */
@@ -441,6 +443,8 @@ export const graphNodeSchema = z
     tags: z.array(z.string()),
     degree: z.number().int(),
     pending: z.literal(true).optional(),
+    /** Last access (SPEC.md "Last accessed"), for the "not accessed in N days" filter. */
+    lastAccessedAt: z.string().optional(),
   })
   .strict();
 export type GraphNode = z.infer<typeof graphNodeSchema>;

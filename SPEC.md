@@ -66,6 +66,7 @@ export interface ConceptMeta {
   id: string; title: string; type: ConceptType; status: ConceptStatus;
   product?: string; tags: string[]; filePath: string;      // absolute path
   createdAt?: string; updatedAt?: string;                  // ISO dates from frontmatter if present
+  lastAccessedAt?: string; lastAccessedBy?: string;        // side metadata, never in the note (see Last accessed)
 }
 export interface Concept extends ConceptMeta { body: string /* markdown body sans frontmatter */; }
 
@@ -107,7 +108,8 @@ export class Vault {
   getConcept(id: string): Concept | null;
   related(id: string, opts?: RelatedOptions): RelatedNode[];
   edges(): Edge[];                             // all edges (for graph view)
-  listConcepts(filter?: { product?: string; type?: ConceptType; tag?: string }): ConceptMeta[];
+  listConcepts(filter?: { product?: string; type?: ConceptType; tag?: string; notAccessedSince?: string }): ConceptMeta[];
+  recordAccess(ids: Iterable<string>, by?: string, now?: Date): void;  // see Last accessed
   assembleContext(opts: ContextOptions): Promise<ContextBundle>;
   upsertConcept(input: UpsertInput): Promise<Concept>;   // writes/updates the .md file, reindexes it
   link(from: string, to: string, relation?: string): Promise<void>; // default "related_to"; edits frontmatter of `from`
@@ -129,13 +131,13 @@ Env/arg: vault dir via `--vault <dir>` or `BRAINZ_VAULT` (default cwd). Binary: 
 
 | tool | input | returns |
 |---|---|---|
-| `search_concepts` | `{query, mode?, product?, tags?, type?, limit?}` | hits: id, title, type, score, snippet |
-| `get_concept` | `{id}` | full markdown + meta + direct neighbors list |
+| `search_concepts` | `{query, mode?, product?, tags?, type?, limit?, notAccessedSince?}` | hits: id, title, type, score, snippet |
+| `get_concept` | `{id, accessedBy?}` | full markdown + meta + direct neighbors list (records an access, see Last accessed) |
 | `get_related` | `{id, depth?, limit?, relations?}` | related nodes w/ distance & path relations |
-| `get_context` | `{query?, ids?, product?, depth?, tokenBudget?}` | **the flagship**: assembled markdown bundle for injection into a coding agent's prompt |
+| `get_context` | `{query?, ids?, product?, depth?, tokenBudget?, accessedBy?}` | **the flagship**: assembled markdown bundle for injection into a coding agent's prompt |
 | `upsert_concept` | `{id?, title, body, type?, product?, tags?, relations?}` | saved concept meta |
 | `link_concepts` | `{from, to, relation?}` | ok |
-| `list_concepts` | `{product?, type?, tag?}` | metas |
+| `list_concepts` | `{product?, type?, tag?, notAccessedSince?}` | metas |
 | `burndown` | `{scope?, from?, to?, bucket?, unit?, staleAfterHours?, metrics?}` | BurndownResult (see Burndown) |
 | `task_events` | `{since?, limit?, tags?, epic?}` | `{events, cursor, hasMore, reset?}` (see Task event feed). Cloud vaults only for now: the stdio server answers `isError` "not supported on local vaults yet" |
 | `set_lane` | `{id, lane?, state?}` | `{task}` (see Orchestration protocol). Cloud only for now, as above |
@@ -522,3 +524,18 @@ Per `decision-graph-run-orchestration` (point 2, James, 2026-11-20): duplicates 
 - **Settings (per vault).** `{similarity: true, lexicalThreshold: 0.7, semanticThreshold: 0.9}` by default; thresholds clamp to 0.3–1 and 0.5–1. Local: `brainz.config.json` `taskGuard`. Cloud: VaultDO meta `task_guard`, `GET/PATCH /api/vaults/:id/task-guard`. `similarity: false` turns the similarity check off; the exists check is always on.
 - **Wire.** Contracts v29: `createTaskInputSchema` gains `duplicateOf?`, `reopen?`, `force?`; `createTaskOutputSchema` carries `resolution` (+ `reopened?`, `relatedTo?`); `createTaskConflictSchema` is the refusal. Over MCP a refusal is an `isError` result whose text is `Error: <error>` followed by the conflict as JSON; an invalid request is a plain `isError`. Nothing is thrown across the boundary. CLI `--json` prints `cliCreateTaskJsonSchema` on success and the conflict (exit 1) on a refusal.
 - **Teaching.** The session primer (`sessionInstructions`, so `session_hook` and the stdio server's instructions) and the onboard and sync playbooks say: look first (`search_concepts` / `list_tasks`); on a refusal, resolve with `duplicateOf` or `force`. The `create_task` description is shared with the directory-listed surface, so it only describes the behaviour (never overwrites, refuses with candidates, what `duplicateOf` and `force` do) and does not steer ("Describe, don't steer", SPEC-CLOUD.md).
+
+## Last accessed
+
+James, 2026-12-13: every concept carries `lastAccessedAt` (ISO) and `lastAccessedBy` (a label), so agents and people can find knowledge nobody reads any more. It is **side metadata, not content**: per `decision-git-native-datamodel` a read must never become a commit, so it is never written to a note's body or frontmatter. Each host keeps it in its own `concept_access` table (`id` primary key, `at`, `by`: the latest access only).
+
+- **Single source.** Engine `packages/engine/src/access.ts`: `ACCESS_TABLE_SQL`, the conditional `ACCESS_UPSERT_SQL` + `accessUpsertParams`, the in-memory `AccessThrottle`, `normalizeAccessor`, `parseNotAccessedSince`, `isNotAccessedSince`. Core `Vault.recordAccess(ids, by)` and VaultDO `recordAccess` apply them.
+- **What counts as an access:** `get_concept` (and the REST concept GET, which is what the UI panel calls when it opens a concept); every concept a `get_context` briefing actually returns (seeds and expanded ids in `included`); `take_task`, for the claimed task and every concept its briefing returns. **Not** list, search, related, graph payload or stats reads, and nothing a write tool returns. Unknown ids are skipped.
+- **The values a read returns are those from before it**: the access is recorded after the result is built, so `get_concept` shows who read the concept previously, not "just now by me".
+- **Throttle.** One concept bumps at most once per 10 minutes (`ACCESS_THROTTLE_MS`) per accessor: the host's in-memory `AccessThrottle` skips a (concept, accessor) pair seen inside the window, and the SQL only replaces an existing row when the accessor differs or the stored bump is at least 10 minutes old, so a second process (or a lost in-memory map) still can't storm writes.
+- **Accessor label.** `take_task` records its `takenBy` (default `"an agent"`). `get_concept` and `get_context` take an optional `accessedBy`; without it the stdio server records the MCP client's name from `initialize`, else `"local"`. Labels are trimmed, whitespace-collapsed and cut to 120 characters. Cloud identities: SPEC-CLOUD.md "Last accessed (cloud)".
+- **Surfaces.** The two fields are optional on every concept shape (contracts `conceptMetaSchema` and `toolConceptMetaSchema`, so `get_concept`, `list_concepts`, `list_tasks`, task tool results and REST concept/task shapes); absent means never accessed. Graph nodes carry `lastAccessedAt`.
+- **`notAccessedSince`** on `list_concepts` and `search_concepts` (and REST `GET …/concepts` / `…/search`): keep only concepts not accessed since that point, never-accessed ones included. The value is an ISO day (`2026-11-01`, UTC midnight), an ISO 8601 date-time (`2026-11-01T08:30`, optional seconds, fraction, `Z` or `±hh:mm`), or a day count `<n>d` (`30d`); anything else is an error (`isError` / 400). Search applies it after ranking, to its usual over-fetched candidate set.
+- **Lifecycle.** Deleting a concept deletes its access row. Locally the table lives in the derived `.brainz/` index, so deleting `.brainz/` forgets access history (it is not in the notes by design).
+- **Dreaming** does not use it yet. It is a candidate signal (e.g. favour long-unread concepts for consolidation); any use must stay read-only on the access table.
+- `CONTRACTS_VERSION` 32.

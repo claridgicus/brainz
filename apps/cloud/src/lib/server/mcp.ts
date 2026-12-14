@@ -38,7 +38,7 @@ import {
   sessionHookPlaybook,
   syncPlaybook,
 } from "@brainz/engine";
-import { syntheticFilePath } from "./do-helpers";
+import { redactAccess, syntheticFilePath } from "./do-helpers";
 import { VaultDoError, type VaultClient } from "./vault-client";
 import type { WireConcept } from "./vault-do";
 
@@ -147,6 +147,19 @@ export interface McpServerHooks {
    * results that tell the model to call a tool the user didn't ask for.
    */
   notices?: "directive" | "neutral";
+  /**
+   * Who this connection's reads are recorded against (SPEC.md "Last
+   * accessed"): the bz_ key's name, the OAuth user's name. A call's own
+   * `accessedBy` (get_concept / get_context) wins. Omit it (the public-token
+   * surface) and reads record no access at all: an anonymous viewer never
+   * writes to the vault, not even side metadata.
+   */
+  accessor?: () => Promise<string>;
+  /**
+   * Strip lastAccessedAt / lastAccessedBy from every result (the public-token
+   * surface): anonymous viewers never see who read a concept, or when.
+   */
+  redactAccess?: boolean;
 }
 
 /**
@@ -166,6 +179,19 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
    * surfaces get the neutral wording (hooks.notices).
    */
   const neutral = hooks.notices === "neutral";
+
+  /**
+   * The public surface refuses `notAccessedSince`: answering it would let a
+   * link holder binary-search when each concept was last read.
+   */
+  const NO_ACCESS_FILTER =
+    "notAccessedSince is not available on a public vault (access times are not shared publicly)";
+
+  /** The label a read records, or undefined when this surface records none. */
+  const accessorFor = async (accessedBy?: string): Promise<string | undefined> => {
+    if (!hooks.accessor) return undefined;
+    return accessedBy?.trim() || (await hooks.accessor());
+  };
   const nudgeNotice = async (): Promise<string | null> => {
     const [{ onboardedAt }, { lastSyncedAt }] = await Promise.all([
       vault.onboarding(),
@@ -182,19 +208,21 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
   };
 
   const handlers: ToolHandlers = {
-    search_concepts: async ({ query, mode, product, tags, type, limit }) =>
+    search_concepts: async ({ query, mode, product, tags, type, limit, notAccessedSince }) =>
       guarded(async () => {
+        if (hooks.redactAccess && notAccessedSince !== undefined) return fail(NO_ACCESS_FILTER);
         const [{ hits }, notice] = await Promise.all([
-          vault.search({ query, mode, product, tags, type, limit }),
+          vault.search({ query, mode, product, tags, type, limit, notAccessedSince }),
           nudgeNotice(),
         ]);
         // Nudge, not a wall: un-onboarded → onboarding nudge; stale → sync nudge.
         return ok({ ...(notice ? { notice } : {}), hits });
       }),
 
-    get_concept: async ({ id }) =>
+    get_concept: async ({ id, accessedBy }) =>
       guarded(async () => {
-        const { concept } = await vault.getConcept(id);
+        const by = await accessorFor(accessedBy);
+        const { concept } = await vault.getConcept(id, by === undefined ? {} : { accessedBy: by });
         if (!concept) {
           return fail(
             `no concept with id "${id}" — use search_concepts or list_concepts to find valid ids`,
@@ -222,13 +250,21 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
         }
       }),
 
-    get_context: async ({ query, ids, product, depth, tokenBudget }) =>
+    get_context: async ({ query, ids, product, depth, tokenBudget, accessedBy }) =>
       guarded(async () => {
         if (!query && (!ids || ids.length === 0)) {
           return fail("get_context requires at least one of `query` or `ids`");
         }
+        const by = await accessorFor(accessedBy);
         const [bundle, notice] = await Promise.all([
-          vault.context({ query, ids, product, depth, tokenBudget }),
+          vault.context({
+            query,
+            ids,
+            product,
+            depth,
+            tokenBudget,
+            ...(by === undefined ? {} : { accessedBy: by }),
+          }),
           nudgeNotice(),
         ]);
         // Two-block convention (GET_CONTEXT_CONTENT_BLOCKS in @brainz/contracts):
@@ -325,9 +361,10 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
         }
       }),
 
-    list_concepts: async ({ product, type, tag }) =>
+    list_concepts: async ({ product, type, tag, notAccessedSince }) =>
       guarded(async () => {
-        const result = await vault.list({ product, type, tag });
+        if (hooks.redactAccess && notAccessedSince !== undefined) return fail(NO_ACCESS_FILTER);
+        const result = await vault.list({ product, type, tag, notAccessedSince });
         return ok(result);
       }),
 
@@ -756,7 +793,10 @@ export function buildMcpServer(vault: VaultClient, hooks: McpServerHooks = {}): 
         inputSchema: tool.inputSchema.shape,
         annotations: { title: tool.title, ...tool.annotations },
       },
-      async (args: Record<string, unknown>) => handler(args),
+      async (args: Record<string, unknown>) => {
+        const result = await handler(args);
+        return hooks.redactAccess ? redactResult(result) : result;
+      },
     );
   }
 
@@ -795,7 +835,28 @@ function registerExtraTools(server: McpServer, extras: readonly ExtraTool[]): vo
 export function buildPublicVaultMcpServer(vault: VaultClient): McpServer {
   // Directory surface (public tokens and OAuth viewers), and a viewer can't
   // call onboard/sync anyway: neutral notices.
-  return buildMcpServer(vault, { only: PUBLIC_VAULT_READ_TOOL_NAMES, notices: "neutral" });
+  return buildMcpServer(vault, {
+    only: PUBLIC_VAULT_READ_TOOL_NAMES,
+    notices: "neutral",
+    redactAccess: true,
+  });
+}
+
+/** A tool result with the access fields removed from each JSON text block (see redactAccess). */
+export function redactResult(result: ToolResult): ToolResult {
+  return {
+    ...result,
+    content: result.content.map((block) => {
+      let data: unknown;
+      try {
+        data = JSON.parse(block.text);
+      } catch {
+        return block; // markdown blocks (get_context) carry no access fields
+      }
+      const { value, changed } = redactAccess(data);
+      return changed ? { ...block, text: JSON.stringify(value, null, 2) } : block;
+    }),
+  };
 }
 
 /** One vault a multi-vault connection may route to. */
@@ -813,7 +874,10 @@ export interface MultiVaultServerOptions {
   /** True for an "all my vaults" grant (reported by list_vaults). */
   includesFutureVaults: boolean;
   /** The DO client + D1 mirror hooks for a vault, built only when a call routes there. */
-  open(vaultId: string): { client: VaultClient; hooks?: Pick<McpServerHooks, "onOnboarded" | "onSynced"> };
+  open(vaultId: string): {
+    client: VaultClient;
+    hooks?: Pick<McpServerHooks, "onOnboarded" | "onSynced" | "accessor">;
+  };
   /** Vault tools to leave unregistered (DIRECTORY_HIDDEN_TOOL_NAMES on OAuth). */
   exclude?: readonly McpToolName[];
   /** Account tools registered after the vault tools (`create_vault` on OAuth); no `vault` arg. */

@@ -45,6 +45,11 @@ export interface VaultAccess {
   via: "session" | "key";
   /** The caller's effective role: the member row's role, or "editor" for keys. */
   role: VaultRole;
+  /**
+   * Who this caller's reads are recorded against (SPEC.md "Last accessed"):
+   * the signed-in user's name, or the bz_ key's name.
+   */
+  accessor: string;
 }
 
 /** Role lattice: viewer < editor < owner. Pure + exported for unit testing. */
@@ -179,7 +184,8 @@ export async function requireVaultAccess(
     if (!roleSatisfies(role, required)) {
       throw new HttpError(403, insufficientRoleMessage(required));
     }
-    return { vault: rows[0].vault, via: "session", role };
+    const accessor = event.locals.user.name?.trim() || "a user";
+    return { vault: rows[0].vault, via: "session", role, accessor };
   }
 
   if (!opts.sessionOnly) {
@@ -191,7 +197,7 @@ export async function requireVaultAccess(
       if (!roleSatisfies(role, required)) {
         throw new HttpError(401, "authentication required");
       }
-      return { vault: resolved.vault, via: "key", role };
+      return { vault: resolved.vault, via: "key", role, accessor: resolved.key.name };
     }
   }
 

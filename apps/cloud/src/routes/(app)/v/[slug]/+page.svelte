@@ -24,6 +24,11 @@
 	import Modal from "$lib/components/Modal.svelte";
 	import SearchBox from "$lib/components/SearchBox.svelte";
 	import { usePrefs } from "$lib/prefs";
+	import {
+		NOT_ACCESSED_DAY_OPTIONS,
+		filterGraphNotAccessed,
+		parseNotAccessedDays,
+	} from "$lib/last-accessed";
 	import { onMount } from "svelte";
 
 	let { data } = $props();
@@ -57,6 +62,11 @@
 	/** id → node, rebuilt once per graph: lookups (titles, the path to the vault) never scan the vault. */
 	const nodeIndex = $derived(new Map(graph.nodes.map((n) => [n.id, n])));
 	const nodeById = (id: string): GraphNode | undefined => nodeIndex.get(id);
+
+	// "Not accessed in N days" (SPEC.md "Last accessed"): the graph view shows
+	// only concepts nobody has read since then (never-accessed included).
+	let notAccessedDays = $state<number | null>(null);
+	const shownGraph = $derived(filterGraphNotAccessed(graph, notAccessedDays, Date.now()));
 	const titleFor = (id: string): string => nodeById(id)?.title ?? id;
 
 	// -------------------------------------------------- concept-type registry
@@ -202,7 +212,7 @@
 
 	const selectedNode = $derived(selectedId ? (nodeById(selectedId) ?? null) : null);
 	/** Radial: the selection's path to the vault, domain first (null in Force / unplaced → []). */
-	const vaultPath = $derived(vaultPathRows(radialLayout, graphLayoutFor, graph, selectedId, nodeIndex));
+	const vaultPath = $derived(vaultPathRows(radialLayout, graphLayoutFor, shownGraph, selectedId, nodeIndex));
 	const selectedEdges = $derived({
 		outgoing: selectedId ? graph.edges.filter((e) => e.from === selectedId) : [],
 		incoming: selectedId ? graph.edges.filter((e) => e.to === selectedId) : [],
@@ -341,6 +351,19 @@
 					<span class="dot" style="background:{colorForType(t, typeColors)}; color:{colorForType(t, typeColors)}"></span>{labelFor(t)}
 				</button>
 			{/each}
+			<label class="chip chip-action not-accessed" title="Show only concepts not accessed in this many days">
+				<span>Not accessed in</span>
+				<select
+					value={notAccessedDays === null ? "" : String(notAccessedDays)}
+					onchange={(e) => (notAccessedDays = parseNotAccessedDays(e.currentTarget.value))}
+					data-testid="not-accessed-filter"
+				>
+					<option value="">any time</option>
+					{#each NOT_ACCESSED_DAY_OPTIONS as days (days)}
+						<option value={String(days)}>{days} days</option>
+					{/each}
+				</select>
+			</label>
 			{#if !allEnabled}
 				<button
 					type="button"
@@ -391,7 +414,7 @@
 			{:else}
 				<Graph
 					bind:this={graphRef}
-					{graph}
+					graph={shownGraph}
 					{enabledTypes}
 					{registry}
 					vaultId={vault.id}
@@ -405,7 +428,8 @@
 					onlodchange={(types) => (lodVisibleTypes = types)}
 					onlayout={(l) => {
 						graphLayout = l;
-						graphLayoutFor = graph;
+						// The Graph lays out the (possibly "not accessed"-filtered) graph it was given.
+						graphLayoutFor = shownGraph;
 					}}
 				/>
 			{/if}
@@ -570,6 +594,16 @@
 	}
 	.chip:hover {
 		border-color: var(--text);
+	}
+	.not-accessed select {
+		font: inherit;
+		text-transform: none;
+		letter-spacing: 0;
+		color: var(--text);
+		background: transparent;
+		border: none;
+		padding: 0;
+		cursor: pointer;
 	}
 	.chip-action {
 		color: var(--text-dim);

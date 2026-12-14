@@ -55,7 +55,12 @@ import {
 } from "../src/index.js";
 
 describe("CONTRACTS_VERSION", () => {
-  it('is "31"', () => {
+  it('is "32"', () => {
+    // 32: last accessed — concept meta (conceptMetaSchema, toolConceptMetaSchema,
+    //     so every concept/task shape) gains lastAccessedAt / lastAccessedBy;
+    //     graph nodes gain lastAccessedAt; get_concept / get_context gain an
+    //     optional `accessedBy`; list_concepts / search_concepts gain
+    //     `notAccessedSince`. Additive.
     // 31: the graph's Radial/Force toggle as the account pref graph.layoutKind.
     // 30: per-account view preferences — PREF_REGISTRY / parsePrefKey /
     //     validatePref, prefsResponseSchema, prefPutRequestSchema,
@@ -134,7 +139,7 @@ describe("CONTRACTS_VERSION", () => {
     //     MCP tool (remove a concept + its edges; idempotent no-op on missing id).
     // 8: Wave M — vault membership & email invites (role on vault shapes,
     //    member/invite schemas + endpoints).
-    expect(CONTRACTS_VERSION).toBe("31");
+    expect(CONTRACTS_VERSION).toBe("32");
   });
 });
 

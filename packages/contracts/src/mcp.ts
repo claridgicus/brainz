@@ -55,6 +55,13 @@ export const toolConceptMetaSchema = z
     estimate: z.number().optional(),
     /** Orchestration lane state (tasks; set_lane / clear_lane). */
     lane: taskLaneSchema.optional(),
+    /**
+     * Last access (SPEC.md "Last accessed"): ISO time and accessor label.
+     * Side metadata, never part of the note. Absent = never accessed. A read
+     * that counts as an access returns the values from BEFORE it.
+     */
+    lastAccessedAt: z.string().optional(),
+    lastAccessedBy: z.string().optional(),
   })
   .strict();
 
@@ -72,10 +79,23 @@ export const searchConceptsInputSchema = z.object({
   tags: z.array(z.string()).optional().describe("Only return concepts carrying ALL of these tags."),
   type: z.enum(CONCEPT_TYPES).optional().describe("Only return concepts of this type."),
   limit: z.number().int().min(1).max(50).default(10).describe("Max hits to return (default 10)."),
+  notAccessedSince: z
+    .string()
+    .optional()
+    .describe(
+      "Only concepts not accessed since this point (never-accessed ones included): an ISO date " +
+        "(\"2026-11-01\"), an ISO date-time, or a day count like \"30d\". Finds stale knowledge.",
+    ),
 });
 
 export const getConceptInputSchema = z.object({
   id: z.string().describe("Exact concept id (slug), e.g. \"lead-scoring\"."),
+  accessedBy: z
+    .string()
+    .optional()
+    .describe(
+      "Label recorded as this read's accessor (lastAccessedBy), e.g. your agent name. Defaults to the connection's identity.",
+    ),
 });
 
 export const getRelatedInputSchema = z.object({
@@ -99,6 +119,12 @@ export const getContextInputSchema = z.object({
     .min(1)
     .default(4000)
     .describe("Approximate token cap for the bundle (chars/4, default 4000)."),
+  accessedBy: z
+    .string()
+    .optional()
+    .describe(
+      "Label recorded as this read's accessor (lastAccessedBy), e.g. your agent name. Defaults to the connection's identity.",
+    ),
 });
 
 export const upsertConceptInputSchema = z.object({
@@ -173,6 +199,13 @@ export const listConceptsInputSchema = z.object({
   product: z.string().optional().describe("Only concepts of this product."),
   type: z.enum(CONCEPT_TYPES).optional().describe("Only concepts of this type."),
   tag: z.string().optional().describe("Only concepts carrying this tag."),
+  notAccessedSince: z
+    .string()
+    .optional()
+    .describe(
+      "Only concepts not accessed since this point (never-accessed ones included): an ISO date " +
+        "(\"2026-11-01\"), an ISO date-time, or a day count like \"30d\". Finds stale knowledge.",
+    ),
 });
 
 export const vaultStatsInputSchema = z.object({});
@@ -1027,7 +1060,8 @@ export const MCP_TOOLS = [
       "Fetch one concept by exact id: full markdown body, metadata, and its direct graph neighbors " +
       "(each with the relation that connects it). Use after search_concepts or when another note " +
       "wiki-links an id you need in full. The neighbors list tells you what to fetch next. " +
-      "If you don't know the id, use search_concepts instead.",
+      "If you don't know the id, use search_concepts instead. The read is recorded as the concept's " +
+      "last access (lastAccessedAt / lastAccessedBy); the values returned are from before this read.",
     inputSchema: getConceptInputSchema,
     outputSchema: getConceptOutputSchema,
     annotations: READ_ONLY_TOOL,
@@ -1052,7 +1086,7 @@ export const MCP_TOOLS = [
       "expanded through the graph and trimmed to a token budget. The briefing is self-contained, so it " +
       "can be handed to another agent or pasted into a prompt as-is. The final JSON line reports which " +
       "concept ids were included, whether the bundle was truncated, and its approximate token count. " +
-      "Provide at least one of `query` or `ids`.",
+      "Provide at least one of `query` or `ids`. Every included concept records a last access.",
     inputSchema: getContextInputSchema,
     outputSchema: getContextOutputSchema,
     annotations: READ_ONLY_TOOL,
@@ -1100,7 +1134,7 @@ export const MCP_TOOLS = [
       "Enumerate concept metadata (no bodies), optionally filtered by product, type, or a single tag. " +
       "Use to get the lay of the land in an unfamiliar vault, to audit what exists (e.g. all decisions " +
       "for a product), or when search vocabulary isn't matching. For content, follow up with get_concept " +
-      "or get_context.",
+      "or get_context. `notAccessedSince` keeps only concepts nobody has read since then (stale knowledge).",
     inputSchema: listConceptsInputSchema,
     outputSchema: listConceptsOutputSchema,
     annotations: READ_ONLY_TOOL,

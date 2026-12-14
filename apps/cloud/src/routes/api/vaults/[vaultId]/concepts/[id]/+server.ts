@@ -9,9 +9,11 @@ import { requireVaultAccess } from "$lib/server/vault-access";
 import { vaultClient } from "$lib/server/vault-client";
 
 export const GET = guarded(async (event) => {
-  const { vault } = await requireVaultAccess(event, event.params.vaultId!);
+  const { vault, accessor } = await requireVaultAccess(event, event.params.vaultId!);
   const client = vaultClient(requirePlatform(event).env.VAULT_DO, vault.id);
-  const { concept } = await client.getConcept(event.params.id!);
+  // Opening a concept (the UI panel, a bearer-key read) records an access
+  // (SPEC.md "Last accessed"); the response carries the one before it.
+  const { concept } = await client.getConcept(event.params.id!, { accessedBy: accessor });
   if (!concept) throw new HttpError(404, `no concept with id "${event.params.id}"`);
   // apiConceptSchema is strict: meta + timestamps + body (no neighbors/filePath).
   const { neighbors: _neighbors, ...wire } = concept;

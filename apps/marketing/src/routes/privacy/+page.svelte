@@ -3,7 +3,7 @@
 	import LegalPage from "$lib/components/LegalPage.svelte";
 	import { SUPPORT_EMAIL } from "$lib/links";
 
-	// Approved by James 2026-10-28. Every statement here is drawn from what
+	// Approved by James 2026-10-28; "Last access" approved 2026-12-14. Every statement here is drawn from what
 	// apps/cloud actually stores and sends — change the code, change this page.
 	const title = "Privacy Policy — Brainz";
 	const description =
@@ -12,7 +12,7 @@
 
 <Seo {title} {description} path="/privacy" type="article" />
 
-<LegalPage heading="Privacy Policy" updated="30 October 2026">
+<LegalPage heading="Privacy Policy" updated="14 December 2026">
 	<p>
 		Brainz is a hosted knowledge graph for AI agents, run by Plutocracy Pty Ltd ("Brownmatter",
 		"we"). This policy covers <code>brainz.brownmatter.ai</code> (the dashboard, REST API and the
@@ -39,6 +39,12 @@
 			an orchestrating agent records (such as a branch name, machine name and folder path); the
 			machine name, folder path and terminal are removed from that history when the lane is cleared
 			or the task is deleted.
+		</li>
+		<li>
+			<strong>Last access:</strong> for each concept, when it was last read and by whom: the name of
+			the API key or the display name of the signed-in or connected user that read it, or a label the
+			reading agent gives. Only the latest read is kept, and it is deleted with the concept or the
+			vault. Anonymous reads of a public vault are not recorded.
 		</li>
 		<li>
 			<strong>API keys:</strong> a SHA-256 hash of each key, its first characters (so you can tell

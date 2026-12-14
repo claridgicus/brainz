@@ -39,6 +39,7 @@ import {
   buildMcpServer,
   buildMultiVaultMcpServer,
   buildPublicVaultMcpServer,
+  redactResult,
   ok,
   resolveVaultArg,
   type McpServerHooks,
@@ -1560,5 +1561,76 @@ describe("multi-vault OAuth connections", () => {
     const shared = resolveVaultArg(twins, "product");
     expect(shared.ok).toBe(false);
     expect(!shared.ok && shared.message).toContain("pass its id");
+  });
+});
+
+describe("last accessed on the remote MCP surfaces (SPEC-CLOUD.md \"Last accessed (cloud)\")", () => {
+  async function connectServer(server: ReturnType<typeof buildMcpServer>): Promise<Client> {
+    const client = new Client({ name: "test-client", version: "0.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    return client;
+  }
+
+  const withAccess = () => {
+    const vault = fakeVault();
+    const calls: { id: string; opts?: { accessedBy?: string } }[] = [];
+    const base = vault.getConcept;
+    vault.getConcept = async (id, opts) => {
+      calls.push({ id, opts });
+      const res = await base(id, opts);
+      return res.concept
+        ? {
+            concept: {
+              ...res.concept,
+              lastAccessedAt: "2026-12-01T00:00:00.000Z",
+              lastAccessedBy: "Alice Smith",
+              neighbors: res.concept.neighbors.map((n) => ({ ...n, lastAccessedBy: "Bob" }) as never),
+            },
+          }
+        : res;
+    };
+    return { vault, calls };
+  };
+
+  it("the public-token surface never shows who read a concept, nor records a read", async () => {
+    const { vault, calls } = withAccess();
+    const client = await connectServer(buildPublicVaultMcpServer(vault));
+    const result = await client.callTool({ name: "get_concept", arguments: { id: "lead-scoring", accessedBy: "spoof" } });
+    const text = textBlocks(result)[0];
+    expect(text).not.toMatch(/lastAccessed|Alice Smith|Bob/);
+    expect(JSON.parse(text).id).toBe("lead-scoring");
+    expect(calls[0].opts?.accessedBy).toBeUndefined();
+  });
+
+  it("a key connection records the key's name and sees the fields", async () => {
+    const { vault, calls } = withAccess();
+    const client = await connect(vault, { accessor: async () => "ci-key" });
+    const result = await client.callTool({ name: "get_concept", arguments: { id: "lead-scoring" } });
+    expect(JSON.parse(textBlocks(result)[0]).lastAccessedBy).toBe("Alice Smith");
+    expect(calls[0].opts?.accessedBy).toBe("ci-key");
+    await client.callTool({ name: "get_concept", arguments: { id: "lead-scoring", accessedBy: "herdr:x" } });
+    expect(calls[1].opts?.accessedBy).toBe("herdr:x");
+  });
+
+  it("the public-token surface refuses notAccessedSince (no access-time oracle)", async () => {
+    const { vault } = withAccess();
+    const client = await connectServer(buildPublicVaultMcpServer(vault));
+    for (const [name, args] of [
+      ["list_concepts", { notAccessedSince: "2026-12-14T10:00:00Z" }],
+      ["search_concepts", { query: "lead", notAccessedSince: "30d" }],
+    ] as const) {
+      const result = await client.callTool({ name, arguments: args });
+      expect(result.isError).toBe(true);
+      expect(textBlocks(result)[0]).toMatch(/not available on a public vault/);
+    }
+    const plain = await client.callTool({ name: "list_concepts", arguments: {} });
+    expect(plain.isError ?? false).toBe(false);
+  });
+
+  it("redactResult leaves markdown and access-free JSON untouched", () => {
+    const md = { content: [{ type: "text" as const, text: "# Briefing" }, { type: "text" as const, text: '{"included":[]}' }] };
+    expect(redactResult(md)).toEqual(md);
   });
 });

@@ -15,4 +15,6 @@ export const listQuerySchema = z.object({
   // upsert / MCP list_concepts / REST search, which all use conceptTypeSchema.
   type: conceptTypeSchema.optional(),
   tag: z.string().optional(),
+  /** Only concepts not accessed since then (ISO day/date-time or "30d"; SPEC.md "Last accessed"). */
+  notAccessedSince: z.string().optional(),
 });

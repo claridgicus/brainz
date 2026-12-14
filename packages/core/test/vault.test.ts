@@ -856,3 +856,42 @@ describe("task history: deleting a note from before the log", () => {
     expect(vault.burndown({ scope: "m" }, new Date(Date.now() + 60_000)).totals.scope).toBe(0);
   });
 });
+
+describe("last accessed (SPEC.md \"Last accessed\")", () => {
+  const plain = (id: string) => `---\nid: ${id}\ntitle: ${id}\n---\nBody of ${id}.\n`;
+
+  it("records, throttles per accessor, and keeps it out of the notes", async () => {
+    const vault = await makeVault({ "a.md": plain("a"), "b.md": plain("b") });
+    const t0 = new Date("2026-12-13T10:00:00.000Z");
+    vault.recordAccess(["a", "missing"], "herdr:x", t0);
+    expect(vault.getConcept("a")?.lastAccessedBy).toBe("herdr:x");
+    expect(vault.getConcept("a")?.lastAccessedAt).toBe(t0.toISOString());
+    expect(vault.getConcept("b")?.lastAccessedAt).toBeUndefined();
+
+    vault.recordAccess(["a"], "herdr:x", new Date(t0.getTime() + 5 * 60_000));
+    expect(vault.getConcept("a")?.lastAccessedAt).toBe(t0.toISOString());
+    vault.recordAccess(["a"], "herdr:y", new Date(t0.getTime() + 6 * 60_000));
+    expect(vault.getConcept("a")?.lastAccessedBy).toBe("herdr:y");
+
+    const raw = await readFile(vault.getConcept("a")!.filePath, "utf8");
+    expect(raw).not.toMatch(/accessed/i);
+  });
+
+  it("survives a reopen, filters by notAccessedSince, and goes with the concept", async () => {
+    const vault = await makeVault({ "a.md": plain("a"), "b.md": plain("b") });
+    vault.recordAccess(["a"], "me");
+    vault.recordAccess(["b"], "me", new Date(Date.now() - 40 * 86_400_000));
+    const dir = vault.dir;
+    vault.close();
+    const again = await Vault.open(dir);
+    cleanups.push(async () => again.close());
+    expect(again.getConcept("a")?.lastAccessedBy).toBe("me");
+    expect(again.listConcepts({ notAccessedSince: "30d" }).map((c) => c.id)).toEqual(["b"]);
+    expect(() => again.listConcepts({ notAccessedSince: "never" })).toThrow(/notAccessedSince/);
+
+    await again.deleteConcept("b");
+    await writeFile(path.join(dir, "concepts", "b.md"), plain("b"));
+    await again.reindex();
+    expect(again.getConcept("b")?.lastAccessedAt).toBeUndefined();
+  });
+});

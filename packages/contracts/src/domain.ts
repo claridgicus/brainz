@@ -269,6 +269,8 @@ export const conceptMetaSchema = z
     filePath: z.string(),
     createdAt: z.string().optional(),
     updatedAt: z.string().optional(),
+    lastAccessedAt: z.string().optional(),
+    lastAccessedBy: z.string().optional(),
   })
   .strict();
 
