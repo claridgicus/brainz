@@ -150,6 +150,24 @@ function mirrorHooks(d1: Parameters<typeof createDb>[0], vaultId: string) {
   };
 }
 
+/**
+ * The last-accessed label for an OAuth connection (SPEC.md "Last accessed"):
+ * the user's display name, looked up once and only when a read records one.
+ */
+function oauthAccessor(db: ReturnType<typeof createDb>, userId: string): () => Promise<string> {
+  let label: Promise<string> | null = null;
+  return () =>
+    (label ??= db
+      .select({ name: schema.user.name })
+      .from(schema.user)
+      .where(eq(schema.user.id, userId))
+      .limit(1)
+      .then(
+        (rows) => rows[0]?.name?.trim() || "a user",
+        () => "a user",
+      ));
+}
+
 /** Serve one MCP request on the given cloud endpoint. */
 export async function handleMcpRequest(event: RequestEvent, surface: McpSurface): Promise<Response> {
   const platform = requirePlatform(event);
@@ -252,6 +270,7 @@ export async function handleMcpRequest(event: RequestEvent, surface: McpSurface)
     }
     // create_vault on every OAuth connection (a viewer too: the new vault is
     // theirs). The vault joins this grant.
+    const accessor = oauthAccessor(db, access.userId);
     const oauthTools: ExtraTool[] = OAUTH_MCP_TOOLS.map((def) => ({
       def,
       handler: (args, ctx) => handleOAuthCreateVault(args, ctx, createVaultDeps, access),
@@ -262,7 +281,12 @@ export async function handleMcpRequest(event: RequestEvent, surface: McpSurface)
       server =
         only.role === "viewer"
           ? // The public-token read surface plus create_vault.
-            buildMcpServer(vault, { only: PUBLIC_VAULT_READ_TOOL_NAMES, notices: "neutral", accountTools: oauthTools })
+            buildMcpServer(vault, {
+              only: PUBLIC_VAULT_READ_TOOL_NAMES,
+              notices: "neutral",
+              accountTools: oauthTools,
+              accessor,
+            })
           : buildMcpServer(vault, {
               ...mirrorHooks(platform.env.DB, only.id),
               // Directory surface: no session_hook (and no claim) for OAuth,
@@ -270,6 +294,7 @@ export async function handleMcpRequest(event: RequestEvent, surface: McpSurface)
               exclude: DIRECTORY_HIDDEN_TOOL_NAMES,
               notices: "neutral",
               accountTools: oauthTools,
+              accessor,
             });
     } else {
       // Multi-vault grant: every vault tool takes a required `vault` arg, the
@@ -279,7 +304,7 @@ export async function handleMcpRequest(event: RequestEvent, surface: McpSurface)
         includesFutureVaults: access.vaultScope === "all",
         open: (vaultId) => ({
           client: vaultClient(platform.env.VAULT_DO, vaultId),
-          hooks: mirrorHooks(platform.env.DB, vaultId),
+          hooks: { ...mirrorHooks(platform.env.DB, vaultId), accessor },
         }),
         exclude: DIRECTORY_HIDDEN_TOOL_NAMES,
         accountTools: oauthTools,
@@ -348,8 +373,11 @@ export async function handleMcpRequest(event: RequestEvent, surface: McpSurface)
     const vaultId = resolved.vault.id;
     const ownerId = resolved.vault.ownerId;
     const keyVault = resolved.vault;
+    const keyName = resolved.key.name;
     server = buildMcpServer(vaultClient(platform.env.VAULT_DO, vaultId), {
       ...mirrorHooks(platform.env.DB, vaultId),
+      // Reads record the key's name as their accessor (SPEC.md "Last accessed").
+      accessor: async () => keyName,
       extraTools: [
         // Cloud-only claim tool: attach this workspace to a human's email. The
         // approval link is EMAILED — never present in the tool result.

@@ -147,6 +147,14 @@ export interface McpServerHooks {
    * results that tell the model to call a tool the user didn't ask for.
    */
   notices?: "directive" | "neutral";
+  /**
+   * Who this connection's reads are recorded against (SPEC.md "Last
+   * accessed"): the bz_ key's name, the OAuth user's name. A call's own
+   * `accessedBy` (get_concept / get_context) wins. Omit it (the public-token
+   * surface) and reads record no access at all: an anonymous viewer never
+   * writes to the vault, not even side metadata.
+   */
+  accessor?: () => Promise<string>;
 }
 
 /**
@@ -166,6 +174,12 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
    * surfaces get the neutral wording (hooks.notices).
    */
   const neutral = hooks.notices === "neutral";
+
+  /** The label a read records, or undefined when this surface records none. */
+  const accessorFor = async (accessedBy?: string): Promise<string | undefined> => {
+    if (!hooks.accessor) return undefined;
+    return accessedBy?.trim() || (await hooks.accessor());
+  };
   const nudgeNotice = async (): Promise<string | null> => {
     const [{ onboardedAt }, { lastSyncedAt }] = await Promise.all([
       vault.onboarding(),
@@ -182,19 +196,20 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
   };
 
   const handlers: ToolHandlers = {
-    search_concepts: async ({ query, mode, product, tags, type, limit }) =>
+    search_concepts: async ({ query, mode, product, tags, type, limit, notAccessedSince }) =>
       guarded(async () => {
         const [{ hits }, notice] = await Promise.all([
-          vault.search({ query, mode, product, tags, type, limit }),
+          vault.search({ query, mode, product, tags, type, limit, notAccessedSince }),
           nudgeNotice(),
         ]);
         // Nudge, not a wall: un-onboarded → onboarding nudge; stale → sync nudge.
         return ok({ ...(notice ? { notice } : {}), hits });
       }),
 
-    get_concept: async ({ id }) =>
+    get_concept: async ({ id, accessedBy }) =>
       guarded(async () => {
-        const { concept } = await vault.getConcept(id);
+        const by = await accessorFor(accessedBy);
+        const { concept } = await vault.getConcept(id, by === undefined ? {} : { accessedBy: by });
         if (!concept) {
           return fail(
             `no concept with id "${id}" — use search_concepts or list_concepts to find valid ids`,
@@ -222,13 +237,21 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
         }
       }),
 
-    get_context: async ({ query, ids, product, depth, tokenBudget }) =>
+    get_context: async ({ query, ids, product, depth, tokenBudget, accessedBy }) =>
       guarded(async () => {
         if (!query && (!ids || ids.length === 0)) {
           return fail("get_context requires at least one of `query` or `ids`");
         }
+        const by = await accessorFor(accessedBy);
         const [bundle, notice] = await Promise.all([
-          vault.context({ query, ids, product, depth, tokenBudget }),
+          vault.context({
+            query,
+            ids,
+            product,
+            depth,
+            tokenBudget,
+            ...(by === undefined ? {} : { accessedBy: by }),
+          }),
           nudgeNotice(),
         ]);
         // Two-block convention (GET_CONTEXT_CONTENT_BLOCKS in @brainz/contracts):
@@ -325,9 +348,9 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
         }
       }),
 
-    list_concepts: async ({ product, type, tag }) =>
+    list_concepts: async ({ product, type, tag, notAccessedSince }) =>
       guarded(async () => {
-        const result = await vault.list({ product, type, tag });
+        const result = await vault.list({ product, type, tag, notAccessedSince });
         return ok(result);
       }),
 
@@ -813,7 +836,10 @@ export interface MultiVaultServerOptions {
   /** True for an "all my vaults" grant (reported by list_vaults). */
   includesFutureVaults: boolean;
   /** The DO client + D1 mirror hooks for a vault, built only when a call routes there. */
-  open(vaultId: string): { client: VaultClient; hooks?: Pick<McpServerHooks, "onOnboarded" | "onSynced"> };
+  open(vaultId: string): {
+    client: VaultClient;
+    hooks?: Pick<McpServerHooks, "onOnboarded" | "onSynced" | "accessor">;
+  };
   /** Vault tools to leave unregistered (DIRECTORY_HIDDEN_TOOL_NAMES on OAuth). */
   exclude?: readonly McpToolName[];
   /** Account tools registered after the vault tools (`create_vault` on OAuth); no `vault` arg. */

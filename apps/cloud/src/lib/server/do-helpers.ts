@@ -31,6 +31,8 @@ export function compactMeta(meta: ConceptMeta): ToolConceptMeta {
     ...(meta.endDate !== undefined ? { endDate: meta.endDate } : {}),
     ...(meta.estimate !== undefined ? { estimate: meta.estimate } : {}),
     ...(meta.lane !== undefined ? { lane: meta.lane } : {}),
+    ...(meta.lastAccessedAt !== undefined ? { lastAccessedAt: meta.lastAccessedAt } : {}),
+    ...(meta.lastAccessedBy !== undefined ? { lastAccessedBy: meta.lastAccessedBy } : {}),
   };
 }
 
@@ -161,6 +163,7 @@ export function buildGraphPayload(concepts: ConceptMeta[], edges: Edge[]): Graph
     ...(c.product !== undefined ? { product: c.product } : {}),
     tags: c.tags,
     degree: degree.get(c.id) ?? 0,
+    ...(c.lastAccessedAt !== undefined ? { lastAccessedAt: c.lastAccessedAt } : {}),
   }));
 
   const pendingIds = new Set<string>();

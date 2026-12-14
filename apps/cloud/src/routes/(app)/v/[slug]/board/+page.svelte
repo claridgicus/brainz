@@ -11,6 +11,7 @@
 	import ConceptPanel from "$lib/components/ConceptPanel.svelte";
 	import Mark from "$lib/components/Mark.svelte";
 	import { usePrefs } from "$lib/prefs";
+	import { NOT_ACCESSED_DAY_OPTIONS, notAccessedFilter } from "$lib/last-accessed";
 	import { onMount } from "svelte";
 	import {
 		type EpicLane,
@@ -80,7 +81,12 @@
 	// `?scope=<id>` (the feature tree's "Show on board") narrows the board to
 	// that concept's subtree; moves still act on the full pile.
 	const scope = $derived(data.scope ?? null);
-	const shown = $derived.by((): TaskMeta[] => scopeTasks(tasks, graph, scope));
+	// "Not accessed in N days" (SPEC.md "Last accessed"): null = every task.
+	// Never-accessed tasks count as not accessed.
+	let notAccessedDays = $state<number | null>(null);
+	const shown = $derived.by((): TaskMeta[] =>
+		scopeTasks(tasks, graph, scope).filter(notAccessedFilter(notAccessedDays, Date.now())),
+	);
 	const lanes = $derived.by((): Lane[] => computeLanes(shown, graph, groupBy));
 	// Scoped, empty epic lanes outside the subtree are noise: keep the lanes
 	// with tasks (and the scope's own lane, if it is an epic).
@@ -500,6 +506,21 @@
 					onclick={() => chooseGroup(val)}
 				>
 					{label}
+				</button>
+			{/each}
+		</div>
+		<div class="group-control" role="group" aria-label="Not accessed in">
+			<span class="glabel">Not accessed in</span>
+			{#each [null, ...NOT_ACCESSED_DAY_OPTIONS] as days (days ?? "any")}
+				<button
+					type="button"
+					class="chip"
+					class:on={notAccessedDays === days}
+					aria-pressed={notAccessedDays === days}
+					data-not-accessed={days ?? "any"}
+					onclick={() => (notAccessedDays = days)}
+				>
+					{days === null ? "Any" : `${days}d`}
 				</button>
 			{/each}
 		</div>

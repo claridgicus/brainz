@@ -1,6 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { cp, mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -811,5 +811,55 @@ describe("dream tool (local)", () => {
     const notPending = await callTool("dream", { action: "apply", id: diary.entries[0]?.id ?? "dream-x" });
     expect(notPending.isError).toBe(true);
     await callJson("dream", { action: "configure", mode: "apply", phases: { contradictions: true }, caps: { maxMerges: 5 } });
+  });
+});
+
+describe("last accessed (SPEC.md \"Last accessed\")", () => {
+  it("get_concept records the client and returns the access before it, never in the note", async () => {
+    await callJson("upsert_concept", { id: "access-probe", title: "Access probe", body: "Probe." });
+    const first = await callJson("get_concept", { id: "access-probe" });
+    expect(first.lastAccessedAt).toBeUndefined();
+    const second = await callJson("get_concept", { id: "access-probe" });
+    expect(second.lastAccessedBy).toBe("test-client");
+    expect(typeof second.lastAccessedAt).toBe("string");
+    const raw = await readFile(path.join(tmpVault, "concepts", "access-probe.md"), "utf8");
+    expect(raw).not.toMatch(/accessed/i);
+  });
+
+  it("get_context records accessedBy on every included concept", async () => {
+    await callJson("upsert_concept", { id: "access-ctx", title: "Access ctx", body: "See [[access-probe]]." });
+    const result = await callTool("get_context", { ids: ["access-ctx"], depth: 1, accessedBy: "herdr:ctx" });
+    expect(result.isError ?? false).toBe(false);
+    const footer = getContextOutputSchema.parse(JSON.parse(result.content[1].text));
+    expect(footer.included).toContain("access-ctx");
+    const { concepts } = await callJson("list_concepts", {});
+    const ctx = concepts.find((c: any) => c.id === "access-ctx");
+    expect(ctx.lastAccessedBy).toBe("herdr:ctx");
+  });
+
+  it("list_concepts and search_concepts filter by notAccessedSince", async () => {
+    await callJson("upsert_concept", { id: "access-never", title: "Access never", body: "Nobody reads this probe." });
+    const { concepts } = await callJson("list_concepts", { notAccessedSince: "1d" });
+    const ids = concepts.map((c: any) => c.id);
+    expect(ids).toContain("access-never");
+    expect(ids).not.toContain("access-ctx");
+    const { hits } = await callJson("search_concepts", { query: "probe", notAccessedSince: "1d" });
+    expect(hits.map((h: any) => h.id)).not.toContain("access-probe");
+    const bad = await callTool("list_concepts", { notAccessedSince: "whenever" });
+    expect(bad.isError).toBe(true);
+    expect(bad.content[0].text).toMatch(/notAccessedSince/);
+  });
+
+  it("take_task records the claimer on the task", async () => {
+    await callJson("upsert_concept", {
+      id: "access-task",
+      title: "Access task",
+      body: "Do it.",
+      type: "task",
+    });
+    const taken = await callJson("take_task", { id: "access-task", takenBy: "herdr:t" });
+    expect(taken.task.lastAccessedAt).toBeUndefined();
+    const { tasks } = await callJson("list_tasks", {});
+    expect(tasks.find((t: any) => t.id === "access-task").lastAccessedBy).toBe("herdr:t");
   });
 });

@@ -7,7 +7,6 @@ import type { DurableObjectNamespace } from "@cloudflare/workers-types";
 import type {
   BurndownOptions,
   BurndownResult,
-  ConceptType,
   CreateTaskOutcome,
   CreateTaskRequest,
   TaskGuardSettings,
@@ -22,6 +21,7 @@ import type {
 } from "@brainz/engine";
 import type {
   ContextArgs,
+  ListArgs,
   DreamApplyResult,
   DreamRevertResult,
   DreamRunResult,
@@ -83,8 +83,12 @@ export interface CompleteTaskResult {
 export interface VaultClient {
   upsertConcept(input: UpsertInput): Promise<{ concept: WireConcept }>;
   deleteConcept(id: string): Promise<{ ok: true; deleted: boolean }>;
-  getConcept(id: string): Promise<{ concept: (WireConcept & { neighbors: WireNeighbor[] }) | null }>;
-  list(filter?: { product?: string; type?: ConceptType; tag?: string }): Promise<{
+  /** With `accessedBy` the read is recorded as an access (SPEC.md "Last accessed"). */
+  getConcept(
+    id: string,
+    opts?: { accessedBy?: string },
+  ): Promise<{ concept: (WireConcept & { neighbors: WireNeighbor[] }) | null }>;
+  list(filter?: ListArgs): Promise<{
     count: number;
     concepts: ToolConceptMeta[];
   }>;
@@ -165,7 +169,7 @@ export function vaultClient(ns: DurableObjectNamespace, vaultId: string): VaultC
   return {
     upsertConcept: (input) => call("upsertConcept", input),
     deleteConcept: (id) => call("deleteConcept", { id }),
-    getConcept: (id) => call("getConcept", { id }),
+    getConcept: (id, opts = {}) => call("getConcept", { id, ...opts }),
     list: (filter = {}) => call("list", filter),
     listTasks: (filter = {}) => call("listTasks", filter),
     takeTask: (args = {}) => call("takeTask", args),

@@ -1,5 +1,12 @@
 import type DatabaseType from "better-sqlite3";
 import {
+  ACCESS_UPSERT_SQL,
+  AccessThrottle,
+  accessIds,
+  accessUpsertParams,
+  isNotAccessedSince,
+  normalizeAccessor,
+  parseNotAccessedSince,
   advanceSweep,
   assembleContext,
   computeBurndown,
@@ -136,6 +143,8 @@ export class Vault {
   #embeddingStatus: "ready" | "unavailable";
   #embedderPromise: Promise<Embedder | null> | null = null;
   #closed = false;
+  /** In-memory half of the last-accessed throttle (engine AccessThrottle). */
+  #accessThrottle = new AccessThrottle();
 
   /** "ready" while embeddings are (believed) usable; "unavailable" once the
    * provider is "none", missing, or has failed. Extra field beyond SPEC.md. */
@@ -321,6 +330,8 @@ export class Vault {
     this.#db.prepare("DELETE FROM concepts WHERE id = ?").run(id);
     this.#db.prepare("DELETE FROM edges WHERE from_id = ?").run(id);
     this.#db.prepare("DELETE FROM embeddings WHERE id = ?").run(id);
+    this.#db.prepare("DELETE FROM concept_access WHERE id = ?").run(id);
+    this.#accessThrottle.forget(id);
   }
 
   #scanMarkdownFiles(): string[] {
@@ -396,7 +407,12 @@ export class Vault {
       }
     }
 
-    return hits.filter((h) => this.#matchesFilters(h.concept, opts)).slice(0, limit);
+    const cutoff =
+      opts.notAccessedSince !== undefined ? parseNotAccessedSince(opts.notAccessedSince) : undefined;
+    return hits
+      .filter((h) => this.#matchesFilters(h.concept, opts))
+      .filter((h) => cutoff === undefined || isNotAccessedSince(h.concept, cutoff))
+      .slice(0, limit);
   }
 
   #matchesFilters(meta: ConceptMeta, opts: SearchOptions): boolean {
@@ -512,7 +528,32 @@ export class Vault {
     if (row.product !== null) meta.product = row.product;
     if (row.created_at !== null) meta.createdAt = row.created_at;
     if (row.updated_at !== null) meta.updatedAt = row.updated_at;
+    const access = this.#db
+      .prepare("SELECT at, by FROM concept_access WHERE id = ?")
+      .get(row.id) as { at: string; by: string } | undefined;
+    if (access) {
+      meta.lastAccessedAt = access.at;
+      meta.lastAccessedBy = access.by;
+    }
     return meta;
+  }
+
+  /**
+   * Record an access to these concepts (SPEC.md "Last accessed"): get_concept,
+   * the ids a briefing returned, a claimed task. Unknown ids are skipped; one
+   * concept bumps at most once per ACCESS_THROTTLE_MS per accessor (in-memory
+   * throttle + the conditional ACCESS_UPSERT_SQL). Never touches the notes.
+   */
+  recordAccess(ids: Iterable<string>, by: string | undefined, now: Date = new Date()): void {
+    const accessor = normalizeAccessor(by, "local");
+    const exists = this.#db.prepare("SELECT 1 FROM concepts WHERE id = ?");
+    const known = accessIds(ids).filter((id) => exists.get(id) !== undefined);
+    const due = this.#accessThrottle.take(known, accessor, now.getTime());
+    if (due.length === 0) return;
+    const upsert = this.#db.prepare(ACCESS_UPSERT_SQL);
+    this.#db.transaction(() => {
+      for (const id of due) upsert.run(...accessUpsertParams(id, now, accessor));
+    })();
   }
 
   edges(): Edge[] {
@@ -522,7 +563,17 @@ export class Vault {
     return rows.map((r) => ({ from: r.from_id, to: r.to_id, relation: r.relation }));
   }
 
-  listConcepts(filter?: { product?: string; type?: ConceptType; tag?: string }): ConceptMeta[] {
+  listConcepts(filter?: {
+    product?: string;
+    type?: ConceptType;
+    tag?: string;
+    /** ISO day/date-time or "30d" (engine parseNotAccessedSince). */
+    notAccessedSince?: string;
+  }): ConceptMeta[] {
+    const cutoff =
+      filter?.notAccessedSince !== undefined
+        ? parseNotAccessedSince(filter.notAccessedSince)
+        : undefined;
     const rows = this.#db
       .prepare("SELECT * FROM concepts ORDER BY id")
       .all() as ConceptRow[];
@@ -532,6 +583,7 @@ export class Vault {
         if (filter?.product && m.product !== filter.product) return false;
         if (filter?.type && m.type !== filter.type) return false;
         if (filter?.tag && !m.tags.includes(filter.tag)) return false;
+        if (cutoff !== undefined && !isNotAccessedSince(m, cutoff)) return false;
         return true;
       });
   }

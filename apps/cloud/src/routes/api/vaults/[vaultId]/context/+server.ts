@@ -6,11 +6,12 @@ import { requireVaultAccess } from "$lib/server/vault-access";
 import { vaultClient } from "$lib/server/vault-client";
 
 export const POST = guarded(async (event) => {
-  const { vault } = await requireVaultAccess(event, event.params.vaultId!);
+  const { vault, accessor } = await requireVaultAccess(event, event.params.vaultId!);
   const input = await parseBody(event, contextRequestSchema);
   if (!input.query && (!input.ids || input.ids.length === 0)) {
     throw new HttpError(400, "context requires at least one of `query` or `ids`");
   }
   const client = vaultClient(requirePlatform(event).env.VAULT_DO, vault.id);
-  return json(await client.context(input));
+  // The returned concepts record an access (SPEC.md "Last accessed").
+  return json(await client.context({ ...input, accessedBy: input.accessedBy?.trim() || accessor }));
 });

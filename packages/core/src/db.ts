@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import { ACCESS_TABLE_SQL } from "@brainz/engine";
 
 export function openDb(path: string): Database.Database {
   const db = new Database(path);
@@ -73,5 +74,8 @@ export function openDb(path: string): Database.Database {
     }
   }
   if (added) db.exec(`UPDATE concepts SET hash = ''`);
+  // Last accessed (SPEC.md "Last accessed"): side metadata, never in the notes.
+  // Lives in the derived index, so deleting .brainz/ forgets it.
+  db.exec(ACCESS_TABLE_SQL);
   return db;
 }

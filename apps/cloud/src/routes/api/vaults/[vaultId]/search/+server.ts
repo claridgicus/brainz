@@ -15,6 +15,7 @@ export const GET = guarded(async (event) => {
     type: q.type,
     product: q.product,
     limit: q.limit,
+    notAccessedSince: q.notAccessedSince,
   });
   return json(result);
 });

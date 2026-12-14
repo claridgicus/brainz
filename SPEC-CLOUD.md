@@ -215,6 +215,15 @@ The rules are SPEC.md "create_task guard"; this is the cloud side.
 - **Settings** live in VaultDO meta `task_guard` (JSON, normalized on read); `GET/PATCH /api/vaults/:vaultId/task-guard` (`taskGuardSettingsSchema` / `taskGuardPatchSchema`). The route is not under `…/tasks/` so a task id can't shadow it.
 - Without the AI binding (local dev, tests) the check is lexical only.
 
+### Last accessed (cloud)
+
+The rules are SPEC.md "Last accessed"; this is the cloud side.
+
+- **Storage.** VaultDO schema v13 adds the `concept_access` side table (additive; fresh vaults create it at init). No concept columns change, so writes, hashes, history and the task feed never see an access. `#rowToMeta` merges the row in (bulk reads such as list, listTasks, graph and context load the table once).
+- **Who is recorded.** A `bz_` key's reads record the key's **name**; an OAuth connection's, the user's **display name** (looked up once per request, only when a read records); a dashboard session's REST reads, the signed-in user's name. An explicit `accessedBy` (MCP `get_concept` / `get_context`, REST context body) wins, and `take_task` records its `takenBy`.
+- **Public reads record nothing.** The public-token MCP surface and `/api/public/:token/…` routes never write an access (an anonymous viewer never writes to the vault, not even side metadata); a public context call's `accessedBy` is dropped. Internal reads (support inbox, onboarding) pass no accessor and record nothing.
+- **UI.** The concept panel shows "Last accessed 3d ago by herdr:radial" (or "Never accessed"): the access before this one, since opening the panel is itself recorded. The board has a "Not accessed in" chip group (Any / 7d / 30d / 90d) and the graph a "Not accessed in" select (any time / 7 / 30 / 90 days); both keep never-accessed concepts. The graph filter drops pending nodes and keeps only edges between shown nodes. Helpers: `$lib/last-accessed.ts`.
+
 ### Epics (cloud)
 
 The type, membership and nearest-epic rule are SPEC.md "Epics"; this is the cloud side.

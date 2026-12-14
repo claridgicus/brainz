@@ -118,6 +118,8 @@ function compactMeta(c: ConceptMeta) {
     ...(c.startDate !== undefined ? { startDate: c.startDate } : {}),
     ...(c.endDate !== undefined ? { endDate: c.endDate } : {}),
     ...(c.estimate !== undefined ? { estimate: c.estimate } : {}),
+    ...(c.lastAccessedAt !== undefined ? { lastAccessedAt: c.lastAccessedAt } : {}),
+    ...(c.lastAccessedBy !== undefined ? { lastAccessedBy: c.lastAccessedBy } : {}),
   };
 }
 
@@ -167,10 +169,17 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
     return null;
   };
 
+  /**
+   * Who a read is recorded against (SPEC.md "Last accessed"): the caller's
+   * `accessedBy`, else the MCP client's name from initialize, else "local".
+   */
+  const accessor = (accessedBy?: string): string =>
+    accessedBy?.trim() || server.server.getClientVersion()?.name?.trim() || "local";
+
   const handlers: ToolHandlers = {
-    search_concepts: async ({ query, mode, product, tags, type, limit }) =>
+    search_concepts: async ({ query, mode, product, tags, type, limit, notAccessedSince }) =>
       guarded(async () => {
-        const hits = await vault.search({ query, mode, product, tags, type, limit });
+        const hits = await vault.search({ query, mode, product, tags, type, limit, notAccessedSince });
         const notice = nudgeNotice();
         return ok({
           // Nudge, not a wall: un-onboarded → onboarding nudge; stale → sync nudge.
@@ -185,7 +194,7 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
         });
       }),
 
-    get_concept: async ({ id }) =>
+    get_concept: async ({ id, accessedBy }) =>
       guarded(() => {
         const concept = vault.getConcept(id);
         if (!concept) {
@@ -201,7 +210,7 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
             direction: edge ? (edge.from === id ? "out" : "in") : "out",
           };
         });
-        return ok({
+        const result = ok({
           ...compactMeta(concept),
           ...(concept.createdAt !== undefined ? { createdAt: concept.createdAt } : {}),
           ...(concept.updatedAt !== undefined ? { updatedAt: concept.updatedAt } : {}),
@@ -209,6 +218,9 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
           body: concept.body,
           neighbors,
         });
+        // Recorded after the read, so the result shows the access before this one.
+        vault.recordAccess([id], accessor(accessedBy));
+        return result;
       }),
 
     get_related: async ({ id, depth, limit, relations }) =>
@@ -229,12 +241,17 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
         });
       }),
 
-    get_context: async ({ query, ids, product, depth, tokenBudget }) =>
+    get_context: async ({ query, ids, product, depth, tokenBudget, accessedBy }) =>
       guarded(async () => {
         if (!query && (!ids || ids.length === 0)) {
           return fail("get_context requires at least one of `query` or `ids`");
         }
         const bundle = await vault.assembleContext({ query, ids, product, depth, tokenBudget });
+        // Every concept the briefing actually returned counts as accessed.
+        vault.recordAccess(
+          bundle.included.map((c) => c.id),
+          accessor(accessedBy),
+        );
         // Two-block convention (see GET_CONTEXT_CONTENT_BLOCKS in @brainz/contracts):
         // markdown briefing first, then the JSON footer that matches the outputSchema.
         // Un-onboarded vaults get the onboarding nudge; onboarded-but-stale vaults
@@ -308,9 +325,9 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
         return ok({ ok: true, from, to, relation });
       }),
 
-    list_concepts: async ({ product, type, tag }) =>
+    list_concepts: async ({ product, type, tag, notAccessedSince }) =>
       guarded(() => {
-        const concepts = vault.listConcepts({ product, type, tag });
+        const concepts = vault.listConcepts({ product, type, tag, notAccessedSince });
         return ok({ count: concepts.length, concepts: concepts.map(compactMeta) });
       }),
 
@@ -643,6 +660,12 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
           for (const e of edges) if (e.from === saved.id && e.relation === rel) seedIds.push(e.to);
         }
         const bundle = await vault.assembleContext({ ids: seedIds, depth: 1, tokenBudget: 4000 });
+        // The claimed task and its briefing count as accessed by the claimer
+        // (recorded after `saved` was read, like get_concept).
+        vault.recordAccess(
+          [saved.id, ...bundle.included.map((c) => c.id)],
+          takenBy?.trim() || "an agent",
+        );
         return ok({
           task: {
             ...compactMeta(saved),

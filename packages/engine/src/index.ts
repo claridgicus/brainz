@@ -246,5 +246,23 @@ export type {
   RemProposals,
 } from "./dream.js";
 
+export {
+  ACCESSOR_MAX_LENGTH,
+  ACCESS_TABLE_SQL,
+  ACCESS_THROTTLE_MS,
+  ACCESS_UPSERT_SQL,
+  AccessThrottle,
+  DEFAULT_ACCESSOR,
+  NOT_ACCESSED_DAY_OPTIONS,
+  NotAccessedSinceError,
+  accessIds,
+  accessUpsertParams,
+  isNotAccessedSince,
+  normalizeAccessor,
+  notAccessedCutoff,
+  parseNotAccessedSince,
+} from "./access.js";
+export type { ConceptAccess } from "./access.js";
+
 export { validateGraph } from "./validate.js";
 export type { GraphIssue, GraphValidation } from "./validate.js";

@@ -12,5 +12,7 @@ export const POST = guarded(async (event) => {
     throw new HttpError(400, "context requires at least one of `query` or `ids`");
   }
   const client = vaultClient(requirePlatform(event).env.VAULT_DO, vault.id);
-  return json(await client.context(input));
+  // Anonymous reads record no access (SPEC.md "Last accessed"): drop any label.
+  const { accessedBy: _accessedBy, ...read } = input;
+  return json(await client.context(read));
 });

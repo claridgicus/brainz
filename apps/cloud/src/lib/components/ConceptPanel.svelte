@@ -7,6 +7,7 @@
 	import { TASK_CLAIM_TTL_MS, claimHeartbeat, isClaimFresh } from "@brainz/engine";
 	import type { PathEntry } from "$lib/graph-radial";
 	import { renderMarkdown } from "$lib/markdown";
+	import { lastAccessedLine } from "$lib/last-accessed";
 
 	let {
 		node,
@@ -126,6 +127,13 @@
 		{#if concept && concept.status !== "active"}<span class="badge">{concept.status}</span>{/if}
 		{#each concept?.tags ?? [] as tag (tag)}<span class="badge">#{tag}</span>{/each}
 	</div>
+
+	{#if concept}
+		<!-- Side metadata (SPEC.md "Last accessed"): the access BEFORE this panel opened it. -->
+		<p class="last-accessed" data-testid="last-accessed" title={concept.lastAccessedAt ?? ""}>
+			{lastAccessedLine(concept, now)}
+		</p>
+	{/if}
 
 	{#if concept?.codeAreas && concept.codeAreas.length > 0}
 		<div class="code-areas" aria-label="Code areas">
@@ -256,6 +264,11 @@
 	.task-done {
 		color: var(--st-done);
 		border-color: var(--st-done);
+	}
+	.last-accessed {
+		margin: -8px 0 12px;
+		font-size: 12px;
+		color: var(--text-dim);
 	}
 	.code-areas {
 		display: flex;
