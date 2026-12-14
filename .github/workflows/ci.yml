@@ -19,6 +19,11 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      # The cloud UI E2E drives a real browser and FAILS without one (CI never
+      # sets E2E_UI_ALLOW_SKIP). agent-browser is an apps/cloud devDependency;
+      # this fetches its Chrome plus the system libraries Chrome needs.
+      - name: Chrome for the cloud UI E2E (agent-browser)
+        run: npx agent-browser install --with-deps
       # Warn-only: a demo clip whose sources changed since it was recorded
       # (demos/README.md). Shows as a failed step; never fails the job.
       - name: demos are fresh

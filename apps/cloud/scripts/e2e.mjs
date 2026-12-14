@@ -39,6 +39,7 @@ import { existsSync, readFileSync, rmSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { requireNode } from "../../../scripts/require-node.mjs";
+import { pickPort } from "../../../scripts/e2e-preflight.mjs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -90,7 +91,9 @@ import { ONBOARDING_NUDGE, ONBOARDING_SUMMARY_ID } from "@brainz/engine";
 requireNode("The cloud backend E2E (wrangler dev)");
 
 const appDir = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
-const PORT = Number(process.env.E2E_PORT ?? 8788);
+// E2E_PORT or 8788, else the next free port: an unrelated listener there
+// must not need a manual override.
+const PORT = await pickPort(Number(process.env.E2E_PORT ?? 8788), { label: "backend E2E wrangler dev" });
 const BASE = `http://127.0.0.1:${PORT}`;
 const STATE_DIR = path.join(appDir, ".wrangler", "e2e-state");
 // Directory-reviewer account (Wave OA), provisioned straight into D1 before boot.

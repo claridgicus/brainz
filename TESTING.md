@@ -20,6 +20,7 @@ message on an older Node.
 | 5 | marketing check-build | `npm test -w brainz-marketing` — post-build assertions over `build/` |
 | 6 | cloud backend E2E | `npm run e2e -w @brainz/cloud` (`scripts/e2e.mjs` vs `wrangler dev --local`) |
 | 7 | cloud UI E2E | `node scripts/e2e-ui.mjs` with `E2E_UI_SKIP_BUILD=1` (reuses step 4's build) |
+| 8 | cloud graph E2E | `npm run e2e:graph -w @brainz/cloud` (Graph.svelte on the bench harness, headless Chrome) |
 
 Any red step exits non-zero and prints a step-by-step summary; later steps
 show as skipped. `apps/marketing`'s `predeploy` runs the scoped subset
@@ -28,13 +29,56 @@ full gate.
 
 **E2E prerequisites are self-contained.** Both E2E scripts apply D1
 migrations to a scratch `--persist-to` dir and boot their own
-`wrangler dev --local` (ports 8788 / 8791), so no state leaks between runs
-and no Cloudflare login is needed. If `apps/cloud/.dev.vars` is missing, the
+`wrangler dev --local`, so no state leaks between runs and no Cloudflare
+login is needed. Each picks its port itself: 8788 (backend) / 8791 (UI), or
+the next free one above when something else holds it, and prints the one it
+used (`E2E_PORT` / `E2E_UI_PORT` only move the starting point). If `apps/cloud/.dev.vars` is missing, the
 gate writes a minimal one containing only `BETTER_AUTH_SECRET` —
 deliberately **no `BETTER_AUTH_URL` line**, so Better Auth infers the base
 URL from the wrangler-dev origin. An existing `.dev.vars` is left untouched.
 
-## Current counts (on the merged tree — passwordless auth + gate)
+## The browser tools (never silently skipped)
+
+The cloud UI E2E drives a real browser through
+[`agent-browser`](https://www.npmjs.com/package/agent-browser), and the graph
+E2E drives headless Chrome. A missing tool **fails** the run with an
+install hint; it never passes with fewer steps. `test:all` checks for
+agent-browser and a launchable Chrome before it starts.
+
+agent-browser is an `apps/cloud` devDependency (pinned in the lockfile), so
+`npm install` / `npm ci` provides it under the repo's Node (the `.nvmrc`
+major, 26) on any box; the scripts run the repo's copy
+(`node_modules/.bin/agent-browser`) and fall back to one on PATH. Its Chrome
+is not an npm package: the preflight (`scripts/e2e-preflight.mjs`, run by
+`test:all` and the UI E2E) launches it headless, and when that fails runs
+`agent-browser install` once, which caches Chrome in
+`~/.agent-browser/browsers`. The graph E2E uses a system Chrome when there
+is one, else that cached Chrome. By hand:
+
+```sh
+nvm use                          # the repo's Node (.nvmrc)
+npm install                      # brings agent-browser
+npx agent-browser install        # its Chrome (Debian/Ubuntu: --with-deps adds system libs)
+```
+
+If Chrome still can't launch, it is missing system libraries: the error
+names them (Amazon Linux 2023 / RHEL `dnf` packages, or `--with-deps` on
+Debian/Ubuntu).
+
+`E2E_UI_ALLOW_SKIP=1` lets `scripts/e2e-ui.mjs` / `e2e-graph.mjs` run
+without their browser, loudly, for a local run that knowingly proves less.
+CI never sets it, and the gate fails such a run anyway (below).
+
+**Step-count floor.** `test:all` reads each E2E suite's "N passed" line and
+fails the gate when it is below that suite's minimum in
+`scripts/e2e-baseline.json`, so a section that skips itself (a missing tool,
+an early return) can't report green. Adding steps? Raise the minimum in the
+same commit.
+
+## Current counts
+
+The E2E rows are the floors in `scripts/e2e-baseline.json` (2026-12-13);
+the unit rows date from the passwordless-auth gate.
 
 | Suite | Count |
 |-------|------:|
@@ -46,8 +90,9 @@ URL from the wrangler-dev origin. An existing `.dev.vars` is left untouched.
 | packages/web (vitest) | 21 |
 | apps/cloud unit (vitest) | 95 |
 | **unit total** | **330** |
-| cloud backend E2E steps | 132 |
-| cloud UI E2E steps | 37 |
+| cloud backend E2E steps | 391 |
+| cloud UI E2E steps (with the browser sections) | 146 |
+| cloud graph E2E steps | 44 |
 | marketing check-build | 1 script |
 
 What the new tests add:
