@@ -180,6 +180,13 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
    */
   const neutral = hooks.notices === "neutral";
 
+  /**
+   * The public surface refuses `notAccessedSince`: answering it would let a
+   * link holder binary-search when each concept was last read.
+   */
+  const NO_ACCESS_FILTER =
+    "notAccessedSince is not available on a public vault (access times are not shared publicly)";
+
   /** The label a read records, or undefined when this surface records none. */
   const accessorFor = async (accessedBy?: string): Promise<string | undefined> => {
     if (!hooks.accessor) return undefined;
@@ -203,6 +210,7 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
   const handlers: ToolHandlers = {
     search_concepts: async ({ query, mode, product, tags, type, limit, notAccessedSince }) =>
       guarded(async () => {
+        if (hooks.redactAccess && notAccessedSince !== undefined) return fail(NO_ACCESS_FILTER);
         const [{ hits }, notice] = await Promise.all([
           vault.search({ query, mode, product, tags, type, limit, notAccessedSince }),
           nudgeNotice(),
@@ -355,6 +363,7 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
 
     list_concepts: async ({ product, type, tag, notAccessedSince }) =>
       guarded(async () => {
+        if (hooks.redactAccess && notAccessedSince !== undefined) return fail(NO_ACCESS_FILTER);
         const result = await vault.list({ product, type, tag, notAccessedSince });
         return ok(result);
       }),

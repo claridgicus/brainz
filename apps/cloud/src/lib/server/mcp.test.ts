@@ -1614,6 +1614,21 @@ describe("last accessed on the remote MCP surfaces (SPEC-CLOUD.md \"Last accesse
     expect(calls[1].opts?.accessedBy).toBe("herdr:x");
   });
 
+  it("the public-token surface refuses notAccessedSince (no access-time oracle)", async () => {
+    const { vault } = withAccess();
+    const client = await connectServer(buildPublicVaultMcpServer(vault));
+    for (const [name, args] of [
+      ["list_concepts", { notAccessedSince: "2026-12-14T10:00:00Z" }],
+      ["search_concepts", { query: "lead", notAccessedSince: "30d" }],
+    ] as const) {
+      const result = await client.callTool({ name, arguments: args });
+      expect(result.isError).toBe(true);
+      expect(textBlocks(result)[0]).toMatch(/not available on a public vault/);
+    }
+    const plain = await client.callTool({ name: "list_concepts", arguments: {} });
+    expect(plain.isError ?? false).toBe(false);
+  });
+
   it("redactResult leaves markdown and access-free JSON untouched", () => {
     const md = { content: [{ type: "text" as const, text: "# Briefing" }, { type: "text" as const, text: '{"included":[]}' }] };
     expect(redactResult(md)).toEqual(md);
