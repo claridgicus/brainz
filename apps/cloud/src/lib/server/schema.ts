@@ -538,3 +538,35 @@ export const supportMessage = sqliteTable(
     index("support_message_direction_created_at").on(t.direction, t.createdAt),
   ],
 );
+
+// ------------------------------------------------- view preferences
+
+/**
+ * Per-account view preferences (SPEC-CLOUD.md "View preferences"): one row per
+ * (user, key). Keys and value shapes come from `PREF_REGISTRY` in
+ * @brainz/contracts; `value_json` is the validated value, ≤ PREF_VALUE_MAX_BYTES.
+ */
+export const userPrefs = sqliteTable(
+  "user_prefs",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    key: text("key").notNull(),
+    valueJson: text("value_json").notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.key] })],
+);
+
+/**
+ * Fixed-window write counter for /api/prefs (one row per user): `count` writes
+ * since `window_start`. See $lib/server/prefs.
+ */
+export const userPrefsRate = sqliteTable("user_prefs_rate", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => user.id, { onDelete: "cascade" }),
+  windowStart: integer("window_start", { mode: "timestamp_ms" }).notNull(),
+  count: integer("count").notNull(),
+});

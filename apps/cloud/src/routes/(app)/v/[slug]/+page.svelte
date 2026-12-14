@@ -7,7 +7,6 @@
 	import { colorForType, typeColorsFromRegistry } from "$lib/graph-data";
 	import {
 		defaultVisibleTypes,
-		filterModeStorageKey,
 		parseFilterMode,
 		type FilterMode,
 	} from "$lib/graph-view";
@@ -17,6 +16,7 @@
 	import Mark from "$lib/components/Mark.svelte";
 	import Modal from "$lib/components/Modal.svelte";
 	import SearchBox from "$lib/components/SearchBox.svelte";
+	import { usePrefs } from "$lib/prefs";
 	import { onMount } from "svelte";
 
 	let { data } = $props();
@@ -69,43 +69,34 @@
 	// spec/story/task) so the initial graph is small and paints fast; the rest
 	// are toggled on demand. Off types are NOT rendered into the DOM at all
 	// (the Graph sim only includes enabled-type nodes) — this is a perf win, not
-	// a CSS hide. State is persisted per-vault in localStorage.
-	const storageKey = $derived(`brainz:graph-types:${vault.id}`);
-	function loadEnabledTypes(key: string): string[] {
+	// a CSS hide. State is an account view preference, per vault (see $lib/prefs).
+	const prefs = usePrefs();
+	function loadEnabledTypes(vaultId: string): string[] {
 		const fallback = defaultVisibleTypes(registry);
-		if (typeof localStorage === "undefined") return fallback;
-		try {
-			const raw = localStorage.getItem(key);
-			if (!raw) return fallback;
-			const parsed = JSON.parse(raw);
-			// Keep only keys that still exist in the registry (dropped/removed types
-			// fall away); if nothing survives, fall back to the defaults.
-			if (Array.isArray(parsed)) {
-				const known = new Set(registryKeys);
-				const kept = parsed.filter((t) => known.has(t));
-				return kept.length > 0 ? kept : fallback;
-			}
-		} catch {
-			/* fall through to defaults */
-		}
-		return fallback;
+		const stored = prefs.get("graph.typeFilters", vaultId);
+		if (!stored) return fallback;
+		// Keep only keys that still exist in the registry (dropped/removed types
+		// fall away); if nothing survives, fall back to the defaults.
+		const known = new Set(registryKeys);
+		const kept = stored.filter((t) => known.has(t));
+		return kept.length > 0 ? kept : fallback;
 	}
 	// svelte-ignore state_referenced_locally
-	let enabledTypes = $state<string[]>(loadEnabledTypes(storageKey));
+	let enabledTypes = $state<string[]>(loadEnabledTypes(vault.id));
 	let hydrated = false;
 	$effect(() => {
 		// Re-load when switching vaults; skip the persist on the very first run.
-		enabledTypes = loadEnabledTypes(storageKey);
+		enabledTypes = loadEnabledTypes(vault.id);
 		hydrated = true;
 	});
 	$effect(() => {
 		void enabledTypes;
-		if (!hydrated || typeof localStorage === "undefined") return;
-		try {
-			localStorage.setItem(storageKey, JSON.stringify(enabledTypes));
-		} catch {
-			/* storage full / disabled — in-memory state is still authoritative */
-		}
+		if (!hydrated) return;
+		const next = $state.snapshot(enabledTypes);
+		// Untouched defaults aren't stored (no write per vault visited).
+		const stored = prefs.get("graph.typeFilters", vault.id);
+		if (!stored && JSON.stringify(next) === JSON.stringify(defaultVisibleTypes(registry))) return;
+		prefs.set("graph.typeFilters", next, vault.id);
 	});
 
 	// -------------------------------------------------------- LOD filter mode
@@ -114,28 +105,18 @@
 	// zoom in. The moment the user toggles a chip we flip to "manual" and the chips
 	// take over (today's behaviour). "Reset graph" and the Auto affordance return
 	// to "auto". Mode is persisted per-vault alongside the type prefs.
-	const modeKey = $derived(filterModeStorageKey(vault.id));
-	function loadFilterMode(key: string): FilterMode {
-		if (typeof localStorage === "undefined") return "auto";
-		try {
-			return parseFilterMode(localStorage.getItem(key));
-		} catch {
-			return "auto";
-		}
-	}
+	const loadFilterMode = (vaultId: string): FilterMode => parseFilterMode(prefs.get("graph.filterMode", vaultId));
 	// svelte-ignore state_referenced_locally
-	let filterMode = $state<FilterMode>(loadFilterMode(modeKey));
+	let filterMode = $state<FilterMode>(loadFilterMode(vault.id));
 	$effect(() => {
-		filterMode = loadFilterMode(modeKey);
+		filterMode = loadFilterMode(vault.id);
 	});
 	$effect(() => {
 		void filterMode;
-		if (!hydrated || typeof localStorage === "undefined") return;
-		try {
-			localStorage.setItem(modeKey, filterMode);
-		} catch {
-			/* storage full/disabled — in-memory mode still authoritative */
-		}
+		if (!hydrated) return;
+		// "auto" is the default: stored as no preference.
+		if (filterMode === "auto") prefs.remove("graph.filterMode", vault.id);
+		else prefs.set("graph.filterMode", filterMode, vault.id);
 	});
 
 	// The type set the Graph is actually showing right now: in auto mode this is

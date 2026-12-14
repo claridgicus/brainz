@@ -504,3 +504,136 @@ export const supportReplyResponseSchema = z
   })
   .strict();
 export type SupportReplyResponse = z.infer<typeof supportReplyResponseSchema>;
+
+// ---------------------------------------------------- view preferences
+// Per-account view preferences (SPEC-CLOUD.md "View preferences"): small JSON
+// values keyed by a namespaced name, stored in D1 `user_prefs`. A key is either
+// account-wide (`theme`) or scoped to one vault (`vault:<vaultId>:graph.anchors`).
+// Only the names registered here are accepted; each has its own value schema.
+
+/** Max serialized (JSON, UTF-8) size of one preference value. */
+export const PREF_VALUE_MAX_BYTES = 8192;
+/** Max preferences stored per account. */
+export const PREF_MAX_KEYS = 300;
+
+const prefIdSchema = z.string().min(1).max(200);
+
+/** Every known preference name: its scope and its value schema. */
+export const PREF_REGISTRY = {
+  /** Pinned colour theme; absent = follow the OS. */
+  theme: { scope: "account", value: z.enum(["light", "dark"]) },
+  /** Default board grouping (a `?group=` link still wins). */
+  "board.groupBy": {
+    scope: "account",
+    value: z.enum(["status", "concept", "priority", "takenBy", "epic"]),
+  },
+  /** Type chips switched on in the graph's manual filter mode. */
+  "graph.typeFilters": { scope: "vault", value: z.array(z.string().min(1).max(64)).max(64) },
+  /** Semantic-zoom LOD ("auto") or the chips ("manual"). */
+  "graph.filterMode": { scope: "vault", value: z.enum(["auto", "manual"]) },
+  /** Cluster expansion; absent = auto. */
+  "graph.expandPolicy": { scope: "vault", value: z.enum(["all", "none"]) },
+  /** Dragged-and-dropped node positions (graph coordinates). */
+  "graph.anchors": {
+    scope: "vault",
+    value: z.record(prefIdSchema, z.object({ x: z.number().finite(), y: z.number().finite() }).strict()),
+  },
+  /** Collapsed epic lanes on the board. */
+  "board.epicCollapsed": { scope: "vault", value: z.array(prefIdSchema).max(500) },
+} as const satisfies Record<string, { scope: "account" | "vault"; value: z.ZodTypeAny }>;
+
+export type PrefName = keyof typeof PREF_REGISTRY;
+export const PREF_NAMES = Object.keys(PREF_REGISTRY) as PrefName[];
+export type PrefValue<N extends PrefName> = z.infer<(typeof PREF_REGISTRY)[N]["value"]>;
+
+const PREF_SCOPE_ID = /^[A-Za-z0-9_-]{1,100}(?::[A-Za-z0-9_-]{1,100})?$/;
+
+/** A parsed preference key: its name and, for vault prefs, the vault id. */
+export interface ParsedPrefKey {
+  name: PrefName;
+  vaultId: string | null;
+}
+
+/**
+ * Parse a preference key: `<name>` for account prefs, `vault:<vaultId>:<name>`
+ * for vault prefs. Unknown names, or a name used in the wrong scope, are null.
+ */
+export function parsePrefKey(key: string): ParsedPrefKey | null {
+  if (key.length > 256) return null;
+  let vaultId: string | null = null;
+  let name = key;
+  if (key.startsWith("vault:")) {
+    const cut = key.lastIndexOf(":");
+    vaultId = key.slice("vault:".length, cut);
+    name = key.slice(cut + 1);
+    if (!PREF_SCOPE_ID.test(vaultId)) return null;
+  }
+  if (!Object.hasOwn(PREF_REGISTRY, name)) return null;
+  const entry = PREF_REGISTRY[name as PrefName];
+  if ((entry.scope === "vault") !== (vaultId !== null)) return null;
+  return { name: name as PrefName, vaultId };
+}
+
+/** The storage key for a preference (`vault:<id>:<name>` when vault-scoped). */
+export function prefKey(name: PrefName, vaultId?: string | null): string {
+  return vaultId ? `vault:${vaultId}:${name}` : name;
+}
+
+/** UTF-8 byte length of a value's JSON. */
+export function prefValueBytes(value: unknown): number {
+  const json = JSON.stringify(value) ?? "";
+  let bytes = 0;
+  for (let i = 0; i < json.length; i++) {
+    const c = json.charCodeAt(i);
+    if (c < 0x80) bytes += 1;
+    else if (c < 0x800) bytes += 2;
+    else if (c >= 0xd800 && c <= 0xdbff) {
+      bytes += 4; // a surrogate pair is one 4-byte code point
+      i++;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+/**
+ * Validate a value for `key`: the parsed value, or an error message (unknown
+ * key, wrong shape, or over {@link PREF_VALUE_MAX_BYTES}).
+ */
+export function validatePref(
+  key: string,
+  value: unknown,
+): { ok: true; key: ParsedPrefKey; value: unknown } | { ok: false; error: string } {
+  const parsed = parsePrefKey(key);
+  if (!parsed) return { ok: false, error: `unknown preference "${key}"` };
+  if (prefValueBytes(value) > PREF_VALUE_MAX_BYTES) {
+    return { ok: false, error: `preference value is over ${PREF_VALUE_MAX_BYTES} bytes` };
+  }
+  const result = PREF_REGISTRY[parsed.name].value.safeParse(value);
+  if (!result.success) {
+    return { ok: false, error: `invalid value for "${key}": ${result.error.issues[0]?.message ?? "bad value"}` };
+  }
+  return { ok: true, key: parsed, value: result.data };
+}
+
+/** GET /api/prefs — every stored preference of the signed-in account. */
+export const prefsResponseSchema = z
+  .object({
+    /** key → value. Values are validated on write, so they parse per key. */
+    prefs: z.record(z.string(), z.unknown()),
+  })
+  .strict();
+export type PrefsResponse = z.infer<typeof prefsResponseSchema>;
+
+/** PUT /api/prefs/:key body. */
+export const prefPutRequestSchema = z.object({ value: z.unknown() }).strict();
+export type PrefPutRequest = z.infer<typeof prefPutRequestSchema>;
+
+/** PUT /api/prefs/:key response (the stored value) and DELETE (value null). */
+export const prefResponseSchema = z
+  .object({
+    key: z.string(),
+    value: z.unknown(),
+    updatedAt: z.string(),
+  })
+  .strict();
+export type PrefResponse = z.infer<typeof prefResponseSchema>;

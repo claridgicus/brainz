@@ -10,6 +10,7 @@
 	import { TYPE_PAINT } from "$lib/graph-data";
 	import ConceptPanel from "$lib/components/ConceptPanel.svelte";
 	import Mark from "$lib/components/Mark.svelte";
+	import { usePrefs } from "$lib/prefs";
 	import { onMount } from "svelte";
 	import {
 		type EpicLane,
@@ -18,7 +19,6 @@
 		type Status,
 		NO_EPIC,
 		STATUSES,
-		collapsedStorageKey,
 		computeEpicLanes,
 		cardTags,
 		isLiveClaim,
@@ -30,10 +30,8 @@
 		hasLaneMiss,
 		hasTaskMiss,
 		nearestEpicOf,
-		parseCollapsed,
 		planEpicReparent,
 		scopeTasks,
-		serializeCollapsed,
 		statusOf as laneStatusOf,
 		titleForIn,
 		toggleCollapsed,
@@ -67,11 +65,18 @@
 		["priority", "Priority"],
 		["takenBy", "Owner"],
 	];
-	// `?group=epic` (etc.) opens the board pre-grouped, so other views can link here.
+	// `?group=epic` (etc.) opens the board pre-grouped, so other views can link
+	// here; otherwise the account's last choice (a view preference, $lib/prefs).
+	const prefs = usePrefs();
 	// svelte-ignore state_referenced_locally
 	let groupBy = $state<GroupBy>(
-		GROUPS.find(([g]) => g === data.group)?.[0] ?? "status",
+		GROUPS.find(([g]) => g === data.group)?.[0] ?? prefs.get("board.groupBy") ?? "status",
 	);
+	function chooseGroup(g: GroupBy): void {
+		groupBy = g;
+		if (g === "status") prefs.remove("board.groupBy");
+		else prefs.set("board.groupBy", g);
+	}
 	// `?scope=<id>` (the feature tree's "Show on board") narrows the board to
 	// that concept's subtree; moves still act on the full pile.
 	const scope = $derived(data.scope ?? null);
@@ -87,16 +92,13 @@
 			: [],
 	);
 
-	// Collapsed epic lanes, remembered per vault in this browser (a per-viewer
-	// convenience: storage can be unavailable, so every access is guarded).
-	let collapsed = $state<Set<string>>(new Set());
+	// Collapsed epic lanes, remembered per vault (an account view preference).
+	// svelte-ignore state_referenced_locally
+	let collapsed = $state<Set<string>>(new Set(prefs.get("board.epicCollapsed", vault.id) ?? []));
 	function toggleLane(id: string) {
 		collapsed = toggleCollapsed(collapsed, id);
-		try {
-			localStorage.setItem(collapsedStorageKey(vault.id), serializeCollapsed(collapsed));
-		} catch {
-			/* not persisted; still collapsed for this page */
-		}
+		if (collapsed.size === 0) prefs.remove("board.epicCollapsed", vault.id);
+		else prefs.set("board.epicCollapsed", [...collapsed].sort(), vault.id);
 	}
 
 	// ------------------------------------------------------------ real-time
@@ -154,11 +156,6 @@
 	let hydrated = $state(false);
 	onMount(() => {
 		hydrated = true;
-		try {
-			collapsed = parseCollapsed(localStorage.getItem(collapsedStorageKey(vault.id)));
-		} catch {
-			/* storage unavailable: every lane starts expanded */
-		}
 		const timer = setInterval(poll, POLL_MS);
 		return () => clearInterval(timer);
 	});
@@ -500,7 +497,7 @@
 					class="chip"
 					class:on={groupBy === val}
 					aria-pressed={groupBy === val}
-					onclick={() => (groupBy = val)}
+					onclick={() => chooseGroup(val)}
 				>
 					{label}
 				</button>

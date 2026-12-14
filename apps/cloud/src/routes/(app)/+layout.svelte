@@ -1,12 +1,52 @@
 <script lang="ts">
+	import { onMount } from "svelte";
+	import { browser } from "$app/environment";
 	import { page } from "$app/state";
+	import { createApi } from "$lib/api";
 	import { authClient } from "$lib/auth-client";
 	import { VAULT_TABS, vaultTabOf } from "$lib/nav";
+	import { PrefsStore, safeLocalStorage, setPrefsContext } from "$lib/prefs";
 	import ThemeToggle from "$lib/components/ThemeToggle.svelte";
 	import Wordmark from "$lib/components/Wordmark.svelte";
 
 	let { data, children } = $props();
 	let signingOut = $state(false);
+
+	// The account's view preferences (theme, graph filters, board grouping, …),
+	// shared with every page below through context. See $lib/prefs.
+	const api = createApi(fetch);
+	// svelte-ignore state_referenced_locally
+	const prefs = setPrefsContext(
+		new PrefsStore({
+			account: {
+				userId: data.user.id,
+				prefs: data.prefs,
+				transport: { put: (k, v) => api.putPref(k, v), remove: (k) => api.deletePref(k) },
+			},
+			storage: browser ? safeLocalStorage() : null,
+		}),
+	);
+
+	onMount(() => {
+		// The account's theme wins over this browser's pre-paint guess.
+		const unsubscribe = prefs.subscribe((p) => {
+			const theme = p.get("theme");
+			const root = document.documentElement;
+			if (theme) root.dataset["theme"] = theme;
+			else delete root.dataset["theme"];
+		});
+		const flush = (): void => void prefs.flush();
+		const onHide = (): void => {
+			if (document.visibilityState === "hidden") flush();
+		};
+		window.addEventListener("online", flush);
+		document.addEventListener("visibilitychange", onHide);
+		return () => {
+			unsubscribe();
+			window.removeEventListener("online", flush);
+			document.removeEventListener("visibilitychange", onHide);
+		};
+	});
 
 	/** Inside /v/<slug>: the vault (from that route's layout load) and its current view. */
 	const vault = $derived((page.data as { vault?: { name: string; slug: string } }).vault ?? null);
@@ -14,6 +54,7 @@
 
 	async function signOut() {
 		signingOut = true;
+		await prefs.flush();
 		await authClient.signOut();
 		window.location.href = "/";
 	}

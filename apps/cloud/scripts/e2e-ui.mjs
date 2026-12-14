@@ -366,8 +366,8 @@ async function epicJourney(vaultId) {
     step("browser: the move is stored server-side", after.includes("platform-epic"), JSON.stringify(after));
     // Collapse the Checkout lane; the choice survives a reload.
     agentBrowser(["click", '[aria-label="Epic: Checkout v2"] .epic-toggle']);
-    const stored = await browserUntil(`(localStorage.getItem('brainz:board:epic-collapsed:' + '${vaultId}') ?? '').includes('checkout-epic')`);
-    step("browser: collapsing a lane stores it", stored !== null);
+    const stored = await prefsUntil((p) => p[`vault:${vaultId}:board.epicCollapsed`]?.includes("checkout-epic"));
+    step("browser: collapsing a lane stores it in the account's prefs", stored !== null, JSON.stringify(stored));
     agentBrowser(["open", `${BASE}/v/ui-vault/board?group=epic`]);
     // Collapse state is restored on mount, so wait for the toggle to report it.
     const collapsed = await browserUntil(
@@ -423,6 +423,26 @@ async function themeSteps() {
     await browserUntil(hydrated);
     s = state();
     step("theme: pinned Dark survives a reload with the OS on light", s.theme === "dark" && s.pref === "dark" && s.bg === DARK_BG, JSON.stringify(s));
+
+    // The theme is an account view preference: it reaches the server, and a
+    // fresh browser context (no localStorage, same account) opens dark too.
+    const prefs = await prefsUntil((p) => p.theme === "dark");
+    step("theme: the pin is stored in the account's prefs", prefs !== null, JSON.stringify(prefs));
+    const FRESH = "brainz-e2e-ui-fresh";
+    try {
+      const base = new URL(BASE);
+      for (const [name, value] of jar) agentBrowser(["cookies", "set", name, value, "--url", `${base.origin}/`], FRESH);
+      agentBrowser(["set", "media", "light"], FRESH);
+      agentBrowser(["open", `${BASE}/dashboard`], FRESH);
+      const fresh = await browserUntil(
+        `document.querySelector('[data-testid="theme-toggle"][data-hydrated="true"]') && JSON.stringify({ theme: document.documentElement.dataset.theme ?? null, pref: document.querySelector('[data-testid="theme-toggle"]').dataset.pref })`,
+        { session: FRESH },
+      );
+      const f = fresh ? JSON.parse(fresh.replace(/\\"/g, '"')) : null;
+      step("theme: a fresh browser context opens with the account's Dark", f?.theme === "dark" && f?.pref === "dark", fresh ?? browserDiagnostics(FRESH));
+    } finally {
+      spawnSync(AGENT_BROWSER, ["--session", FRESH, "close"]);
+    }
 
     agentBrowser(["click", '[data-testid="theme-toggle"]']);
     await browserUntil(`!document.documentElement.dataset.theme`);
@@ -793,8 +813,8 @@ async function callbackServer() {
   return { hits, port: server.address().port, close: () => server.close() };
 }
 
-function agentBrowser(args) {
-  const res = spawnSync(AGENT_BROWSER, ["--session", "brainz-e2e-ui", ...args], { encoding: "utf8" });
+function agentBrowser(args, session = "brainz-e2e-ui") {
+  const res = spawnSync(AGENT_BROWSER, ["--session", session, ...args], { encoding: "utf8" });
   if (res.status !== 0) throw new Error(`agent-browser ${args[0]} failed: ${res.stderr || res.stdout}`);
   return res.stdout.trim();
 }
@@ -807,11 +827,11 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * or the deadline passes. Returns its value as a string, or null on timeout.
  * agent-browser's own waits cap at 25s; a loaded box needs more headroom.
  */
-async function browserUntil(expr, { timeoutMs = BROWSER_DEADLINE_MS, everyMs = 300 } = {}) {
+async function browserUntil(expr, { timeoutMs = BROWSER_DEADLINE_MS, everyMs = 300, session } = {}) {
   const deadline = Date.now() + timeoutMs;
   do {
     try {
-      const raw = agentBrowser(["eval", expr]).trim();
+      const raw = agentBrowser(["eval", expr], session).trim();
       const value = raw.replace(/^"|"$/g, "");
       if (value && !["false", "null", "undefined", "0"].includes(value)) return value;
     } catch {
@@ -822,11 +842,26 @@ async function browserUntil(expr, { timeoutMs = BROWSER_DEADLINE_MS, everyMs = 3
   return null;
 }
 
+/**
+ * Poll the signed-in account's view preferences (GET /api/prefs) until `pred`
+ * holds (writes reach the server debounced). Returns the prefs, or null.
+ */
+async function prefsUntil(pred, { timeoutMs = BROWSER_DEADLINE_MS } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  do {
+    const res = await api("GET", "/api/prefs");
+    const prefs = res.json?.prefs;
+    if (res.status === 200 && prefs && pred(prefs)) return prefs;
+    await sleep(300);
+  } while (Date.now() < deadline);
+  return null;
+}
+
 /** Where the browser is and what went wrong there, for a failed step's detail. */
-function browserDiagnostics() {
+function browserDiagnostics(session) {
   const run = (args) => {
     try {
-      return agentBrowser(args).replace(/\s+/g, " ").slice(0, 600);
+      return agentBrowser(args, session).replace(/\s+/g, " ").slice(0, 600);
     } catch (err) {
       return `(${args[0]} failed: ${err instanceof Error ? err.message.slice(0, 200) : err})`;
     }
