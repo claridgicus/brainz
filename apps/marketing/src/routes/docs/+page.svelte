@@ -328,6 +328,8 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
 		</li>
 		<li>
 			Name it <code>Brainz</code>, paste <code>{MCP_URL}</code> as the URL, and click
+			<strong>Continue</strong>. Under <strong>Authentication</strong> pick
+			<strong>Sign in now</strong> (Claude may preselect &ldquo;No sign-in&rdquo;) and click
 			<strong>Add</strong>.
 		</li>
 		<li>
@@ -336,7 +338,7 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
 		</li>
 		<li>
 			The consent screen names the client and what it is granted. Tick the vaults it may use (or
-			<strong>All my vaults</strong>) and click <strong>Approve</strong>. You're returned to Claude,
+			<strong>All my vaults</strong>) and click <strong>Allow access</strong>. You're returned to Claude,
 			connected.
 		</li>
 	</ol>
@@ -362,12 +364,19 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
 	<ol>
 		<li>
 			In Claude, open <strong>Customize &rsaquo; Plugins</strong>, choose
-			<strong>Add &rsaquo; Add marketplace</strong> and enter <code>claridgicus/brainz</code>.
+			<strong>Add &rsaquo; Add marketplace &rsaquo; Add from a repository</strong>, enter
+			<code>claridgicus/brainz</code> and click <strong>Sync</strong>.
 		</li>
-		<li>Install <strong>Brainz</strong> from that marketplace.</li>
+		<li>Add <strong>Brainz</strong> from that marketplace and open it.</li>
 		<li>
-			Open the plugin and, under <strong>Connectors</strong>, choose <strong>Connect</strong>. Sign
-			in to Brainz, tick the vaults Claude may use and click <strong>Approve</strong>.
+			Under <strong>Connectors</strong>, choose <strong>Connect</strong>, then
+			<strong>Continue</strong>. Under <strong>Authentication</strong> pick
+			<strong>Sign in now</strong> (Claude may preselect &ldquo;No sign-in&rdquo;, which leaves
+			every tool failing) and click <strong>Add</strong>.
+		</li>
+		<li>
+			Sign in to Brainz, tick the vaults Claude may use and click
+			<strong>Allow access</strong>.
 		</li>
 		<li>
 			Start a Cowork task and try <code>/brainz:context onboarding flow</code>,
@@ -398,7 +407,7 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
 		</li>
 		<li>
 			Click <strong>Connect</strong>, sign in to Brainz, tick the vaults ChatGPT may use on the
-			consent screen and click <strong>Approve</strong>.
+			consent screen and click <strong>Allow access</strong>.
 		</li>
 		<li>Start a new chat, turn Brainz on for it, and ask about your vault.</li>
 	</ol>

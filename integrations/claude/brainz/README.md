@@ -25,11 +25,17 @@ It bundles:
 You need a free Brainz account with a vault: sign up at
 <https://brainz.brownmatter.ai/signup>.
 
-**Cowork and claude.ai:** open Customize → Plugins, choose **Add** → **Add
-marketplace**, and enter `claridgicus/brainz`. Install **Brainz**, open it, and
-under **Connectors** choose **Connect**. Sign in to Brainz in the browser, tick
-the vaults Claude may use, and approve. (Or zip this folder from a clone of the
-repository and use **Add** → **Upload plugin**.)
+**Cowork and claude.ai:**
+
+1. Open Customize → Plugins, choose **Add** → **Add marketplace** → **Add from
+   a repository**, enter `claridgicus/brainz` and choose **Sync**. (Or zip this
+   folder from a clone of the repository and use **Add** → **Upload plugin**.)
+2. Add **Brainz** from that marketplace and open it.
+3. Under **Connectors**, choose **Connect**, then **Continue**. Under
+   **Authentication**, choose **Sign in now** (Claude may preselect "No
+   sign-in", which leaves the tools failing), then **Add**.
+4. Sign in to Brainz in the browser, tick the vaults Claude may use, and allow
+   access.
 
 **Claude Code:**
 

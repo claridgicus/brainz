@@ -23,8 +23,12 @@ The connector signs in with OAuth. If the Brainz tools are missing, or a call
 fails with `Auth required` or a 401, the user hasn't connected it yet:
 
 - **claude.ai or Cowork:** open Customize → Plugins → Brainz, and under
-  **Connectors** choose **Connect**. Brainz opens in the browser: sign in, tick
-  the vaults Claude may use, and approve.
+  **Connectors** choose **Connect**, then **Continue**. Under
+  **Authentication** choose **Sign in now** (Claude may preselect "No sign-in",
+  which leaves every tool failing), then **Add**. Brainz opens in the browser:
+  sign in, tick the vaults Claude may use, and allow access.
+- If the connector was added with "No sign-in", remove it under Customize →
+  Connectors and connect again from the plugin page.
 - **Claude Code:** run `/mcp`, pick **brainz** and choose **Authenticate**.
 
 Never ask the user for an API key or token in chat, and never print one.
