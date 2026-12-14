@@ -69,7 +69,8 @@ sweep that tidies each vault (on by default, switched off per vault in its
 settings or with the `dream` tool), sends excerpts of the vault's concepts,
 never your conversation, to Cloudflare Workers AI (Brainz's host) or, if the
 vault owner added their own key, to that Anthropic or OpenAI-compatible
-provider. Privacy policy: <https://brownmatter.ai/privacy>. Terms:
+provider. Concept text is also embedded on Workers AI for search, whether or
+not dreaming is on. Privacy policy: <https://brownmatter.ai/privacy>. Terms:
 <https://brownmatter.ai/terms>. Support: support@brownmatter.ai.
 
 ## License
