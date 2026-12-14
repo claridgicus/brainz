@@ -1,7 +1,21 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "6910a3337082c4b81d0afedeb1eab900dfa407e7",
+  "mchangelog": "dedbf0b00423b66d2b2b252e26a84ad245f7561c",
   "days": [
+    {
+      "date": "2026-12-15",
+      "added": [
+        {
+          "text": "Make Brainz installable in Claude Cowork",
+          "pr": 10,
+          "breaking": false,
+          "sha": "dedbf0b00423b66d2b2b252e26a84ad245f7561c"
+        }
+      ],
+      "fixed": [],
+      "improved": [],
+      "changed": []
+    },
     {
       "date": "2026-12-14",
       "added": [
