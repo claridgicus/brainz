@@ -10,6 +10,7 @@ import { requirePlatform } from "$lib/server/api-util";
 import { createDb } from "$lib/server/db";
 import { resolvePublicVault } from "$lib/server/public-vault";
 import { vaultClient } from "$lib/server/vault-client";
+import { redactAccess } from "$lib/server/do-helpers";
 import type { PageServerLoad } from "./$types";
 
 export const load: PageServerLoad = async (event) => {
@@ -26,7 +27,8 @@ export const load: PageServerLoad = async (event) => {
     token: event.params.token,
     // Only the display name is exposed — no id, owner, slug, or membership.
     vaultName: vault.name,
-    graph,
+    // Anonymous readers see no access times (SPEC-CLOUD.md "Last accessed (cloud)").
+    graph: redactAccess(graph).value,
     stats: { ...statsWire, keywordIndex },
   };
 };

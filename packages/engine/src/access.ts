@@ -119,6 +119,8 @@ export class NotAccessedSinceError extends Error {}
 
 const RELATIVE_DAYS = /^(\d{1,5})d$/i;
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+/** ISO 8601 date-time: date, `T`, hh:mm[:ss[.fff]], optional Z or ±hh:mm offset. */
+const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})?$/i;
 
 /**
  * Parse a `notAccessedSince` filter into an ISO cutoff instant. Accepts an ISO
@@ -129,7 +131,7 @@ export function parseNotAccessedSince(value: string, now: Date = new Date()): st
   const raw = value.trim();
   const rel = RELATIVE_DAYS.exec(raw);
   if (rel) return new Date(now.getTime() - Number(rel[1]) * 86_400_000).toISOString();
-  if (ISO_DAY.test(raw) || raw.includes("T")) {
+  if (ISO_DAY.test(raw) || ISO_DATE_TIME.test(raw)) {
     const ms = Date.parse(ISO_DAY.test(raw) ? `${raw}T00:00:00Z` : raw);
     if (!Number.isNaN(ms)) return new Date(ms).toISOString();
   }

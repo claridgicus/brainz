@@ -506,7 +506,18 @@ export class Vault {
     return row ? this.#rowToMeta(row) : null;
   }
 
-  #rowToMeta(row: ConceptRow): ConceptMeta {
+  /** Every concept's last access, for bulk reads (one query instead of one per row). */
+  #accessMap(): Map<string, { at: string; by: string }> {
+    const rows = this.#db.prepare("SELECT id, at, by FROM concept_access").all() as {
+      id: string;
+      at: string;
+      by: string;
+    }[];
+    return new Map(rows.map((r) => [r.id, { at: r.at, by: r.by }]));
+  }
+
+  /** `access` is a preloaded #accessMap() for bulk reads; otherwise one point lookup. */
+  #rowToMeta(row: ConceptRow, access?: Map<string, { at: string; by: string }>): ConceptMeta {
     const meta: ConceptMeta = {
       id: row.id,
       title: row.title,
@@ -528,12 +539,14 @@ export class Vault {
     if (row.product !== null) meta.product = row.product;
     if (row.created_at !== null) meta.createdAt = row.created_at;
     if (row.updated_at !== null) meta.updatedAt = row.updated_at;
-    const access = this.#db
-      .prepare("SELECT at, by FROM concept_access WHERE id = ?")
-      .get(row.id) as { at: string; by: string } | undefined;
-    if (access) {
-      meta.lastAccessedAt = access.at;
-      meta.lastAccessedBy = access.by;
+    const last = access
+      ? access.get(row.id)
+      : (this.#db.prepare("SELECT at, by FROM concept_access WHERE id = ?").get(row.id) as
+          | { at: string; by: string }
+          | undefined);
+    if (last) {
+      meta.lastAccessedAt = last.at;
+      meta.lastAccessedBy = last.by;
     }
     return meta;
   }
@@ -577,8 +590,9 @@ export class Vault {
     const rows = this.#db
       .prepare("SELECT * FROM concepts ORDER BY id")
       .all() as ConceptRow[];
+    const access = this.#accessMap();
     return rows
-      .map((r) => this.#rowToMeta(r))
+      .map((r) => this.#rowToMeta(r, access))
       .filter((m) => {
         if (filter?.product && m.product !== filter.product) return false;
         if (filter?.type && m.type !== filter.type) return false;

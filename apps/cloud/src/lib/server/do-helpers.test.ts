@@ -9,6 +9,7 @@ import {
   keywordScore,
   makeSnippet,
   matchSnippet,
+  redactAccess,
   syntheticFilePath,
   tokenize,
 } from "./do-helpers";
@@ -161,5 +162,21 @@ describe("isClaimStale", () => {
     expect(isClaimStale(undefined, now, TTL)).toBe(false);
     expect(isClaimStale("not-a-date", now, TTL)).toBe(false);
     expect(isClaimStale("", now, TTL)).toBe(false);
+  });
+});
+
+describe("redactAccess", () => {
+  it("drops the access fields at any depth and reports the change", () => {
+    const input = {
+      id: "a",
+      lastAccessedAt: "t",
+      lastAccessedBy: "Alice",
+      included: [{ id: "b", lastAccessedBy: "Bob", tags: ["x"] }],
+    };
+    const { value, changed } = redactAccess(input);
+    expect(changed).toBe(true);
+    expect(value).toEqual({ id: "a", included: [{ id: "b", tags: ["x"] }] });
+    expect(input.lastAccessedBy).toBe("Alice"); // the input is not mutated
+    expect(redactAccess({ id: "a", n: null }).changed).toBe(false);
   });
 });

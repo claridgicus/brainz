@@ -38,7 +38,7 @@ import {
   sessionHookPlaybook,
   syncPlaybook,
 } from "@brainz/engine";
-import { syntheticFilePath } from "./do-helpers";
+import { redactAccess, syntheticFilePath } from "./do-helpers";
 import { VaultDoError, type VaultClient } from "./vault-client";
 import type { WireConcept } from "./vault-do";
 
@@ -155,6 +155,11 @@ export interface McpServerHooks {
    * writes to the vault, not even side metadata.
    */
   accessor?: () => Promise<string>;
+  /**
+   * Strip lastAccessedAt / lastAccessedBy from every result (the public-token
+   * surface): anonymous viewers never see who read a concept, or when.
+   */
+  redactAccess?: boolean;
 }
 
 /**
@@ -779,7 +784,10 @@ export function buildMcpServer(vault: VaultClient, hooks: McpServerHooks = {}): 
         inputSchema: tool.inputSchema.shape,
         annotations: { title: tool.title, ...tool.annotations },
       },
-      async (args: Record<string, unknown>) => handler(args),
+      async (args: Record<string, unknown>) => {
+        const result = await handler(args);
+        return hooks.redactAccess ? redactResult(result) : result;
+      },
     );
   }
 
@@ -818,7 +826,28 @@ function registerExtraTools(server: McpServer, extras: readonly ExtraTool[]): vo
 export function buildPublicVaultMcpServer(vault: VaultClient): McpServer {
   // Directory surface (public tokens and OAuth viewers), and a viewer can't
   // call onboard/sync anyway: neutral notices.
-  return buildMcpServer(vault, { only: PUBLIC_VAULT_READ_TOOL_NAMES, notices: "neutral" });
+  return buildMcpServer(vault, {
+    only: PUBLIC_VAULT_READ_TOOL_NAMES,
+    notices: "neutral",
+    redactAccess: true,
+  });
+}
+
+/** A tool result with the access fields removed from each JSON text block (see redactAccess). */
+export function redactResult(result: ToolResult): ToolResult {
+  return {
+    ...result,
+    content: result.content.map((block) => {
+      let data: unknown;
+      try {
+        data = JSON.parse(block.text);
+      } catch {
+        return block; // markdown blocks (get_context) carry no access fields
+      }
+      const { value, changed } = redactAccess(data);
+      return changed ? { ...block, text: JSON.stringify(value, null, 2) } : block;
+    }),
+  };
 }
 
 /** One vault a multi-vault connection may route to. */

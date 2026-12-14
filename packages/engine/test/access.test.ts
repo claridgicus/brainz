@@ -81,7 +81,7 @@ describe("parseNotAccessedSince", () => {
   });
 
   it("refuses anything else", () => {
-    for (const bad of ["", "soon", "30", "-3d", "2026-13-45", "2026-11-01Tnope"]) {
+    for (const bad of ["", "soon", "30", "-3d", "2026-13-45", "2026-11-01Tnope", "Thu, 01 Oct 2026 00:00:00"]) {
       expect(() => parseNotAccessedSince(bad, NOW)).toThrow(NotAccessedSinceError);
     }
   });
