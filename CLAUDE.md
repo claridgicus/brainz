@@ -19,6 +19,7 @@ npm workspaces monorepo (Node >= 26, the current LTS: root `.nvmrc`, every packa
 
 ### apps/cloud specifics
 
+- **Production deploys itself**: `.github/workflows/deploy.yml` runs after every green `ci` on main (D1 backup, migrations, deploy cloud + marketing, smoke check `apps/cloud/scripts/smoke-prod.mjs`, rollback on a failed smoke). A `deploy <sha>` run that ends `success` means that sha is LIVE; `cancelled` means superseded by a newer main. Lanes never deploy; a merge orchestrator watching a landing waits for a successful deploy run whose sha contains it. Runbook: apps/cloud/README.md "Automatic deploys".
 - Commands (run in `apps/cloud`): `npm run dev` (vite HMR + a sidecar wrangler dev hosting VaultDO), `npm run preview:local` (build + wrangler dev, no CF login), `npm test` (vitest), `npm run e2e` (full journey vs wrangler dev), `npm run db:generate` / `db:migrate:local` (drizzle → D1). Copy `.dev.vars.example` → `.dev.vars` and migrate before first run.
 - `npm run build` = `vite build` + `scripts/patch-worker.mjs`, which appends the `VaultDO` export to the adapter-generated `.svelte-kit/cloudflare/_worker.js` (adapter-cloudflare can't export DO classes). Never edit `_worker.js` by hand; never point wrangler `main` at a source file (the adapter overwrites whatever `main` names).
 - Wire shapes come from `@brainz/contracts` (`MCP_TOOLS`, `api.ts`) — REST/MCP responses must safeParse against them; don't invent shapes.
