@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 // @ts-expect-error: plain .mjs script, no type declarations
-import { buildChecks, parseMcpBody, runCheck, smoke, summaryMarkdown } from "./smoke-prod.mjs";
+import { buildChecks, parseArgs, parseMcpBody, runCheck, smoke, summaryMarkdown } from "./smoke-prod.mjs";
 
 const INIT_RESULT = {
   jsonrpc: "2.0",
@@ -104,5 +104,22 @@ describe("smoke", () => {
     const md = summaryMarkdown(results);
     expect(md).toContain("### Production smoke check");
     expect(md.match(/^\| ✅/gm)).toHaveLength(4);
+  });
+});
+
+describe("parseArgs", () => {
+  it("reads origins (trailing slashes dropped) and retry settings", () => {
+    expect(parseArgs(["--cloud", "https://c.test/", "--marketing", "https://m.test", "--attempts", "2", "--delay-ms", "10"])).toEqual({
+      cloud: "https://c.test",
+      marketing: "https://m.test",
+      attempts: 2,
+      delayMs: 10,
+    });
+  });
+
+  it("refuses a flag without a value or an unknown flag", () => {
+    expect(() => parseArgs(["--cloud"])).toThrow("--cloud needs a value");
+    expect(() => parseArgs(["--cloud", "--attempts", "2"])).toThrow("--cloud needs a value");
+    expect(() => parseArgs(["--nope", "1"])).toThrow("unknown flag --nope");
   });
 });

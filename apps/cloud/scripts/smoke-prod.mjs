@@ -144,11 +144,12 @@ function defaultSleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const opts = {};
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     const value = argv[i + 1];
+    if (value === undefined || value.startsWith("--")) throw new Error(`${flag} needs a value`);
     if (flag === "--cloud") opts.cloud = value.replace(/\/+$/, "");
     else if (flag === "--marketing") opts.marketing = value.replace(/\/+$/, "");
     else if (flag === "--attempts") opts.attempts = Number(value);
