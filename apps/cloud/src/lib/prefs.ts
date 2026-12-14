@@ -93,6 +93,11 @@ function validEntries(raw: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
+/** A key for a view that isn't a vault (the public viewer's `public:<token>`): kept per browser. */
+export function isBrowserOnlyKey(key: string): boolean {
+  return parsePrefKey(key)?.vaultId?.includes(":") ?? false;
+}
+
 const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 // ------------------------------------------------------ legacy migration
@@ -109,7 +114,8 @@ const LEGACY: { prefix: string; name: PrefName; raw?: boolean }[] = [
 /**
  * Read the old per-browser prefs: `{ prefs, keys }` — the valid values by pref
  * key, and every legacy storage key seen (to remove after migrating). The
- * public viewer's `public:<token>` ids are not vaults and are skipped.
+ * public viewer's `public:<token>` ids are not vaults: they are neither read nor
+ * listed, so they stay in this browser.
  */
 export function readLegacyPrefs(storage: KeyValueStorage): { prefs: Record<string, unknown>; keys: string[] } {
   const prefs: Record<string, unknown> = {};
@@ -124,9 +130,9 @@ export function readLegacyPrefs(storage: KeyValueStorage): { prefs: Record<strin
   for (const k of all) {
     const legacy = LEGACY.find((l) => k.startsWith(l.prefix));
     if (!legacy) continue;
-    keys.push(k);
     const vaultId = k.slice(legacy.prefix.length);
     if (vaultId.includes(":")) continue;
+    keys.push(k);
     const raw = storage.getItem(k);
     let value: unknown = raw;
     if (!legacy.raw) {
@@ -267,7 +273,8 @@ export class PrefsStore {
         this.settle(key, p);
       } catch (err) {
         const status = (err as { status?: unknown }).status;
-        if (typeof status === "number" && status >= 400 && status < 500 && status !== 429) {
+        // 401 (session expired) and 429 are retried; any other 4xx is final.
+        if (typeof status === "number" && status >= 400 && status < 500 && status !== 401 && status !== 429) {
           this.settle(key, p); // refused for good (bad value, key cap): keep it local only
         } else {
           retry = true;
@@ -320,7 +327,14 @@ export class PrefsStore {
   }
 
   private persistMirror(): void {
-    writeStorage(this.storage, MIRROR_KEY, JSON.stringify(this.values));
+    // Signed in, the copy holds the account's prefs plus the public viewer's
+    // local ones (`vault:public:…`), which belong to this browser, not the account.
+    const local = this.account
+      ? Object.fromEntries(
+          Object.entries(asRecord(readJson(this.storage, MIRROR_KEY))).filter(([k]) => isBrowserOnlyKey(k)),
+        )
+      : {};
+    writeStorage(this.storage, MIRROR_KEY, JSON.stringify({ ...local, ...this.values }));
     const theme = this.values["theme"];
     writeStorage(this.storage, THEME_KEY, theme === "light" || theme === "dark" ? theme : null);
   }

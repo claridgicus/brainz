@@ -54,7 +54,9 @@
 
 	async function signOut() {
 		signingOut = true;
-		await prefs.flush();
+		// Send queued prefs first, but never hold sign-out on a slow network
+		// (anything unsent stays queued in this browser for the next sign-in).
+		await Promise.race([prefs.flush(), new Promise((r) => setTimeout(r, 2000))]);
 		await authClient.signOut();
 		window.location.href = "/";
 	}

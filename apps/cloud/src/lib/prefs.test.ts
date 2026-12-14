@@ -156,6 +156,23 @@ describe("PrefsStore (signed in)", () => {
     expect(store.pendingCount).toBe(0);
   });
 
+  it("keeps a write refused with 401 (session expired) for the next sign-in", async () => {
+    const storage = memoryStorage({ [MIGRATED_KEY]: "1" });
+    const c = clock();
+    const { t } = transport(() => httpError(401));
+    const store = new PrefsStore({ account: { userId: "u1", prefs: {}, transport: t }, storage, schedule: c.schedule });
+    store.set("board.groupBy", "epic");
+    await c.run();
+    expect(store.pendingCount).toBe(1);
+    expect(c.timers.map((x) => x.ms)).toEqual([PREFS_RETRY_MS[0]]);
+    // Signed in again: the server never got it, the queued write goes out.
+    const again = transport();
+    const c2 = clock();
+    new PrefsStore({ account: { userId: "u1", prefs: {}, transport: again.t }, storage, schedule: c2.schedule });
+    await c2.run();
+    expect(again.calls).toEqual([["put", "board.groupBy", "epic"]]);
+  });
+
   it("treats 429 as retryable and other 4xx as final", async () => {
     const c = clock();
     const { t, calls } = transport((call) => (call[1] === "theme" ? httpError(429) : httpError(409)));
@@ -230,7 +247,7 @@ describe("PrefsStore (signed in)", () => {
     ]);
     expect(storage.getItem(MIGRATED_KEY)).toBe("1");
     expect(storage.getItem("brainz:graph-types:v1")).toBeNull();
-    expect(storage.getItem("brainz:graph:anchors:public:tok")).toBeNull();
+    expect(storage.getItem("brainz:graph:anchors:public:tok")).not.toBeNull(); // the public viewer's, kept
     expect(storage.getItem("brainz:graph-layout:v1")).toBe("{}"); // a cache, not a pref
     expect(storage.getItem(THEME_KEY)).toBe("dark");
 
@@ -261,6 +278,37 @@ describe("PrefsStore (signed in)", () => {
     new PrefsStore({ account: { userId: "u1", prefs: {}, transport: transport().t }, storage, schedule: clock().schedule });
     expect(storage.getItem(THEME_KEY)).toBeNull();
     expect(JSON.parse(storage.getItem(MIRROR_KEY)!)).toEqual({});
+  });
+});
+
+describe("public viewer prefs across sign-in", () => {
+  it("keeps the public viewer's local prefs when an account loads in the same browser", async () => {
+    const storage = memoryStorage({ "brainz:graph:anchors:public:tok": JSON.stringify({ a: { x: 1, y: 2 } }) });
+    // Signed out on /public/<token>: the viewer drags a node and sets a policy.
+    const viewer = new PrefsStore({ storage, schedule: clock().schedule });
+    viewer.set("graph.expandPolicy", "none", "public:tok");
+    // Then the same browser signs in (first load: migration runs, mirror is rewritten).
+    const c = clock();
+    const { t, calls } = transport();
+    const account = new PrefsStore({
+      account: { userId: "u1", prefs: { theme: "dark" }, transport: t },
+      storage,
+      schedule: c.schedule,
+    });
+    account.set("board.groupBy", "epic");
+    await c.run();
+    expect(calls.map((x) => x[1])).toEqual(["board.groupBy"]); // nothing public reaches the account
+    expect(storage.getItem("brainz:graph:anchors:public:tok")).not.toBeNull();
+    expect(JSON.parse(storage.getItem(MIRROR_KEY)!)).toEqual({
+      "vault:public:tok:graph.expandPolicy": "none",
+      theme: "dark",
+      "board.groupBy": "epic",
+    });
+    // Back on the public link, signed out: both are still there.
+    const back = new PrefsStore({ storage, schedule: clock().schedule });
+    expect(back.get("graph.expandPolicy", "public:tok")).toBe("none");
+    // (Its old-format anchors stay where Graph.svelte reads them as the fallback.)
+    expect(storage.getItem("brainz:graph:anchors:public:tok")).toBe(JSON.stringify({ a: { x: 1, y: 2 } }));
   });
 });
 
