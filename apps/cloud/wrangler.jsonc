@@ -13,6 +13,13 @@
   "compatibility_date": "2026-06-01",
   // nodejs_compat is required: @brainz/engine's gray-matter touches Buffer.
   "compatibility_flags": ["nodejs_compat"],
+  // @react-email/render lazily imports prettier only for `pretty: true`, which
+  // the mailer never uses; point it at a stub so ~250 KB of prettier chunks
+  // stay out of the Worker upload (src/lib/server/no-prettier.ts).
+  "alias": {
+    "prettier/standalone": "./src/lib/server/no-prettier.ts",
+    "prettier/plugins/html": "./src/lib/server/no-prettier.ts"
+  },
   "assets": {
     "binding": "ASSETS",
     "directory": ".svelte-kit/cloudflare"
