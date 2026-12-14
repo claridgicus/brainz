@@ -1,10 +1,16 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "af0b305f510caf8e41f1f9c8c0ea1f44cb2ae602",
+  "mchangelog": "6910a3337082c4b81d0afedeb1eab900dfa407e7",
   "days": [
     {
       "date": "2026-12-14",
       "added": [
+        {
+          "text": "Record last access and filter by not accessed",
+          "pr": 8,
+          "breaking": false,
+          "sha": "6910a3337082c4b81d0afedeb1eab900dfa407e7"
+        },
         {
           "text": "Radial layout — vault at the centre, domain sectors, path to the vault, Radial/Force toggle",
           "pr": 3,
