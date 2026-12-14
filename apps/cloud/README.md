@@ -112,7 +112,10 @@ Every green `ci` run of a push to `main` deploys that commit to production:
    the run deployed back on the version that was live before it. D1 migrations
    stay applied, so a migration must keep working with the previous Worker
    (apply first, deploy second; the old code ignores new columns and tables).
-   A failed `wrangler deploy` leaves the previous version live by itself.
+   A failed `wrangler deploy` leaves the previous version live by itself. If
+   marketing fails after cloud deployed and cloud passes its smoke check, the
+   new cloud stays live (it is not rolled back for a static-site failure); the
+   run fails with a "Deploy partly failed" annotation and `Result: PARTIAL`.
 
 The Cloudflare token reaches only the steps that run wrangler, never `npm ci`
 or the build.

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 // @ts-expect-error: plain .mjs script, no type declarations
-import { decideTarget, pickDispatchSha, skipsCi } from "./deploy-target.mjs";
+import { ciRunsPath, decideTarget, pickDispatchSha, skipsCi } from "./deploy-target.mjs";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
@@ -86,5 +86,13 @@ describe("pickDispatchSha", () => {
 
   it("refuses when no recent commit has a ci run", () => {
     expect(pickDispatchSha([B, A], runs({})).deploySha).toBeNull();
+  });
+});
+
+describe("ciRunsPath", () => {
+  it("asks only for ci runs of pushes to main, so a lane branch's run of the same sha never counts", () => {
+    const url = new URL(`https://api.github.com/${ciRunsPath("o/r", A)}`);
+    expect(url.pathname).toBe("/repos/o/r/actions/workflows/ci.yml/runs");
+    expect(Object.fromEntries(url.searchParams)).toEqual({ head_sha: A, event: "push", branch: "main", per_page: "1" });
   });
 });

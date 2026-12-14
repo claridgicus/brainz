@@ -102,14 +102,20 @@ function git(...args) {
   return execFileSync("git", args, { encoding: "utf8" });
 }
 
-/** The newest `ci` run of a push for this sha, via the GitHub API (gh + GH_TOKEN). */
+/**
+ * The GitHub API path for the newest `ci` run of a push to main for this sha.
+ * `branch=main`: the same sha pushed to a lane branch has its own ci run,
+ * which must not count as main's.
+ */
+export function ciRunsPath(repo, sha) {
+  return `repos/${repo}/actions/workflows/ci.yml/runs?head_sha=${sha}&event=push&branch=main&per_page=1`;
+}
+
+/** The newest `ci` run of a push to main for this sha, via the GitHub API (gh + GH_TOKEN). */
 function githubCiRun(sha) {
-  const repo = process.env.GITHUB_REPOSITORY;
-  const out = execFileSync(
-    "gh",
-    ["api", `repos/${repo}/actions/workflows/ci.yml/runs?head_sha=${sha}&event=push&per_page=1`, "--jq", ".workflow_runs[0] // empty"],
-    { encoding: "utf8" },
-  ).trim();
+  const out = execFileSync("gh", ["api", ciRunsPath(process.env.GITHUB_REPOSITORY, sha), "--jq", ".workflow_runs[0] // empty"], {
+    encoding: "utf8",
+  }).trim();
   return out ? JSON.parse(out) : null;
 }
 

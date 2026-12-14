@@ -36,12 +36,6 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# One production deploy at a time. A newer run waits; GitHub keeps only the
-# newest pending one, so a burst of landings deploys once, at the tip.
-concurrency:
-  group: deploy-production
-  cancel-in-progress: false
-
 permissions:
   contents: read
   actions: write # a superseded run cancels itself
@@ -61,6 +55,14 @@ jobs:
         && github.event.workflow_run.head_branch == 'main'
         && github.event.workflow_run.head_repository.full_name == github.repository)
       || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    # One production deploy at a time. A newer run waits; GitHub keeps only the
+    # newest pending one, so a burst of landings deploys once, at the tip. Set
+    # on the job, not the workflow, so a run whose `if` skips the job (a fork's
+    # `main`, a dispatch from another ref) never joins the group and can't
+    # cancel a pending real deploy.
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -166,6 +168,7 @@ jobs:
             exit 0
           fi
           echo "pending=true" >> "$GITHUB_OUTPUT"
+          sudo apt-get update -qq
           sudo apt-get install -y -qq age > /dev/null
           umask 077
           npx wrangler d1 export brainz --remote --output "$RUNNER_TEMP/d1-brainz.sql"
@@ -252,11 +255,28 @@ jobs:
           echo "::error title=Deploy rolled back::the smoke check failed for $TARGET_SHA; production is back on the previous Worker versions (D1 migrations stay applied)."
           exit $status
 
+      # Say plainly what is live. Marketing failing after cloud deployed (and
+      # cloud passing its smoke check) leaves the NEW cloud live: a healthy
+      # cloud version is not rolled back for a static-site failure.
       - name: Report failure
         if: failure()
+        env:
+          CLOUD: ${{ steps.cloud.outcome }}
+          CLOUD_VERSION: ${{ steps.cloud.outputs.version }}
+          MARKETING: ${{ steps.marketing.outcome }}
+          SMOKE: ${{ steps.smoke.outcome }}
         run: |
-          echo "::error title=Deploy failed::${TARGET_SHA:-$DEPLOY_SHA} did not reach production cleanly; see the step summary. A failed wrangler deploy leaves the previous Worker version live."
-          echo "**Result: FAILED.**" >> "$GITHUB_STEP_SUMMARY"
+          sha=${TARGET_SHA:-$DEPLOY_SHA}
+          if [ "$CLOUD" = "success" ] && [ "$SMOKE" = "success" ]; then
+            echo "::error title=Deploy partly failed::the NEW cloud version $CLOUD_VERSION ($sha) is LIVE and passed the smoke check, but apps/marketing ($MARKETING) did not deploy: brownmatter.ai still serves the previous marketing version. Re-run or dispatch to finish."
+            echo "**Result: PARTIAL.** Cloud \`${sha:0:7}\` (version \`$CLOUD_VERSION\`) is LIVE; marketing is not deployed." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$SMOKE" = "failure" ]; then
+            echo "::error title=Deploy failed::$sha failed its smoke check; see Roll back for the versions now live."
+            echo "**Result: FAILED** (smoke check; rolled back)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error title=Deploy failed::$sha did not reach production; the previous Worker versions are still live."
+            echo "**Result: FAILED.**" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Report LIVE
         if: success()
