@@ -43,3 +43,6 @@ file; fix wording by hand if needed. See SPEC-CLOUD.md "Public changelog".
 runs `node ../../scripts/test-all.mjs --scope marketing` (svelte-check →
 build → check-build). The full monorepo gate is `npm run test:all` at the
 repo root — see `TESTING.md` there.
+
+Production deploys automatically after every green CI run on main, together
+with apps/cloud: see "Automatic deploys" in `apps/cloud/README.md`.

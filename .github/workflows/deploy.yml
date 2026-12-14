@@ -1,0 +1,297 @@
+# deploy: ship main to production after its CI run goes green.
+#
+# Per the auto-deploy decision (James, 2026-12-14): every green `ci` run on a
+# push to main deploys main. In order:
+#   1. guard     apps/cloud/scripts/deploy-target.mjs picks the commit: the
+#                tip of main, unless the newest later commit that runs CI is
+#                still in CI (superseded: cancel) or red / has no CI run
+#                (blocked: fail). Changelog-only skip-ci commits ship along.
+#   2. backup    D1 Time Travel bookmark (always) and, when migrations are
+#                pending, an age-encrypted `wrangler d1 export` kept as a 7-day
+#                artifact (ciphertext only: this repo is public)
+#   3. migrate   `wrangler d1 migrations apply brainz --remote`
+#   4. deploy    apps/cloud (build, wrangler deploy, MCP registry publish) and
+#                apps/marketing. No predeploy gate: CI already gated the code.
+#   5. smoke     apps/cloud/scripts/smoke-prod.mjs against production
+#   6. rollback  if the smoke check fails, `wrangler rollback` each Worker this
+#                run deployed to the version that was live before it. D1
+#                migrations are not rolled back: they must stay compatible
+#                with the previous Worker (apply-then-deploy convention).
+#
+# A green (success) run of this workflow means the sha in its name, and the
+# deployed sha in its summary, are LIVE in production; a superseded run ends
+# `cancelled`, a broken one `failure`.
+# The Cloudflare token is given only to the steps that run wrangler, never to
+# `npm ci` or the build.
+# One-time setup (secrets, the age recipient): apps/cloud/README.md
+# "Automatic deploys".
+name: deploy
+run-name: deploy ${{ github.event.workflow_run.head_sha || github.sha }}
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write # a superseded run cancels itself
+
+defaults:
+  run:
+    shell: bash -eo pipefail {0}
+
+jobs:
+  deploy:
+    # workflow_run: only a successful CI run of a push to main in this repo
+    # (never a pull request, never a fork). workflow_dispatch: only from main.
+    if: >-
+      (github.event_name == 'workflow_run'
+        && github.event.workflow_run.conclusion == 'success'
+        && github.event.workflow_run.event == 'push'
+        && github.event.workflow_run.head_branch == 'main'
+        && github.event.workflow_run.head_repository.full_name == github.repository)
+      || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    # One production deploy at a time. A newer run waits; GitHub keeps only the
+    # newest pending one, so a burst of landings deploys once, at the tip. Set
+    # on the job, not the workflow, so a run whose `if` skips the job (a fork's
+    # `main`, a dispatch from another ref) never joins the group and can't
+    # cancel a pending real deploy.
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      SHARP_IGNORE_GLOBAL_LIBVIPS: "1"
+    steps:
+      - name: Setup is complete
+        env:
+          HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          HAS_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+          HAS_RECIPIENT: ${{ vars.D1_BACKUP_AGE_RECIPIENT != '' }}
+        run: |
+          missing=()
+          [ "$HAS_TOKEN" = "true" ] || missing+=("secret CLOUDFLARE_API_TOKEN")
+          [ "$HAS_ACCOUNT" = "true" ] || missing+=("secret CLOUDFLARE_ACCOUNT_ID")
+          [ "$HAS_RECIPIENT" = "true" ] || missing+=("variable D1_BACKUP_AGE_RECIPIENT")
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error title=Deploy not configured::missing ${missing[*]} (see apps/cloud/README.md, Automatic deploys)"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
+          fetch-depth: 0
+          # Keep the job's GitHub token out of .git/config, where npm ci and
+          # the build could read it. Fetching this public repo needs none.
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      # deploy → check out the target; superseded → cancel (and fail if the
+      # cancel does not take); blocked → fail with the reason. So `success`
+      # always means deployed. A manual run picks main's newest green ci'd
+      # commit instead of trusting the tip.
+      - name: Pick the commit to deploy
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ github.event_name == 'workflow_dispatch' && '--dispatch' || github.event.workflow_run.head_sha }}
+        run: |
+          git fetch --quiet origin main
+          node apps/cloud/scripts/deploy-target.mjs "$MODE" | tee "$RUNNER_TEMP/guard.txt"
+          field() { sed -n "s/^$1=//p" "$RUNNER_TEMP/guard.txt"; }
+          action=$(field action); target=$(field target); reason=$(field reason); ci_sha=$(field deploy_sha)
+          echo "## Deploy \`${target:0:7}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "CI'd sha \`${ci_sha:0:7}\`: $action, $reason." >> "$GITHUB_STEP_SUMMARY"
+          case "$action" in
+            deploy)
+              echo "TARGET_SHA=$target" >> "$GITHUB_ENV"
+              git checkout --quiet --detach "$target"
+              ;;
+            superseded)
+              echo "::notice title=Superseded::${ci_sha:-$DEPLOY_SHA}: $reason."
+              gh run cancel "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY"
+              sleep 60
+              echo "::error title=Cancel did not take::this superseded run should have been cancelled; failing so it never reads as LIVE."
+              exit 1
+              ;;
+            *)
+              echo "::error title=Deploy blocked::$reason"
+              exit 1
+              ;;
+          esac
+
+      - name: Install
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Record the live Worker versions
+        id: before
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          cloud=$(cd apps/cloud && npx wrangler deployments status --json | jq -r '.versions | max_by(.percentage) | .version_id')
+          marketing=$(cd apps/marketing && npx wrangler deployments status --json | jq -r '.versions | max_by(.percentage) | .version_id')
+          echo "cloud=$cloud" >> "$GITHUB_OUTPUT"
+          echo "marketing=$marketing" >> "$GITHUB_OUTPUT"
+          echo "Live before: cloud \`$cloud\`, marketing \`$marketing\`." >> "$GITHUB_STEP_SUMMARY"
+
+      # `migrations list` failing (auth, network) fails the step under
+      # pipefail; only its "nothing to apply" line skips the export.
+      - name: D1 backup
+        id: backup
+        working-directory: apps/cloud
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          D1_BACKUP_AGE_RECIPIENT: ${{ vars.D1_BACKUP_AGE_RECIPIENT }}
+        run: |
+          bookmark=$(npx wrangler d1 time-travel info brainz --json | jq -r '.bookmark')
+          echo "D1 Time Travel bookmark before migrating: \`$bookmark\` (restore: \`wrangler d1 time-travel restore brainz --bookmark=$bookmark\`)." >> "$GITHUB_STEP_SUMMARY"
+          npx wrangler d1 migrations list brainz --remote > "$RUNNER_TEMP/migrations.txt"
+          if grep -q "No migrations to apply" "$RUNNER_TEMP/migrations.txt"; then
+            echo "pending=false" >> "$GITHUB_OUTPUT"
+            echo "No pending D1 migrations: export skipped." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "pending=true" >> "$GITHUB_OUTPUT"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq age > /dev/null
+          umask 077
+          npx wrangler d1 export brainz --remote --output "$RUNNER_TEMP/d1-brainz.sql"
+          age -r "$D1_BACKUP_AGE_RECIPIENT" -o "$RUNNER_TEMP/d1-brainz-${TARGET_SHA:0:7}.sql.age" "$RUNNER_TEMP/d1-brainz.sql"
+          shred -u "$RUNNER_TEMP/d1-brainz.sql"
+
+      - name: Upload the encrypted D1 backup
+        if: steps.backup.outputs.pending == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: d1-brainz-${{ env.TARGET_SHA }}
+          path: ${{ runner.temp }}/d1-brainz-*.sql.age
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Apply D1 migrations
+        if: steps.backup.outputs.pending == 'true'
+        working-directory: apps/cloud
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler d1 migrations apply brainz --remote
+
+      # `deployed=true` is written the moment wrangler succeeds, so the smoke
+      # check and rollback still run if anything after it in the step fails.
+      - name: Deploy apps/cloud
+        id: cloud
+        working-directory: apps/cloud
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_OUTPUT_FILE_PATH: ${{ runner.temp }}/wrangler-cloud.ndjson
+        run: |
+          npx wrangler deploy --message "deploy.yml ${TARGET_SHA:0:7}"
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
+          version=$(jq -r 'select(.type == "deploy") | .version_id' "$WRANGLER_OUTPUT_FILE_PATH" | tail -1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Deployed cloud version \`$version\`." >> "$GITHUB_STEP_SUMMARY"
+
+      # Registry publication needs no Cloudflare token; it only warns in CI.
+      - name: Publish to the MCP Registry
+        working-directory: apps/cloud
+        run: node scripts/publish-registry.mjs
+
+      - name: Deploy apps/marketing
+        id: marketing
+        working-directory: apps/marketing
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_OUTPUT_FILE_PATH: ${{ runner.temp }}/wrangler-marketing.ndjson
+        run: |
+          npx wrangler deploy --message "deploy.yml ${TARGET_SHA:0:7}"
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
+          version=$(jq -r 'select(.type == "deploy") | .version_id' "$WRANGLER_OUTPUT_FILE_PATH" | tail -1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Deployed marketing version \`$version\`." >> "$GITHUB_STEP_SUMMARY"
+
+      # Runs whenever cloud reached production, even if a later step failed,
+      # so a broken cloud deploy is always caught and rolled back.
+      - name: Smoke check production
+        id: smoke
+        if: always() && steps.cloud.outputs.deployed == 'true'
+        run: node apps/cloud/scripts/smoke-prod.mjs
+
+      # Rolls back each Worker this run deployed; reports only what actually
+      # rolled back.
+      - name: Roll back
+        id: rollback
+        if: always() && steps.smoke.outcome == 'failure'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUD_DEPLOYED: ${{ steps.cloud.outputs.deployed }}
+          MARKETING_DEPLOYED: ${{ steps.marketing.outputs.deployed }}
+          CLOUD_BEFORE: ${{ steps.before.outputs.cloud }}
+          MARKETING_BEFORE: ${{ steps.before.outputs.marketing }}
+        run: |
+          status=0
+          roll() { # <app dir> <name> <previous version>
+            if [ -z "$3" ] || [ "$3" = "null" ]; then
+              echo "::error::no recorded previous $2 version: $2 NOT rolled back, the new version is still live"
+              echo "$2: NOT rolled back (no recorded previous version)." >> "$GITHUB_STEP_SUMMARY"
+              status=1
+            elif (cd "$1" && npx wrangler rollback "$3" -y -m "smoke check failed for ${TARGET_SHA:0:7}"); then
+              echo "Rolled $2 back to \`$3\`." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::error::wrangler rollback of $2 to $3 failed: the new $2 version is still live"
+              echo "$2: rollback FAILED, the new version is still live." >> "$GITHUB_STEP_SUMMARY"
+              status=1
+            fi
+          }
+          [ "$CLOUD_DEPLOYED" != "true" ] || roll apps/cloud cloud "$CLOUD_BEFORE"
+          [ "$MARKETING_DEPLOYED" != "true" ] || roll apps/marketing marketing "$MARKETING_BEFORE"
+          exit $status
+
+      # Say plainly what is live. Marketing failing after cloud deployed (and
+      # cloud passing its smoke check) leaves the NEW cloud live: a healthy
+      # cloud version is not rolled back for a static-site failure.
+      - name: Report failure
+        if: failure()
+        env:
+          CLOUD_DEPLOYED: ${{ steps.cloud.outputs.deployed }}
+          CLOUD_VERSION: ${{ steps.cloud.outputs.version }}
+          MARKETING: ${{ steps.marketing.outcome }}
+          SMOKE: ${{ steps.smoke.outcome }}
+          ROLLBACK: ${{ steps.rollback.outcome }}
+        run: |
+          sha=${TARGET_SHA:-$DEPLOY_SHA}
+          if [ "$SMOKE" = "failure" ] && [ "$ROLLBACK" = "success" ]; then
+            echo "::error title=Deploy rolled back::$sha failed its smoke check; production is back on the previous Worker versions (D1 migrations stay applied)."
+            echo "**Result: FAILED** (smoke check; rolled back)." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$SMOKE" = "failure" ]; then
+            echo "::error title=Deploy failed, rollback incomplete::$sha failed its smoke check and did not fully roll back; see Roll back for what is live. Act now."
+            echo "**Result: FAILED, rollback incomplete.**" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$CLOUD_DEPLOYED" = "true" ] && [ "$SMOKE" = "success" ]; then
+            echo "::error title=Deploy partly failed::the NEW cloud version $CLOUD_VERSION ($sha) is LIVE and passed the smoke check, but a later step failed (apps/marketing: $MARKETING); brownmatter.ai may still serve the previous marketing version. Re-run or dispatch to finish."
+            echo "**Result: PARTIAL.** Cloud \`${sha:0:7}\` (version \`$CLOUD_VERSION\`) is LIVE; marketing: $MARKETING." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error title=Deploy failed::$sha did not reach production; the previous Worker versions are still live."
+            echo "**Result: FAILED.**" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Report LIVE
+        if: success()
+        run: |
+          echo "**Result: LIVE** (\`$TARGET_SHA\`)." >> "$GITHUB_STEP_SUMMARY"

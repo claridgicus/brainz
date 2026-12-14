@@ -76,6 +76,91 @@ the `predeploy` hook runs `node ../../scripts/test-all.mjs` (same as
 svelte-check, all builds, the backend E2E journey, the UI E2E journey and
 the graph bench E2E (`npm run e2e:graph`).
 Any red step aborts the deploy. See `TESTING.md` at the repo root.
+Production normally deploys itself (next section); `npm run deploy` is the
+manual fallback.
+
+## Automatic deploys (`.github/workflows/deploy.yml`)
+
+Every green `ci` run of a push to `main` deploys that commit to production:
+
+1. **Guard** (`scripts/deploy-target.mjs`). The CI'd sha deploys when it is
+   the tip of main. Otherwise the newest later commit that runs CI decides:
+   - its `ci` run is still going: this run cancels itself, because that
+     commit's own deploy run ships everything;
+   - its `ci` run passed: this run ships the tip (that commit's queued deploy
+     may have been dropped, since a concurrency group keeps one pending run);
+   - its `ci` run failed, or it has none (it was pushed together under a
+     skip-ci head commit): the run is **blocked** and fails with the reason.
+
+   Commits after the newest CI'd one ship only if they skip CI and touch only
+   `apps/marketing/src/lib/changelog.json` (the merge orchestrator's
+   `docs(changelog)` commit right after each landing); anything else blocks.
+   So the changelog commit must be its own push, after the landing's. Runs
+   never overlap (concurrency group `deploy-production`), and a burst of
+   landings deploys once.
+2. **Backup.** The run summary records the D1 Time Travel bookmark taken
+   before migrating. When migrations are pending, `wrangler d1 export brainz
+   --remote` is encrypted with `age` to the `D1_BACKUP_AGE_RECIPIENT` public
+   key and kept as a 7-day workflow artifact. The repo is public, so only the
+   ciphertext is ever uploaded.
+3. **Migrate.** `wrangler d1 migrations apply brainz --remote`.
+4. **Deploy.** `npm run build` (every workspace), then `wrangler deploy` in
+   `apps/cloud` (plus `scripts/publish-registry.mjs`, which only warns in CI)
+   and in `apps/marketing`. There is no `predeploy` gate here: CI already ran
+   `test:all` on this sha.
+5. **Smoke check.** `node scripts/smoke-prod.mjs`: cloud `/` and `/login`
+   return 200, marketing `/changelog` returns 200, and `/mcp` completes an
+   MCP `initialize` handshake as `brainz-cloud`. Each check is retried for
+   about 30 seconds while the new version propagates.
+6. **Rollback.** If the smoke check fails, `wrangler rollback` puts each Worker
+   the run deployed back on the version that was live before it. D1 migrations
+   stay applied, so a migration must keep working with the previous Worker
+   (apply first, deploy second; the old code ignores new columns and tables).
+   A failed `wrangler deploy` leaves the previous version live by itself. If
+   marketing fails after cloud deployed and cloud passes its smoke check, the
+   new cloud stays live (it is not rolled back for a static-site failure); the
+   run fails with a "Deploy partly failed" annotation and `Result: PARTIAL`.
+
+The Cloudflare token reaches only the steps that run wrangler, never `npm ci`
+or the build.
+
+The run is named `deploy <sha>` after the CI'd sha. A run that ends
+**success** means that sha is LIVE in production (the summary names the
+deployed sha, which may be a later skip-ci tip, ends `Result: LIVE` and lists
+the version ids); **cancelled** means it was superseded; **failure** is annotated on the
+run. Dispatch it by hand from main with `gh workflow run deploy.yml --ref main`:
+it deploys main's newest commit whose `ci` run passed (plus any changelog-only
+commits after it), and refuses if that run failed or is still going.
+
+### One-time setup (James)
+
+1. **Cloudflare API token.** Dashboard → My Profile → API Tokens → Create
+   Token → template "Edit Cloudflare Workers". Keep Account · Workers Scripts ·
+   Edit, Account · Account Settings · Read, Zone · Workers Routes · Edit and
+   Zone · Zone · Read; add **Account · D1 · Edit**. Account Resources: only
+   the brainz account. Zone Resources: only `brownmatter.ai`. Then:
+   ```sh
+   gh secret set CLOUDFLARE_API_TOKEN -R claridgicus/brainz   # paste; never echoed
+   gh secret set CLOUDFLARE_ACCOUNT_ID -R claridgicus/brainz  # Workers overview sidebar
+   ```
+2. **Backup key.** `age-keygen -o ~/.config/brainz/d1-backup.key` (keep this
+   private key off GitHub), then publish its public half:
+   ```sh
+   gh variable set D1_BACKUP_AGE_RECIPIENT -R claridgicus/brainz \
+     --body "$(age-keygen -y ~/.config/brainz/d1-backup.key)"
+   ```
+
+Until all three exist, every run fails at its first step with a
+"Deploy not configured" annotation and touches nothing.
+
+### Restoring a backup
+
+- Time Travel (no download): `npx wrangler d1 time-travel restore brainz
+  --bookmark=<bookmark from the run summary>`.
+- Export: download the `d1-brainz-<sha>` artifact, then
+  `age -d -i ~/.config/brainz/d1-backup.key d1-brainz-*.sql.age > d1.sql` and
+  load it with `npx wrangler d1 execute <db> --remote --file d1.sql` (into a
+  fresh database: the dump recreates every table).
 
 ### Local dev notes
 
