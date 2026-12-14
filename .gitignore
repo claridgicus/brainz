@@ -9,3 +9,7 @@ dist/
 .impeccable/research/
 .impeccable/review/
 .impeccable/build/
+
+# React Email preview server cache (npm run email:preview)
+.react-email/
+.email-check/

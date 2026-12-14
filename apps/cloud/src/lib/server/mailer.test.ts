@@ -109,25 +109,33 @@ describe("DevMailer", () => {
 });
 
 describe("templates", () => {
-  it("magic-link template is Brainz-branded and single-button", () => {
-    const tpl = magicLinkTemplate("https://x/verify?token=t");
+  it("magic-link template is Brainz-branded and single-button", async () => {
+    const tpl = await magicLinkTemplate("https://x/verify?token=t");
     // 🧠 stands in for the zombie-brain SVG mark (SVG unsupported in email).
-    expect(tpl.html).toContain("🧠 Brainz");
-    expect(tpl.text).toContain("🧠 Brainz");
-    expect(tpl.html).toContain("https://x/verify?token=t");
+    expect(tpl.html).toContain("🧠");
+    expect(tpl.html).toContain(">Brainz</td>");
+    expect(tpl.text).toContain("Brainz");
+    expect(tpl.html).toContain('href="https://x/verify?token=t"');
     // Exactly one action button (anchor).
     expect((tpl.html.match(/<a /g) ?? []).length).toBe(1);
     expect(tpl.html).toContain("Brainz is a Brownmatter product.");
   });
 
-  it("escapes HTML in the heading/intro but preserves the URL", () => {
-    // URL is placed in an href and body; the template must not break on it.
-    const tpl = magicLinkTemplate("https://x/verify?token=a&b=c");
-    expect(tpl.html).toContain("https://x/verify?token=a&amp;b=c");
+  it("escapes the URL in the href and the paste-this-link fallback", async () => {
+    const tpl = await magicLinkTemplate("https://x/verify?token=a&b=c");
+    expect(tpl.html).toContain('href="https://x/verify?token=a&amp;b=c"');
+    expect(tpl.html).toContain("Or paste this link:<br/>https://x/verify?token=a&amp;b=c");
+    expect(tpl.text).toContain("https://x/verify?token=a&b=c");
   });
 
-  it("invite template names the vault and the granted role", () => {
-    const tpl = inviteTemplate({ url: "https://x/invite/tok", vaultName: "Acme Brain", role: "editor" });
+  it("escapes HTML in user-supplied names", async () => {
+    const tpl = await inviteTemplate({ url: "https://x/invite/tok", vaultName: "<b>Acme</b>", role: "editor" });
+    expect(tpl.html).not.toContain("<b>Acme</b>");
+    expect(tpl.html).toContain("&lt;b&gt;Acme&lt;/b&gt;");
+  });
+
+  it("invite template names the vault and the granted role", async () => {
+    const tpl = await inviteTemplate({ url: "https://x/invite/tok", vaultName: "Acme Brain", role: "editor" });
     expect(tpl.subject).toBe("You've been invited to Acme Brain on Brainz as editor");
     expect(tpl.html).toContain("Acme Brain");
     expect(tpl.html).toContain("editor");
@@ -170,15 +178,15 @@ describe("templates", () => {
     spy.mockRestore();
   });
 
-  it("claim-approval template shows what's being approved: agent framing, vault, key prefix, 24h", () => {
-    const tpl = claimApprovalTemplate({
+  it("claim-approval template shows what's being approved: agent framing, vault, key prefix, 24h", async () => {
+    const tpl = await claimApprovalTemplate({
       url: "https://x/claim/tok",
       vaultName: "Agent Vault",
       keyName: "agent-signup",
       keyPrefix: "bz_a1B2c…",
     });
     expect(tpl.subject).toMatch(/agent/i);
-    expect(tpl.html).toContain("🧠 Brainz");
+    expect(tpl.html).toContain("🧠");
     expect(tpl.html).toContain("Agent Vault");
     expect(tpl.html).toContain("agent-signup");
     expect(tpl.html).toContain("bz_a1B2c…");
@@ -189,10 +197,10 @@ describe("templates", () => {
     expect((tpl.html.match(/<a /g) ?? []).length).toBe(1);
   });
 
-  it("claim-notice template has NO token link — only the sign-in page", () => {
-    const tpl = claimNoticeTemplate();
+  it("claim-notice template has NO token link — only the sign-in page", async () => {
+    const tpl = await claimNoticeTemplate();
     expect(tpl.subject).toMatch(/agent/i);
-    expect(tpl.html).toContain("🧠 Brainz");
+    expect(tpl.html).toContain("🧠");
     expect(tpl.html).toMatch(/already have an account/i);
     expect(tpl.html).not.toContain("/claim/");
     expect(tpl.text).not.toContain("/claim/");

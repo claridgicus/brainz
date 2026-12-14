@@ -3,6 +3,8 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   plugins: [sveltekit()],
+  // React Email templates (src/lib/emails/*.tsx) use the automatic JSX runtime.
+  esbuild: { jsx: "automatic" },
   ssr: {
     // Bundle these with vite (per-importer resolution) instead of leaving
     // them external for wrangler's flat resolve: better-auth depends on

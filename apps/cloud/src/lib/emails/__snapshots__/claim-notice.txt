@@ -1,0 +1,14 @@
+Subject: An agent tried to attach a Brainz workspace to your email
+
+Brainz
+
+A WORKSPACE CLAIM NAMED YOUR EMAIL
+
+An AI agent tried to attach a newly created Brainz workspace to your address — but you already have an account, so nothing was attached and no action is needed. If this was your agent, sign in and create an API key from your own vault's settings instead.
+
+If this wasn't your agent, you can safely ignore this email.
+
+Or paste this link:
+https://brainz.brownmatter.ai/login
+
+Brainz is a Brownmatter product.

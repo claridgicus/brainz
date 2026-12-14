@@ -14,14 +14,20 @@
  *     harness can capture it (see `lastLink`). NEVER used when the binding
  *     exists, so tokens are never console-logged in production.
  *
- * Templates are Brainz-branded (one clear button), HTML + plain-text. The
- * real Brainz mark is the zombie half-eaten brain SVG (see
- * src/lib/components/Mark.svelte), but email clients don't render inline SVG
- * reliably, so templates use the closest robust emoji: 🧠. Nothing here logs
+ * Templates are React Email components in src/lib/emails (Outlook-safe,
+ * table-based, one clear button), rendered here to HTML plus a plain-text part
+ * derived from it. Email clients don't render inline SVG, so the layout uses
+ * the closest robust emoji, 🧠, for the zombie-brain mark. Nothing here logs
  * the token in prod.
  */
 import { createMimeMessage } from "mimetext";
 import type { SendEmail } from "@cloudflare/workers-types";
+import { createElement, type ReactElement } from "react";
+import { render, toPlainText } from "@react-email/render";
+import ClaimApprovalEmail, { claimApprovalSubject } from "../emails/claim-approval";
+import ClaimNoticeEmail, { claimNoticeSubject } from "../emails/claim-notice";
+import InviteEmail, { inviteSubject } from "../emails/invite";
+import MagicLinkEmail, { magicLinkSubject } from "../emails/magic-link";
 
 // `cloudflare:email` (provides `EmailMessage` for the send_email binding) is a
 // workerd-only built-in with no Node implementation. A STATIC top-level import
@@ -77,65 +83,23 @@ interface Template {
   html: string;
 }
 
-/** Shared Brownmatter-branded button email. `preheader` is the inbox snippet. */
-function brandedEmail(opts: {
-  subject: string;
-  preheader: string;
-  heading: string;
-  intro: string;
-  buttonLabel: string;
-  url: string;
-  footnote: string;
-}): Template {
-  // 🧠 stands in for the zombie half-eaten brain SVG mark (SVG unsupported in email).
-  const text = [
-    `🧠 Brainz`,
-    ``,
-    opts.heading,
-    ``,
-    opts.intro,
-    ``,
-    opts.url,
-    ``,
-    opts.footnote,
-    ``,
-    `— Brainz, a Brownmatter product`,
-  ].join("\n");
-
-  // Inline styles only (email clients strip <style>). The Autopsy Plate look
-  // (DESIGN.md): grey plate, a pink header band with the ink wordmark, a white
-  // card with hairlines, condensed caps heading, an ink button. Ink on pink and
-  // body text on white both clear WCAG AA.
-  const html = `<!-- ${escapeHtml(opts.preheader)} -->
-<div style="background:#ebebe8;padding:32px 16px;font-family:Archivo,'Helvetica Neue',Helvetica,Arial,sans-serif;color:#111111;">
-  <div style="max-width:460px;margin:0 auto;background:#f8f8f6;border:1px solid #d0cfcb;border-radius:3px;">
-    <div style="background:#e2457a;color:#111111;padding:14px 24px;font-size:20px;font-weight:800;letter-spacing:0.02em;text-transform:uppercase;font-stretch:condensed;">🧠 Brainz</div>
-    <div style="padding:28px 24px 26px;">
-      <h1 style="font-size:26px;line-height:1.05;font-weight:800;text-transform:uppercase;font-stretch:condensed;margin:0 0 14px;color:#111111;">${escapeHtml(opts.heading)}</h1>
-      <p style="font-size:15px;line-height:1.55;margin:0 0 24px;color:#3a3936;">${escapeHtml(opts.intro)}</p>
-      <a href="${escapeAttr(opts.url)}" style="display:inline-block;background:#111111;color:#f8f8f6;text-decoration:none;font-weight:700;font-size:13px;letter-spacing:0.06em;text-transform:uppercase;padding:13px 20px;border-radius:2px;">${escapeHtml(opts.buttonLabel)}</a>
-      <p style="font-size:13px;line-height:1.5;margin:24px 0 0;color:#53524e;">${escapeHtml(opts.footnote)}</p>
-      <p style="font-size:12px;line-height:1.5;margin:16px 0 0;padding-top:14px;border-top:1px solid #d0cfcb;color:#53524e;word-break:break-all;font-family:Menlo,Consolas,monospace;">Or paste this link:<br>${escapeHtml(opts.url)}</p>
-    </div>
-  </div>
-  <p style="max-width:460px;margin:16px auto 0;font-size:12px;color:#53524e;text-align:center;">Brainz is a Brownmatter product.</p>
-</div>`;
-
-  return { subject: opts.subject, text, html };
+/**
+ * Render one React Email template to the HTML part, and derive the plain-text
+ * part from that same HTML so the two can never drift. The components live in
+ * src/lib/emails (one file per email, previewed with `npm run email:preview`).
+ */
+async function renderTemplate(subject: string, element: ReactElement): Promise<Template> {
+  const html = await render(element);
+  // Table cells each become a block in text; drop the blank ones they leave.
+  const text = toPlainText(html)
+    .replace(/^[ \t\u00a0]+$/gm, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return { subject, html, text };
 }
 
-export function magicLinkTemplate(url: string): Template {
-  return brandedEmail({
-    subject: "Sign in to Brainz",
-    preheader: "Your one-time sign-in link for Brainz.",
-    heading: "Sign in to Brainz",
-    intro:
-      "Click the button below to sign in. This link is single-use and expires in about 15 minutes. " +
-      "If you didn't request it, you can safely ignore this email.",
-    buttonLabel: "Sign in to Brainz",
-    url,
-    footnote: "This link works once. Requesting a new one invalidates older links.",
-  });
+export function magicLinkTemplate(url: string): Promise<Template> {
+  return renderTemplate(magicLinkSubject(), createElement(MagicLinkEmail, { url }));
 }
 
 export function claimApprovalTemplate(args: {
@@ -143,66 +107,16 @@ export function claimApprovalTemplate(args: {
   vaultName: string;
   keyName: string;
   keyPrefix: string;
-}): Template {
-  return brandedEmail({
-    subject: "An agent set up a Brainz workspace for you — review and approve",
-    preheader: "Approve attaching an agent-created Brainz workspace to your email.",
-    heading: "An agent set up a Brainz workspace",
-    intro:
-      `An AI agent created a Brainz workspace (vault "${args.vaultName}") and wants to attach it ` +
-      `to your email. The agent keeps access through its API key "${args.keyName}" ` +
-      `(${args.keyPrefix}). If you approve, the workspace becomes yours and stays; if you do ` +
-      "nothing, it expires on its own. Review the details and decide below.",
-    buttonLabel: "Review and approve",
-    url: args.url,
-    footnote:
-      "This link expires in 24 hours and works once. If you didn't expect this, you can ignore it — " +
-      "nothing was attached to your email.",
-  });
+}): Promise<Template> {
+  return renderTemplate(claimApprovalSubject(), createElement(ClaimApprovalEmail, args));
 }
 
-/** Sign-in page linked from the claim notice (no token — informational only). */
-const NOTICE_SIGN_IN_URL = "https://brainz.brownmatter.ai/login";
-
-export function claimNoticeTemplate(): Template {
-  return brandedEmail({
-    subject: "An agent tried to attach a Brainz workspace to your email",
-    preheader: "You already have a Brainz account — sign in to review.",
-    heading: "A workspace claim named your email",
-    intro:
-      "An AI agent tried to attach a newly created Brainz workspace to your address — but you " +
-      "already have an account, so nothing was attached and no action is needed. If this was " +
-      "your agent, sign in and create an API key from your own vault's settings instead.",
-    buttonLabel: "Sign in to review",
-    url: NOTICE_SIGN_IN_URL,
-    footnote: "If this wasn't your agent, you can safely ignore this email.",
-  });
+export function claimNoticeTemplate(): Promise<Template> {
+  return renderTemplate(claimNoticeSubject(), createElement(ClaimNoticeEmail));
 }
 
-export function inviteTemplate(args: { url: string; vaultName: string; role: string }): Template {
-  return brandedEmail({
-    subject: `You've been invited to ${args.vaultName} on Brainz as ${args.role}`,
-    preheader: `Join ${args.vaultName} on Brainz as ${args.role}.`,
-    heading: `Join ${args.vaultName}`,
-    intro:
-      `You've been invited to the ${args.vaultName} knowledge graph on Brainz as ${args.role}. ` +
-      "Click below to accept and sign in — no password needed. " +
-      "This link works once and expires in 14 days.",
-    buttonLabel: "Accept invite",
-    url: args.url,
-    footnote: "If you weren't expecting this, you can ignore it — nothing happens without accepting.",
-  });
-}
-
-function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
-
-function escapeAttr(s: string): string {
-  return escapeHtml(s).replace(/"/g, "&quot;");
+export function inviteTemplate(args: { url: string; vaultName: string; role: string }): Promise<Template> {
+  return renderTemplate(inviteSubject(args), createElement(InviteEmail, args));
 }
 
 // ------------------------------------------------------------ implementations
@@ -211,7 +125,7 @@ function escapeAttr(s: string): string {
 export class MailChannelsMailer implements Mailer {
   constructor(private readonly binding: SendEmail) {}
 
-  private async send(to: string, tpl: Template): Promise<void> {
+  private async send(to: string, build: () => Promise<Template>): Promise<void> {
     // Cloudflare's `send_email` binding accepts a raw-MIME `EmailMessage`:
     //   new EmailMessage(fromAddr, toAddr, rawMimeString)  →  binding.send(msg)
     // We build the MIME with `mimetext` (pure-JS, Workers-safe): sender,
@@ -231,6 +145,9 @@ export class MailChannelsMailer implements Mailer {
     // unmissable in `wrangler tail`. The magic-link token still exists; only
     // DELIVERY failed. On success this method is silent (no log line).
     try {
+      // Rendering sits inside the try too: a template failure is a delivery
+      // failure, logged the same way, never a 500 on the auth request.
+      const tpl = await build();
       const mime = createMimeMessage();
       mime.setSender({ name: FROM_NAME, addr: FROM_ADDRESS });
       mime.setRecipient(to);
@@ -251,11 +168,11 @@ export class MailChannelsMailer implements Mailer {
   }
 
   async sendMagicLink({ to, url }: { to: string; url: string }): Promise<void> {
-    await this.send(to, magicLinkTemplate(url));
+    await this.send(to, () => magicLinkTemplate(url));
   }
 
   async sendInvite(args: { to: string; url: string; vaultName: string; role: string }): Promise<void> {
-    await this.send(args.to, inviteTemplate(args));
+    await this.send(args.to, () => inviteTemplate(args));
   }
 
   async sendClaimApproval(args: {
@@ -265,11 +182,11 @@ export class MailChannelsMailer implements Mailer {
     keyName: string;
     keyPrefix: string;
   }): Promise<void> {
-    await this.send(args.to, claimApprovalTemplate(args));
+    await this.send(args.to, () => claimApprovalTemplate(args));
   }
 
   async sendClaimNotice({ to }: { to: string }): Promise<void> {
-    await this.send(to, claimNoticeTemplate());
+    await this.send(to, () => claimNoticeTemplate());
   }
 }
 

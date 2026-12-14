@@ -330,7 +330,14 @@ The zombie half-eaten brain SVG (`Mark.svelte`, pink #F58EA8 with #C24D6F folds 
 Nodes are discs sized by degree (`6 + sqrt(degree) * 2.4`) in `--node-*`, ringed 1.5px in `--node-ring`, with a 14%-opacity halo. Labels 11px `--text-dim` with a `--bg-deep` paint-order stroke. Selection: edges and ring turn `--accent` (ring 2.5px, halo becomes a 1.5px accent ring at 1.25x), label goes ink bold; unrelated nodes fade. A mono stats strip and relation legend sit on `--bg-raised` panels over the canvas.
 
 ### Transactional Email
-Inline-styled HTML in `mailer.ts`: plate ground, 460px raised card with hairline border and 3px radius, a pink header band with ink "BRAINZ", condensed-caps heading, ink primary button, mono-ish fallback link. Values mirror the light tokens.
+React Email components in `apps/cloud/src/lib/emails/` (shared layout `_components/brainz-email.tsx`; preview with `npm run email:preview` in `apps/cloud`). Plate ground, a 520px raised card with a hairline border, a pink header band with 🧠 on a 30px ink tile beside "BRAINZ", a condensed-caps heading, body copy, one ink primary button, a footnote, then the link again in mono under a hairline. Values mirror the light tokens and the email declares `color-scheme: light only`.
+
+Built for desktop Outlook's Word engine, which ignores `max-width`, padding on divs and tables, `border-radius`, `font-stretch`, flex and web fonts:
+- **Tables only.** Structure is `Container`/`Row`/`Column` tables; padding and background colours go on `<td>`s. Vertical gaps between blocks are fixed-height cells, not margins.
+- **Fixed width.** The card is `width="520"` (Outlook obeys the attribute); a `@media (max-width: 600px)` rule makes it 100% on phones and narrows the side padding to 20px.
+- **Bulletproof button.** React Email `Button` (MSO hair-space padding) inside an ink-filled cell, so Outlook still shows a solid ink block. One button per email.
+- **Fonts degrade.** Archivo loads from `https://brainz.brownmatter.ai/fonts/` with `mso-font-alt: Arial`; headings fall back through `Archivo Narrow`, `Arial Narrow`, Helvetica, Arial. Condensed width and 2px corners are decoration that may drop.
+- **No SVG.** The 🧠 emoji stands in for the mark.
 
 ## Do's and Don'ts
 

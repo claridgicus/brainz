@@ -1,0 +1,5 @@
+# Copied into the static-assets output by adapter-cloudflare (it appends its own
+# rules after these). Email clients load Archivo from /fonts cross-origin for
+# the React Email templates (src/lib/emails), so the OFL font files allow any origin.
+/fonts/*
+  Access-Control-Allow-Origin: *
