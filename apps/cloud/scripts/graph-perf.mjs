@@ -7,9 +7,11 @@
  *   load  — the first 3s after mount (layout settling + first paint)
  *   pan   — 3s of continuous drag-panning once settled (initial view)
  *   zoom  — 3s of wheel zoom in/out at the viewport centre (crosses the
- *           cluster expand/collapse thresholds)
- *   panIn — 3s of panning zoomed in (k≈1), where clusters are open and the
- *           node budget is in play
+ *           cluster expand/collapse thresholds); radial zooms on the wedge
+ *           nearest the centre instead (the centre is the vault)
+ *   panIn — 3s of panning zoomed in (k≈1; radial: 12× its fit, ~0.19 at 5k,
+ *           where a wedge opens), where clusters are open and the node budget
+ *           is in play
  *
  * For each phase it reports fps, p95 frame time, main-thread split per second
  * (script / style+layout / other ≈ paint+composite, from Performance.getMetrics)
@@ -17,9 +19,10 @@
  *
  * Modes: auto (semantic-zoom type LOD, the default view), all (every type
  * shown), all-flat-edges (every type, edge bundling off — the bundling cost).
+ * Layouts: force and radial (the workspace default), each run for every mode.
  *
  * Run: node scripts/graph-perf.mjs [--sizes 500,2000,5000]
- *      [--modes auto,all,all-flat-edges] [--json out.json] [--headed]
+ *      [--modes auto,all,all-flat-edges] [--layouts force,radial] [--json out.json] [--headed]
  *      [--software] [--dist dir] [--extra 'flatmax=1000&dsize=14']
  *      (GRAPH_PERF_SKIP_BUILD=1 reuses a build; --extra appends bench URL params,
  *      e.g. flatmax forces the flat layout up to that size — how FLAT_MAX_NODES
@@ -44,6 +47,7 @@ const arg = (name, dflt) => {
 };
 const sizes = arg("sizes", "500,2000,5000").split(",").map(Number);
 const modes = arg("modes", "auto,all,all-flat-edges").split(",");
+const layouts = arg("layouts", "force,radial").split(",");
 const jsonOut = arg("json", null);
 const headed = argv.includes("--headed");
 const software = argv.includes("--software");
@@ -135,9 +139,27 @@ async function pan(page) {
 	await page.mouse("mouseReleased", cx, cy);
 }
 
+// Where to zoom. Force: the viewport centre. Radial: the wedge bubble (or
+// node) nearest the centre — the centre itself is the vault, with nothing
+// around it to open, so zooming there would measure an empty view.
+async function anchor(page) {
+	return page.evaluate(`(() => {
+		const svg = document.querySelector('svg[aria-label="Concept graph"]');
+		const c = [innerWidth / 2, innerHeight / 2];
+		if (svg?.dataset.layout !== 'radial') return c;
+		let best = c, bd = Infinity;
+		for (const el of svg.querySelectorAll('g.cluster circle, g.node circle.mark')) {
+			const r = el.getBoundingClientRect();
+			const x = r.x + r.width / 2, y = r.y + r.height / 2;
+			const d = Math.hypot(x - c[0], y - c[1]);
+			if (d > 40 && d < bd) { bd = d; best = [x, y]; }
+		}
+		return best;
+	})()`);
+}
+
 async function zoom(page) {
-	const cx = page.width / 2;
-	const cy = page.height / 2;
+	const [cx, cy] = await anchor(page);
 	const t0 = Date.now();
 	let i = 0;
 	while (Date.now() - t0 < PHASE_MS) {
@@ -158,9 +180,13 @@ console.log(
 );
 const rows = [];
 try {
-	for (const mode of modes) {
+	for (const layout of layouts)
+	for (const mode0 of modes) {
+		// Radial edges are never bundled: its no-bundling run would repeat "all".
+		if (layout === "radial" && mode0 === "all-flat-edges") continue;
+		const mode = layout === "radial" ? `${mode0}/radial` : mode0;
 		for (const n of sizes) {
-			const query = (mode === "all-flat-edges" ? "mode=all&bundle=0" : `mode=${mode}`) + (extra ? `&${extra}` : "");
+			const query = (mode0 === "all-flat-edges" ? "mode=all&bundle=0" : `mode=${mode0}`) + (layout === "radial" ? "&layout=radial" : "") + (extra ? `&${extra}` : "");
 			await page.navigate(`${server.url}/?n=${n}&${query}`);
 			await page.evaluate(METER);
 			const load = await phase(page, "load", () => sleep(PHASE_MS));
@@ -180,12 +206,15 @@ try {
 			await page.navigate(`${server.url}/?n=${n}&${query}`);
 			await page.evaluate(METER);
 			await sleep(3500);
+			const [ax, ay] = await anchor(page);
 			await page.evaluate(`(() => {
 				const svg = document.querySelector('svg[aria-label="Concept graph"]');
 				const m = /scale\\(([\\d.]+)\\)/.exec(svg.querySelector('g').getAttribute('transform'));
 				const k = m ? Number(m[1]) : 1;
-				const steps = Math.max(0, Math.round(Math.log(1 / k) / 0.0022 / 60));
-				for (let i = 0; i < steps; i++) svg.dispatchEvent(new WheelEvent('wheel', { deltaY: -60, clientX: innerWidth / 2, clientY: innerHeight / 2, bubbles: true, cancelable: true }));
+				// Radial fits far smaller (one ring of leaves): "zoomed in" is 12× its fit, where a wedge opens.
+				const target = svg.dataset.layout === 'radial' ? Math.min(1, k * 12) : 1;
+				const steps = Math.max(0, Math.round(Math.log(target / k) / 0.0022 / 60));
+				for (let i = 0; i < steps; i++) svg.dispatchEvent(new WheelEvent('wheel', { deltaY: -60, clientX: ${ax}, clientY: ${ay}, bubbles: true, cancelable: true }));
 			})()`);
 			await sleep(1500);
 			const pi = await phase(page, "panIn", () => pan(page));

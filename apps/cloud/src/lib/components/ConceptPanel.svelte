@@ -5,6 +5,7 @@
 	import type { ApiConcept, Edge, GraphNode } from "@brainz/contracts";
 	import { paintForType } from "$lib/graph-data";
 	import { TASK_CLAIM_TTL_MS, claimHeartbeat, isClaimFresh } from "@brainz/engine";
+	import type { PathEntry } from "$lib/graph-radial";
 	import { renderMarkdown } from "$lib/markdown";
 
 	let {
@@ -13,6 +14,7 @@
 		loading,
 		error,
 		edges,
+		vaultPath = null,
 		titleFor,
 		focused,
 		readonly: isReadonly = false,
@@ -29,6 +31,9 @@
 		loading: boolean;
 		error: string | null;
 		edges: { outgoing: Edge[]; incoming: Edge[] };
+		/** Radial graph: the concept's path to the vault, domain first, as ready rows
+		 * ([] = unplaced; null = not shown, e.g. the force layout). */
+		vaultPath?: PathEntry[] | null;
 		titleFor: (id: string) => string;
 		/** Whether the graph is currently focused on this node's neighborhood. */
 		focused: boolean;
@@ -143,6 +148,29 @@
 		{/if}
 	</div>
 
+	{#if vaultPath}
+		<section class="vault-path" aria-label="Path to the vault" data-testid="vault-path">
+			<h3>Path to the vault</h3>
+			{#if vaultPath.length === 0}
+				<p class="muted">Unplaced: no relation links it to a domain.</p>
+			{:else}
+				<ol>
+					{#each vaultPath as hop, i (hop.id)}
+						<li>
+							<span class="hop">{i + 1}</span>
+							<span class="dot" style="background:{paintForType(hop.type)}"></span>
+							{#if hop.id === node.id}
+								<span class="here">{hop.title}</span>
+							{:else}
+								<button type="button" class="edge-target path-hop" onclick={() => onnavigate(hop.id)}>{hop.title}</button>
+							{/if}
+						</li>
+					{/each}
+				</ol>
+			{/if}
+		</section>
+	{/if}
+
 	<div class="edges">
 		{#if edges.outgoing.length > 0}
 			<h3>Outgoing ({edges.outgoing.length})</h3>
@@ -251,6 +279,45 @@
 	}
 	.body {
 		flex: 1;
+	}
+	.vault-path {
+		border-top: 1px solid var(--border);
+		padding-top: 10px;
+		margin-top: 14px;
+	}
+	.vault-path h3 {
+		font: 700 11.5px/1.2 var(--font-sans);
+		text-transform: uppercase;
+		letter-spacing: 0.07em;
+		color: var(--text-dim);
+		margin: 12px 0 6px;
+	}
+	.vault-path ol {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+	}
+	.vault-path li {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		font-size: 13px;
+		padding: 3px 0;
+	}
+	.vault-path .hop {
+		font: 500 11px/1 var(--font-mono);
+		font-stretch: 85%;
+		color: var(--text-faint);
+		min-width: 1.4em;
+	}
+	.vault-path .dot {
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		flex: none;
+	}
+	.vault-path .here {
+		font-weight: 700;
 	}
 	.edges {
 		border-top: 1px solid var(--border);

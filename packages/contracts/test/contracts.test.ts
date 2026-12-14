@@ -55,7 +55,8 @@ import {
 } from "../src/index.js";
 
 describe("CONTRACTS_VERSION", () => {
-  it('is "30"', () => {
+  it('is "31"', () => {
+    // 31: the graph's Radial/Force toggle as the account pref graph.layoutKind.
     // 30: per-account view preferences — PREF_REGISTRY / parsePrefKey /
     //     validatePref, prefsResponseSchema, prefPutRequestSchema,
     //     prefResponseSchema for GET /api/prefs and PUT|DELETE /api/prefs/:key.
@@ -133,7 +134,7 @@ describe("CONTRACTS_VERSION", () => {
     //     MCP tool (remove a concept + its edges; idempotent no-op on missing id).
     // 8: Wave M — vault membership & email invites (role on vault shapes,
     //    member/invite schemas + endpoints).
-    expect(CONTRACTS_VERSION).toBe("30");
+    expect(CONTRACTS_VERSION).toBe("31");
   });
 });
 

@@ -12,7 +12,10 @@
  * the flat layout for small vaults, mid-size vaults showing individual nodes at
  * the default zoom (flat up to FLAT_MAX_NODES, auto-expanded clusters above), the
  * Expand all / Collapse all control (budget-aware, remembered per vault) and
- * link-community clusters (no "Unfiled <type>" buckets).
+ * link-community clusters (no "Unfiled <type>" buckets), and the radial layout
+ * (vault at the centre, domains on ring 1, every concept on a ring, tinted
+ * domain sectors, the selection's path to the vault, collapsed wedges with
+ * counts at 5k that open on click, focus and ?focus= centring).
  *
  * Run: node scripts/e2e-graph.mjs   (E2E_GRAPH_SKIP_BUILD=1 reuses a build).
  * Without Chrome the run fails (E2E_UI_ALLOW_SKIP=1 skips it knowingly).
@@ -310,6 +313,220 @@ try {
 		await sleep(100);
 	}
 	step("B stays centred after the panel resize (no snap back to A)", streak >= 10, JSON.stringify(last));
+
+	console.log("force: a data refresh keeps the cluster map in memory (no relayout from storage)");
+	await open("n=2000&mode=all");
+	const discs = () => page.evaluate(`Object.fromEntries([...document.querySelectorAll('g.cluster:not(.residual)')].map((g) => [g.dataset.cluster, g.getAttribute('transform')]))`);
+	const before2 = await discs();
+	// Blocked/stale storage: a relayout would start from scratch and move every disc.
+	await page.evaluate(`localStorage.clear(); window.__bench.refresh()`);
+	await sleep(900);
+	const after2 = await discs();
+	const moved = Object.keys(before2).filter((k) => after2[k] !== undefined && after2[k] !== before2[k]);
+	step("refreshing the data leaves every cluster disc where it was", Object.keys(before2).length > 0 && moved.length === 0, `${moved.length} of ${Object.keys(before2).length} moved`);
+	// An agent adds 30 concepts to an existing community: its disc grows, and the map must re-settle so no discs overlap.
+	const grownBefore = await page.evaluate(`window.__bench.discs().find((d) => d.id === '@c:domain-0')?.R ?? 0`);
+	await page.evaluate(`window.__bench.grow('domain-0', 30)`);
+	await sleep(900);
+	const grown = await page.evaluate(`(() => {
+		const ds = window.__bench.discs();
+		const me = ds.find((d) => d.id === '@c:domain-0');
+		let overlaps = 0;
+		for (let i = 0; i < ds.length; i++) for (let j = i + 1; j < ds.length; j++) {
+			const a = ds[i], b = ds[j];
+			if (Math.hypot(a.x - b.x, a.y - b.y) < a.R + b.R - 1) overlaps++;
+		}
+		return { R: me?.R ?? 0, overlaps, discs: ds.length };
+	})()`);
+	step("a refresh that grows a cluster re-settles the map: no discs overlap", grown.R > grownBefore && grown.overlaps === 0, `R ${Math.round(grownBefore)}→${Math.round(grown.R)}, ${grown.overlaps} overlapping pairs of ${grown.discs} discs`);
+
+	console.log("radial layout: small vault (100 concepts)");
+	await open("n=100&mode=all&layout=radial");
+	s = await stats();
+	step("radial layout renders every concept flat, no bubbles", s.layout === "radial" && s.mode === "flat" && s.bubbles === "0" && Number(s.rendered) > 50, `layout=${s.layout} mode=${s.mode} rendered=${s.rendered}`);
+	const geo = await page.evaluate(`(() => {
+		const svg = ${SVG};
+		const v = svg.querySelector('g.vault rect').getBoundingClientRect();
+		const cx = v.x + v.width / 2, cy = v.y + v.height / 2;
+		const rings = [...svg.querySelectorAll('circle.ring')].map((c) => c.getBoundingClientRect().width / 2);
+		const domains = window.__bench.graph().nodes.filter((n) => n.type === 'domain').map((n) => n.id);
+		const nodes = [...svg.querySelectorAll('g.node')].map((g) => {
+			const r = g.querySelector('circle.mark').getBoundingClientRect();
+			return { id: g.dataset.id, d: Math.hypot(r.x + r.width / 2 - cx, r.y + r.height / 2 - cy) };
+		});
+		const off = nodes.filter((n) => !rings.some((r) => Math.abs(r - n.d) < 2));
+		const ring1 = rings.length ? Math.min(...rings) : 0;
+		const domainsOnRing1 = domains.every((id) => { const n = nodes.find((x) => x.id === id); return n && Math.abs(n.d - ring1) < 2; });
+		return { rings: rings.length, nodes: nodes.length, off: off.length, domainsOnRing1, sectors: svg.querySelectorAll('path.sector').length, domains: domains.length,
+			spokes: svg.querySelectorAll('line.spoke').length, tree: svg.querySelectorAll('path.edge.tree').length, cross: svg.querySelectorAll('path.edge.cross').length,
+			labels: [...svg.querySelectorAll('text.sector-label')].filter((t) => t.style.display !== 'none').length };
+	})()`);
+	step("the vault sits at the centre with a spoke to every domain", geo.spokes === geo.domains && geo.domains > 0, JSON.stringify(geo));
+	step("domains sit on ring 1", geo.domainsOnRing1 === true);
+	step("every concept sits on a ring", geo.off === 0 && geo.rings >= 2, `${geo.off} of ${geo.nodes} off-ring, ${geo.rings} rings`);
+	step("each domain owns a tinted, labelled sector", geo.sectors === geo.domains && geo.labels > 0, `sectors=${geo.sectors} labels=${geo.labels}`);
+	step("tree edges and cross links draw differently", geo.tree > 0 && geo.cross > 0, `tree=${geo.tree} cross=${geo.cross}`);
+	step("radial edges are curves", (await page.evaluate(`[...document.querySelectorAll('path.edge')].every((p) => (p.getAttribute('d') || '').includes('Q'))`)) === true);
+
+	console.log("radial: the selection's path to the vault");
+	const deep = await page.evaluate(`(() => {
+		const g = window.__bench.graph();
+		const byId = new Map(g.nodes.map((n) => [n.id, n]));
+		// a story reached from its domain through a feature (part_of chain)
+		const e = g.edges.find((e) => e.relation === 'part_of' && byId.get(e.from)?.type === 'story' && byId.get(e.to)?.type === 'feature');
+		return e ? e.from : g.nodes.find((n) => n.type === 'story').id;
+	})()`);
+	await page.evaluate(`window.__bench.select(${JSON.stringify(deep)})`);
+	const traced = await until(
+		() => page.evaluate(`(() => { const svg = ${SVG}; const path = (svg.dataset.path || '').split(',').filter(Boolean);
+			return { path, edges: svg.querySelectorAll('path.edge.path').length, spoke: svg.querySelectorAll('line.spoke.path').length, vault: !!svg.querySelector('g.vault.path'),
+				last: path[path.length - 1], first: path[0] }; })()`),
+		(v) => v.path.length >= 3,
+	);
+	step("selecting a deep concept traces its path to the vault", traced !== null && traced.last === deep && traced.first.startsWith("domain-"), JSON.stringify(traced));
+	step("the path's tree edges, its domain's spoke and the vault tile go pink", traced !== null && traced.edges === traced.path.length - 1 && traced.spoke === 1 && traced.vault, JSON.stringify(traced));
+	await sleep(600); // the select's pan animation (380ms) must finish before clicking the node
+	const deepPt = await page.evaluate(`(() => { const r = document.querySelector('g.node[data-id="${deep}"] circle.mark').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+	await page.click(deepPt.x, deepPt.y);
+	await sleep(400);
+	step("radial: clicking a node focuses it", (await page.evaluate(`${SVG}.classList.contains('focusing')`)) === true);
+	await page.click(1380, 880);
+	await sleep(300);
+	step("radial: clicking empty canvas clears focus", (await page.evaluate(`${SVG}.classList.contains('focusing')`)) === false);
+
+	console.log("radial: mid-size vaults show concepts at the fitted zoom (auto LOD is relative to the fit)");
+	for (const q of ["n=300&dsize=14&mode=auto&layout=radial", "n=600&dsize=14&mode=auto&layout=radial"]) {
+		await open(q);
+		s = await stats();
+		step(`${q}: ${s.mode} radial renders ≥60 concept nodes on load`, Number(s.rendered) >= 60 && Number(s.rendered) <= 400, `rendered=${s.rendered} bubbles=${s.bubbles}`);
+	}
+
+	console.log("radial: 5000 concepts collapse into counted wedges");
+	await open("n=5000&mode=auto&layout=radial");
+	s = await stats();
+	const domainsOnly = await page.evaluate(`[...document.querySelectorAll('g.node')].every((g) => g.dataset.id.startsWith('domain-'))`);
+	step("the 5k radial overview: wedges as counted bubbles, only domains as nodes", s.layout === "radial" && s.mode === "tree" && Number(s.bubbles) > 20 && domainsOnly === true && Number(s.rendered) <= 400, `bubbles=${s.bubbles} rendered=${s.rendered} clusters=${s.clusters}`);
+	const wsum = await page.evaluate(`[...document.querySelectorAll('g.cluster:not(.residual) text.count')].reduce((a, t) => a + Number(t.textContent), 0)`);
+	step("wedge counts add up to the concepts they hide", wsum > 0 && wsum <= 5000, `sum=${wsum}`);
+	const wedge = await page.evaluate(`(() => {
+		const g = [...document.querySelectorAll('g.cluster:not(.residual)')].map((el) => ({ el, r: el.querySelector('circle').getBoundingClientRect() }))
+			.filter((x) => x.r.width > 4)
+			.sort((a, b) => Math.hypot(a.r.x + a.r.width / 2 - innerWidth / 2, a.r.y + a.r.height / 2 - innerHeight / 2) - Math.hypot(b.r.x + b.r.width / 2 - innerWidth / 2, b.r.y + b.r.height / 2 - innerHeight / 2))[0];
+		return g ? { id: g.el.dataset.cluster, x: g.r.x + g.r.width / 2, y: g.r.y + g.r.height / 2 } : null;
+	})()`);
+	if (wedge) {
+		await page.click(wedge.x, wedge.y);
+		// The click zooms in to open it (animated): poll until it reports expanded.
+		await until(stats, (v) => v.expanded.split(",").includes(wedge.id), 60);
+	}
+	s = await stats();
+	step("clicking a wedge expands it, within the node budget", wedge !== null && s.expanded.split(",").includes(wedge.id) && Number(s.rendered) <= 400, `${wedge?.id} expanded=${s.expanded} rendered=${s.rendered}`);
+	const hidden5k = await page.evaluate(`window.__bench.graph().nodes.find((n, i) => i > 3000 && n.type === 'task' && !document.querySelector('g.node[data-id="' + n.id + '"]'))?.id ?? ''`);
+	await page.evaluate(`window.__bench.select(${JSON.stringify(hidden5k)})`);
+	const jumped = await until(
+		() => page.evaluate(`(() => { const el = document.querySelector('g.node[data-id="${hidden5k}"]'); const r = el?.querySelector('circle.mark').getBoundingClientRect();
+			return r ? { off: Math.hypot(r.x + r.width / 2 - 700, r.y + r.height / 2 - 450), path: (${SVG}.dataset.path || '').split(',').length } : null; })()`),
+		(v) => v !== null && v.off < 120,
+	);
+	step("search into a collapsed wedge renders the concept centred, with its path", jumped !== null && jumped.path >= 2, JSON.stringify(jumped));
+
+	console.log("radial: ring-1 roots count against the node budget");
+	for (const [q, what] of [["n=2000&dsize=4&mode=all&layout=radial", "500 domains"], ["n=5000&shape=pairs&mode=all&layout=radial", "a domainless 5k vault (2500 fallback roots)"]]) {
+		await open(q);
+		s = await stats();
+		step(`${what}: the overview stays within the 400-node budget`, s.layout === "radial" && Number(s.rendered) <= 400 && Number(s.bubbles) > 0, `rendered=${s.rendered} bubbles=${s.bubbles} clusters=${s.clusters}`);
+		await clickCtl("Collapse all");
+		s = await stats();
+		step(`${what}: Collapse all leaves no individual nodes`, s.rendered === "0", `rendered=${s.rendered} bubbles=${s.bubbles}`);
+	}
+
+	console.log("radial: a type-filtered, unplaced concept found by search appears on the unplaced ring");
+	await open("n=100&mode=auto&layout=radial&isolated=3");
+	step("the isolated glossary concept starts hidden (auto LOD)", (await page.evaluate(`!!document.querySelector('g.node[data-id="isolated-1"]')`)) === false);
+	await page.evaluate(`window.__bench.select("isolated-1")`);
+	const onUnplaced = await until(
+		() => page.evaluate(`(() => {
+			const svg = ${SVG};
+			const g = svg.querySelector('g.node[data-id="isolated-1"]');
+			const ring = svg.querySelector('circle.ring.unplaced');
+			if (!g || !ring) return null;
+			const v = svg.querySelector('g.vault rect').getBoundingClientRect();
+			const m = g.querySelector('circle.mark').getBoundingClientRect();
+			const d = Math.hypot(m.x + m.width / 2 - v.x - v.width / 2, m.y + m.height / 2 - v.y - v.height / 2);
+			return { selected: g.classList.contains('selected'), d: Math.round(d), ring: Math.round(ring.getBoundingClientRect().width / 2) };
+		})()`),
+		(v) => v !== null && v.selected,
+	);
+	step("selecting it reveals it, selected, on the unplaced ring", onUnplaced !== null && Math.abs(onUnplaced.d - onUnplaced.ring) < 3, JSON.stringify(onUnplaced));
+
+	console.log("radial: click-focus dims edges (radial edge looks don't override it)");
+	await open("n=100&mode=all&layout=radial");
+	const fpt = await page.evaluate(`(() => { const r = document.querySelector('g.node[data-id="domain-0"] circle.mark').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+	await page.click(fpt.x, fpt.y);
+	await sleep(500);
+	const dimmed = await page.evaluate(`(() => {
+		const dim = [...document.querySelectorAll('path.edge.dim')];
+		return { n: dim.length, maxOpacity: Math.max(0, ...dim.map((p) => Number(getComputedStyle(p).opacity))) };
+	})()`);
+	step("dimmed radial edges drop to the focus opacity", dimmed.n > 0 && dimmed.maxOpacity <= 0.1, JSON.stringify(dimmed));
+
+	console.log("radial ↔ force toggle keeps a small vault in view (900×600, one domain)");
+	await page.send("Emulation.setDeviceMetricsOverride", { width: 900, height: 600, deviceScaleFactor: 1, mobile: false });
+	/** Every rendered node mark inside the canvas (and at least one rendered). */
+	const allInView = () =>
+		page.evaluate(`(() => {
+			const svg = ${SVG};
+			const b = svg.getBoundingClientRect();
+			const marks = [...svg.querySelectorAll('g.node circle.mark')].map((c) => c.getBoundingClientRect());
+			const out = marks.filter((r) => r.x + r.width / 2 < b.x || r.x + r.width / 2 > b.right || r.y + r.height / 2 < b.y || r.y + r.height / 2 > b.bottom);
+			return { n: marks.length, out: out.length, layout: svg.dataset.layout };
+		})()`);
+	try {
+		await open("shape=single&mode=all&layout=radial");
+		const r0 = await allInView();
+		step("radial: the one-domain vault is in view", r0.n === 5 && r0.out === 0, JSON.stringify(r0));
+		await page.evaluate(`window.__bench.setLayout("force")`);
+		// The force sim animates its settle, then fits: poll until it reports settled with every node in view.
+		const settledInView = () => page.evaluate(`${SVG}.dataset.settled`).then(async (settled) => ({ ...(await allInView()), settled }));
+		const f = await until(settledInView, (v) => v.layout === "force" && v.settled === "1" && v.n === 5 && v.out === 0, 120);
+		step("switching to Force refits: every node in view once settled", f !== null, JSON.stringify(await settledInView()));
+		await page.evaluate(`window.__bench.setLayout("radial")`);
+		const r1 = await until(allInView, (v) => v.layout === "radial" && v.n === 5 && v.out === 0, 80);
+		step("switching back to Radial refits too", r1 !== null, JSON.stringify(await allInView()));
+	} finally {
+		await page.send("Emulation.clearDeviceMetricsOverride");
+	}
+
+	console.log("radial: clicking a counted wedge reveals its members (one domain, 360 tasks hidden by auto zoom)");
+	await open("n=360&shape=fan&mode=auto&layout=radial");
+	s = await stats();
+	const fanStart = await page.evaluate(`[...document.querySelectorAll('g.node')].filter((g) => g.dataset.id.startsWith('task-')).length`);
+	step("at the fit the tasks are counted wedges, none mounted", s.mode === "tree" && Number(s.bubbles) >= 1 && fanStart === 0, `bubbles=${s.bubbles} tasks=${fanStart}`);
+	const fanWedge = await page.evaluate(`(() => { const g = document.querySelector('g.cluster:not(.residual)'); const r = g.querySelector('circle').getBoundingClientRect(); return { id: g.dataset.cluster, x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+	await page.click(fanWedge.x, fanWedge.y);
+	const fanOpen = await until(
+		() => page.evaluate(`[...document.querySelectorAll('g.node')].filter((g) => g.dataset.id.startsWith('task-')).length`),
+		(n) => n >= 1,
+		60,
+	);
+	step("clicking a counted wedge mounts ≥1 of its members", fanOpen !== null && fanOpen >= 1, `${fanWedge.id}: ${fanOpen ?? 0} tasks mounted`);
+
+	console.log("radial: a 1000-deep path to the vault stays inside the budget");
+	await open("n=1000&shape=chain&mode=all&layout=radial");
+	await page.evaluate(`window.__bench.select("chain-999")`);
+	const chainSel = await until(
+		() => page.evaluate(`(() => { const svg = ${SVG}; const gap = svg.querySelector('g.path-gap text');
+			return { rendered: Number(svg.dataset.rendered), path: (svg.dataset.path || '').split(',').length, gap: gap?.textContent ?? '', pinkEdges: svg.querySelectorAll('path.edge.path').length,
+				leaf: !!svg.querySelector('g.node.selected[data-id="chain-999"]') }; })()`),
+		(v) => v.leaf && v.gap !== "",
+		80,
+	);
+	step("selecting the leaf mounts it inside the node budget, the middle collapsed to '… N hops'", chainSel !== null && chainSel.rendered <= 400 && chainSel.path === 1000 && /^… \d+ hops$/.test(chainSel.gap) && chainSel.pinkEdges >= 1, JSON.stringify(chainSel));
+
+	console.log("radial: ?focus= centres beside the panel (2000 concepts)");
+	await open(`n=2000&mode=all&layout=radial&focus=${focusId}&panel=1`);
+	const rc = await until(() => offCentre(focusId), (v) => v !== null && v.panel && v.w < 1100 && v.off < 30);
+	step("radial ?focus= centres the focused node in the canvas beside the panel", rc !== null, `${focusId}: ${JSON.stringify(await offCentre(focusId))}`);
 
 	step("no uncaught page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
 } finally {

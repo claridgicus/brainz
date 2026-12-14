@@ -28,6 +28,7 @@
 	} from "d3-force";
 	import type { ConceptTypeEntry, Edge, GraphNode, GraphPayload } from "@brainz/contracts";
 	import { usePrefs } from "$lib/prefs";
+	import { untrack } from "svelte";
 	import {
 		ALL_TYPES,
 		adjacency,
@@ -81,6 +82,27 @@
 		type ExpandPolicy,
 	} from "$lib/graph-lod";
 	import { buildBackbone, bundleEdges, straightPath, type Backbone, type BundleEnd, type BundleInput } from "$lib/graph-bundle";
+	import {
+		crossControl,
+		curvePath,
+		isTreeEdge,
+		pathToVault,
+		radialLayout,
+		trimPath,
+		sectorPath,
+		treeControl,
+		buildWedges,
+		RADIAL_LOD_AT_FIT,
+		RADIAL_MIN_AUTO_K,
+		ROOT_SKELETON_MAX,
+		WEDGE_MAX,
+		RADIAL_EXPAND_PX,
+		RADIAL_COLLAPSE_PX,
+		RING1_MIN_PX,
+		VAULT_ID,
+		type LayoutKind,
+		type RadialLayout,
+	} from "$lib/graph-radial";
 
 	interface SimNode extends SimulationNodeDatum {
 		id: string;
@@ -95,6 +117,10 @@
 		id: string;
 		R: number;
 		size: number;
+		/** Radial wedges: the collapsed bubble's radius (fits between its neighbours). */
+		br?: number;
+		/** Radial wedges: the owning sector's colour. */
+		color?: string;
 	}
 	type UnitLink = SimulationLinkDatum<Unit> & { weight: number };
 	type P = { x: number; y: number };
@@ -111,8 +137,11 @@
 		nodeBudget = DEFAULT_NODE_BUDGET,
 		flatMaxNodes = FLAT_MAX_NODES,
 		bundling = true,
+		layout = "force",
+		vaultName = "Vault",
 		onselect,
 		onlodchange,
+		onlayout,
 	}: {
 		graph: GraphPayload;
 		enabledTypes: string[];
@@ -135,10 +164,17 @@
 		flatMaxNodes?: number;
 		/** Route edges as bundles ("ziptie"); false = plain straight edges. */
 		bundling?: boolean;
+		/** "radial" = vault-centred rings with domain sectors; "force" = the force layout. */
+		layout?: LayoutKind;
+		/** The radial view's centre label. */
+		vaultName?: string;
 		onselect: (id: string) => void;
 		/** Fired (auto mode only) when the zoom-driven visible-type set changes, so
 		 * the parent can reflect which types the LOD is currently showing. */
 		onlodchange?: (types: string[]) => void;
+		/** Fired after each re-index with the radial layout (null in the force layout),
+		 * so the parent can list the selection's path to the vault. */
+		onlayout?: (layout: RadialLayout | null) => void;
 	} = $props();
 	/** View preferences (expand policy, anchors): the account's, or local on the public viewer. */
 	const prefs = usePrefs();
@@ -158,6 +194,10 @@
 	const LABEL_BUDGET = 160;
 	/** Edge elements cap (nearest the centre / touching the selection win). */
 	const EDGE_BUDGET = 1500;
+	/** Radial edges are long chords across the disc (raster-heavy): a tighter cap. */
+	const RADIAL_EDGE_BUDGET = 700;
+	/** A ring guide bigger than this on screen (px radius) draws solid: thousands of tiny dashes rasterise slowly. */
+	const RING_DASH_MAX_PX = 2500;
 	/** Render sets with at most this many individual nodes are bundled whole. */
 	const WHOLE_BUNDLE_NODES = 120;
 	/** An aggregated edge draws at most this many parallel strands. */
@@ -194,7 +234,31 @@
 	let clusterCount = new Map<string, number>();
 	/** clusters with at least one eligible (type-visible) member */
 	let hasEligible = new Set<string>();
-	let builtFor: { graph: GraphPayload | null; registry: readonly ConceptTypeEntry[] | null } = { graph: null, registry: null };
+	let builtFor: { graph: GraphPayload | null; registry: readonly ConceptTypeEntry[] | null; layout: LayoutKind | null } = {
+		graph: null,
+		registry: null,
+		layout: null,
+	};
+
+	// radial layout (positions are fixed: no simulation)
+	let radial = false;
+	let rl: RadialLayout | null = null;
+	/** Ids on the selection's path to the vault (radial only). */
+	let pathIds: string[] = [];
+	/** The part of the path the graph mounts (trimPath): the domain + the concepts nearest the selection. */
+	let pathShown: string[] = [];
+	/** The collapsed middle of a long path ("… N hops"), drawn as a dashed pink jump. */
+	let pathGap: { from: string; to: string; skipped: number } | null = null;
+	/** `a|b` keys of the shown path's consecutive hops (both directions). */
+	let pathHops = new Set<string>();
+	let pathGapEl: SVGGElement | null = null;
+	let pathGapKey = "";
+	/** Radial clustered view: ring-1 roots folded into wedges (too many for a skeleton). */
+	let rootsGrouped = false;
+	/** Smallest zoom the wheel allows (the radial fit of a big vault goes below the force layout's 0.12). */
+	let minK = 0.12;
+	/** The radial fit's zoom (radial auto LOD is relative to it). */
+	let fitK = 1;
 
 	// flat layout
 	const simNodes = new Map<string, SimNode>(); // positions survive re-renders
@@ -209,6 +273,8 @@
 	let fitted = false;
 
 	let viewport: SVGGElement;
+	/** Radial backdrop: sector tints, ring guides, spokes, sector labels and the vault tile. */
+	let backG: SVGGElement;
 	let hullsG: SVGGElement;
 	let edgesG: SVGGElement;
 	let tiesG: SVGGElement;
@@ -285,6 +351,8 @@
 	let expandPolicy = $state<ExpandPolicy>("auto");
 	/** Reactive mirror of `mode === "tree"` (the expand control only shows then). */
 	let clustered = $state(false);
+	/** Reactive mirror of `radial` (the caption and the radial edge legend). */
+	let radialView = $state(false);
 	let policyFor = "";
 	function loadExpandPolicy(): void {
 		if (policyFor === vaultId) return;
@@ -348,7 +416,10 @@
 		// Read the zoom boosted (most in the cluster map, which fits far smaller)
 		// so the fitted overview already shows domains + features/specs, and the
 		// rest reveal while clusters open — not only once zoomed far in.
-		const next = typesVisibleAtZoom(view.k * (mode === "tree" ? TREE_LOD_BOOST : FLAT_LOD_BOOST), {
+		// Radial reads the zoom relative to the fitted disc (its fit scale
+		// shrinks with the vault, its geometry doesn't).
+		const lodScale = radial ? (view.k / fitK) * RADIAL_LOD_AT_FIT : view.k * (mode === "tree" ? TREE_LOD_BOOST : FLAT_LOD_BOOST);
+		const next = typesVisibleAtZoom(lodScale, {
 			prev: lodTypes,
 			view: regView,
 			types: orderedTypes,
@@ -458,7 +529,9 @@
 
 	const layoutHot = (): boolean =>
 		dragging ||
-		(mode === "flat" ? (sim?.alpha() ?? 0) > (sim?.alphaMin() ?? 0) : (topSim?.alpha() ?? 0) > (topSim?.alphaMin() ?? 0));
+		(radial
+			? false
+			: mode === "flat" ? (sim?.alpha() ?? 0) > (sim?.alphaMin() ?? 0) : (topSim?.alpha() ?? 0) > (topSim?.alphaMin() ?? 0));
 
 	// ------------------------------------------------------------ data
 	/** (Re)index the graph: lookups, radii, clusters and the layout mode. */
@@ -472,14 +545,50 @@
 			nodeR.set(n.id, r);
 			nodeCR.set(n.id, labelCollideRadius(n.title, r));
 		}
-		index = buildClusters(graph.nodes, graph.edges);
 		const nextMode = graph.nodes.length > flatMaxNodes ? "tree" : "flat";
-		if (nextMode !== mode) fitted = false;
+		const nextRadial = layout === "radial";
+		if (nextMode !== mode || nextRadial !== radial) fitted = false;
+		// Switching layouts: the old camera means nothing in the new layout's
+		// coordinates (radial centres the vault on 0,0; the force sims centre on
+		// the canvas), so start from the identity view and let the fit place it.
+		if (builtFor.layout !== null && nextRadial !== radial) {
+			view.x = 0;
+			view.y = 0;
+			view.k = 1;
+			centerHold = null;
+			// Cancel an in-flight pan (a search in Force, then a switch): its next
+			// frame would write the old layout's camera over the new fit.
+			animation++;
+			animating = false;
+			if (viewport) applyView();
+		}
+		// Radial rebuilds its wedge units from the layout; Force keeps its
+		// in-memory cluster positions across data refreshes (a concept save)
+		// and drops them only when switching layouts.
+		if (nextRadial || (builtFor.layout !== null && builtFor.layout !== layout)) units = new Map();
 		mode = nextMode;
+		radial = nextRadial;
+		rootsGrouped = false;
+		if (radial) {
+			// Positions come from the pure radial layout; large vaults group each
+			// sector's concepts into wedges that collapse to counted bubbles.
+			rl = radialLayout(graph.nodes, graph.edges);
+			if (mode === "tree") {
+				const w = buildWedges(rl, (id) => nodeById.get(id)?.title ?? id, WEDGE_MAX, Math.min(ROOT_SKELETON_MAX, Math.floor(nodeBudget / 2)));
+				index = w.index;
+				rootsGrouped = w.rootsGrouped;
+				for (const [id, g] of w.geom) units.set(id, { id, x: g.x, y: g.y, R: g.R, size: index.clusters.get(id)!.members.length, br: g.br, color: g.color });
+			} else index = { clusters: new Map(), clusterOf: new Map() };
+		} else {
+			rl = null;
+			index = buildClusters(graph.nodes, graph.edges);
+		}
 		clustered = mode === "tree";
+		radialView = radial;
 		loadExpandPolicy();
 		local.clear();
-		builtFor = { graph, registry };
+		builtFor = { graph, registry, layout };
+		onlayout?.(rl);
 	}
 
 	/** Recompute which concepts/edges pass the type filter, focus and reveal. */
@@ -492,7 +601,17 @@
 		// Sticky click-focus reveals the focused node's 1-hop neighbors even if
 		// their type is toggled off — union those revealed nodes back in.
 		let extra = false;
-		for (const id of focusReveal) {
+		// Radial: the selection and its path to the vault show whatever their
+		// types (an unplaced or type-filtered search hit appears on its ring).
+		const sel = untrack(() => selectedId);
+		pathIds = radial && rl && sel ? pathToVault(rl, sel) : [];
+		const trimmed = trimPath(pathIds);
+		pathShown = trimmed.shown;
+		pathGap = trimmed.skipped > 0 ? { from: trimmed.gapFrom!, to: trimmed.gapTo!, skipped: trimmed.skipped } : null;
+		pathHops = new Set();
+		for (let i = 1; i < pathShown.length; i++) pathHops.add(`${pathShown[i - 1]}|${pathShown[i]}`).add(`${pathShown[i]}|${pathShown[i - 1]}`);
+		const revealSel = radial && sel ? [sel] : [];
+		for (const id of [...focusReveal, ...pathShown, ...revealSel]) {
 			if (nodeById.has(id) && !eligible.has(id)) {
 				eligible.add(id);
 				extra = true;
@@ -523,7 +642,7 @@
 
 	/** Full re-render: re-index if the data changed, refilter, (re)build the layout. */
 	function renderGraph(gentle = false): void {
-		if (builtFor.graph !== graph || builtFor.registry !== registry) rebuild();
+		if (builtFor.graph !== graph || builtFor.registry !== registry || builtFor.layout !== layout) rebuild();
 		refilter();
 		// Drop hover state that references now-gone nodes.
 		if (hovered && !nodeById.has(hovered)) hovered = null;
@@ -533,15 +652,22 @@
 			focusReveal = new Set();
 		}
 		anchors = loadAnchors();
-		if (mode === "flat") buildFlat(gentle);
+		if (radial) buildRadial();
+		else if (mode === "flat") buildFlat(gentle);
 		else buildTree();
 		clearDom();
+		if (radial) drawBackdrop();
 		lodPass();
 	}
 
 	function clearDom(): void {
 		posVersion++;
-		for (const g of [hullsG, edgesG, tiesG, nodesG, labelsG]) g.innerHTML = "";
+		for (const g of [backG, hullsG, edgesG, tiesG, nodesG, labelsG]) g.innerHTML = "";
+		vaultEl = null;
+		pathGapEl = null;
+		spokeEls.clear();
+		sectorLabels = [];
+		ringEls = [];
 		trunkLabels = [];
 		nodeEls.clear();
 		bubbleEls.clear();
@@ -657,6 +783,10 @@
 		const radii = list.map((c) => clusterFootprint(c.members.map((m) => nodeCR.get(m) ?? 20)));
 		const seeds = spiralSeed(radii);
 		let fresh = 0;
+		/** discs carried over from the in-memory map (a data refresh, not a load) */
+		let kept = 0;
+		/** a carried-over disc whose footprint grew (concepts added, longer titles): it may now overlap */
+		let grew = false;
 		const next = new Map<string, Unit>();
 		list.forEach((c, i) => {
 			const old = prev.get(c.id);
@@ -665,6 +795,8 @@
 			if (old) {
 				u.x = old.x;
 				u.y = old.y;
+				kept++;
+				if (u.R > old.R + 0.5) grew = true;
 			} else if (hit) {
 				u.x = hit[0];
 				u.y = hit[1];
@@ -708,7 +840,10 @@
 		// Settle synchronously: a few hundred discs settle in a few ms, so the map
 		// opens already laid out (no animated relayout frames). Only a disc drag
 		// reheats it live, via the tick/end handlers.
-		for (let i = 0; i < 400 && topSim.alpha() > topSim.alphaMin(); i++) topSim.tick();
+		// A refresh where every disc is already on the settled map (same clusters,
+		// none grown, e.g. a concept save) keeps it as is; a new or grown cluster
+		// gets the gentle settle, which pushes overlapping discs apart.
+		if (kept < unitList.length || grew) for (let i = 0; i < 400 && topSim.alpha() > topSim.alphaMin(); i++) topSim.tick();
 		topSim.alpha(0);
 		backboneVersion = -1;
 		topSim.on("tick", onTick).on("end", () => {
@@ -742,6 +877,150 @@
 		recomputeLod();
 		refilter();
 		applyView();
+	}
+
+	// ------------------------------------------------------------ radial layout
+	/** Radial: positions are fixed by the layout, so there is nothing to simulate. */
+	function buildRadial(): void {
+		sim?.stop();
+		sim = null;
+		simNodeList = [];
+		topSim?.stop();
+		topSim = null;
+		if (!fitted) fitRadial();
+		else refreshRadialFit();
+	}
+
+	/**
+	 * A refresh that resized the disc, or a resized canvas: the auto LOD
+	 * (relative to the fit) and the wheel's floor follow the new fit; the
+	 * camera stays put.
+	 */
+	function refreshRadialFit(): void {
+		fitK = radialFitScale();
+		minK = Math.min(0.12, fitK * 0.7);
+		if (recomputeLod()) refilter();
+	}
+
+	/** The zoom that fits the whole disc in the canvas. */
+	function radialFitScale(): number {
+		const w = svg.clientWidth || 900;
+		const h = svg.clientHeight || 600;
+		const R = Math.max(120, radialExtent());
+		return Math.min(1.4, (Math.min(w, h) / (2 * R)) * 0.96);
+	}
+
+	/** Outermost radius worth framing: the last ring plus room for sector labels. */
+	const radialExtent = (): number => {
+		if (!rl) return 0;
+		const last = rl.ringRadii[rl.ringRadii.length - 1] ?? 0;
+		return last + rl.gap * 0.9 + 40;
+	};
+
+	/** Fit the whole disc in the viewport, the vault at the centre. */
+	function fitRadial(): void {
+		const w = svg.clientWidth || 900;
+		const h = svg.clientHeight || 600;
+		const k = radialFitScale();
+		minK = Math.min(0.12, k * 0.7);
+		fitK = k;
+		view.k = k;
+		view.x = w / 2;
+		view.y = h / 2;
+		fitted = true;
+		recomputeLod();
+		refilter();
+		applyView();
+		consumeCenter();
+	}
+
+	let vaultEl: SVGGElement | null = null;
+	/** domain id → its spoke from the vault */
+	const spokeEls = new Map<string, SVGLineElement>();
+	/** sector labels, hidden when their wedge is too narrow on screen */
+	let sectorLabels: Array<{ el: SVGTextElement; arc: number; w: number }> = [];
+	let ringEls: Array<{ el: SVGCircleElement; r: number }> = [];
+
+	/** The radial backdrop: tinted domain sectors, ring guides, spokes, labels and the vault tile. */
+	function drawBackdrop(): void {
+		if (!rl) return;
+		const mk = <K extends keyof SVGElementTagNameMap>(tag: K, cls: string): SVGElementTagNameMap[K] => {
+			const el = document.createElementNS(SVG_NS, tag) as SVGElementTagNameMap[K];
+			el.setAttribute("class", cls);
+			return el;
+		};
+		const outer = rl.ringRadii[rl.maxDepth] ?? 0;
+		const r0 = (rl.ringRadii[1] ?? rl.gap) * 0.45;
+		const r1 = outer + rl.gap * 0.45;
+		const sectors = mk("g", "sectors");
+		const labels = mk("g", "sector-labels");
+		for (const sct of rl.sectors) {
+			const path = mk("path", "sector");
+			path.setAttribute("d", sectorPath(r0, r1, sct.a0, sct.a1));
+			path.style.fill = sct.color;
+			path.dataset["id"] = sct.id;
+			sectors.append(path);
+			const title = nodeById.get(sct.id)?.title ?? sct.id;
+			const mid = (sct.a0 + sct.a1) / 2;
+			const lr = r1 + rl.gap * 0.35;
+			const label = mk("text", "sector-label");
+			label.textContent = truncateLabel(title);
+			label.setAttribute("x", String(lr * Math.cos(mid)));
+			label.setAttribute("y", String(lr * Math.sin(mid)));
+			label.setAttribute("text-anchor", Math.abs(Math.cos(mid)) < 0.3 ? "middle" : Math.cos(mid) > 0 ? "start" : "end");
+			label.style.fill = sct.color;
+			labels.append(label);
+			sectorLabels.push({ el: label, arc: (sct.a1 - sct.a0) * lr, w: Math.min(title.length, 26) * 8.5 });
+		}
+		const rings = mk("g", "rings");
+		for (let d = 1; d < rl.ringRadii.length; d++) {
+			const c = mk("circle", d === rl.unplacedRing ? "ring unplaced" : "ring");
+			c.setAttribute("r", String(rl.ringRadii[d]));
+			rings.append(c);
+			ringEls.push({ el: c, r: rl.ringRadii[d]! });
+		}
+		if (rl.unplacedRing !== null) {
+			const t = mk("text", "ring-label");
+			t.textContent = `Unplaced · ${rl.unplaced.length}`;
+			t.setAttribute("y", String(-(rl.ringRadii[rl.unplacedRing] ?? 0)));
+			t.setAttribute("dy", "-0.5em");
+			rings.append(t);
+		}
+		const spokes = mk("g", "spokes");
+		for (const id of rl.children.get(VAULT_ID) ?? []) {
+			const p = rl.pos.get(id)!;
+			const line = mk("line", "spoke");
+			line.setAttribute("x2", String(p.x));
+			line.setAttribute("y2", String(p.y));
+			line.dataset["id"] = id;
+			spokes.append(line);
+			spokeEls.set(id, line);
+		}
+		// The vault: the mark on its ink tile, the vault name beneath.
+		const vault = mk("g", "vault");
+		vault.innerHTML = `<rect x="-26" y="-26" width="52" height="52" rx="2"></rect><g transform="translate(-17,-17) scale(0.34)"><path fill="#F58EA8" d="M32 20A13 13 0 0 1 54 13A13 13 0 0 1 76 20A12 12 0 0 1 91 33A10.2 10.2 0 0 0 76 46A6.1 6.1 0 0 0 76 58A7.7 7.7 0 0 0 88 67A14 14 0 0 1 68 86A13 13 0 0 1 44 88A13 13 0 0 1 22 80A13 13 0 0 1 10 60A12 12 0 0 1 12 38A15 15 0 0 1 32 20Z"/><g fill="none" stroke="#C24D6F" stroke-width="7" stroke-linecap="round"><path d="M55 14C50 24 57 32 49 44"/><path d="M22 42C33 35 31 52 42 47"/><path d="M33 69C44 62 42 77 55 71"/></g><circle fill="#A4C93F" cx="92" cy="48" r="3.4"/><circle fill="#A4C93F" cx="96" cy="59" r="2.4"/></g>`;
+		const name = mk("text", "vault-name");
+		name.textContent = truncateLabel(vaultName);
+		name.setAttribute("y", "44");
+		vault.append(name);
+		const tip = mk("title", "");
+		tip.textContent = `${vaultName} — the vault`;
+		vault.append(tip);
+		vaultEl = vault;
+		backG.append(sectors, rings, spokes, labels, vault);
+		backG.dataset["sectors"] = String(rl.sectors.length);
+		backG.dataset["rings"] = String(rl.ringRadii.length - 1);
+	}
+
+	/** Radial chrome sized in screen px: the vault tile and sector labels hold their size as you zoom out. */
+	function radialScreenUnits(): void {
+		if (!vaultEl) return;
+		vaultEl.setAttribute("transform", `scale(${Math.max(1, 1 / view.k)})`);
+		// Domain marks keep a readable screen size far out, as far as ring 1 has room.
+		const room = rl ? (rl.ringArc[1] ?? 0) * 0.42 / 14 : 1;
+		viewport.style.setProperty("--r1s", String(Math.max(1, Math.min(RING1_MIN_PX / (14 * view.k), room))));
+		for (const l of sectorLabels) l.el.style.display = l.arc * view.k >= l.w * 0.8 ? "" : "none";
+		for (const r of ringEls) r.el.classList.toggle("solid", r.r * view.k > RING_DASH_MAX_PX);
 	}
 
 	/**
@@ -811,6 +1090,7 @@
 
 	/** A concept's current position in graph coords (null when unknown). */
 	function posOf(id: string): P | null {
+		if (radial) return rl?.pos.get(id) ?? null;
 		if (mode === "flat") {
 			const sn = simNodes.get(id);
 			return sn ? { x: sn.x ?? 0, y: sn.y ?? 0 } : null;
@@ -855,6 +1135,22 @@
 			for (const n of adj.get(selectedId) ?? []) if (eligible.has(n)) forced.add(n);
 		}
 		for (const id of focusReveal) if (eligible.has(id)) forced.add(id);
+		// The path to the vault mounts only its trimmed part (the domain + the
+		// concepts nearest the selection) and only what's on screen, inside the budget.
+		for (const id of pathShown) {
+			if (forced.size >= nodeBudget) break;
+			const p = posOf(id);
+			if (eligible.has(id) && p && onScreen(p, nodeR.get(id) ?? 8)) forced.add(id);
+		}
+		// Radial clustered view: the domains on ring 1 are the skeleton every
+		// wedge hangs off, so they render whenever on screen (within the budget).
+		// (Too many roots for that — rootsGrouped — and they sit in wedges instead.)
+		if (radial && mode === "tree" && rl && !rootsGrouped) {
+			for (const id of rl.children.get(VAULT_ID) ?? []) {
+				if (forced.size >= nodeBudget) break;
+				if (eligible.has(id) && onScreen(rl.pos.get(id)!, nodeR.get(id)!)) forced.add(id);
+			}
+		}
 
 		const nodes = new Set<string>(forced);
 		const bubbles = new Map<string, Bubble>();
@@ -862,7 +1158,12 @@
 		const residual = new Set<string>();
 		const nextExpanded = new Set<string>();
 
-		if (mode === "flat") {
+		if (mode === "flat" && radial) {
+			for (const id of eligible) {
+				const p = rl?.pos.get(id);
+				if (p && onScreen(p, nodeR.get(id)!)) nodes.add(id);
+			}
+		} else if (mode === "flat") {
 			for (const sn of simNodeList) {
 				if (onScreen({ x: sn.x ?? 0, y: sn.y ?? 0 }, sn.r)) nodes.add(sn.id);
 			}
@@ -879,7 +1180,15 @@
 			// (Not mid-animation: the jump that opened it starts zoomed out.)
 			if (!animating) for (const [id, k] of manualOpen) if (view.k < k * 0.6) manualOpen.delete(id);
 			const manualIds = new Set(manualOpen.keys());
-			const cands = expansionCandidates(geoms, vs, expanded, manualIds, undefined, expandPolicy).filter((c) => {
+			const cands = expansionCandidates(
+				geoms,
+				vs,
+				expanded,
+				manualIds,
+				undefined,
+				expandPolicy,
+				radial ? { minAutoK: RADIAL_MIN_AUTO_K, expandPx: RADIAL_EXPAND_PX, collapsePx: RADIAL_COLLAPSE_PX } : undefined,
+			).filter((c) => {
 				if (local.has(c.id) || performance.now() - t0 < LOCAL_MS_PER_PASS) return true;
 				deferred = true;
 				return false;
@@ -893,8 +1202,12 @@
 			for (const cand of cands) {
 				const c = index.clusters.get(cand.id)!;
 				const list: Array<{ id: string; d: number }> = [];
+				// A radial wedge the user clicked open shows every member the bubble
+				// counted, even types the auto zoom still hides: a wedge already big
+				// on screen at the fit never zooms in, so it could otherwise open empty.
+				const showAll = radial && manualIds.has(cand.id);
 				for (const m of c.members) {
-					if (!eligible.has(m) || forced.has(m)) continue;
+					if (!(eligible.has(m) || (showAll && clusterable.has(m))) || forced.has(m)) continue;
 					const p = posOf(m)!;
 					if (!onScreen(p, nodeR.get(m)!)) continue;
 					const s = toS(p);
@@ -936,7 +1249,7 @@
 				const u = units.get(cid)!;
 				const centre = { x: u.x ?? 0, y: u.y ?? 0 };
 				// A cluster whose members are all hidden by the type LOD stays a bubble.
-				const allowed = hasEligible.has(cid) ? alloc.get(cid) : undefined;
+				const allowed = hasEligible.has(cid) || (radial && manualIds.has(cid)) ? alloc.get(cid) : undefined;
 				if (u.size === 1) {
 					const only = index.clusters.get(cid)!.members[0]!;
 					if (allowed && eligible.has(only)) nodes.add(only);
@@ -944,7 +1257,7 @@
 				}
 				if (allowed === undefined) {
 					// Collapsed: one bubble (members not forced out are folded into it).
-					bubbles.set(cid, { ...centre, r: bubbleRadius(u.R), count: n, residual: false });
+					bubbles.set(cid, { ...centre, r: u.br ?? bubbleRadius(u.R), count: n, residual: false });
 					continue;
 				}
 				nextExpanded.add(cid);
@@ -956,7 +1269,10 @@
 				const left = list.length - allowed;
 				hulls.set(cid, Math.max(0, left));
 				if (left > 0) {
-					bubbles.set(cid, { x: centre.x, y: centre.y - u.R, r: Math.max(16, bubbleRadius(u.R) * 0.5), count: left, residual: true });
+					// Radial: the "+N" sits at the wedge's centre (inside its sector);
+					// force: on the hull's rim.
+					if (u.br !== undefined) bubbles.set(cid, { ...centre, r: Math.max(16, u.br * 0.6), count: left, residual: true });
+					else bubbles.set(cid, { x: centre.x, y: centre.y - u.R, r: Math.max(16, bubbleRadius(u.R) * 0.5), count: left, residual: true });
 				}
 			}
 			if (!animating) for (const id of manualOpen.keys()) if (!nextExpanded.has(id)) manualOpen.delete(id);
@@ -1009,6 +1325,9 @@
 				for (const [r, n] of rc) if (n > bn || (n === bn && r < best)) [best, bn] = [r, n];
 				all.get(key)!.rel = best;
 			}
+			// Radial overview: a lone link between two collapsed wedges is noise
+			// (and a long chord across the disc to rasterise).
+			if (radial) for (const [key, e] of all) if (e.weight < 2 && e.a.kind === "bubble" && e.b.kind === "bubble") all.delete(key);
 			edgeCache = { sig, list: [...all.values()] };
 		}
 		// At least one drawn end must be on screen.
@@ -1020,19 +1339,22 @@
 		const edges = new Map<string, RenderEdge>();
 		for (const e of edgeCache.list) if (vis(e.a) || vis(e.b)) edges.set(e.key, e);
 		// Edge budget: keep edges touching the selection, then those nearest the centre.
-		if (edges.size > EDGE_BUDGET) {
+		const edgeBudget = radial ? RADIAL_EDGE_BUDGET : EDGE_BUDGET;
+		if (edges.size > edgeBudget) {
 			const cx = width / 2;
 			const cy = height / 2;
 			const scored = [...edges.values()].map((e) => {
 				const pa = endPos(e.a) ?? { x: 0, y: 0 };
 				const pb = endPos(e.b) ?? { x: 0, y: 0 };
 				const m = toS({ x: (pa.x + pb.x) / 2, y: (pa.y + pb.y) / 2 });
-				const sel = forced.has(e.from) && forced.has(e.to) ? -1e9 : 0;
+				// The selection's path edges first, then edges between forced nodes, then nearest the centre.
+				const onPath = e.relation !== null && pathHops.has(`${e.from}|${e.to}`) ? -2e9 : 0;
+				const sel = onPath || (forced.has(e.from) && forced.has(e.to) ? -1e9 : 0);
 				return { e, s: sel + Math.hypot(m.x - cx, m.y - cy) };
 			});
 			scored.sort((x, y) => x.s - y.s);
 			edges.clear();
-			for (const { e } of scored.slice(0, EDGE_BUDGET)) edges.set(e.key, e);
+			for (const { e } of scored.slice(0, edgeBudget)) edges.set(e.key, e);
 		}
 
 		// --- detail tiers: labels + glow for the nodes nearest the centre.
@@ -1054,6 +1376,9 @@
 		if (Math.abs(Math.log(view.k / bundleK)) > Math.log(1.4)) bundleDirty = true;
 		reconcile(nodes, bubbles, hulls, edges);
 		svg.dataset["mode"] = mode;
+		svg.dataset["layout"] = radial ? "radial" : "force";
+		svg.classList.toggle("radial", radial);
+		if (radial) radialScreenUnits();
 		svg.dataset["rendered"] = String(nodeEls.size);
 		svg.dataset["bubbles"] = String(bubbleEls.size);
 		svg.dataset["expanded"] = [...expanded].sort().join(",");
@@ -1069,12 +1394,13 @@
 	// of need (one per idle slot), so zooming in rarely waits on ensureLocal.
 	let prefetchHandle = 0;
 	function schedulePrefetch(): void {
-		if (prefetchHandle) return;
+		// Radial wedges have fixed positions: no member layouts to compute.
+		if (prefetchHandle || radial) return;
 		const idle = (cb: () => void): number =>
 			typeof requestIdleCallback === "function" ? requestIdleCallback(cb, { timeout: 500 }) : (setTimeout(cb, 50) as unknown as number);
 		prefetchHandle = idle(() => {
 			prefetchHandle = 0;
-			if (mode !== "tree" || layoutHot()) return;
+			if (mode !== "tree" || radial || layoutHot()) return;
 			const w = svg.clientWidth || 900;
 			const h = svg.clientHeight || 600;
 			let best: Unit | null = null;
@@ -1152,7 +1478,8 @@
 			}
 		}
 		for (const cid of hulls.keys()) {
-			if (!hullEls.has(cid)) {
+			// Radial wedges sit inside their tinted sector: no hull ring.
+			if (!radial && !hullEls.has(cid)) {
 				const el = makeHullEl(cid);
 				hullsG.append(el);
 				hullEls.set(cid, el);
@@ -1230,7 +1557,16 @@
 
 		const label = document.createElementNS(SVG_NS, "text");
 		label.textContent = truncateLabel(n.title);
-		label.setAttribute("dy", String(r + 13));
+		const t = radial ? rl?.angle.get(id) : undefined;
+		if (t !== undefined) {
+			// Radial: the label sits just outside the mark, reading away from the vault.
+			if (rl?.depth.get(id) === 1) g.classList.add("ring1");
+			label.setAttribute("x", String((r + 5) * Math.cos(t)));
+			label.setAttribute("y", String((r + 5) * Math.sin(t)));
+			label.setAttribute("dy", "0.35em");
+			label.style.textAnchor = Math.cos(t) >= 0 ? "start" : "end";
+			label.classList.add("radial");
+		} else label.setAttribute("dy", String(r + 13));
 
 		const title = document.createElementNS(SVG_NS, "title");
 		title.textContent = `${n.title} (${n.type}${n.pending ? ", pending" : ""})`;
@@ -1247,7 +1583,7 @@
 		if (b.residual) g.classList.add("residual");
 		g.dataset["cluster"] = cid;
 		g.dataset["count"] = String(b.count);
-		const color = colorForType(c.type, colors);
+		const color = units.get(cid)?.color ?? colorForType(c.type, colors);
 		const circle = document.createElementNS(SVG_NS, "circle");
 		circle.setAttribute("r", String(b.r));
 		circle.style.fill = color;
@@ -1258,7 +1594,8 @@
 		count.setAttribute("font-size", String(Math.max(10, b.r * 0.55)));
 		count.setAttribute("dy", "0.35em");
 		g.append(circle, count);
-		if (!b.residual) {
+		// Radial wedges sit in their sector, whose label already names them.
+		if (!b.residual && !radial) {
 			const label = document.createElementNS(SVG_NS, "text");
 			label.classList.add("ctitle");
 			label.textContent = truncateLabel(c.title);
@@ -1295,6 +1632,7 @@
 		path.classList.add("edge");
 		if (e.relation === null) path.classList.add("agg");
 		else if (e.relation !== "references") path.classList.add("typed");
+		if (radial && rl) path.classList.add(radialTree(e) ? "tree" : "cross");
 		path.dataset["key"] = e.key;
 		path.style.setProperty("--ec", colorForRelation(e.rel));
 		const text = (): string => {
@@ -1386,6 +1724,10 @@
 			const u = units.get(cid);
 			if (u) g.setAttribute("transform", `translate(${u.x ?? 0},${u.y ?? 0})`);
 		}
+		if (radial) {
+			drawRadialEdges();
+			return;
+		}
 		const hot = layoutHot();
 		svg.dataset["settled"] = hot ? "0" : "1";
 		if (!hot && !bundleDirty) return;
@@ -1471,6 +1813,60 @@
 		}
 		svg.dataset["bundles"] = String(res.bundles);
 		svg.dataset["bundleMs"] = (performance.now() - t0).toFixed(1);
+		bundleDirty = false;
+	}
+
+	/**
+	 * Radial edges: positions are fixed, so routes change only with the render
+	 * set. Tree edges curve outward from the parent along the child's angle;
+	 * cross links (and aggregated edges to wedge bubbles) bow toward the vault.
+	 */
+	/**
+	 * A radial tree edge: a concept and its tree parent, or (aggregated) a
+	 * domain and a collapsed wedge of its own sector.
+	 */
+	function radialTree(e: RenderEdge): boolean {
+		if (!rl) return false;
+		if (e.relation !== null) return isTreeEdge(rl, e.from, e.to);
+		const [n, w] = e.a.kind === "bubble" ? [e.b, e.a] : [e.a, e.b];
+		return n.kind !== "bubble" && w.kind === "bubble" && rl.depth.get(n.id) === 1 && w.id.startsWith(`@w:${n.id}:`);
+	}
+
+	function drawRadialEdges(): void {
+		svg.dataset["settled"] = "1";
+		svg.dataset["bundles"] = "0";
+		if (Math.abs(Math.log(view.k / bundleK)) > Math.log(1.4)) bundleDirty = true;
+		if (!bundleDirty || !rl) return;
+		setScreenUnits();
+		tiesG.innerHTML = "";
+		for (const t of trunkLabels) t.remove();
+		trunkLabels = [];
+		const end = (r: EndRef): P | null => (r.kind === "bubble" ? (rBubbles.get(r.id) ?? null) : (rl!.pos.get(r.id) ?? null));
+		for (const entry of edgeEls.values()) {
+			const e = entry.edge;
+			const a = end(e.a);
+			const b = end(e.b);
+			if (!a || !b) continue;
+			let d: string;
+			entry.el.classList.toggle("tree", radialTree(e));
+			entry.el.classList.toggle("cross", !radialTree(e));
+			if (e.relation !== null && isTreeEdge(rl, e.from, e.to)) {
+				const child = rl.parent.get(e.to) === e.from ? e.to : e.from;
+				const [pa, pb] = child === e.to ? [a, b] : [b, a];
+				d = curvePath(pa, treeControl(rl, child), pb);
+			} else d = curvePath(a, crossControl(a, b), b);
+			entry.el.setAttribute("d", d);
+			entry.el.style.removeProperty("stroke-width");
+			if (entry.label) {
+				const m = crossControl(a, b, 1);
+				const c = crossControl(a, b);
+				// The quadratic's midpoint: halfway between the chord's midpoint and the control point.
+				entry.label.setAttribute("x", String((m.x + c.x) / 2));
+				entry.label.setAttribute("y", String((m.y + c.y) / 2));
+				// Radial: counts sit on the wedge bubbles, not on every chord.
+				entry.label.style.display = "none";
+			}
+		}
 		bundleDirty = false;
 	}
 
@@ -1582,12 +1978,50 @@
 
 	// Selected node: its edges trace through their bundles in the accent colour.
 	function reapplySelected(): void {
-		for (const [nid, g] of nodeEls) g.classList.toggle("selected", nid === selectedId);
+		for (const [nid, g] of nodeEls) {
+			g.classList.toggle("selected", nid === selectedId);
+			g.classList.toggle("on-path", pathShown.includes(nid) && nid !== selectedId);
+		}
+		// Radial: the selection's path to the vault (tree edges between
+		// consecutive path concepts, the domain's spoke, the vault tile) in pink.
 		for (const { el, edge } of edgeEls.values()) {
 			const on = selectedId !== null && edge.relation !== null && (edge.from === selectedId || edge.to === selectedId);
+			const onPath = edge.relation !== null && pathHops.has(`${edge.from}|${edge.to}`) && rl !== null && isTreeEdge(rl, edge.from, edge.to);
 			el.classList.toggle("sel", on);
-			if (on) edgesG.append(el);
+			el.classList.toggle("path", onPath);
+			if (on || onPath) edgesG.append(el);
 		}
+		for (const [id, line] of spokeEls) line.classList.toggle("path", pathIds[0] === id);
+		vaultEl?.classList.toggle("path", pathIds.length > 0);
+		svg.dataset["path"] = pathIds.join(",");
+		drawPathGap();
+	}
+
+	/** A long path's collapsed middle: a dashed pink jump from the domain to the first shown concept, labelled "… N hops". */
+	function drawPathGap(): void {
+		const key = pathGap && rl ? `${pathGap.from}|${pathGap.to}|${pathGap.skipped}` : "";
+		// Only when the gap changed (or its element was cleared with the DOM), not on every LOD pass.
+		if (key === pathGapKey && (key === "" || pathGapEl?.isConnected)) return;
+		pathGapKey = key;
+		pathGapEl?.remove();
+		pathGapEl = null;
+		svg.dataset["pathGap"] = pathGap ? String(pathGap.skipped) : "";
+		if (!pathGap || !rl) return;
+		const a = rl.pos.get(pathGap.from);
+		const b = rl.pos.get(pathGap.to);
+		if (!a || !b) return;
+		const g = document.createElementNS(SVG_NS, "g");
+		g.classList.add("path-gap");
+		const line = document.createElementNS(SVG_NS, "path");
+		line.setAttribute("d", curvePath(a, crossControl(a, b, 0.9), b));
+		const label = document.createElementNS(SVG_NS, "text");
+		const m = crossControl(a, b, 0.95);
+		label.setAttribute("x", String(m.x));
+		label.setAttribute("y", String(m.y));
+		label.textContent = `… ${pathGap.skipped} hops`;
+		g.append(line, label);
+		edgesG.append(g);
+		pathGapEl = g;
 	}
 
 	// ----------------------------------------------------- sticky click focus
@@ -1624,7 +2058,7 @@
 		focusReveal = focusRevealSet(next, graph.edges);
 		// Flat: the reveal set changes which nodes belong in the sim, so relayout.
 		// Tree: positions are independent of the filter — just refilter + LOD.
-		if (mode === "flat") renderGraph();
+		if (mode === "flat" && !radial) renderGraph();
 		else {
 			refilter();
 			lodPass();
@@ -1646,6 +2080,11 @@
 
 			const onMove = (mv: PointerEvent): void => {
 				if (!moved && Math.hypot(mv.clientX - start[0]!, mv.clientY - start[1]!) < 4) return;
+				// Radial positions are the layout itself: a drag doesn't move (or pin) a node.
+				if (radial) {
+					moved = true;
+					return;
+				}
 				if (!moved) {
 					moved = true;
 					dragging = true;
@@ -1673,6 +2112,7 @@
 				g.removeEventListener("pointermove", onMove);
 				g.removeEventListener("pointerup", onUp);
 				g.removeEventListener("pointercancel", onUp);
+				if (moved && radial) return;
 				if (moved) {
 					dragging = false;
 					// ANCHOR: keep the node at its drop point and persist it per-vault.
@@ -1717,6 +2157,10 @@
 			let moved = false;
 			const onMove = (mv: PointerEvent): void => {
 				if (!moved && Math.hypot(mv.clientX - start[0]!, mv.clientY - start[1]!) < 4) return;
+				if (radial) {
+					moved = true;
+					return;
+				}
 				if (!moved) {
 					moved = true;
 					dragging = true;
@@ -1731,6 +2175,7 @@
 				g.removeEventListener("pointermove", onMove);
 				g.removeEventListener("pointerup", onUp);
 				g.removeEventListener("pointercancel", onUp);
+				if (moved && radial) return;
 				if (moved) {
 					dragging = false;
 					topSim?.alphaTarget(0);
@@ -1791,7 +2236,7 @@
 		const rect = svg.getBoundingClientRect();
 		const cx = ev.clientX - rect.left;
 		const cy = ev.clientY - rect.top;
-		const k = Math.min(8, Math.max(0.12, view.k * Math.exp(-ev.deltaY * 0.0022)));
+		const k = Math.min(8, Math.max(radial ? minK : 0.12, view.k * Math.exp(-ev.deltaY * 0.0022)));
 		// Keep the point under the cursor fixed.
 		view.x = cx - ((cx - view.x) / view.k) * k;
 		view.y = cy - ((cy - view.y) / view.k) * k;
@@ -1805,7 +2250,7 @@
 	// depend on the filter, so only the eligible set changes.
 	function onZoomed(): void {
 		if (!recomputeLod()) return;
-		if (mode === "flat") renderGraph(true);
+		if (mode === "flat" && !radial) renderGraph(true);
 		else {
 			refilter();
 			scheduleLod();
@@ -1818,6 +2263,11 @@
 	 * un-pins all nodes so they're free again, then re-runs the layout from
 	 * scratch. Type prefs are reset by the parent (+page.svelte) alongside this.
 	 */
+	/** The clustered layout's discs (centre + footprint radius), for the bench e2e's overlap check. */
+	export function clusterDiscs(): Array<{ id: string; x: number; y: number; R: number }> {
+		return [...units.values()].map((u) => ({ id: u.id, x: u.x ?? 0, y: u.y ?? 0, R: u.R }));
+	}
+
 	export function resetGraph(): void {
 		anchors = {};
 		prefs.remove("graph.anchors", vaultId);
@@ -1839,8 +2289,9 @@
 		focusReveal = new Set();
 		manualOpen.clear();
 		setExpandPolicy("auto");
-		// Re-layout from scratch.
+		// Re-layout from scratch (a re-index too: the radial wedges live in `units`).
 		units = new Map();
+		builtFor = { ...builtFor, layout: null };
 		fitted = false;
 		local.clear();
 		renderGraph();
@@ -1906,6 +2357,8 @@
 		// (chevron), not as markers.
 		svg.innerHTML = `<defs></defs>`;
 		viewport = document.createElementNS(SVG_NS, "g");
+		backG = document.createElementNS(SVG_NS, "g");
+		backG.classList.add("radial-back");
 		hullsG = document.createElementNS(SVG_NS, "g");
 		edgesG = document.createElementNS(SVG_NS, "g");
 		tiesG = document.createElementNS(SVG_NS, "g");
@@ -1915,14 +2368,18 @@
 		edgesG.classList.add("edges");
 		tiesG.classList.add("ties");
 		labelsG.classList.add("weights");
-		viewport.append(hullsG, edgesG, tiesG, nodesG, labelsG);
+		viewport.append(backG, hullsG, edgesG, tiesG, nodesG, labelsG);
 		svg.append(viewport);
 		applyView();
 
 		let resizeTimer: ReturnType<typeof setTimeout> | null = null;
 		const onResize = (): void => {
 			if (resizeTimer) clearTimeout(resizeTimer);
-			resizeTimer = setTimeout(() => (mode === "flat" ? renderGraph() : scheduleLod()), 200);
+			resizeTimer = setTimeout(() => {
+				if (mode === "flat" && !radial) return renderGraph();
+				if (radial && fitted) refreshRadialFit();
+				scheduleLod();
+			}, 200);
 		};
 		window.addEventListener("resize", onResize);
 		// Keep the last navigated-to node centred while the canvas resizes (the
@@ -1971,15 +2428,16 @@
 		void focusId;
 		void filterMode;
 		void registry;
+		void layout;
 		if (filterMode === "auto") {
 			// Force a recompute from a cleared cache so switching into auto (or a data
 			// change) always re-derives the tier for the current scale.
 			lodTypes = new Set();
 			recomputeLod();
 		}
-		const dataChanged = builtFor.graph !== graph || builtFor.registry !== registry;
-		// Tree layout + a filter-only change: no relayout, just refilter + LOD.
-		if (mode === "tree" && !dataChanged && topSim) {
+		const dataChanged = builtFor.graph !== graph || builtFor.registry !== registry || builtFor.layout !== layout;
+		// Tree or radial layout + a filter-only change: no relayout, just refilter + LOD.
+		if (!dataChanged && ((mode === "tree" && topSim) || (radial && rl))) {
 			refilter();
 			lodPass();
 		} else renderGraph();
@@ -1988,6 +2446,8 @@
 	// Selection: highlight + force the node and its neighbours into the render set.
 	$effect(() => {
 		void selectedId;
+		// Radial: the path to the vault joins the eligible set whatever its types.
+		if (radial) untrack(refilter);
 		reapplySelected();
 		scheduleLod();
 	});
@@ -2005,6 +2465,10 @@
 	{#if empty}
 		<div class="empty-hint">No nodes match the current filters.</div>
 	{/if}
+	<div class="top-left">
+	{#if radialView}
+		<span class="caption">Radial · domain sectors</span>
+	{/if}
 	{#if clustered}
 		<div class="expand-ctl" role="group" aria-label="Cluster expansion">
 			<button
@@ -2021,7 +2485,14 @@
 			>
 		</div>
 	{/if}
-	{#if legend.length > 0}
+	</div>
+	{#if radialView}
+		<ul class="edge-legend radial-legend" aria-label="Radial edges">
+			<li><span class="swatch tree"></span>tree edge (nearest path to the vault)</li>
+			<li><span class="swatch cross"></span>cross link</li>
+			<li><span class="swatch path"></span>path from the selection to the vault</li>
+		</ul>
+	{:else if legend.length > 0}
 		<ul class="edge-legend" aria-label="Edge colours by relation">
 			{#each legend as l (l.rel)}
 				<li><span class="swatch" style="background:{l.color}"></span>{l.rel.replaceAll("_", " ")}</li>
@@ -2068,10 +2539,30 @@
 		font-size: 14px;
 	}
 
-	.expand-ctl {
+	.top-left {
 		position: absolute;
 		left: 12px;
 		top: 12px;
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 6px;
+		pointer-events: none;
+	}
+	.top-left > * {
+		pointer-events: auto;
+	}
+	.caption {
+		font: 700 10.5px/1 var(--font-sans);
+		text-transform: uppercase;
+		letter-spacing: 0.08em;
+		color: var(--text-dim);
+		padding: 7px 9px;
+		background: var(--bg-raised);
+		border: 1px solid var(--border);
+		border-radius: var(--radius);
+	}
+	.expand-ctl {
 		display: flex;
 		gap: 4px;
 		padding: 3px;
@@ -2356,5 +2847,158 @@
 	}
 	svg:global(.focusing) :global(g.node.focused text) {
 		fill: var(--text);
+	}
+	/* ---- radial layout (vault-centred rings, domain sectors) ---- */
+	.radial-legend .swatch.tree {
+		background: var(--text-faint);
+	}
+	.radial-legend .swatch.cross {
+		background: var(--edge);
+		height: 1px;
+	}
+	.radial-legend .swatch.path {
+		background: var(--accent);
+	}
+	svg :global(g.radial-back) {
+		pointer-events: none;
+	}
+	svg :global(path.sector) {
+		fill-opacity: 0.09;
+		stroke: var(--border);
+		stroke-width: var(--sw, 1px);
+	}
+	svg :global(circle.ring) {
+		fill: none;
+		stroke: var(--border);
+		stroke-width: var(--sw, 1px);
+		stroke-dasharray: calc(var(--sw, 1px) * 2) calc(var(--sw, 1px) * 4);
+	}
+	svg :global(circle.ring.solid) {
+		stroke-dasharray: none;
+		stroke-opacity: 0.6;
+	}
+	svg :global(circle.ring.unplaced) {
+		stroke: var(--text-faint);
+		stroke-dasharray: calc(var(--sw, 1px) * 6) calc(var(--sw, 1px) * 4);
+	}
+	svg :global(text.ring-label) {
+		fill: var(--text-faint);
+		font-family: var(--font-mono);
+		font-stretch: 85%;
+		font-size: calc(var(--sw, 1px) * 10.5);
+		text-anchor: middle;
+		text-transform: uppercase;
+	}
+	svg :global(line.spoke) {
+		stroke: var(--text-faint);
+		stroke-opacity: 0.55;
+		stroke-width: calc(var(--sw, 1px) * 1.3);
+	}
+	svg :global(line.spoke.path) {
+		stroke: var(--accent);
+		stroke-opacity: 1;
+		stroke-width: calc(var(--sw, 1px) * 2.5);
+	}
+	svg :global(text.sector-label) {
+		font-family: var(--font-sans);
+		font-weight: 800;
+		font-stretch: 76%;
+		font-size: calc(var(--sw, 1px) * 14);
+		text-transform: uppercase;
+		letter-spacing: 0.02em;
+		dominant-baseline: middle;
+		paint-order: stroke;
+		stroke: var(--bg-deep);
+		stroke-width: calc(var(--sw, 1px) * 4);
+	}
+	svg :global(g.vault rect) {
+		fill: #111111;
+		stroke: var(--accent);
+		stroke-width: 0;
+	}
+	svg :global(g.vault.path rect) {
+		stroke-width: 2.5;
+	}
+	svg :global(text.vault-name) {
+		fill: var(--text);
+		font-family: var(--font-sans);
+		font-weight: 850;
+		font-stretch: 76%;
+		font-size: 14px;
+		text-anchor: middle;
+		text-transform: uppercase;
+		paint-order: stroke;
+		stroke: var(--bg-deep);
+		stroke-width: 5px;
+	}
+	/* Radial edges: tree edges solid and quiet, cross links faint, the path pink. */
+	svg:global(.radial) :global(path.edge.tree) {
+		stroke: var(--text-faint);
+		opacity: 0.55;
+	}
+	svg:global(.radial) :global(path.edge.cross) {
+		stroke: var(--edge);
+		opacity: 0.9;
+		stroke-width: var(--sw, 1px);
+	}
+	svg:global(.radial) :global(path.edge.sel) {
+		stroke: var(--text-dim);
+		opacity: 0.9;
+		stroke-width: calc(var(--sw, 1px) * 1.4);
+	}
+	svg:global(.radial) :global(path.edge.hl) {
+		stroke: var(--text);
+		opacity: 1;
+	}
+	svg:global(.radial) :global(path.edge.path) {
+		stroke: var(--accent);
+		opacity: 1;
+		stroke-width: calc(var(--sw, 1px) * 2.5);
+	}
+	/* Ring-1 marks hold a readable size far out (--r1s, see radialScreenUnits). */
+	svg :global(g.node.ring1 > circle) {
+		transform: scale(var(--r1s, 1));
+	}
+	/* An aggregated chord between wedges is the overview's only sign the two
+	   are linked: ink, not the faint cross-link grey (>=3:1 on the sector tints). */
+	svg:global(.radial) :global(path.edge.cross.agg) {
+		stroke: var(--text-dim);
+		stroke-width: calc(var(--sw, 1px) * 1.5);
+		opacity: 0.9;
+	}
+	/* Hover / click-focus dimming still wins over the radial edge looks. */
+	svg:global(.radial.hovering) :global(path.edge:not(.hl)) {
+		opacity: 0.12;
+	}
+	svg:global(.radial.focusing) :global(path.edge.dim) {
+		opacity: 0.08;
+	}
+	svg :global(g.node.ring1 text) {
+		fill: var(--text);
+		font-weight: 750;
+		font-stretch: 78%;
+		font-size: 13px;
+		text-transform: uppercase;
+	}
+	svg :global(g.path-gap path) {
+		fill: none;
+		stroke: var(--accent);
+		stroke-width: calc(var(--sw, 1px) * 2);
+		stroke-dasharray: calc(var(--sw, 1px) * 6) calc(var(--sw, 1px) * 5);
+		pointer-events: none;
+	}
+	svg :global(g.path-gap text) {
+		fill: var(--accent);
+		font: 700 calc(var(--sw, 1px) * 11) var(--font-mono);
+		font-stretch: 85%;
+		text-anchor: middle;
+		paint-order: stroke;
+		stroke: var(--bg-deep);
+		stroke-width: calc(var(--sw, 1px) * 4);
+		pointer-events: none;
+	}
+	svg :global(g.node.on-path circle.mark) {
+		stroke: var(--accent);
+		stroke-width: 2;
 	}
 </style>

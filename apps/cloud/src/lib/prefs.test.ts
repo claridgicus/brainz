@@ -353,6 +353,14 @@ describe("readLegacyPrefs", () => {
     expect(sources).toEqual({ "vault:v2:graph.filterMode": "brainz:graph:filter-mode:v2" });
   });
 
+  it("seeds graph.layoutKind from the old Radial/Force key (only Force: radial is the default)", () => {
+    const force = readLegacyPrefs(memoryStorage({ "brainz:graph-layout-kind": "force" }));
+    expect(force.prefs).toEqual({ "graph.layoutKind": "force" });
+    expect(force.sources).toEqual({ "graph.layoutKind": "brainz:graph-layout-kind" });
+    expect(readLegacyPrefs(memoryStorage({ "brainz:graph-layout-kind": "radial" })).prefs).toEqual({});
+    expect(readLegacyPrefs(memoryStorage({ "brainz:graph-layout-kind": "junk" })).prefs).toEqual({});
+  });
+
   it("rounds old anchors, which can bring a map under the size cap", () => {
     const anchors: Record<string, { x: number; y: number }> = {};
     for (let i = 0; i < 200; i++) anchors[`n${i}`] = { x: i + 0.123456789, y: -i - 0.987654321 };

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { GraphPayload } from "@brainz/contracts";
 	import Graph from "$lib/components/Graph.svelte";
+	import type { LayoutKind } from "$lib/graph-radial";
 	import { ALL_TYPES } from "$lib/graph-data";
 	import { onMount } from "svelte";
 
@@ -12,6 +13,7 @@
 		flatMax,
 		focus = null,
 		panel = false,
+		layout: initialLayout = "force",
 	}: {
 		graph: GraphPayload;
 		mode: "auto" | "all";
@@ -22,8 +24,12 @@
 		focus?: string | null;
 		/** Open a 380px side panel while something is selected (the workspace's concept panel). */
 		panel?: boolean;
+		/** Graph layout: radial (the workspace default) or force. */
+		layout?: LayoutKind;
 	} = $props();
 	let selectedId = $state<string | null>(null);
+	// svelte-ignore state_referenced_locally
+	let layout = $state<LayoutKind>(initialLayout);
 	// The workspace selects the ?focus= concept in onMount, after the Graph's
 	// own initial effects; the panel that opens then shrinks the canvas.
 	onMount(() => {
@@ -43,6 +49,25 @@
 			selectedId = null;
 		},
 		selected: () => selectedId,
+		/** A data refresh (the workspace's refresh() after a save): same concepts, a new payload object. */
+		refresh: () => {
+			graph = { ...graph, nodes: [...graph.nodes], edges: [...graph.edges] };
+		},
+		/** A refresh where an agent added `k` concepts under `domain` (its cluster grows). */
+		grow: (domain: string, k: number) => {
+			const added = Array.from({ length: k }, (_, i) => ({ id: `grown-${i}`, title: `Grown concept with a long title ${i}`, type: "feature", tags: [], degree: 1 }));
+			graph = {
+				...graph,
+				nodes: [...graph.nodes, ...added],
+				edges: [...graph.edges, ...added.map((n) => ({ from: n.id, to: domain, relation: "part_of" }))],
+			};
+		},
+		/** The force layout's cluster discs (see Graph.clusterDiscs). */
+		discs: () => graphRef?.clusterDiscs() ?? [],
+		/** The workspace's Radial / Force toggle. */
+		setLayout: (next: LayoutKind) => {
+			layout = next;
+		},
 	};
 </script>
 
@@ -57,6 +82,8 @@
 		{selectedId}
 		initialFocusId={focus}
 		{bundling}
+		{layout}
+		vaultName="Bench vault"
 		nodeBudget={budget}
 		flatMaxNodes={flatMax}
 		onselect={(id) => (selectedId = id)}

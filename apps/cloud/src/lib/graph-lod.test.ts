@@ -263,6 +263,9 @@ describe("expansionCandidates", () => {
 		expect(expansionCandidates([big], at(MIN_AUTO_K), new Set()).map((x) => x.id)).toEqual(["big"]);
 		expect(expansionCandidates([big], at(MIN_AUTO_K * 0.9), new Set(["big"])).map((x) => x.id)).toEqual(["big"]);
 		expect(expansionCandidates([big], at(MIN_AUTO_K * 0.8), new Set(), new Set(), 120, "all").map((x) => x.id)).toEqual(["big"]);
+
+		// a lower floor (the radial layout's) opens it further out
+		expect(expansionCandidates([big], at(MIN_AUTO_K * 0.8), new Set(), new Set(), 120, "auto", { minAutoK: MIN_AUTO_K * 0.7 }).map((x) => x.id)).toEqual(["big"]);
 	});
 
 	it("policy 'all' drops the size test; 'none' admits only manual clusters", () => {

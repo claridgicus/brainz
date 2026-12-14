@@ -10,6 +10,13 @@
 		parseFilterMode,
 		type FilterMode,
 	} from "$lib/graph-view";
+	import {
+		parseLayoutKind,
+		placedRingCount,
+		vaultPathRows,
+		type LayoutKind,
+		type RadialLayout,
+	} from "$lib/graph-radial";
 	import ConceptEditor from "$lib/components/ConceptEditor.svelte";
 	import ConceptPanel from "$lib/components/ConceptPanel.svelte";
 	import Graph from "$lib/components/Graph.svelte";
@@ -47,7 +54,9 @@
 	}
 
 	const pendingCount = $derived(graph.nodes.filter((n) => n.pending).length);
-	const nodeById = (id: string): GraphNode | undefined => graph.nodes.find((n) => n.id === id);
+	/** id → node, rebuilt once per graph: lookups (titles, the path to the vault) never scan the vault. */
+	const nodeIndex = $derived(new Map(graph.nodes.map((n) => [n.id, n])));
+	const nodeById = (id: string): GraphNode | undefined => nodeIndex.get(id);
 	const titleFor = (id: string): string => nodeById(id)?.title ?? id;
 
 	// -------------------------------------------------- concept-type registry
@@ -164,6 +173,25 @@
 		graphRef?.resetGraph();
 	}
 
+	// ------------------------------------------------------------ layout
+	// Radial (vault-centred, domain sectors) is the default; Force stays a
+	// toggle. The choice is the account's view preference `graph.layoutKind`
+	// (account-wide: one choice across vaults), read synchronously from the
+	// prefs store so the server render already highlights the right layout.
+	// Radial is stored as no row.
+	let layoutKind = $state<LayoutKind>(parseLayoutKind(prefs.get("graph.layoutKind")));
+	function setLayoutKind(next: LayoutKind) {
+		layoutKind = next;
+		if (next === "radial") prefs.remove("graph.layoutKind");
+		else prefs.set("graph.layoutKind", next);
+	}
+	/** The Graph's radial layout (null in Force), for the panel's path to the vault. */
+	let graphLayout = $state.raw<RadialLayout | null>(null);
+	/** The graph payload `graphLayout` was built from (a refresh replaces `graph` before the Graph re-lays out). */
+	let graphLayoutFor = $state.raw<GraphPayload | null>(null);
+	/** Only while the graph is mounted: deleting the last concept unmounts it (no onlayout(null) arrives). */
+	const radialLayout = $derived(graph.nodes.length > 0 ? graphLayout : null);
+
 	// ------------------------------------------------------------ selection
 	let graphRef = $state<ReturnType<typeof Graph>>();
 	let selectedId = $state<string | null>(null);
@@ -173,6 +201,8 @@
 	let conceptError = $state<string | null>(null);
 
 	const selectedNode = $derived(selectedId ? (nodeById(selectedId) ?? null) : null);
+	/** Radial: the selection's path to the vault, domain first (null in Force / unplaced → []). */
+	const vaultPath = $derived(vaultPathRows(radialLayout, graphLayoutFor, graph, selectedId, nodeIndex));
 	const selectedEdges = $derived({
 		outgoing: selectedId ? graph.edges.filter((e) => e.from === selectedId) : [],
 		incoming: selectedId ? graph.edges.filter((e) => e.to === selectedId) : [],
@@ -265,6 +295,25 @@
 
 		<SearchBox search={(q) => api.search(vault.id, q)} onpick={navigate} />
 
+		<div class="layout-toggle" role="group" aria-label="Graph layout" data-testid="layout-toggle">
+			<button
+				type="button"
+				class="chip chip-layout"
+				class:active={layoutKind === "radial"}
+				aria-pressed={layoutKind === "radial"}
+				onclick={() => setLayoutKind("radial")}
+				title="Radial: the vault at the centre, domains on ring 1, every concept on the ring for its distance from a domain"
+			>Radial</button>
+			<button
+				type="button"
+				class="chip chip-layout"
+				class:active={layoutKind === "force"}
+				aria-pressed={layoutKind === "force"}
+				onclick={() => setLayoutKind("force")}
+				title="Force: a force-directed layout clustered by link community"
+			>Force</button>
+		</div>
+
 		<div class="filters" role="group" aria-label="Filter by type">
 			<button
 				type="button"
@@ -349,14 +398,22 @@
 					{filterMode}
 					{focusId}
 					{selectedId}
+					layout={layoutKind}
+					vaultName={vault.name}
 					initialFocusId={initialFocus}
 					onselect={(id) => void select(id)}
 					onlodchange={(types) => (lodVisibleTypes = types)}
+					onlayout={(l) => {
+						graphLayout = l;
+						graphLayoutFor = graph;
+					}}
 				/>
 			{/if}
 
 			<div class="statsbar">
-				<span>{stats.concepts} concepts · {stats.edges} edges{pendingCount > 0 ? ` · ${pendingCount} pending` : ""}</span>
+				<span>{stats.concepts} concepts · {stats.edges} edges{pendingCount > 0 ? ` · ${pendingCount} pending` : ""}{radialLayout
+						? ` · ${radialLayout.sectors.length} domain${radialLayout.sectors.length === 1 ? "" : "s"} · ${placedRingCount(radialLayout)} rings`
+						: ""}</span>
 				{#if stats.embeddings === "unavailable"}
 					<span class="badge" title="Embeddings are unavailable — search runs on the keyword index only.">keyword-only</span>
 				{:else}
@@ -384,6 +441,7 @@
 				loading={conceptLoading}
 				error={conceptError}
 				edges={selectedEdges}
+				{vaultPath}
 				{titleFor}
 				readonly={!canEdit}
 				focused={focusId !== null && focusId === selectedId}
@@ -520,6 +578,24 @@
 		text-transform: uppercase;
 		letter-spacing: 0.06em;
 		background: transparent;
+	}
+
+	/* Radial / Force: a two-way switch; the current layout in solid ink. */
+	.layout-toggle {
+		flex: none;
+		display: flex;
+		gap: 4px;
+	}
+	.chip-layout {
+		font-weight: 700;
+		font-size: 11px;
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+	}
+	.chip-layout.active {
+		border-color: var(--accent-strong);
+		color: var(--on-accent);
+		background: var(--accent-strong);
 	}
 
 	/* Auto/LOD mode indicator — reads as a live toggle when active. */

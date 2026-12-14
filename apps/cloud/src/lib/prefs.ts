@@ -23,6 +23,8 @@ import { parsePrefKey, prefKey, validatePref, type PrefName, type PrefValue } fr
 export const MIRROR_KEY = "brainz:prefs";
 export const MIGRATED_KEY = "brainz:prefs:migrated";
 export const THEME_KEY = "brainz-theme";
+/** The radial lane's old per-browser Radial/Force key (seeds `graph.layoutKind` once). */
+export const LEGACY_LAYOUT_KIND_KEY = "brainz:graph-layout-kind";
 export const pendingKey = (userId: string): string => `brainz:prefs:pending:${userId}`;
 
 /** How long writes are batched before they go to the server. */
@@ -138,6 +140,11 @@ export function readLegacyPrefs(storage: KeyValueStorage): {
   const sources: Record<string, string> = {};
   const theme = storage.getItem(THEME_KEY);
   if (theme === "light" || theme === "dark") prefs["theme"] = theme;
+  // Radial is the default (stored as no row): only a saved Force choice seeds the account.
+  if (storage.getItem(LEGACY_LAYOUT_KIND_KEY) === "force") {
+    prefs["graph.layoutKind"] = "force";
+    sources["graph.layoutKind"] = LEGACY_LAYOUT_KIND_KEY;
+  }
   const all: string[] = [];
   for (let i = 0; i < storage.length; i++) {
     const k = storage.key(i);

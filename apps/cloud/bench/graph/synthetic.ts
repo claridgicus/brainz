@@ -95,3 +95,54 @@ export function syntheticGraph(n: number, seed = 42, domainSize = 40, orphans = 
 	for (const node of nodes) node.degree = deg.get(node.id) ?? 0;
 	return { nodes, edges: deduped };
 }
+
+/**
+ * A domainless vault of `n` features in linked pairs (`a` depends_on `b`): the
+ * radial layout's fallback roots, one per pair, far too many for a skeleton.
+ */
+export function pairsGraph(n: number): GraphPayload {
+	const nodes: GraphNode[] = [];
+	const edges: Edge[] = [];
+	for (let i = 0; i < n; i++) nodes.push({ id: `feature-${i}`, title: `Feature ${i}`, type: "feature", tags: [], degree: 1 });
+	for (let i = 0; i + 1 < n; i += 2) edges.push({ from: `feature-${i}`, to: `feature-${i + 1}`, relation: "depends_on" });
+	return { nodes, edges };
+}
+
+/** One domain with `n` features part_of it: the smallest vault (toggle/camera checks). */
+export function singleDomainGraph(n = 4): GraphPayload {
+	const nodes: GraphNode[] = [{ id: "domain-0", title: "Domain 0", type: "domain", tags: [], degree: n }];
+	const edges: Edge[] = [];
+	for (let i = 0; i < n; i++) {
+		nodes.push({ id: `feature-${i}`, title: `Feature ${i}`, type: "feature", tags: [], degree: 1 });
+		edges.push({ from: `feature-${i}`, to: "domain-0", relation: "part_of" });
+	}
+	return { nodes, edges };
+}
+
+/** Append `k` isolated glossary concepts (no edges: the radial unplaced ring). */
+export function withIsolated(g: GraphPayload, k: number): GraphPayload {
+	const extra: GraphNode[] = Array.from({ length: k }, (_, i) => ({ id: `isolated-${i}`, title: `Isolated ${i}`, type: "glossary", tags: [], degree: 0 }));
+	return { ...g, nodes: [...g.nodes, ...extra] };
+}
+
+/** One domain with `n` tasks part_of it (Codex's case: wedges big at the fit, tasks hidden by auto zoom). */
+export function fanGraph(n: number): GraphPayload {
+	const nodes: GraphNode[] = [{ id: "domain-0", title: "Domain 0", type: "domain", tags: [], degree: n }];
+	const edges: Edge[] = [];
+	for (let i = 0; i < n; i++) {
+		nodes.push({ id: `task-${i}`, title: `Task ${i}`, type: "task", tags: [], degree: 1 });
+		edges.push({ from: `task-${i}`, to: "domain-0", relation: "part_of" });
+	}
+	return { nodes, edges };
+}
+
+/** A `part_of` chain `n` deep under one domain: the leaf's path to the vault is n long. */
+export function chainGraph(n: number): GraphPayload {
+	const nodes: GraphNode[] = [{ id: "chain-0", title: "Chain domain", type: "domain", tags: [], degree: 1 }];
+	const edges: Edge[] = [];
+	for (let i = 1; i < n; i++) {
+		nodes.push({ id: `chain-${i}`, title: `Chain ${i}`, type: "feature", tags: [], degree: i === n - 1 ? 1 : 2 });
+		edges.push({ from: `chain-${i}`, to: `chain-${i - 1}`, relation: "part_of" });
+	}
+	return { nodes, edges };
+}

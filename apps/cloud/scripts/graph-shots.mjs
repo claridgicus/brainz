@@ -9,8 +9,8 @@
  *   <prefix>-<n>-<mode>-close.png     zoomed in to k≈1.2 (concepts + strands)
  *
  * Run: node scripts/graph-shots.mjs [--out dir] [--prefix after]
- *      [--shots 2000:auto,5000:all,150:all,300:auto:14]   (n:mode[:dsize[:orphans]]; dsize =
- *      concepts per synthetic domain, 14 ≈ a real product vault)
+ *      [--shots 2000:auto,5000:all,150:all,300:auto:14]   (n:mode[:dsize[:orphans[:layout]]]; dsize =
+ *      concepts per synthetic domain, 14 ≈ a real product vault; layout = force (default) or radial)
  *      (GRAPH_SHOTS_SKIP_BUILD=1 reuses a build)
  */
 import { spawnSync } from "node:child_process";
@@ -30,8 +30,8 @@ const prefix = arg("prefix", "shot");
 const shots = arg("shots", "2000:auto,5000:all,150:all")
 	.split(",")
 	.map((s) => {
-		const [n, mode, dsize, orphans] = s.split(":");
-		return { n: Number(n), mode: mode ?? "auto", dsize: dsize ? Number(dsize) : null, orphans: orphans ? Number(orphans) : 0 };
+		const [n, mode, dsize, orphans, layout] = s.split(":");
+		return { n: Number(n), mode: mode ?? "auto", dsize: dsize ? Number(dsize) : null, orphans: orphans ? Number(orphans) : 0, layout: layout === "radial" ? "radial" : "" };
 	});
 mkdirSync(out, { recursive: true });
 if (!process.env.CHROME_FLAGS) {
@@ -65,12 +65,24 @@ async function zoomTo(k) {
 	await settle();
 }
 try {
-	for (const { n, mode, dsize, orphans } of shots) {
-		await page.navigate(`${server.url}/?n=${n}&mode=${mode}${dsize ? `&dsize=${dsize}` : ""}${orphans ? `&orphans=${orphans}` : ""}`);
+	for (const { n, mode, dsize, orphans, layout } of shots) {
+		await page.navigate(`${server.url}/?n=${n}&mode=${mode}${dsize ? `&dsize=${dsize}` : ""}${orphans ? `&orphans=${orphans}` : ""}${layout ? `&layout=${layout}` : ""}`);
 		await sleep(1000);
 		await settle();
-		const base = path.join(out, `${prefix}-${n}-${mode}${dsize ? `-d${dsize}` : ""}${orphans ? `-o${orphans}` : ""}`);
+		const base = path.join(out, `${prefix}-${n}-${mode}${dsize ? `-d${dsize}` : ""}${orphans ? `-o${orphans}` : ""}${layout ? `-${layout}` : ""}`);
 		await page.screenshot(`${base}-overview.png`);
+		if (layout === "radial" && n <= 300) {
+			// The selection's path to the vault: select a story hanging off a feature.
+			await page.evaluate(`(() => {
+				const g = window.__bench.graph();
+				const t = new Map(g.nodes.map((x) => [x.id, x.type]));
+				const e = g.edges.find((e) => e.relation === 'part_of' && t.get(e.from) === 'story' && t.get(e.to) === 'feature');
+				if (e) window.__bench.select(e.from);
+			})()`);
+			await sleep(1200);
+			await page.screenshot(`${base}-selected.png`);
+			await page.evaluate("window.__bench.close()");
+		}
 		if (n > 300) {
 			await zoomTo(0.5);
 			await page.screenshot(`${base}-zoomed.png`);
