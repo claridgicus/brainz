@@ -1,24 +1,37 @@
 #!/usr/bin/env node
 /**
  * Which commit should this deploy run ship? Used by the guard step of
- * .github/workflows/deploy.yml: `node apps/cloud/scripts/deploy-target.mjs <sha>`
- * (run inside a checkout with origin/main fetched).
+ * .github/workflows/deploy.yml, inside a checkout with origin/main fetched and
+ * GH_TOKEN set (it asks GitHub which commits have `ci` runs):
  *
- * - <sha> is the tip of main → deploy it.
- * - Every commit after <sha> on main skips CI (`[skip ci]` and friends, e.g. the
- *   merge orchestrator's `docs(changelog)` commit right after each landing) →
- *   deploy the tip: no CI run will come for those commits, and they carry no
- *   gated code change.
- * - Some later commit gets its own CI run → this run is superseded; that
- *   commit's run deploys everything.
+ *   node apps/cloud/scripts/deploy-target.mjs <ci'd sha>     (workflow_run)
+ *   node apps/cloud/scripts/deploy-target.mjs --dispatch     (manual run)
  *
- * Writes `skip=true|false` and `target=<sha>` to $GITHUB_OUTPUT (or stdout).
+ * Outcomes (`action=`):
+ * - deploy      ship `target`. The CI'd sha when it is the tip of main, or the
+ *               tip when every later commit skips CI AND only touches
+ *               SKIP_CI_PATHS (the merge orchestrator's `docs(changelog)`
+ *               commit right after each landing): no CI run will come for it,
+ *               and it carries no gated code.
+ * - superseded  the newest later commit that runs CI has its own `ci` run,
+ *               whose deploy run ships everything. This run cancels itself.
+ * - blocked     main holds a commit that will never be gated (a skip-ci commit
+ *               outside SKIP_CI_PATHS, or a commit with no `ci` run because it
+ *               was pushed under a skip-ci head), or, on a manual run, main's
+ *               newest CI'd commit failed or is still running. The run fails
+ *               with the reason; a later green CI run (or a dispatch) retries.
+ *
+ * Writes `action`, `target`, `deploy_sha`, `tip` and `reason` to $GITHUB_OUTPUT
+ * and stdout.
  */
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-/** GitHub Actions' skip markers (any of them in a pushed head commit skips push workflows). */
+/** Files a skip-ci commit may touch and still ship without its own CI run. */
+export const SKIP_CI_PATHS = ["apps/marketing/src/lib/changelog.json"];
+
+/** GitHub Actions' skip markers (in a pushed head commit, they skip push workflows). */
 const SKIP_MARKERS = ["[skip ci]", "[ci skip]", "[no ci]", "[skip actions]", "[actions skip]"];
 
 /** True when a commit message makes GitHub skip CI for its push. */
@@ -29,47 +42,116 @@ export function skipsCi(message) {
 }
 
 /**
- * @param {{ deploySha: string, tip: string, laterMessages: string[] }} input
- *   laterMessages: messages of the commits in deploySha..tip
- * @returns {{ skip: boolean, target: string, reason: string }}
+ * @typedef {{ sha: string, message: string, files: string[] }} Commit
+ * @typedef {{ status: string, conclusion: string | null } | null} CiRun  the newest `ci` push run for a sha
+ * @param {{ deploySha: string, tip: string, onMain: boolean, later: Commit[], ciRun: (sha: string) => CiRun }} input
+ *   later: the commits in deploySha..tip, oldest first
+ * @returns {{ action: "deploy" | "superseded" | "blocked", target: string, reason: string }}
  */
-export function decideTarget({ deploySha, tip, laterMessages }) {
-  if (deploySha === tip) return { skip: false, target: tip, reason: "tip of main" };
-  if (laterMessages.length > 0 && laterMessages.every(skipsCi)) {
+export function decideTarget({ deploySha, tip, onMain, later, ciRun }) {
+  const short = (sha) => sha.slice(0, 7);
+  if (!onMain) return { action: "superseded", target: deploySha, reason: `${short(deploySha)} is not on main any more` };
+  if (deploySha === tip) return { action: "deploy", target: tip, reason: "tip of main" };
+
+  const gated = later.filter((c) => !skipsCi(c.message));
+  if (gated.length > 0) {
+    const next = gated[gated.length - 1];
+    if (ciRun(next.sha)) {
+      return { action: "superseded", target: deploySha, reason: `${short(next.sha)} has its own ci run, whose deploy ships it` };
+    }
     return {
-      skip: false,
-      target: tip,
-      reason: `the ${laterMessages.length} later commit(s) skip CI, so the tip ships with this run`,
+      action: "blocked",
+      target: deploySha,
+      reason: `${short(next.sha)} on main has no ci run (pushed together with a skip-ci commit?); push a commit that runs ci`,
     };
   }
-  return { skip: true, target: deploySha, reason: "a later commit on main has its own CI run, which deploys it" };
+
+  const ungated = later.filter((c) => c.files.some((f) => !SKIP_CI_PATHS.includes(f)));
+  if (ungated.length > 0) {
+    return {
+      action: "blocked",
+      target: deploySha,
+      reason: `skip-ci commit ${short(ungated[0].sha)} changes files outside ${SKIP_CI_PATHS.join(", ")}; it must go through ci before it deploys`,
+    };
+  }
+  return {
+    action: "deploy",
+    target: tip,
+    reason: `the ${later.length} later commit(s) only update the changelog and skip ci, so the tip ships with this run`,
+  };
+}
+
+/**
+ * Manual run: the newest commit on main (walking back from the tip) that has a
+ * `ci` push run. Commits without one (skip-ci) are passed over.
+ * @param {string[]} shas  main, newest first
+ * @returns {{ deploySha: string | null, reason: string }}
+ */
+export function pickDispatchSha(shas, ciRun) {
+  for (const sha of shas) {
+    const run = ciRun(sha);
+    if (!run) continue;
+    if (run.status !== "completed") return { deploySha: null, reason: `ci is still running on ${sha.slice(0, 7)}; its deploy run ships it` };
+    if (run.conclusion !== "success") return { deploySha: null, reason: `main's newest ci'd commit ${sha.slice(0, 7)} is ${run.conclusion}` };
+    return { deploySha: sha, reason: "newest green ci'd commit on main" };
+  }
+  return { deploySha: null, reason: `none of main's last ${shas.length} commits has a ci run` };
 }
 
 function git(...args) {
   return execFileSync("git", args, { encoding: "utf8" });
 }
 
+/** The newest `ci` run of a push for this sha, via the GitHub API (gh + GH_TOKEN). */
+function githubCiRun(sha) {
+  const repo = process.env.GITHUB_REPOSITORY;
+  const out = execFileSync(
+    "gh",
+    ["api", `repos/${repo}/actions/workflows/ci.yml/runs?head_sha=${sha}&event=push&per_page=1`, "--jq", ".workflow_runs[0] // empty"],
+    { encoding: "utf8" },
+  ).trim();
+  return out ? JSON.parse(out) : null;
+}
+
+function emit(fields) {
+  const lines = Object.entries(fields).map(([k, v]) => `${k}=${v}`);
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${lines.join("\n")}\n`);
+  console.log(lines.join("\n"));
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const deploySha = process.argv[2];
-  if (!deploySha) {
-    console.error("usage: deploy-target.mjs <sha>");
+  const arg = process.argv[2];
+  if (!arg) {
+    console.error("usage: deploy-target.mjs <sha> | --dispatch");
     process.exit(2);
   }
   const tip = git("rev-parse", "origin/main").trim();
-  // A sha that is not an ancestor of main (main was rewritten) never deploys.
-  let laterMessages = [];
-  let decision;
+  let deploySha = arg;
+  if (arg === "--dispatch") {
+    const picked = pickDispatchSha(git("rev-list", "--max-count=30", tip).trim().split("\n"), githubCiRun);
+    if (!picked.deploySha) {
+      emit({ action: "blocked", target: "", deploy_sha: "", tip, reason: picked.reason });
+      process.exit(0);
+    }
+    deploySha = picked.deploySha;
+  }
+  let onMain = true;
   try {
     git("merge-base", "--is-ancestor", deploySha, tip);
-    laterMessages = git("log", "--format=%B%x00", `${deploySha}..${tip}`)
-      .split("\0")
-      .map((m) => m.trim())
-      .filter(Boolean);
-    decision = decideTarget({ deploySha, tip, laterMessages });
   } catch {
-    decision = { skip: true, target: deploySha, reason: `${deploySha} is not on main any more` };
+    onMain = false;
   }
-  const lines = [`skip=${decision.skip}`, `target=${decision.target}`, `tip=${tip}`, `reason=${decision.reason}`];
-  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${lines.join("\n")}\n`);
-  console.log(lines.join("\n"));
+  const later = onMain
+    ? git("rev-list", "--reverse", `${deploySha}..${tip}`)
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((sha) => ({
+          sha,
+          message: git("log", "-1", "--format=%B", sha),
+          files: git("diff-tree", "--no-commit-id", "--name-only", "-r", sha).trim().split("\n").filter(Boolean),
+        }))
+    : [];
+  const d = decideTarget({ deploySha, tip, onMain, later, ciRun: githubCiRun });
+  emit({ action: d.action, target: d.target, deploy_sha: deploySha, tip, reason: d.reason });
 }

@@ -5,8 +5,8 @@
 #   1. guard     apps/cloud/scripts/deploy-target.mjs picks the commit: the
 #                CI'd sha when it is the tip of main; the tip when every later
 #                commit skips CI (the merge orchestrator's changelog commit
-#                after each landing); otherwise the run is superseded and
-#                cancels itself (the later commit's own CI run deploys it)
+#                after each landing); superseded (cancels itself) when a later
+#                commit has its own CI run; blocked (fails) otherwise
 #   2. backup    D1 Time Travel bookmark (always) and, when migrations are
 #                pending, an age-encrypted `wrangler d1 export` kept as a 7-day
 #                artifact (ciphertext only: this repo is public)
@@ -86,35 +86,48 @@ jobs:
         with:
           ref: ${{ env.DEPLOY_SHA }}
           fetch-depth: 0
+          # Keep the job's GitHub token out of .git/config, where npm ci and
+          # the build could read it. Fetching this public repo needs none.
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
           cache: npm
 
-      # A superseded run cancels itself, and fails if the cancel does not take,
-      # so `success` always means deployed.
+      # deploy → check out the target; superseded → cancel (and fail if the
+      # cancel does not take); blocked → fail with the reason. So `success`
+      # always means deployed. A manual run picks main's newest green ci'd
+      # commit instead of trusting the tip.
       - name: Pick the commit to deploy
         id: guard
         env:
           GH_TOKEN: ${{ github.token }}
+          MODE: ${{ github.event_name == 'workflow_dispatch' && '--dispatch' || github.event.workflow_run.head_sha }}
         run: |
           git fetch --quiet origin main
-          node apps/cloud/scripts/deploy-target.mjs "$DEPLOY_SHA" | tee guard.txt
-          skip=$(sed -n 's/^skip=//p' guard.txt)
-          target=$(sed -n 's/^target=//p' guard.txt)
-          reason=$(sed -n 's/^reason=//p' guard.txt)
+          node apps/cloud/scripts/deploy-target.mjs "$MODE" | tee "$RUNNER_TEMP/guard.txt"
+          field() { sed -n "s/^$1=//p" "$RUNNER_TEMP/guard.txt"; }
+          action=$(field action); target=$(field target); reason=$(field reason); ci_sha=$(field deploy_sha)
           echo "## Deploy \`${target:0:7}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "CI'd sha \`${DEPLOY_SHA:0:7}\`: $reason." >> "$GITHUB_STEP_SUMMARY"
-          if [ "$skip" = "true" ]; then
-            echo "::notice title=Superseded::$DEPLOY_SHA: $reason."
-            gh run cancel "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY"
-            sleep 60
-            echo "::error title=Cancel did not take::this superseded run should have been cancelled; failing so it never reads as LIVE."
-            exit 1
-          fi
-          echo "TARGET_SHA=$target" >> "$GITHUB_ENV"
-          [ "$target" = "$DEPLOY_SHA" ] || git checkout --quiet --detach "$target"
+          echo "CI'd sha \`${ci_sha:0:7}\`: $action, $reason." >> "$GITHUB_STEP_SUMMARY"
+          case "$action" in
+            deploy)
+              echo "TARGET_SHA=$target" >> "$GITHUB_ENV"
+              git checkout --quiet --detach "$target"
+              ;;
+            superseded)
+              echo "::notice title=Superseded::${ci_sha:-$DEPLOY_SHA}: $reason."
+              gh run cancel "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY"
+              sleep 60
+              echo "::error title=Cancel did not take::this superseded run should have been cancelled; failing so it never reads as LIVE."
+              exit 1
+              ;;
+            *)
+              echo "::error title=Deploy blocked::$reason"
+              exit 1
+              ;;
+          esac
 
       - name: Install
         run: npm ci

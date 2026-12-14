@@ -84,12 +84,16 @@ manual fallback.
 Every green `ci` run of a push to `main` deploys that commit to production:
 
 1. **Guard** (`scripts/deploy-target.mjs`). The CI'd sha deploys when it is
-   the tip of main. When every later commit skips CI (the merge
-   orchestrator's `docs(changelog)` commit right after each landing carries
-   GitHub's skip-ci marker), the run deploys the tip instead, because no CI
-   run will come for it. Otherwise a later commit has its own CI run, so this
-   run cancels itself and that run deploys. Runs never overlap (concurrency
-   group `deploy-production`), and a burst of landings deploys once.
+   the tip of main. When every later commit skips CI **and** only touches
+   `apps/marketing/src/lib/changelog.json` (the merge orchestrator's
+   `docs(changelog)` commit right after each landing), the run deploys the tip
+   instead, because no CI run will come for it. When a later commit has its
+   own `ci` run, this run cancels itself and that run deploys. Anything else
+   (a skip-ci commit touching other files, or a commit with no `ci` run
+   because it was pushed together under a skip-ci head commit) **blocks**
+   the run, which fails with the reason. So the changelog commit must be its
+   own push, after the landing's. Runs never overlap (concurrency group
+   `deploy-production`), and a burst of landings deploys once.
 2. **Backup.** The run summary records the D1 Time Travel bookmark taken
    before migrating. When migrations are pending, `wrangler d1 export brainz
    --remote` is encrypted with `age` to the `D1_BACKUP_AGE_RECIPIENT` public
@@ -117,8 +121,9 @@ The run is named `deploy <sha>` after the CI'd sha. A run that ends
 **success** means that sha is LIVE in production (the summary names the
 deployed sha, which may be a later skip-ci tip, ends `Result: LIVE` and lists
 the version ids); **cancelled** means it was superseded; **failure** is annotated on the
-run. Dispatch it by hand from main with `gh workflow run deploy.yml --ref main`
-(that redeploys the tip of main).
+run. Dispatch it by hand from main with `gh workflow run deploy.yml --ref main`:
+it deploys main's newest commit whose `ci` run passed (plus any changelog-only
+commits after it), and refuses if that run failed or is still going.
 
 ### One-time setup (James)
 

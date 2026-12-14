@@ -1,13 +1,29 @@
 import { describe, expect, it } from "vitest";
 // @ts-expect-error: plain .mjs script, no type declarations
-import { decideTarget, skipsCi } from "./deploy-target.mjs";
+import { decideTarget, pickDispatchSha, skipsCi } from "./deploy-target.mjs";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
+const C = "c".repeat(40);
+
+const CHANGELOG = "apps/marketing/src/lib/changelog.json";
+const changelogCommit = (sha: string) => ({
+  sha,
+  message: "docs(changelog): 2026-12-14 1 change(s)\n\n[skip ci]\n",
+  files: [CHANGELOG],
+});
+const featCommit = (sha: string) => ({ sha, message: "feat(cloud): something (#9)\n", files: ["apps/cloud/src/x.ts"] });
+
+type Run = { status: string; conclusion: string | null } | null;
+const runs =
+  (table: Record<string, Run>) =>
+  (sha: string): Run =>
+    table[sha] ?? null;
+const green = { status: "completed", conclusion: "success" };
 
 describe("skipsCi", () => {
   it("recognises GitHub's skip markers, case-insensitively", () => {
-    expect(skipsCi("docs(changelog): 2026-12-14 1 change(s) [skip ci]")).toBe(true);
+    expect(skipsCi("docs(changelog): 2026-12-14 1 change(s)\n\n[skip ci]")).toBe(true);
     expect(skipsCi("chore: x [CI SKIP]")).toBe(true);
     expect(skipsCi("chore: x [no ci]")).toBe(true);
     expect(skipsCi("chore: x [skip actions]")).toBe(true);
@@ -21,25 +37,54 @@ describe("skipsCi", () => {
 });
 
 describe("decideTarget", () => {
+  const base = { deploySha: A, tip: B, onMain: true, ciRun: runs({}) };
+
   it("deploys the tip of main", () => {
-    expect(decideTarget({ deploySha: A, tip: A, laterMessages: [] })).toMatchObject({ skip: false, target: A });
+    expect(decideTarget({ ...base, tip: A, later: [] })).toMatchObject({ action: "deploy", target: A });
   });
 
-  it("ships the tip when the landing is followed by the [skip ci] changelog commit", () => {
-    const d = decideTarget({
-      deploySha: A,
-      tip: B,
-      laterMessages: ["docs(changelog): 2026-12-14 1 change(s) [skip ci]"],
-    });
-    expect(d).toMatchObject({ skip: false, target: B });
+  it("ships the tip when the landing is followed by the skip-ci changelog commit", () => {
+    expect(decideTarget({ ...base, later: [changelogCommit(B)] })).toMatchObject({ action: "deploy", target: B });
   });
 
-  it("is superseded when a later commit gets its own CI run", () => {
-    const d = decideTarget({
-      deploySha: A,
-      tip: B,
-      laterMessages: ["docs(changelog): x [skip ci]", "feat(cloud): something (#9)"],
+  it("blocks a skip-ci commit that changes code: it was never gated", () => {
+    const hotfix = { sha: B, message: "fix(cloud): hotfix [skip ci]", files: ["apps/cloud/src/x.ts"] };
+    const d = decideTarget({ ...base, later: [hotfix] });
+    expect(d).toMatchObject({ action: "blocked", target: A });
+    expect(d.reason).toContain("outside");
+  });
+
+  it("is superseded when a later commit has its own ci run", () => {
+    const d = decideTarget({ ...base, tip: C, later: [changelogCommit(B), featCommit(C)], ciRun: runs({ [C]: green }) });
+    expect(d).toMatchObject({ action: "superseded", target: A });
+  });
+
+  it("blocks when a later commit has no ci run (GitHub reads the skip marker only on a push's head commit)", () => {
+    // feat B and the changelog C pushed together: C's marker skipped ci for B too.
+    const d = decideTarget({ ...base, tip: C, later: [featCommit(B), changelogCommit(C)], ciRun: runs({}) });
+    expect(d).toMatchObject({ action: "blocked", target: A });
+    expect(d.reason).toContain("no ci run");
+  });
+
+  it("never deploys a sha that is no longer on main", () => {
+    expect(decideTarget({ ...base, onMain: false, later: [] })).toMatchObject({ action: "superseded", target: A });
+  });
+});
+
+describe("pickDispatchSha", () => {
+  it("passes over skip-ci commits to the newest green ci'd one", () => {
+    expect(pickDispatchSha([C, B, A], runs({ [B]: green }))).toEqual({
+      deploySha: B,
+      reason: "newest green ci'd commit on main",
     });
-    expect(d).toMatchObject({ skip: true, target: A });
+  });
+
+  it("refuses when main's newest ci'd commit failed or is still running", () => {
+    expect(pickDispatchSha([B, A], runs({ [B]: { status: "completed", conclusion: "failure" }, [A]: green })).deploySha).toBeNull();
+    expect(pickDispatchSha([B], runs({ [B]: { status: "in_progress", conclusion: null } })).reason).toContain("still running");
+  });
+
+  it("refuses when no recent commit has a ci run", () => {
+    expect(pickDispatchSha([B, A], runs({})).deploySha).toBeNull();
   });
 });
