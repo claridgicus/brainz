@@ -77,7 +77,7 @@ const FULL_STEPS = [
     ],
   },
   {
-    name: "integration tests (Claude Code plugin script)",
+    name: "integration tests (Claude plugins)",
     cmd: "npm",
     args: ["run", "test:integrations"],
   },

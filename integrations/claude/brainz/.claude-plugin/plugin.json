@@ -1,0 +1,24 @@
+{
+  "name": "brainz",
+  "displayName": "Brainz",
+  "version": "1.0.0",
+  "description": "Your product's specs, decisions and tasks in Claude. Connects the Brainz knowledge graph (brainz.brownmatter.ai) and teaches Claude to pull a briefing before it works, record what it decides, and work a shared task pile with your team and other agents.",
+  "author": {
+    "name": "Brownmatter",
+    "url": "https://brownmatter.ai"
+  },
+  "homepage": "https://brownmatter.ai/docs#cowork",
+  "repository": "https://github.com/claridgicus/brainz",
+  "license": "MIT",
+  "icon": ".claude-plugin/icon.png",
+  "privacyPolicyUrl": "https://brownmatter.ai/privacy",
+  "termsOfServiceUrl": "https://brownmatter.ai/terms",
+  "keywords": [
+    "brainz",
+    "knowledge graph",
+    "product specs",
+    "decisions",
+    "tasks",
+    "context"
+  ]
+}

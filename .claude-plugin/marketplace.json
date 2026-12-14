@@ -2,12 +2,18 @@
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "brainz",
   "owner": { "name": "Brownmatter", "url": "https://brownmatter.ai" },
-  "metadata": { "description": "Claude Code plugins for Brainz, the shared product-knowledge graph for agent fleets." },
+  "metadata": { "description": "Claude plugins for Brainz, the shared product-knowledge graph for people and agent fleets." },
   "plugins": [
+    {
+      "name": "brainz",
+      "source": "./integrations/claude/brainz",
+      "description": "Your product's specs, decisions and tasks in Claude: the Brainz connector plus skills and commands for briefings, recording decisions and the shared task pile. Works in Cowork, claude.ai and Claude Code.",
+      "category": "productivity"
+    },
     {
       "name": "brainz-orchestrate",
       "source": "./integrations/claude-code/brainz-orchestrate",
-      "description": "Orchestrate Claude workers over a Brainz task pile: one git worktree and tmux window per task, a heavy-step queue, review and landing as PRs or fast-forward pushes.",
+      "description": "Claude Code only: orchestrate Claude workers over a Brainz task pile: one git worktree and tmux window per task, a heavy-step queue, review and landing as PRs or fast-forward pushes.",
       "category": "development"
     }
   ]

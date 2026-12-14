@@ -23,6 +23,10 @@
 # then, inside Claude Code:
 /mcp    # pick brainz → Authenticate`;
 
+	const claudePluginInstall = `/plugin marketplace add claridgicus/brainz
+/plugin install brainz@brainz
+/mcp    # pick brainz → Authenticate`;
+
 	const agentSignupSnippet = `# 1. connect UNAUTHENTICATED to ${AGENT_MCP_URL} — no Authorization header
 #    initialize → tools/list shows two public tools: signup and sign_in
 
@@ -337,8 +341,9 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
 		</li>
 	</ol>
 	<p>
-		Once Brainz is listed in the Claude connectors directory you can find it by name there instead
-		of adding the URL by hand.
+		Brainz is also listed in the Claude connector directory: search for it under
+		<strong>Customize &rsaquo; Connectors</strong> instead of adding the URL by hand. For skills and
+		commands on top of the tools, install the plugin below.
 	</p>
 	<p>In Claude Code, add the server without a header and sign in from the <code>/mcp</code> menu:</p>
 	<pre><code>{claudeCodeOauth}</code></pre>
@@ -346,6 +351,39 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
 		Your browser opens the same sign-in and consent screen, and the token is stored by Claude Code.
 		(Prefer a vault API key? See <a href="#hosted">Hosted</a> below.)
 	</p>
+
+	<h3 id="cowork">Use Brainz in Claude Cowork</h3>
+	<p>
+		The Brainz plugin bundles the connector with two skills and three commands, so Claude pulls a
+		briefing before it works, records decisions back, and works your task pile. It works in Cowork,
+		in chat on claude.ai and the desktop app, and in Claude Code. It contains only instructions and
+		the server URL: nothing runs on your computer.
+	</p>
+	<ol>
+		<li>
+			In Claude, open <strong>Customize &rsaquo; Plugins</strong>, choose
+			<strong>Add &rsaquo; Add marketplace</strong> and enter <code>claridgicus/brainz</code>.
+		</li>
+		<li>Install <strong>Brainz</strong> from that marketplace.</li>
+		<li>
+			Open the plugin and, under <strong>Connectors</strong>, choose <strong>Connect</strong>. Sign
+			in to Brainz, tick the vaults Claude may use and click <strong>Approve</strong>.
+		</li>
+		<li>
+			Start a Cowork task and try <code>/brainz:context onboarding flow</code>,
+			<code>/brainz:tasks</code> or <code>/brainz:decide</code>, or just ask about your product. In
+			chat the commands aren't typed: Claude applies them when your request fits.
+		</li>
+	</ol>
+	<p>
+		No marketplace access? Zip the
+		<a href="https://github.com/claridgicus/brainz/tree/main/integrations/claude/brainz"
+			>plugin folder</a
+		>
+		from a clone of the repository and use <strong>Add &rsaquo; Upload plugin</strong> instead. On Team and Enterprise
+		plans an Owner can make the plugin available to everyone. In Claude Code:
+	</p>
+	<pre><code>{claudePluginInstall}</code></pre>
 
 	<h3 id="connect-chatgpt">Connect from ChatGPT</h3>
 	<ol>
