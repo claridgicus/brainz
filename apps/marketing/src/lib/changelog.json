@@ -1,10 +1,16 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "aeea9379726debfe09b8834de478903cd46f5285",
+  "mchangelog": "3319b64bf986ebdfc1c23f4786c937f61c1dc1a1",
   "days": [
     {
       "date": "2026-12-14",
       "added": [
+        {
+          "text": "Remember view preferences per account",
+          "pr": 7,
+          "breaking": false,
+          "sha": "3319b64bf986ebdfc1c23f4786c937f61c1dc1a1"
+        },
         {
           "text": "Add a public changelog page and Atom feed",
           "pr": 6,
