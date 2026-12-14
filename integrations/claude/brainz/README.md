@@ -63,7 +63,13 @@ arguments, such as a search query or the text of a concept you save) to
 brainz.brownmatter.ai over OAuth, and only for the vaults you ticked when you
 connected. Brainz never receives your conversation. Read tools change nothing;
 tools that overwrite or delete are marked destructive, so Claude asks first.
-Privacy policy: <https://brownmatter.ai/privacy>. Terms:
+
+Brainz itself also sends vault text to an LLM provider. Dreaming, the nightly
+sweep that tidies each vault (on by default, switched off per vault in its
+settings or with the `dream` tool), sends excerpts of the vault's concepts,
+never your conversation, to Cloudflare Workers AI (Brainz's host) or, if the
+vault owner added their own key, to that Anthropic or OpenAI-compatible
+provider. Privacy policy: <https://brownmatter.ai/privacy>. Terms:
 <https://brownmatter.ai/terms>. Support: support@brownmatter.ai.
 
 ## License
