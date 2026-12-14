@@ -111,15 +111,31 @@ const LEGACY: { prefix: string; name: PrefName; raw?: boolean }[] = [
   { prefix: "brainz:board:epic-collapsed:", name: "board.epicCollapsed" },
 ];
 
+/** Old anchors were stored unrounded; round them as Graph.svelte now saves them. */
+function roundLegacyAnchors(value: unknown): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  const out: Record<string, unknown> = {};
+  for (const [id, a] of Object.entries(value as Record<string, unknown>)) {
+    const { x, y } = (a ?? {}) as { x?: unknown; y?: unknown };
+    out[id] = typeof x === "number" && typeof y === "number" ? { x: Math.round(x), y: Math.round(y) } : a;
+  }
+  return out;
+}
+
 /**
- * Read the old per-browser prefs: `{ prefs, keys }` — the valid values by pref
- * key, and every legacy storage key seen (to remove after migrating). The
- * public viewer's `public:<token>` ids are not vaults: they are neither read nor
- * listed, so they stay in this browser.
+ * Read the old per-browser prefs: `{ prefs, sources }` — the valid values by
+ * pref key, and for each the localStorage key it came from (to remove once the
+ * account holds that pref). A value that doesn't validate (malformed, or an
+ * anchor map over the size cap) is not listed, so it stays in this browser,
+ * where Graph.svelte's fallback still reads anchors. The public viewer's
+ * `public:<token>` ids are not vaults: they are neither read nor listed.
  */
-export function readLegacyPrefs(storage: KeyValueStorage): { prefs: Record<string, unknown>; keys: string[] } {
+export function readLegacyPrefs(storage: KeyValueStorage): {
+  prefs: Record<string, unknown>;
+  sources: Record<string, string>;
+} {
   const prefs: Record<string, unknown> = {};
-  const keys: string[] = [];
+  const sources: Record<string, string> = {};
   const theme = storage.getItem(THEME_KEY);
   if (theme === "light" || theme === "dark") prefs["theme"] = theme;
   const all: string[] = [];
@@ -132,7 +148,6 @@ export function readLegacyPrefs(storage: KeyValueStorage): { prefs: Record<strin
     if (!legacy) continue;
     const vaultId = k.slice(legacy.prefix.length);
     if (vaultId.includes(":")) continue;
-    keys.push(k);
     const raw = storage.getItem(k);
     let value: unknown = raw;
     if (!legacy.raw) {
@@ -142,11 +157,15 @@ export function readLegacyPrefs(storage: KeyValueStorage): { prefs: Record<strin
         continue;
       }
     }
+    if (legacy.name === "graph.anchors") value = roundLegacyAnchors(value);
     const key = prefKey(legacy.name, vaultId);
     const r = validatePref(key, value);
-    if (r.ok) prefs[key] = r.value;
+    if (r.ok) {
+      prefs[key] = r.value;
+      sources[key] = k;
+    }
   }
-  return { prefs, keys };
+  return { prefs, sources };
 }
 
 // ------------------------------------------------------------- the store
@@ -193,7 +212,9 @@ export class PrefsStore {
       }
       this.persistPending();
       writeStorage(this.storage, MIGRATED_KEY, "1");
-      for (const k of legacy.keys) writeStorage(this.storage, k, null);
+      // Each old key is now staged or already set on the account: drop it.
+      // Values that didn't validate were never listed and stay put.
+      for (const source of Object.values(legacy.sources)) writeStorage(this.storage, source, null);
     }
     this.persistPending();
     // Refresh this browser's copy, unless the server's prefs are unknown (then

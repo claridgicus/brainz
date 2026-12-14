@@ -341,15 +341,45 @@ describe("PrefsStore (signed out)", () => {
 });
 
 describe("readLegacyPrefs", () => {
-  it("skips malformed values but still lists their keys for removal", () => {
+  it("lists only the keys whose values it read, so malformed ones stay put", () => {
     const storage = memoryStorage({
       "brainz:graph-types:v1": "{nope",
       "brainz:graph-expand:v1": "sideways",
       "brainz:graph:filter-mode:v2": "manual",
       unrelated: "x",
     });
-    const { prefs, keys } = readLegacyPrefs(storage);
+    const { prefs, sources } = readLegacyPrefs(storage);
     expect(prefs).toEqual({ "vault:v2:graph.filterMode": "manual" });
-    expect(keys.sort()).toEqual(["brainz:graph-expand:v1", "brainz:graph-types:v1", "brainz:graph:filter-mode:v2"]);
+    expect(sources).toEqual({ "vault:v2:graph.filterMode": "brainz:graph:filter-mode:v2" });
+  });
+
+  it("rounds old anchors, which can bring a map under the size cap", () => {
+    const anchors: Record<string, { x: number; y: number }> = {};
+    for (let i = 0; i < 200; i++) anchors[`n${i}`] = { x: i + 0.123456789, y: -i - 0.987654321 };
+    expect(JSON.stringify(anchors).length).toBeGreaterThan(8192);
+    const { prefs } = readLegacyPrefs(memoryStorage({ "brainz:graph:anchors:v1": JSON.stringify(anchors) }));
+    expect((prefs["vault:v1:graph.anchors"] as Record<string, unknown>)["n5"]).toEqual({ x: 5, y: -6 });
+  });
+});
+
+describe("oversized legacy anchors", () => {
+  it("are left in localStorage, not deleted, when they can't become a pref", async () => {
+    const anchors: Record<string, { x: number; y: number }> = {};
+    for (let i = 0; i < 600; i++) anchors[`node-${i}`] = { x: 1000 + i, y: -1000 - i };
+    const raw = JSON.stringify(anchors);
+    const storage = memoryStorage({
+      "brainz:graph:anchors:v1": raw,
+      "brainz:graph:filter-mode:v1": "manual",
+    });
+    const c = clock();
+    const { t, calls } = transport();
+    const store = new PrefsStore({ account: { userId: "u1", prefs: {}, transport: t }, storage, schedule: c.schedule });
+    await c.run();
+    expect(calls.map((x) => x[1])).toEqual(["vault:v1:graph.filterMode"]);
+    expect(store.get("graph.anchors", "v1")).toBeUndefined();
+    // Graph.svelte's fallback still finds the layout; the migrated key is gone.
+    expect(storage.getItem("brainz:graph:anchors:v1")).toBe(raw);
+    expect(storage.getItem("brainz:graph:filter-mode:v1")).toBeNull();
+    expect(storage.getItem(MIGRATED_KEY)).toBe("1");
   });
 });
