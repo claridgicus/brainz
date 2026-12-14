@@ -6,6 +6,7 @@ directories. Nothing here is submitted automatically: submission needs James's o
 | File | What it is |
 |---|---|
 | [`anthropic.md`](anthropic.md) | Claude Connectors Directory: portal steps 1–10 field by field, tool annotations, reviewer instructions, gap check |
+| [`claude-directory/`](claude-directory/) | Claude directory **plugin bundle** (`integrations/claude/brainz`, Cowork + claude.ai + Claude Code): portal fields, data handling, pairing with the connector listing |
 | [`openai.md`](openai.md) | ChatGPT plugin directory: ZIP and portal fields, annotation justifications, test cases, gap check, demo video script |
 | [`openai-plugin/`](openai-plugin/) | The plugin package to zip and upload to platform.openai.com/plugins |
 | [`assets/`](assets/) | Logo: `brainz-tile*` (mark on the app's dark tile; primary icon) and `brainz-mark*` (transparent), as SVG plus PNG at 512/256/128/64/48 px, built from `apps/cloud/src/lib/components/Mark.svelte` with `rsvg-convert` |

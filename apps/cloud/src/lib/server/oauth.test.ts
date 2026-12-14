@@ -500,6 +500,30 @@ describe("client ID metadata documents", () => {
     const v = await validateAuthorizeRequest(d1, params, ISSUER, serving(doc()));
     expect(v.ok).toBe(true);
   });
+
+  it("accepts claude.ai's own document, which claude.ai and Cowork connectors use", async () => {
+    // Verbatim from https://claude.ai/oauth/mcp-oauth-client-metadata (2026-12-14). The extra
+    // jwt-bearer grant type and client_uri must not make the document invalid.
+    const CLAUDE_AI_ID = "https://claude.ai/oauth/mcp-oauth-client-metadata";
+    const live = JSON.stringify({
+      client_id: CLAUDE_AI_ID,
+      client_name: "Claude",
+      client_uri: "https://claude.ai",
+      redirect_uris: [CLAUDE_CALLBACK],
+      grant_types: ["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:jwt-bearer"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+    });
+    const c = await fetchClientMetadataDocument(CLAUDE_AI_ID, serving(live));
+    expect(c).toMatchObject({ kind: "cimd", displayName: "claude.ai", redirectUris: [CLAUDE_CALLBACK] });
+    const v = await validateAuthorizeRequest(
+      fakeD1(),
+      await authorizeParams(CLAUDE_AI_ID, { redirect_uri: CLAUDE_CALLBACK }),
+      ISSUER,
+      serving(live),
+    );
+    expect(v.ok).toBe(true);
+  });
 });
 
 describe("authorize validation", () => {
