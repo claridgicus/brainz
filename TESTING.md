@@ -52,7 +52,8 @@ major, 26) on any box; the scripts run the repo's copy
 is not an npm package: the preflight (`scripts/e2e-preflight.mjs`, run by
 `test:all` and the UI E2E) launches it headless, and when that fails runs
 `agent-browser install` once, which caches Chrome in
-`~/.agent-browser/browsers`. By hand:
+`~/.agent-browser/browsers`. The graph E2E uses a system Chrome when there
+is one, else that cached Chrome. By hand:
 
 ```sh
 nvm use                          # the repo's Node (.nvmrc)

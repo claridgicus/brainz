@@ -3,8 +3,8 @@
 // scripts/graph-perf.mjs and scripts/e2e-graph.mjs. No puppeteer needed.
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import * as path from "node:path";
 
 const CHROME_CANDIDATES = [
@@ -16,9 +16,34 @@ const CHROME_CANDIDATES = [
 	"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 ].filter(Boolean);
 
+/**
+ * The newest Chrome for Testing that `agent-browser install` cached (the UI
+ * E2E preflight fetches one on boxes without a system Chrome), or null.
+ */
+export function agentBrowserChrome() {
+	const dir = path.join(homedir(), ".agent-browser", "browsers");
+	let versions;
+	try {
+		versions = readdirSync(dir).filter((d) => /^chrome-[\d.]+$/.test(d));
+	} catch {
+		return null;
+	}
+	const num = (d) => d.slice("chrome-".length).split(".").map(Number);
+	versions.sort((a, b) => {
+		const [x, y] = [num(a), num(b)];
+		for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (y[i] ?? 0) - (x[i] ?? 0);
+		return 0;
+	});
+	const bins = ["chrome", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"];
+	for (const v of versions) {
+		const bin = bins.map((b) => path.join(dir, v, b)).find((p) => existsSync(p));
+		if (bin) return bin;
+	}
+	return null;
+}
 
 export function findChrome() {
-	return CHROME_CANDIDATES.find((p) => existsSync(p)) ?? null;
+	return CHROME_CANDIDATES.find((p) => existsSync(p)) ?? agentBrowserChrome();
 }
 
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" };

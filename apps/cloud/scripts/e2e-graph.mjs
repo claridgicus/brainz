@@ -21,7 +21,7 @@ import { spawnSync } from "node:child_process";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { findChrome, launch, serveDir } from "../bench/graph/cdp.mjs";
-import { requireTool } from "../../../scripts/e2e-preflight.mjs";
+import { ensureAgentBrowser, requireTool } from "../../../scripts/e2e-preflight.mjs";
 
 const appDir = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -37,13 +37,16 @@ function step(name, ok, detail = "") {
 	}
 }
 
-// No Chrome fails the run (E2E_UI_ALLOW_SKIP=1 skips it knowingly, never in CI).
+// No system Chrome: use agent-browser's (fetched once per box by its
+// preflight). Still none fails the run (E2E_UI_ALLOW_SKIP=1 skips it
+// knowingly, never in CI).
+if (!findChrome()) ensureAgentBrowser();
 if (
 	!requireTool({
 		what: "e2e-graph",
 		found: Boolean(findChrome()),
 		missing: "no Chrome/Chromium found",
-		fix: "install Google Chrome or Chromium, or point CHROME_BIN at one",
+		fix: "install Google Chrome or Chromium, point CHROME_BIN at one, or `npx agent-browser install`",
 	})
 ) {
 	console.log("e2e-graph: 0 passed, 0 failed (skipped)");
