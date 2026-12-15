@@ -234,7 +234,7 @@
 	});
 	const showGource = $derived(viewKind === "gource" && !reducedMotion);
 	// svelte-ignore state_referenced_locally
-	const gourceInitial: GourceShare = parseShare(page.url.searchParams);
+	let gourceInitial = $state<GourceShare>(parseShare(page.url.searchParams));
 	const gourceHistory = $derived.by(() => {
 		const id = vault.id;
 		return taskFeedSource((since, signal) => api.taskEvents(id, { since, limit: 500 }));
@@ -310,6 +310,23 @@
 		egoTrail = nextTrail(egoTrail, id);
 		void select(id);
 	}
+	// Moving to another vault on the same route (a client-side link) keeps
+	// this page component: everything that belongs to the old vault goes —
+	// the ego walk, the selection and panel, and a shared replay's window
+	// (Gource re-reads the new URL; it is keyed per vault, so it remounts).
+	// svelte-ignore state_referenced_locally
+	let shownVaultId = vault.id;
+	$effect.pre(() => {
+		const id = vault.id;
+		if (id === shownVaultId) return;
+		shownVaultId = id;
+		egoTrail = [];
+		selectedId = null;
+		concept = null;
+		conceptError = null;
+		gourceInitial = parseShare(page.url.searchParams);
+	});
+
 	function exitEgo() {
 		const last = egoCenter;
 		egoTrail = [];
@@ -707,17 +724,14 @@
 		flex: none;
 	}
 
-	/* One row of type chips; it scrolls sideways rather than wrapping. */
+	/* Type chips wrap onto a second row on desktop, so none is clipped under
+	   "+ New concept" (with the Gource toggle the row no longer fits at 1440). */
 	.filters {
 		flex: 1 1 0;
 		min-width: 0;
 		display: flex;
 		gap: 4px;
-		flex-wrap: nowrap;
-		overflow-x: auto;
-		scrollbar-width: none;
-		mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
-		padding-right: 24px;
+		flex-wrap: wrap;
 	}
 	.chip {
 		flex: none;
@@ -912,9 +926,15 @@
 			flex: 1 1 auto;
 			max-width: none;
 		}
+		/* Phone: one row that scrolls sideways (wrapping would stack four rows). */
 		.filters {
 			order: 3;
 			flex: 1 0 100%;
+			flex-wrap: nowrap;
+			overflow-x: auto;
+			scrollbar-width: none;
+			mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
+			padding-right: 24px;
 		}
 	}
 	@media (max-width: 860px) {

@@ -628,6 +628,23 @@ async function featuresTreeBrowserSteps() {
   agentBrowser(["eval", `document.querySelector('[data-testid="layout-toggle"] button:nth-child(2)')?.click()`]);
   const cleared = await prefsUntil((p) => !("graph.layoutKind" in p));
   step("browser: back to Radial (the default) clears the pref", cleared !== null, JSON.stringify(cleared));
+
+  // Moving to another vault by a client-side link (same route) resets the ego
+  // walk, the panel and a shared replay's window: none of it belongs there.
+  // A throwaway vault, deleted after so later vault counts are unchanged.
+  const other = await api("POST", "/api/vaults", { body: { name: "Switch Vault", slug: "switch-vault" } });
+  const otherId = other.json?.id;
+  if (otherId) await api("POST", `/api/vaults/${otherId}/concepts`, { body: { title: "Switch concept", body: "A concept in another vault." } });
+  agentBrowser(["open", `${BASE}/v/ui-vault?focus=checkout-epic&view=gource&mode=replay&speed=1000&from=2026-01-01T00:00:00.000Z&to=2026-01-01T00:00:01.000Z`]);
+  const before = await browserUntil(`(() => document.querySelector('.workspace')?.dataset.hydrated === 'true' && document.querySelector('[data-testid="ego-view"]')?.dataset.center === 'checkout-epic' && document.querySelector('[data-testid="gource-scene"]')?.dataset.mode === 'replay' ? 'ready' : '')()`);
+  step("browser: a shared replay link opens Gource in replay with the ego view", before === "ready", before ?? browserDiagnostics());
+  agentBrowser(["eval", `(() => { const a = document.createElement('a'); a.href = '/v/switch-vault'; a.textContent = 'switch'; document.body.append(a); a.click(); })()`]);
+  const after = await browserUntil(`(() => { if (location.pathname !== '/v/switch-vault') return '';
+    const g = document.querySelector('[data-testid="gource-scene"]');
+    return g?.dataset.loaded === 'true' ? JSON.stringify({ ego: !!document.querySelector('[data-testid="ego-view"]'), panel: !!document.querySelector('aside.panel'), mode: g.dataset.mode, concepts: Number(g.dataset.concepts) }) : ''; })()`);
+  const switched = after ? JSON.parse(after) : null;
+  step("browser: switching vaults closes the ego view and the panel and drops the replay window", switched !== null && !switched.ego && !switched.panel && switched.mode === "live" && switched.concepts === 1, after ?? browserDiagnostics());
+  if (otherId) await api("DELETE", `/api/vaults/${otherId}`);
 }
 
 /**

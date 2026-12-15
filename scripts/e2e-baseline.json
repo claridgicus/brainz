@@ -1,5 +1,5 @@
 {
   "cloud-backend-e2e": { "min": 391 },
-  "cloud-ui-e2e": { "min": 149 },
-  "cloud-graph-e2e": { "min": 55 }
+  "cloud-ui-e2e": { "min": 151 },
+  "cloud-graph-e2e": { "min": 57 }
 }

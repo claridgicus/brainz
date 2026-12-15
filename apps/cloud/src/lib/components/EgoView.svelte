@@ -138,8 +138,18 @@
 			{#if n.ring === 1}
 				<line class="edge e1" class:hot={hover === n.id} x1="0" y1="0" x2={n.x} y2={n.y} style="stroke:{colorForRelation(n.relation ?? '')}" />
 				{#if spokeLabels || hover === n.id}
-					<text class="edge-label" x={n.x * 0.55} y={n.y * 0.55 - 4} text-anchor="middle" style="fill:{colorForRelation(n.relation ?? '')}"
-						>{relationLabel(n.relation ?? "", n.dir)}</text
+					{@const lx = n.x * 0.64}
+					{@const ly = n.y * 0.64}
+					{@const deg = (n.angle * 180) / Math.PI}
+					<!-- Along the spoke (kept upright), far enough out to clear the centre title. -->
+					<text
+						class="edge-label"
+						x={lx}
+						y={ly}
+						dy="-4"
+						text-anchor="middle"
+						transform="rotate({(Math.cos(n.angle) >= 0 ? deg : deg + 180).toFixed(2)} {lx.toFixed(1)} {ly.toFixed(1)})"
+						style="fill:{colorForRelation(n.relation ?? '')}">{relationLabel(n.relation ?? "", n.dir)}</text
 					>
 				{/if}
 			{/if}

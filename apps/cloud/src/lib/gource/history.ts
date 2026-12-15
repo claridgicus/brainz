@@ -124,3 +124,38 @@ export function conceptEvents(nodes: readonly GraphNode[]): GourceEvent[] {
 	}
 	return out;
 }
+
+/**
+ * Live mode's reader: reads on from a cursor, never two reads at once (a slow
+ * page must not let the next tick read the same events again and add them
+ * twice). `cursor` is null until the full history has been read.
+ */
+export class LivePoller {
+	cursor: string | null;
+	private inFlight = false;
+
+	constructor(
+		private readonly source: HistorySource,
+		cursor: string | null = null,
+	) {
+		this.cursor = cursor;
+	}
+
+	/** True while a read is outstanding. */
+	get busy(): boolean {
+		return this.inFlight;
+	}
+
+	/** Read what was recorded since the cursor; null when there's no cursor yet or a read is already in flight. */
+	async poll(signal?: AbortSignal): Promise<HistoryRead | null> {
+		if (this.cursor === null || this.inFlight) return null;
+		this.inFlight = true;
+		try {
+			const read = await this.source.readSince(this.cursor, signal);
+			this.cursor = read.cursor;
+			return read;
+		} finally {
+			this.inFlight = false;
+		}
+	}
+}

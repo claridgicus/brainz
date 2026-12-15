@@ -1,6 +1,6 @@
 import type { GraphNode, TaskFeedResultWire } from "@brainz/contracts";
 import { describe, expect, it } from "vitest";
-import { conceptEvents, emptySource, fromTaskFeedEvent, taskFeedSource, type GourceEvent } from "./history";
+import { conceptEvents, emptySource, fromTaskFeedEvent, LivePoller, taskFeedSource, type GourceEvent, type HistorySource } from "./history";
 import { buildTimeline, density, initialTaskStates, Playhead, standingClaims } from "./timeline";
 
 const T0 = Date.parse("2026-12-01T00:00:00.000Z");
@@ -34,6 +34,32 @@ describe("history adapter", () => {
 		const reset = await taskFeedSource(async () => ({ events: [], cursor: "tf1.do.9", hasMore: false, reset: true })).readSince("tf1.do.99");
 		expect(reset).toEqual({ events: [], cursor: "tf1.do.9", reset: true });
 		expect((await emptySource.readAll()).events).toEqual([]);
+	});
+
+	it("never overlaps live reads, so a slow page can't add the same events twice", async () => {
+		let release: () => void = () => {};
+		const calls: string[] = [];
+		const slow: HistorySource = {
+			readAll: async () => ({ events: [], cursor: "c0" }),
+			readSince: (cursor) => {
+				calls.push(cursor);
+				return new Promise((resolve) => {
+					release = () => resolve({ events: [{ at: T0, concept: "t", kind: "edited", actor: null }], cursor: "c1" });
+				});
+			},
+		};
+		const poller = new LivePoller(slow);
+		expect(await poller.poll()).toBeNull(); // no cursor before the full read
+		poller.cursor = "c0";
+		const first = poller.poll();
+		expect(poller.busy).toBe(true);
+		expect(await poller.poll()).toBeNull(); // the next tick while the first is in flight
+		release();
+		expect((await first)?.events).toHaveLength(1);
+		expect(poller.cursor).toBe("c1");
+		expect(calls).toEqual(["c0"]);
+		void poller.poll();
+		expect(calls).toEqual(["c0", "c1"]);
 	});
 
 	it("derives creation and last-write events from concept timestamps", () => {
@@ -115,6 +141,16 @@ describe("timeline", () => {
 		expect(ph.taskState.get("t1")).toBe("taken");
 		ph.seek(T0 + 5 * H);
 		expect(JSON.stringify([...ph.taskState])).toBe(forward);
+	});
+
+	it("reports the stream cursor and the concepts born since a position", () => {
+		const ph = new Playhead(tl).seek(T0 - 1);
+		const at = ph.cursor;
+		expect(ph.bornCount).toBe(0);
+		ph.seek(T0 + 1.5 * H);
+		expect(ph.bornCount).toBe(4);
+		expect(ph.bornSince(at).sort()).toEqual(["dom", "feat", "t1", "t2"]);
+		expect(ph.bornSince(ph.cursor)).toEqual([]);
 	});
 
 	it("seeds pre-log tasks from the graph and their claimants as standing claims", () => {

@@ -127,3 +127,19 @@ export function clockLines(ms: number): { day: string; stamp: string } {
 	const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 	return { day, stamp };
 }
+
+/**
+ * Five scrubber labels across a window: dates ("15 Dec"), or times of day
+ * ("09:30") when the window is under two days (a young vault's history would
+ * otherwise read "15 Dec" five times).
+ */
+export function axisLabels(from: number, to: number): string[] {
+	const span = Math.max(0, to - from);
+	const short = span < 2 * 86_400_000;
+	return [0, 0.25, 0.5, 0.75, 1].map((f) => {
+		const d = new Date(from + f * span);
+		if (!short) return d.toLocaleDateString("en-AU", { day: "numeric", month: "short" });
+		const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+		return f === 0 ? `${d.toLocaleDateString("en-AU", { day: "numeric", month: "short" })} ${hm}` : hm;
+	});
+}

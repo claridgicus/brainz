@@ -151,7 +151,7 @@ export class Playhead {
 	readonly timeline: Timeline;
 	t: number;
 	private i = 0;
-	private bornCount = 0;
+	private bornCount_ = 0;
 	private openCount = 0;
 	readonly taskState = new Map<string, TaskState>();
 	readonly actors = new Map<string, ActorState>();
@@ -183,6 +183,24 @@ export class Playhead {
 		return this;
 	}
 
+	/** Position in the stream: events before it have been applied. */
+	get cursor(): number {
+		return this.i;
+	}
+
+	/** Concepts born so far. */
+	get bornCount(): number {
+		return this.bornCount_;
+	}
+
+	/** Concepts born between stream position `from` and now (oldest first; empty after a rewind past it). */
+	bornSince(from: number): string[] {
+		const out: string[] = [];
+		const s = this.timeline.stream;
+		for (let k = Math.max(0, from); k < this.i; k++) if (s[k]!.kind === "born") out.push(s[k]!.concept);
+		return out;
+	}
+
 	isBorn(id: string): boolean {
 		const at = this.timeline.born.get(id);
 		return at !== undefined && at <= this.t;
@@ -191,19 +209,22 @@ export class Playhead {
 	counts(): SceneCounts {
 		let live = 0;
 		for (const a of this.actors.values()) if (a.holding.size > 0) live++;
-		return { concepts: this.bornCount, openTasks: this.openCount, liveLanes: live };
+		return { concepts: this.bornCount_, openTasks: this.openCount, liveLanes: live };
 	}
 
-	/** Index range of `stream` events in (t - windowMs, t]: the touches still pulsing. */
+	/** The `stream` events in (t - windowMs, t]: the touches still pulsing. */
 	recent(windowMs: number): readonly SceneEvent[] {
-		const s = this.timeline.stream;
-		const from = lowerBound(s, this.t - windowMs, this.i);
-		return s.slice(from, this.i);
+		return this.timeline.stream.slice(this.recentStart(windowMs), this.i);
+	}
+
+	/** Index of the first `stream` event in (t - windowMs, t] (`cursor` ends the range); no copy. */
+	recentStart(windowMs: number): number {
+		return lowerBound(this.timeline.stream, this.t - windowMs, this.i);
 	}
 
 	private reset() {
 		this.i = 0;
-		this.bornCount = 0;
+		this.bornCount_ = 0;
 		this.openCount = 0;
 		this.taskState.clear();
 		this.actors.clear();
@@ -237,7 +258,7 @@ export class Playhead {
 	private apply(e: SceneEvent) {
 		const isTask = this.timeline.typeOf.get(e.concept) === "task";
 		if (e.kind === "born") {
-			this.bornCount++;
+			this.bornCount_++;
 			if (isTask) {
 				const init = this.initialState.get(e.concept) ?? "open";
 				this.setTask(e.concept, init);

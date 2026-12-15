@@ -908,7 +908,22 @@
 		const w = svg.clientWidth || 900;
 		const h = svg.clientHeight || 600;
 		const R = Math.max(120, radialExtent());
-		return Math.min(1.4, (Math.min(w, h) / (2 * R)) * 0.96);
+		// Sector labels keep their screen size: on a narrow canvas (a phone),
+		// leave room beside the disc for the widest one set at the side.
+		const side = Math.min(w * 0.3, sideLabelPx());
+		return Math.min(1.4, (Math.min(w - 2 * side, h) / (2 * R)) * 0.96);
+	}
+	/** Screen width of the widest sector label that sits left or right of the disc (estimate, px). */
+	function sideLabelPx(): number {
+		if (!rl) return 0;
+		let px = 0;
+		for (const sct of rl.sectors) {
+			const mid = (sct.a0 + sct.a1) / 2;
+			if (Math.abs(Math.cos(mid)) < 0.3) continue;
+			const title = nodeById.get(sct.id)?.title ?? sct.id;
+			px = Math.max(px, Math.min(title.length, 26) * 8.5 * Math.abs(Math.cos(mid)));
+		}
+		return px;
 	}
 
 	/** Outermost radius worth framing: the last ring plus room for sector labels. */
@@ -2623,13 +2638,13 @@
 		border-radius: var(--radius);
 		pointer-events: none;
 	}
-	/* Phone: the legend moves to the top-right corner, clear of the stats bar,
-	   and scrolls when the relations on screen don't fit (none are hidden). */
+	/* Phone: the legend sits above the stats bar and scrolls when the relations
+	   on screen don't fit (none are hidden). */
 	@media (max-width: 640px) {
 		.edge-legend {
-			top: 12px;
-			bottom: auto;
-			max-height: 40%;
+			/* Above the stats bar (two lines on a phone), clear of the layout caption top-left. */
+			bottom: 72px;
+			max-height: 30%;
 			overflow-y: auto;
 			overscroll-behavior: contain;
 			touch-action: pan-y;

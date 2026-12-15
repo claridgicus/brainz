@@ -8,7 +8,7 @@
 	import type { ConceptTypeEntry, GraphNode, GraphPayload } from "@brainz/contracts";
 	import { onMount } from "svelte";
 	import { radialLayout } from "$lib/graph-radial";
-	import { conceptEvents, type GourceEvent, type HistorySource } from "$lib/gource/history";
+	import { conceptEvents, LivePoller, type GourceEvent, type HistorySource } from "$lib/gource/history";
 	import { MARK_DATA_URL } from "$lib/gource/mark";
 	import { gourcePalette } from "$lib/gource/palette";
 	import { GourceRenderer, VERB, type ActorSprite, type Camera } from "$lib/gource/render";
@@ -27,6 +27,7 @@
 	} from "$lib/gource/scene";
 	import { SPEEDS, rateLabel, replayRate, shareQuery, windowOf, type GourceMode, type GourceShare, type Speed } from "$lib/gource/share";
 	import { buildTimeline, density, initialTaskStates, Playhead, standingClaims } from "$lib/gource/timeline";
+	import { axisLabels } from "$lib/gource/scene";
 
 	let {
 		graph,
@@ -68,19 +69,25 @@
 	let follow = $state<string | null>(initial.follow);
 	let epic = $state<string | null>(null);
 	let playing = $state(false);
-	/** Replay playhead (epoch ms); live mode tracks the clock instead. */
+	/**
+	 * Replay playhead (epoch ms); live mode tracks the clock instead. A plain
+	 * variable, not state: it changes every frame, and the HUD reads `frameT`
+	 * (updated a few times a second) instead.
+	 */
 	// svelte-ignore state_referenced_locally
-	let t = $state<number>(initial.t ?? 0);
+	let t: number = initial.t ?? 0;
 	// svelte-ignore state_referenced_locally
 	let range = $state<{ from: number | null; to: number | null }>({ from: initial.from, to: initial.to });
 	let events = $state.raw<GourceEvent[]>([]);
-	let historyCursor: string | null = null;
+	// svelte-ignore state_referenced_locally
+	const poller = new LivePoller(history);
 	let historyError = $state<string | null>(null);
 	let loaded = $state(false);
 	let hoverId = $state<string | null>(null);
 	let autoCamera = $state(true);
 	let copied = $state(false);
 	let recording = $state(false);
+	let exportError = $state<string | null>(null);
 
 	let wrap = $state<HTMLDivElement>();
 	let canvas = $state<HTMLCanvasElement>();
@@ -105,7 +112,7 @@
 			now: Date.now(),
 		}),
 	);
-	const win = $derived(windowOf({ mode, from: range.from, to: range.to, t, speed, follow }, timeline.start, timeline.end));
+	const win = $derived(windowOf({ mode, from: range.from, to: range.to, t: null, speed, follow }, timeline.start, timeline.end));
 	let playhead = $derived(new Playhead(timeline, initialTaskStates(nodesForScene, timeline), standingClaims(nodesForScene, timeline)));
 	const hist = $derived(density(timeline, 180));
 	const actorNames = $derived(timeline.actors);
@@ -127,7 +134,7 @@
 		try {
 			const read = await history.readAll(signal);
 			events = read.events;
-			historyCursor = read.cursor;
+			poller.cursor = read.cursor;
 			historyError = null;
 		} catch (err) {
 			if (!signal.aborted) historyError = "History unavailable: showing concept timestamps only.";
@@ -137,11 +144,13 @@
 	}
 	/** Live: pick up what was recorded since the last read. */
 	async function poll(signal: AbortSignal) {
-		if (historyCursor === null) return;
 		try {
-			const read = await history.readSince(historyCursor, signal);
-			historyCursor = read.cursor;
-			if (read.reset) return void (await loadHistory(signal));
+			const read = await poller.poll(signal);
+			if (!read) return; // no history yet, or the last read is still in flight
+			if (read.reset) {
+				poller.cursor = null;
+				return void (await loadHistory(signal));
+			}
 			if (read.events.length === 0) return;
 			events = [...events, ...read.events];
 			const known = new Set(graph.nodes.map((n) => n.id));
@@ -163,8 +172,26 @@
 	});
 
 	// ------------------------------------------------------------ controls
+	/**
+	 * Tell the page the shareable state, so the address bar always reopens
+	 * this scene (the same window Share range copies). Throttled: browsers cap
+	 * history.replaceState (Safari at 100 calls per 10s), and a scrub fires on
+	 * every pointer move.
+	 */
+	let shareTimer: ReturnType<typeof setTimeout> | null = null;
+	let shareAt = 0;
+	const SHARE_MS = 400;
+	function emitShareNow() {
+		shareTimer = null;
+		shareAt = performance.now();
+		const replay = mode === "replay";
+		onsharechange?.({ mode, from: replay ? win.from : range.from, to: replay ? win.to : range.to, t: replay ? t : null, speed, follow });
+	}
 	function emitShare() {
-		onsharechange?.({ mode, from: range.from, to: range.to, t: mode === "replay" ? t : null, speed, follow });
+		if (shareTimer) return;
+		const wait = Math.max(0, SHARE_MS - (performance.now() - shareAt));
+		if (wait === 0) emitShareNow();
+		else shareTimer = setTimeout(emitShareNow, wait);
 	}
 	function setMode(next: GourceMode) {
 		mode = next;
@@ -182,6 +209,7 @@
 		if (mode === "live") return setMode("replay");
 		if (!playing && t >= win.to) t = win.from;
 		playing = !playing;
+		emitShare();
 	}
 	function seekFraction(f: number) {
 		if (mode === "live") mode = "replay";
@@ -215,6 +243,7 @@
 		else if (e.key === "End") (t = win.to, e.preventDefault());
 		else return;
 		if (mode === "live") mode = "replay";
+		emitShare();
 	}
 
 	async function copyShare() {
@@ -235,8 +264,12 @@
 	/** Can this browser record the canvas? */
 	const canRecord = typeof MediaRecorder !== "undefined" && typeof HTMLCanvasElement !== "undefined" && "captureStream" in HTMLCanvasElement.prototype;
 	let recorder: MediaRecorder | null = null;
+	/** A recording runs at least this long (a short window holds its last frame), so the file is never empty. */
+	const MIN_RECORD_MS = 2500;
+	let recordStart = 0;
 	function exportVideo() {
 		if (!canvas || recording || !canRecord) return;
+		exportError = null;
 		const stream = canvas.captureStream(30);
 		const type = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"].find((m) => MediaRecorder.isTypeSupported(m)) ?? "";
 		recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
@@ -245,6 +278,10 @@
 		recorder.onstop = () => {
 			recording = false;
 			const blob = new Blob(chunks, { type: "video/webm" });
+			if (blob.size === 0) {
+				exportError = "The recording came out empty. Try a longer window or a slower speed.";
+				return;
+			}
 			const a = document.createElement("a");
 			a.href = URL.createObjectURL(blob);
 			a.download = `brainz-${vaultName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-replay.webm`;
@@ -255,10 +292,20 @@
 		t = win.from;
 		playing = true;
 		recording = true;
-		recorder.start(500);
+		recordStart = performance.now();
+		recorder.start(250);
 	}
+	/** Stop now (the Stop button, or leaving the page). */
 	function stopRecording() {
-		if (recorder && recorder.state !== "inactive") recorder.stop();
+		if (!recorder || recorder.state === "inactive") return;
+		recorder.requestData();
+		recorder.stop();
+	}
+	/** The replay reached the window's end: stop once the minimum length has been recorded. */
+	function finishRecording() {
+		const left = MIN_RECORD_MS - (performance.now() - recordStart);
+		if (left <= 0) stopRecording();
+		else setTimeout(stopRecording, left);
 	}
 
 	// ------------------------------------------------------------ camera + input
@@ -311,6 +358,8 @@
 	let liveSentence = $state("");
 	let frameT = $state(0);
 	let counts = $state({ concepts: 0, openTasks: 0, liveLanes: 0 });
+	/** Static-layer re-renders so far (perf checks read it off the element). */
+	let layerRenders = $state(0);
 
 	onMount(() => {
 		if (!canvas || !wrap) return;
@@ -349,7 +398,8 @@
 				t = Math.min(win.to, t + dt * replayRate(speed));
 				if (t >= win.to) {
 					playing = false;
-					if (recording) stopRecording();
+					if (recording) finishRecording();
+					emitShare();
 				}
 			}
 			const ph = playhead.seek(mode === "live" ? Date.now() : t);
@@ -420,6 +470,7 @@
 				lastSentenceAt = now;
 				frameT = ph.t;
 				counts = ph.counts();
+				layerRenders = renderer.layerRenders;
 				const latest = [...ph.actors.values()].sort((x, y) => y.lastAt - x.lastAt)[0];
 				const title = latest ? renderer.node(latest.target)?.title : null;
 				liveSentence = latest && title ? `${latest.name} ${VERB[latest.lastKind] ?? "touched"} ${title}` : "";
@@ -470,9 +521,7 @@
 
 	const clock = $derived(clockLines(frameT || Date.now()));
 	const playFrac = $derived(win.to > win.from ? (Math.min(win.to, Math.max(win.from, frameT)) - win.from) / (win.to - win.from) : 1);
-	const trackLabels = $derived(
-		[0, 0.25, 0.5, 0.75, 1].map((f) => new Date(win.from + f * (win.to - win.from)).toLocaleDateString("en-AU", { day: "numeric", month: "short" })),
-	);
+	const trackLabels = $derived(axisLabels(win.from, win.to));
 </script>
 
 <div
@@ -486,6 +535,7 @@
 	data-open-tasks={counts.openTasks}
 	data-live-lanes={counts.liveLanes}
 	data-t={Math.round(frameT)}
+	data-layer-renders={layerRenders}
 	role="region"
 	aria-label="Gource view of {vaultName}: {counts.concepts} concepts, {counts.openTasks} open tasks, {counts.liveLanes} live lanes"
 >
@@ -542,6 +592,7 @@
 			{/if}
 		</div>
 		{#if historyError}<p class="note">{historyError}</p>{/if}
+		{#if exportError}<p class="note err" role="alert">{exportError}</p>{/if}
 	</div>
 
 	<div class="counters" aria-hidden="true">
@@ -660,6 +711,9 @@
 		margin: 10px 0 0;
 		color: var(--g-faint);
 		font-size: 11px;
+	}
+	.note.err {
+		color: #f2787d;
 	}
 	.seg,
 	.speed {
@@ -853,13 +907,22 @@
 		pointer-events: none;
 	}
 	@media (max-width: 860px) {
+		.clock {
+			left: 14px;
+			top: 14px;
+			right: 14px;
+		}
 		.clock b {
 			font-size: 38px;
 		}
+		/* Under the HUD controls, clear of the wrapped transport at the foot. */
 		.counters {
-			top: auto;
-			bottom: 92px;
-			right: 12px;
+			top: 150px;
+			left: 14px;
+			right: auto;
+		}
+		.counters div {
+			padding: 6px 9px;
 		}
 		.counters b {
 			font-size: 18px;

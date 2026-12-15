@@ -563,6 +563,19 @@ try {
 	await page.evaluate(`document.querySelector('[data-testid="gource-live"]').click()`);
 	const g3 = await until(gs, (v) => v !== null && v.mode === "live" && v.concepts === 5000, 50);
 	step("live shows the whole vault and the lanes still running", g3 !== null && g3.lanes > 0, JSON.stringify(g3));
+	// Live at 5k is the whole tree every frame: the cached layer must keep it cheap.
+	await sleep(800);
+	const liveFrames = await page.evaluate(`new Promise((resolve) => { const f = []; let last = 0; const loop = (t) => { if (last) f.push(t - last); last = t; if (f.length < 90) requestAnimationFrame(loop); else { f.sort((a, b) => a - b); resolve({ n: f.length, p50: f[Math.floor(f.length / 2)], p95: f[Math.floor(f.length * 0.95)] }); } }; requestAnimationFrame(loop); })`);
+	step("5k live holds its frame budget (median frame ≤ 34ms)", liveFrames.p50 <= 34, JSON.stringify(liveFrames));
+
+	console.log("gource: exporting a replay shorter than a recording's minimum (60 days at 1000× ≈ 1.4s) still produces a video");
+	await page.navigate(`${server.url}/?n=300&view=gource&mode=replay&speed=1000`);
+	await until(gs, (v) => v !== null && v.loaded === "true", 200);
+	await page.evaluate(`(() => { window.__exported = null; const orig = URL.createObjectURL; URL.createObjectURL = (b) => { window.__exported = b.size; return orig.call(URL, b); };
+		HTMLAnchorElement.prototype.click = function () {}; document.querySelector('[data-testid="gource-export"]').click(); })()`);
+	const exported = await until(() => page.evaluate("window.__exported"), (v) => v !== null, 120);
+	const exportErr = await page.evaluate(`document.querySelector('[data-testid="gource-scene"] .note.err')?.textContent ?? null`);
+	step("Export video downloads a non-empty .webm for a short replay", typeof exported === "number" && exported > 0, `size=${exported} error=${exportErr}`);
 
 	console.log("ego view: click re-centres (5k concepts, the best-connected hub)");
 	await open("n=5000&mode=all&layout=radial&ego=hub");

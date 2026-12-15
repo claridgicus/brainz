@@ -65,7 +65,9 @@ export interface FrameOptions {
 
 const ROOT_SIZE = 44;
 /** Most pulses drawn per frame (the newest win). */
-export const MAX_PULSES = 220;
+export const MAX_PULSES = 120;
+/** Births fold into the static layer at most this often (ms); in between they draw live. */
+export const APPEND_MS = 250;
 
 /** World radius of a concept's core disc. */
 export function coreRadius(n: Pick<SceneNode, "depth" | "type">): number {
@@ -119,14 +121,11 @@ export class GourceRenderer {
 	private nodes: SceneNode[] = [];
 	private index = new Map<string, number>();
 	private palette: Record<string, string> = {};
-	private readonly sprites = new Map<string, HTMLCanvasElement>();
-	private cacheKey = -1;
-	private branchPaths = new Map<string, Path2D>();
-	private corePaths = new Map<string, Path2D>();
-	private bornIdx: number[] = [];
+	private readonly sprites = new Map<string, CanvasImageSource>();
 	/** Farthest grown concept from the vault (world units): the auto-fit radius. */
 	extent = 0;
 	private grid = new Map<string, number[]>();
+	private domains: SceneNode[] = [];
 	private readonly cell = 64;
 	private mark: HTMLImageElement | null = null;
 	rootLabel = "Vault";
@@ -146,7 +145,8 @@ export class GourceRenderer {
 		this.nodes = [...nodes];
 		this.index = new Map(this.nodes.map((n, i) => [n.id, i]));
 		this.palette = palette;
-		this.cacheKey = -1;
+		this.sceneVersion++;
+		this.domains = this.nodes.filter((n) => n.depth === 1);
 		this.grid.clear();
 		this.nodes.forEach((n, i) => {
 			const key = `${Math.floor(n.x / this.cell)},${Math.floor(n.y / this.cell)}`;
@@ -191,65 +191,217 @@ export class GourceRenderer {
 		return best;
 	}
 
-	private sprite(color: string): HTMLCanvasElement {
+	/**
+	 * The glow sprite for a colour, baked once. An ImageBitmap where the
+	 * browser has OffscreenCanvas: drawing a canvas element snapshots it on
+	 * every drawImage, which dominated a 5k replay's frame.
+	 */
+	private sprite(color: string): CanvasImageSource {
 		let s = this.sprites.get(color);
 		if (s) return s;
-		s = document.createElement("canvas");
-		s.width = s.height = 64;
-		const g = s.getContext("2d")!;
-		const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
-		grad.addColorStop(0, withAlpha(color, 0.55));
-		grad.addColorStop(0.35, withAlpha(color, 0.18));
-		grad.addColorStop(1, withAlpha(color, 0));
-		g.fillStyle = grad;
-		g.fillRect(0, 0, 64, 64);
+		const paint = (g: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D) => {
+			const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+			grad.addColorStop(0, withAlpha(color, 0.6));
+			grad.addColorStop(0.35, withAlpha(color, 0.2));
+			grad.addColorStop(1, withAlpha(color, 0));
+			g.fillStyle = grad;
+			g.fillRect(0, 0, 64, 64);
+		};
+		if (typeof OffscreenCanvas !== "undefined") {
+			const off = new OffscreenCanvas(64, 64);
+			paint(off.getContext("2d")!);
+			s = off.transferToImageBitmap();
+		} else {
+			const c = document.createElement("canvas");
+			c.width = c.height = 64;
+			paint(c.getContext("2d")!);
+			s = c;
+		}
 		this.sprites.set(color, s);
 		return s;
 	}
 
-	/** Rebuild the cached paths when the set of grown concepts changed. */
-	private rebuild(ph: Playhead): void {
-		const born = ph.counts().concepts;
-		if (born === this.cacheKey) return;
-		this.cacheKey = born;
-		this.branchPaths = new Map();
-		this.corePaths = new Map();
-		this.bornIdx = [];
+	/**
+	 * The static layer: branches, glow and cores of every grown concept,
+	 * rendered once into an offscreen canvas at `layerCam` and blitted (scaled
+	 * and shifted to the live camera) every frame. It is re-rendered only when
+	 * the zoom drifts past 10%, the view pans a fifth of the canvas away, the
+	 * canvas resizes, the scene changes or playback rewinds; concepts born
+	 * since are drawn onto it in place (`appendLayer`).
+	 */
+	private layer: HTMLCanvasElement | null = null;
+	private layerCam: Camera = { x: 0, y: 0, k: 1 };
+	private layerSize = { w: 0, h: 0, dpr: 0 };
+	private layerCursor = -1;
+	private layerBorn = -1;
+	private sceneVersion = 0;
+	private layerVersion = -1;
+	private appendedAt = 0;
+	/** Layer re-renders so far (the bench reads it). */
+	layerRenders = 0;
+
+	private needsLayer(ph: Playhead, cam: Camera, w: number, h: number, dpr: number): boolean {
+		if (!this.layer || this.layerVersion !== this.sceneVersion) return true;
+		if (this.layerSize.w !== w || this.layerSize.h !== h || this.layerSize.dpr !== dpr) return true;
+		if (ph.cursor < this.layerCursor) return true; // rewound
+		if (Math.abs(Math.log(cam.k / this.layerCam.k)) > 0.1) return true;
+		const shift = Math.hypot(cam.x - this.layerCam.x, cam.y - this.layerCam.y) * cam.k;
+		return shift > Math.min(w, h) * 0.2;
+	}
+
+	/**
+	 * Draw the concepts born since the layer was rendered onto it, at the
+	 * layer's own camera: a replay grows the tree without re-rendering it.
+	 */
+	private appendLayer(ph: Playhead, w: number, h: number): void {
+		const fresh = ph.bornSince(this.layerCursor);
+		this.layerCursor = ph.cursor;
+		this.layerBorn = ph.bornCount;
+		if (fresh.length === 0) return;
+		const g = this.layer!.getContext("2d")!;
+		const { dpr } = this.layerSize;
+		const cam = this.layerCam;
+		const branches = new Map<string, Path2D>();
+		const cores = new Map<string, Path2D>();
+		const nodes: SceneNode[] = [];
+		const path = (m: Map<string, Path2D>, c: string) => {
+			let p = m.get(c);
+			if (!p) m.set(c, (p = new Path2D()));
+			return p;
+		};
+		for (const id of fresh) {
+			const n = this.node(id);
+			if (!n) continue;
+			nodes.push(n);
+			this.extent = Math.max(this.extent, Math.hypot(n.x, n.y));
+			const color = sceneColor(n.type, this.palette);
+			if (n.parent !== null) this.branchTo(path(branches, color), n);
+			const r = coreRadius(n);
+			const c = path(cores, color);
+			c.moveTo(n.x + r, n.y);
+			c.arc(n.x, n.y, r, 0, Math.PI * 2);
+		}
+		const world = () => g.setTransform(dpr * cam.k, 0, 0, dpr * cam.k, dpr * (w / 2 - cam.x * cam.k), dpr * (h / 2 - cam.y * cam.k));
+		world();
+		g.lineCap = "round";
+		g.globalCompositeOperation = "lighter";
+		for (const [color, p] of branches) {
+			g.strokeStyle = withAlpha(color, 0.12);
+			g.lineWidth = 5 / cam.k;
+			g.stroke(p);
+		}
+		g.globalCompositeOperation = "source-over";
+		for (const [color, p] of branches) {
+			g.strokeStyle = withAlpha(color, 0.45);
+			g.lineWidth = 1.1 / cam.k;
+			g.stroke(p);
+		}
+		g.setTransform(dpr, 0, 0, dpr, 0, 0);
+		g.globalCompositeOperation = "lighter";
+		const many = ph.bornCount > 1500;
+		for (const n of nodes) this.glow(g, n, sceneColor(n.type, this.palette), cam, w, h, many);
+		g.globalCompositeOperation = "source-over";
+		world();
+		for (const [color, p] of cores) {
+			g.fillStyle = color;
+			g.fill(p);
+		}
+	}
+
+	private renderLayer(ph: Playhead, cam: Camera, w: number, h: number, dpr: number): void {
+		if (!this.layer) this.layer = document.createElement("canvas");
+		const L = this.layer;
+		if (L.width !== Math.round(w * dpr) || L.height !== Math.round(h * dpr)) {
+			L.width = Math.round(w * dpr);
+			L.height = Math.round(h * dpr);
+		}
+		const g = L.getContext("2d")!;
+		g.setTransform(1, 0, 0, 1, 0, 0);
+		g.clearRect(0, 0, L.width, L.height);
+		const branches = new Map<string, Path2D>();
+		const cores = new Map<string, Path2D>();
+		const sprites: Array<[SceneNode, string]> = [];
 		let extent = 0;
 		const path = (m: Map<string, Path2D>, c: string) => {
 			let p = m.get(c);
 			if (!p) m.set(c, (p = new Path2D()));
 			return p;
 		};
-		this.nodes.forEach((n, i) => {
-			if (!ph.isBorn(n.id)) return;
-			this.bornIdx.push(i);
+		for (const n of this.nodes) {
+			if (!ph.isBorn(n.id)) continue;
 			extent = Math.max(extent, Math.hypot(n.x, n.y));
 			const color = sceneColor(n.type, this.palette);
-			if (n.parent !== null) {
-				const p = this.position(n.parent) ?? { x: 0, y: 0 };
-				// A gentle radial curve: the control point sits on the child's ray
-				// halfway out, like the radial view's tree edges.
-				const pr = Math.hypot(p.x, p.y);
-				const r = Math.hypot(n.x, n.y);
-				const mr = (pr + r) / 2;
-				const b = path(this.branchPaths, color);
-				b.moveTo(p.x, p.y);
-				b.quadraticCurveTo(mr * Math.cos(n.angle), mr * Math.sin(n.angle), n.x, n.y);
-			}
-			const c = path(this.corePaths, color);
+			if (n.parent !== null) this.branchTo(path(branches, color), n);
 			const r = coreRadius(n);
+			const c = path(cores, color);
 			c.moveTo(n.x + r, n.y);
 			c.arc(n.x, n.y, r, 0, Math.PI * 2);
-		});
+			sprites.push([n, color]);
+		}
 		this.extent = extent;
+		const world = () => g.setTransform(dpr * cam.k, 0, 0, dpr * cam.k, dpr * (w / 2 - cam.x * cam.k), dpr * (h / 2 - cam.y * cam.k));
+		world();
+		g.lineCap = "round";
+		g.globalCompositeOperation = "lighter";
+		for (const [color, p] of branches) {
+			g.strokeStyle = withAlpha(color, 0.12);
+			g.lineWidth = 5 / cam.k;
+			g.stroke(p);
+		}
+		g.globalCompositeOperation = "source-over";
+		for (const [color, p] of branches) {
+			g.strokeStyle = withAlpha(color, 0.45);
+			g.lineWidth = 1.1 / cam.k;
+			g.stroke(p);
+		}
+		g.setTransform(dpr, 0, 0, dpr, 0, 0);
+		g.globalCompositeOperation = "lighter";
+		const many = sprites.length > 1500;
+		for (const [n, color] of sprites) this.glow(g, n, color, cam, w, h, many);
+		g.globalCompositeOperation = "source-over";
+		world();
+		for (const [color, p] of cores) {
+			g.fillStyle = color;
+			g.fill(p);
+		}
+		this.layerCam = { ...cam };
+		this.layerSize = { w, h, dpr };
+		this.layerCursor = ph.cursor;
+		this.layerBorn = ph.bornCount;
+		this.layerVersion = this.sceneVersion;
+		this.layerRenders++;
+	}
+
+	/** A branch from a concept's tree parent: a gentle curve along the child's ray. */
+	private branchTo(p: Path2D | CanvasRenderingContext2D, n: SceneNode): void {
+		const par = this.position(n.parent!) ?? { x: 0, y: 0 };
+		const mr = (Math.hypot(par.x, par.y) + Math.hypot(n.x, n.y)) / 2;
+		p.moveTo(par.x, par.y);
+		p.quadraticCurveTo(mr * Math.cos(n.angle), mr * Math.sin(n.angle), n.x, n.y);
+	}
+
+	/** A concept's glow sprite (skipped for sub-pixel leaves on a big vault). */
+	private glow(g: CanvasRenderingContext2D, n: SceneNode, color: string, cam: Camera, w: number, h: number, many: boolean): void {
+		const r = coreRadius(n) * cam.k;
+		if (many && r < 1 && n.depth > 2) return;
+		const sx = (n.x - cam.x) * cam.k + w / 2;
+		const sy = (n.y - cam.y) * cam.k + h / 2;
+		if (sx < -60 || sy < -60 || sx > w + 60 || sy > h + 60) return;
+		const gr = Math.max(7, r * 5.5);
+		g.drawImage(this.sprite(color), sx - gr, sy - gr, gr * 2, gr * 2);
 	}
 
 	draw(o: FrameOptions): void {
 		const { ctx } = this;
 		const { camera: cam, width: w, height: h, playhead: ph } = o;
 		const dpr = this.canvas.width / Math.max(1, w);
-		this.rebuild(ph);
+		if (this.needsLayer(ph, cam, w, h, dpr)) this.renderLayer(ph, cam, w, h, dpr);
+		// Fold new births into the layer a few times a second, not every frame:
+		// writing to a canvas just drawn from copies its whole buffer.
+		else if (ph.bornCount !== this.layerBorn && o.now - this.appendedAt > APPEND_MS) {
+			this.appendLayer(ph, w, h);
+			this.appendedAt = o.now;
+		}
 
 		// Ground: near-black with a brain-pink bloom behind the vault.
 		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -261,49 +413,58 @@ export class GourceRenderer {
 		const root = toScreen({ x: 0, y: 0 });
 		const rootGlow = Math.max(120, Math.min(420, this.extent * cam.k * 0.5));
 		const vg = ctx.createRadialGradient(root.x, root.y, 0, root.x, root.y, rootGlow);
-		vg.addColorStop(0, withAlpha(DARK.shell, 0.2));
+		vg.addColorStop(0, withAlpha(DARK.shell, 0.22));
 		vg.addColorStop(1, withAlpha(DARK.shell, 0));
 		ctx.fillStyle = vg;
 		ctx.fillRect(0, 0, w, h);
 
-		// World transform for the cached paths.
-		const world = () => ctx.setTransform(dpr * cam.k, 0, 0, dpr * cam.k, dpr * (w / 2 - cam.x * cam.k), dpr * (h / 2 - cam.y * cam.k));
-		world();
-		ctx.lineCap = "round";
-		// Branches: a wide additive glow under a crisp stroke.
-		ctx.globalCompositeOperation = "lighter";
-		for (const [color, p] of this.branchPaths) {
-			ctx.strokeStyle = withAlpha(color, 0.1);
-			ctx.lineWidth = 5 / cam.k;
-			ctx.stroke(p);
-		}
-		ctx.globalCompositeOperation = "source-over";
-		for (const [color, p] of this.branchPaths) {
-			ctx.strokeStyle = withAlpha(color, 0.42);
-			ctx.lineWidth = 1.1 / cam.k;
-			ctx.stroke(p);
-		}
+		// The static layer, mapped from its camera to the live one.
+		const L = this.layer!;
+		const sc = cam.k / this.layerCam.k;
+		const tx = w / 2 - sc * (w / 2) + (this.layerCam.x - cam.x) * cam.k;
+		const ty = h / 2 - sc * (h / 2) + (this.layerCam.y - cam.y) * cam.k;
+		ctx.setTransform(1, 0, 0, 1, 0, 0);
+		ctx.drawImage(L, tx * dpr, ty * dpr, L.width * sc, L.height * sc);
 
-		// Glow sprites (skipped for leaves smaller than a pixel on a big vault).
-		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-		ctx.globalCompositeOperation = "lighter";
-		const many = this.bornIdx.length > 1500;
-		for (const i of this.bornIdx) {
-			const n = this.nodes[i]!;
-			const r = coreRadius(n) * cam.k;
-			if (many && r < 1 && n.depth > 2) continue;
-			const s = toScreen(n);
-			if (s.x < -60 || s.y < -60 || s.x > w + 60 || s.y > h + 60) continue;
-			const g = Math.max(6, r * 5);
-			ctx.drawImage(this.sprite(sceneColor(n.type, this.palette)), s.x - g, s.y - g, g * 2, g * 2);
-		}
-
-		// Cores.
-		ctx.globalCompositeOperation = "source-over";
-		world();
-		for (const [color, p] of this.corePaths) {
-			ctx.fillStyle = color;
-			ctx.fill(p);
+		// Births since the last fold-in, drawn live (one path per colour).
+		const fresh = ph.bornSince(this.layerCursor);
+		if (fresh.length > 0) {
+			const branches = new Map<string, Path2D>();
+			const cores = new Map<string, Path2D>();
+			const path = (m: Map<string, Path2D>, c: string) => {
+				let p = m.get(c);
+				if (!p) m.set(c, (p = new Path2D()));
+				return p;
+			};
+			const freshNodes: SceneNode[] = [];
+			for (const id of fresh) {
+				const n = this.node(id);
+				if (!n) continue;
+				freshNodes.push(n);
+				this.extent = Math.max(this.extent, Math.hypot(n.x, n.y));
+				const color = sceneColor(n.type, this.palette);
+				if (n.parent !== null) this.branchTo(path(branches, color), n);
+				const r = coreRadius(n);
+				const c = path(cores, color);
+				c.moveTo(n.x + r, n.y);
+				c.arc(n.x, n.y, r, 0, Math.PI * 2);
+			}
+			ctx.setTransform(dpr * cam.k, 0, 0, dpr * cam.k, dpr * (w / 2 - cam.x * cam.k), dpr * (h / 2 - cam.y * cam.k));
+			ctx.lineCap = "round";
+			for (const [color, p] of branches) {
+				ctx.strokeStyle = withAlpha(color, 0.45);
+				ctx.lineWidth = 1.1 / cam.k;
+				ctx.stroke(p);
+			}
+			for (const [color, p] of cores) {
+				ctx.fillStyle = color;
+				ctx.fill(p);
+			}
+			ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+			ctx.globalCompositeOperation = "lighter";
+			const many = ph.bornCount > 1500;
+			for (const n of freshNodes) this.glow(ctx, n, sceneColor(n.type, this.palette), cam, w, h, many);
+			ctx.globalCompositeOperation = "source-over";
 		}
 
 		// Task state rings: taken = live green (an agent on it now).
@@ -325,9 +486,10 @@ export class GourceRenderer {
 		// actor also ring. The newest MAX_PULSES draw, so a fast replay of a
 		// busy vault reads as sparks, not a wall of rings.
 		ctx.globalCompositeOperation = "lighter";
-		const recent = ph.recent(o.pulseWindow);
-		for (let i = recent.length - 1, drawn = 0; i >= 0 && drawn < MAX_PULSES; i--) {
-			const e = recent[i]!;
+		const stream = ph.timeline.stream;
+		const first = ph.recentStart(o.pulseWindow);
+		for (let i = ph.cursor - 1, drawn = 0; i >= first && drawn < MAX_PULSES; i--) {
+			const e = stream[i]!;
 			const n = this.node(e.concept);
 			if (!n || !ph.isBorn(n.id)) continue;
 			const born = e.kind === "born";
@@ -382,8 +544,13 @@ export class GourceRenderer {
 		ctx.lineJoin = "round";
 		const label = (text: string, x: number, y: number, align: CanvasTextAlign, font: string, color: string): boolean => {
 			ctx.font = font;
+			ctx.textAlign = align;
 			const tw = ctx.measureText(text).width;
-			const bx = align === "left" ? x : align === "right" ? x - tw : x - tw / 2;
+			let bx = align === "left" ? x : align === "right" ? x - tw : x - tw / 2;
+			// Keep labels on the canvas (a phone's narrow view clips them otherwise).
+			const nx = Math.max(4, Math.min(w - tw - 4, bx));
+			x += nx - bx;
+			bx = nx;
 			if (!boxes.claim(bx - 3, y - 9, tw + 6, 18)) return false;
 			ctx.lineWidth = 4;
 			ctx.strokeStyle = "#070707";
@@ -405,10 +572,7 @@ export class GourceRenderer {
 			const n = id ? this.node(id) : null;
 			if (n && ph.isBorn(n.id)) named(n, "700 12.5px Archivo, sans-serif", DARK.text, false);
 		}
-		for (const i of this.bornIdx) {
-			const n = this.nodes[i]!;
-			if (n.depth === 1) named(n, "800 12.5px Archivo, sans-serif", DARK.text, true);
-		}
+		for (const n of this.domains) if (ph.isBorn(n.id)) named(n, "800 12.5px Archivo, sans-serif", DARK.text, true);
 
 		// Actors: a beam to what they touch, an orb, a mono label and a caption.
 		for (const a of o.actors) {
@@ -461,25 +625,28 @@ export class GourceRenderer {
 			ctx.font = "500 10.5px 'Martian Mono', monospace";
 			ctx.textAlign = "left";
 			const tw = ctx.measureText(a.name).width;
-			boxes.claim(s.x + 12, s.y - 9, tw + 12, 18);
+			// The tag sits right of the orb, or left of it near the canvas's right edge.
+			const lx = s.x + 13 + tw + 10 > w - 4 ? s.x - 13 - tw - 10 : s.x + 13;
+			boxes.claim(lx - 1, s.y - 9, tw + 12, 18);
 			ctx.fillStyle = "rgba(11,11,10,0.82)";
-			ctx.fillRect(s.x + 13, s.y - 9, tw + 10, 18);
+			ctx.fillRect(lx, s.y - 9, tw + 10, 18);
 			ctx.strokeStyle = withAlpha(hue, 0.45);
 			ctx.lineWidth = 1;
-			ctx.strokeRect(s.x + 13.5, s.y - 8.5, tw + 9, 17);
+			ctx.strokeRect(lx + 0.5, s.y - 8.5, tw + 9, 17);
 			ctx.fillStyle = hue;
-			ctx.fillText(a.name, s.x + 18, s.y + 0.5);
+			ctx.fillText(a.name, lx + 5, s.y + 0.5);
 			if (target && a.verb) {
 				const t = target.title.length > 30 ? `${target.title.slice(0, 29)}…` : target.title;
 				ctx.font = "600 11px Archivo, sans-serif";
 				const cap = `${a.verb} · ${t}`;
 				const cw = ctx.measureText(cap).width;
-				if (boxes.claim(s.x + 16, s.y + 9, cw + 4, 16)) {
+				const cx = Math.max(4, Math.min(w - cw - 4, lx + 5));
+				if (boxes.claim(cx - 2, s.y + 9, cw + 4, 16)) {
 					ctx.lineWidth = 3;
 					ctx.strokeStyle = "#070707";
-					ctx.strokeText(cap, s.x + 18, s.y + 17);
+					ctx.strokeText(cap, cx, s.y + 17);
 					ctx.fillStyle = DARK.dim;
-					ctx.fillText(cap, s.x + 18, s.y + 17);
+					ctx.fillText(cap, cx, s.y + 17);
 				}
 			}
 			ctx.globalAlpha = 1;
