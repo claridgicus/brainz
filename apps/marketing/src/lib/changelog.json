@@ -1,6 +1,6 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "07cdda7705951afb3c336bcf7fb7318d97000327",
+  "mchangelog": "af24ef76717bc208eec5976b97d317f24a49021b",
   "days": [
     {
       "date": "2026-12-15",
@@ -19,6 +19,12 @@
         }
       ],
       "fixed": [
+        {
+          "text": "Clear review follow-ups (shared-browser prefs, deploy smoke, feed)",
+          "pr": 13,
+          "breaking": false,
+          "sha": "af24ef76717bc208eec5976b97d317f24a49021b"
+        },
         {
           "text": "Upgrade better-auth to 1.7.30 for the magic-link takeover",
           "pr": 17,
