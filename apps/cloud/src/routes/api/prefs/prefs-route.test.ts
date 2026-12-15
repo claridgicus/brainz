@@ -7,7 +7,7 @@ import type { RequestEvent } from "@sveltejs/kit";
 import { beforeEach, describe, expect, it } from "vitest";
 import { PREF_MAX_KEYS, PREF_VALUE_MAX_BYTES, prefResponseSchema, prefsResponseSchema } from "@brainz/contracts";
 import { fakeD1 } from "$lib/server/fake-d1.testutil";
-import { countPrefWrite, deleteVaultPrefs, PREF_WRITE_LIMIT, PREF_WRITE_WINDOW_MS } from "$lib/server/prefs";
+import { countPrefWrite, deleteUserVaultPrefs, deleteVaultPrefs, PREF_WRITE_LIMIT, PREF_WRITE_WINDOW_MS } from "$lib/server/prefs";
 import { GET } from "./+server";
 import { DELETE, PUT } from "./[key]/+server";
 
@@ -93,6 +93,16 @@ describe("/api/prefs", () => {
     expect((await put("theme", "dark")).status).toBe(409);
     // Updating a key the account already has is still allowed.
     expect((await put("vault:v0:graph.filterMode", "manual")).status).toBe(200);
+    expect(d1.db.prepare(`SELECT COUNT(*) AS n FROM user_prefs WHERE user_id = 'u1'`).get()).toEqual({ n: PREF_MAX_KEYS });
+  });
+
+  it("admits a new key while the account is one under the cap", async () => {
+    const insert = d1.db.prepare(`INSERT INTO user_prefs (user_id, key, value_json, updated_at) VALUES (?, ?, ?, 0)`);
+    for (let i = 0; i < PREF_MAX_KEYS - 1; i++) insert.run("u1", `vault:v${i}:graph.filterMode`, '"auto"');
+    expect((await put("theme", "dark")).status).toBe(200);
+    expect((await put("board.groupBy", "epic")).status).toBe(409);
+    // Other accounts are counted on their own.
+    expect((await put("board.groupBy", "epic", "u2")).status).toBe(200);
   });
 
   it("drops stored rows that no longer validate", async () => {
@@ -130,5 +140,16 @@ describe("deleteVaultPrefs", () => {
     await deleteVaultPrefs(d1, "v1");
     expect(await getAll()).toEqual({ "vault:v10:graph.filterMode": "manual", theme: "dark" });
     expect(await getAll("u2")).toEqual({});
+  });
+});
+
+describe("deleteUserVaultPrefs", () => {
+  it("drops one account's prefs for that vault only", async () => {
+    await put("vault:v1:graph.filterMode", "manual");
+    await put("vault:v1:graph.filterMode", "manual", "u2");
+    await put("vault:v10:graph.filterMode", "manual");
+    await deleteUserVaultPrefs(d1, "u1", "v1");
+    expect(await getAll()).toEqual({ "vault:v10:graph.filterMode": "manual" });
+    expect(await getAll("u2")).toEqual({ "vault:v1:graph.filterMode": "manual" });
   });
 });

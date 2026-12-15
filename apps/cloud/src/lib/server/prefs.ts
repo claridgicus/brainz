@@ -82,26 +82,20 @@ export async function putPref(
 ): Promise<{ key: string; value: unknown; updatedAt: string }> {
   const checked = validatePref(key, value);
   if (!checked.ok) throw new HttpError(400, checked.error);
-  const existing = await db
-    .prepare(`SELECT 1 AS one FROM user_prefs WHERE user_id = ? AND key = ?`)
-    .bind(userId, key)
-    .first();
-  if (!existing) {
-    const n = await db
-      .prepare(`SELECT COUNT(*) AS n FROM user_prefs WHERE user_id = ?`)
-      .bind(userId)
-      .first<{ n: number }>();
-    if (Number(n?.n ?? 0) >= PREF_MAX_KEYS) {
-      throw new HttpError(409, `an account holds at most ${PREF_MAX_KEYS} preferences`);
-    }
-  }
-  await db
+  // One statement, so the cap holds under concurrent writes: a new key is only
+  // inserted while the account is under the cap; an existing key always updates.
+  const row = await db
     .prepare(
-      `INSERT INTO user_prefs (user_id, key, value_json, updated_at) VALUES (?, ?, ?, ?)
-       ON CONFLICT(user_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+      `INSERT INTO user_prefs (user_id, key, value_json, updated_at)
+       SELECT ?, ?, ?, ?
+       WHERE EXISTS (SELECT 1 FROM user_prefs WHERE user_id = ? AND key = ?)
+          OR (SELECT COUNT(*) FROM user_prefs WHERE user_id = ?) < ?
+       ON CONFLICT(user_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+       RETURNING key`,
     )
-    .bind(userId, key, JSON.stringify(checked.value), now.getTime())
-    .run();
+    .bind(userId, key, JSON.stringify(checked.value), now.getTime(), userId, key, userId, PREF_MAX_KEYS)
+    .first();
+  if (!row) throw new HttpError(409, `an account holds at most ${PREF_MAX_KEYS} preferences`);
   return { key, value: checked.value, updatedAt: now.toISOString() };
 }
 
@@ -109,6 +103,15 @@ export async function putPref(
 export async function deletePref(db: PrefsDb, userId: string, key: string): Promise<void> {
   if (!parsePrefKey(key)) throw new HttpError(400, `unknown preference "${key}"`);
   await db.prepare(`DELETE FROM user_prefs WHERE user_id = ? AND key = ?`).bind(userId, key).run();
+}
+
+/** Drop one account's preferences for a vault it can no longer open (left or removed). */
+export async function deleteUserVaultPrefs(db: PrefsDb, userId: string, vaultId: string): Promise<void> {
+  const prefix = `vault:${vaultId}:`;
+  await db
+    .prepare(`DELETE FROM user_prefs WHERE user_id = ? AND substr(key, 1, ?) = ?`)
+    .bind(userId, prefix.length, prefix)
+    .run();
 }
 
 /** Drop every account's preferences for a deleted vault (`vault:<id>:*`). */
