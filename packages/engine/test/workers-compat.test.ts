@@ -11,11 +11,14 @@ import { describe, expect, it } from "vitest";
 describe("workers compatibility", () => {
   const distDir = join(import.meta.dirname, "../dist");
 
-  const jsFiles = readdirSync(distDir).filter((f) => f.endsWith(".js"));
+  const jsFiles = (readdirSync(distDir, { recursive: true }) as string[])
+    .filter((f) => f.endsWith(".js"))
+    .map((f) => f.split("\\").join("/"));
 
   it("built output exists", () => {
     expect(jsFiles.length).toBeGreaterThan(0);
     expect(jsFiles).toContain("index.js");
+    expect(jsFiles).toContain("git/index.js");
   });
 
   const forbidden: [string, RegExp][] = [
