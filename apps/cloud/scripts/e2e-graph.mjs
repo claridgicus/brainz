@@ -554,9 +554,9 @@ try {
 		const d = x.getImageData(Math.floor(w / 2) - 150, Math.floor(h / 2) - 150, 300, 300).data; let n = 0;
 		for (let i = 0; i < d.length; i += 4) if (d[i] + d[i + 1] + d[i + 2] > 120) n++; return n; })()`);
 	step("the scene paints the glowing tree", lit > 200, `${lit} lit px in the centre`);
-	// Scrub back to the first quarter: fewer concepts than now.
+	// Scrub back to the window's first 2% (the playhead is ~17% in by now): fewer concepts than now.
 	await page.evaluate(`(() => { const t = document.querySelector('[data-testid="gource-track"]'); const r = t.getBoundingClientRect();
-		const ev = (type) => new PointerEvent(type, { clientX: r.left + r.width * 0.25, clientY: r.top + r.height / 2, pointerId: 1, bubbles: true });
+		const ev = (type) => new PointerEvent(type, { clientX: r.left + r.width * 0.02, clientY: r.top + r.height / 2, pointerId: 1, bubbles: true });
 		t.dispatchEvent(ev('pointerdown')); t.dispatchEvent(ev('pointerup')); })()`);
 	const g2 = await until(gs, (v) => v !== null && v.concepts < (g1?.concepts ?? 0), 50);
 	step("scrubbing back rewinds the tree", g2 !== null, `${g1?.concepts} → ${g2?.concepts}`);
