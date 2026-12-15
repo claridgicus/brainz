@@ -1,10 +1,16 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "7292f591c1080eb1023f0b6f44df724c7401a155",
+  "mchangelog": "6e5f87621b808e6dc6dffdafe48312cde9cf25bc",
   "days": [
     {
       "date": "2026-12-16",
       "added": [
+        {
+          "text": "Decisions follow tasks through the graph",
+          "pr": 16,
+          "breaking": false,
+          "sha": "6e5f87621b808e6dc6dffdafe48312cde9cf25bc"
+        },
         {
           "text": "Add node-aware 3-way merge for the git data model",
           "pr": 15,
