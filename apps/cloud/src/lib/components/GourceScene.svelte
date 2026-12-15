@@ -480,6 +480,9 @@
 		return () => {
 			cancelAnimationFrame(raf);
 			ro.disconnect();
+			// A share update still pending must not write ?view=gource back after Gource closes.
+			if (shareTimer) clearTimeout(shareTimer);
+			shareTimer = null;
 			stopRecording();
 			renderer = null;
 		};

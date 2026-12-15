@@ -74,6 +74,8 @@
 
 	function onKey(e: KeyboardEvent) {
 		if (e.key !== "Escape" || e.defaultPrevented) return;
+		// An open modal (the concept editor, a delete confirm) owns Escape: it closes first.
+		if (document.querySelector('[aria-modal="true"]')) return;
 		// A modal or an open select owns its own Escape.
 		if ((e.target as HTMLElement | null)?.closest?.("dialog, [role=dialog], select, input, textarea")) return;
 		// The ego view consumes this Escape: nothing under it (the graph's

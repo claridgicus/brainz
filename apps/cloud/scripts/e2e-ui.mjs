@@ -601,6 +601,12 @@ async function featuresTreeBrowserSteps() {
   const egoOpen = await browserUntil(`(() => { const e = document.querySelector('[data-testid="ego-view"]');
     return e?.dataset.center === 'checkout-epic' && document.querySelector('aside.panel h2')?.textContent?.trim() === 'Checkout v2' ? 'ego' : ''; })()`);
   step("browser: Open in graph opens the node's ego view with the panel", egoOpen === "ego", egoOpen ?? browserDiagnostics());
+  // An open modal owns Escape: it closes, the ego view stays.
+  agentBrowser(["eval", `[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '+ New concept')?.click()`]);
+  const modalOpen = await browserUntil(`document.querySelector('[aria-modal="true"]') ? 'open' : ''`);
+  agentBrowser(["eval", `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`]);
+  const modalFirst = await browserUntil(`!document.querySelector('[aria-modal="true"]') && document.querySelector('[data-testid="ego-view"]') ? 'modal-closed' : ''`);
+  step("browser: Esc with the editor open closes the editor, not the ego view", modalOpen === "open" && modalFirst === "modal-closed", `${modalOpen} ${modalFirst ?? browserDiagnostics()}`);
   agentBrowser(["eval", `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`]);
   const focused = await browserUntil(focusedExpr);
   const whyNot = () =>
@@ -608,6 +614,8 @@ async function featuresTreeBrowserSteps() {
       focused: document.querySelector('svg g.node.focused')?.dataset.id ?? null, nodes: document.querySelectorAll('svg g.node').length,
       off: (() => { const g = document.querySelector('svg g.node.focused'); const svg = g?.ownerSVGElement; if (!g || !svg) return null; const a = g.getBoundingClientRect(), b = svg.getBoundingClientRect(); return Math.round(Math.hypot(a.x + a.width / 2 - (b.x + b.width / 2), a.y + a.height / 2 - (b.y + b.height / 2))); })() })`]);
   step("browser: Esc leaves the ego view for the graph, focused and centred on the node", focused === "centred", focused ?? `${whyNot()} ${browserDiagnostics()}`);
+  const noFocusParam = await browserUntil(`new URLSearchParams(location.search).has('focus') ? '' : 'dropped'`);
+  step("browser: leaving the ego view drops ?focus from the address bar", noFocusParam === "dropped", noFocusParam ?? browserDiagnostics());
 
   // Gource: the third layout reads the vault's real task feed and is stored as graph.layoutKind.
   agentBrowser(["eval", `document.querySelector('[data-testid="layout-gource"]')?.click()`]);

@@ -325,11 +325,19 @@
 		concept = null;
 		conceptError = null;
 		gourceInitial = parseShare(page.url.searchParams);
+		// The old vault's ?focus is not this vault's (the Graph is keyed per vault and remounts).
+		initialFocus = null;
 	});
 
 	function exitEgo() {
 		const last = egoCenter;
 		egoTrail = [];
+		// A reload shouldn't re-enter the ego view: drop ?focus from the address bar.
+		if (page.url.searchParams.has("focus")) {
+			const url = new URL(page.url);
+			url.searchParams.delete("focus");
+			replaceState(url, page.state);
+		}
 		// Back on the graph, focused and centred on the concept the walk ended
 		// on. Next frame, once the key or click that closed the view has run its
 		// course (the graph's own Escape clears focus).
@@ -375,7 +383,7 @@
 	// that concept's ego view, selected. The Graph underneath also focuses and
 	// centres it (`initialFocusId`), for when the ego view is closed.
 	// svelte-ignore state_referenced_locally
-	const initialFocus = data.focus && nodeById(data.focus) ? data.focus : null;
+	let initialFocus = $state<string | null>(data.focus && nodeById(data.focus) ? data.focus : null);
 	/** The e2e journey's "clicks are live" marker. */
 	let mounted = $state(false);
 	onMount(() => {
@@ -568,6 +576,8 @@
 					<div class="gource-boot" data-testid="gource-scene" data-loaded="false"></div>
 				{/if}
 			{:else}
+				<!-- Keyed per vault: a same-route vault switch starts a fresh graph (focus, zoom, LOD). -->
+				{#key vault.id}
 				<Graph
 					bind:this={graphRef}
 					graph={shownGraph}
@@ -588,6 +598,7 @@
 						graphLayoutFor = shownGraph;
 					}}
 				/>
+				{/key}
 			{/if}
 
 			{#if egoCenter}
