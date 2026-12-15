@@ -72,6 +72,8 @@ interface FakeVault extends VaultClient {
     concepts: Set<string>;
     deletes: string[];
     dream: Record<string, unknown>;
+    /** ack_decisions calls the fake saw. */
+    acks: { id: string; by?: string }[];
   };
 }
 
@@ -81,6 +83,7 @@ function fakeVault(): FakeVault {
     lastSyncedAt: null,
     dream: {},
     upserts: [],
+    acks: [],
     concepts: new Set(["lead-scoring", "junk-node"]),
     deletes: [],
     tasks: [
@@ -311,6 +314,9 @@ function fakeVault(): FakeVault {
           truncated: false,
           approxTokens: 8,
         },
+        decisions: [],
+        decisionsTotal: 0,
+        decisionsSince: [],
       };
     },
     completeTask: async (args) => {
@@ -402,6 +408,15 @@ function fakeVault(): FakeVault {
       const t = state.tasks.find((x) => x.id === id);
       if (!t) throw new VaultDoError(`unknown task: ${id}`, 404);
       return { task: { ...taskMeta(t), tags: [], body: "b" } };
+    },
+    taskDecisions: async ({ id }) => {
+      if (!state.tasks.some((x) => x.id === id)) throw new VaultDoError(`no task with id "${id}"`, 404);
+      return { task: id, decisions: [], decisionsTotal: 0, decisionsSince: [] };
+    },
+    ackDecisions: async ({ id, by }) => {
+      if (!state.tasks.some((x) => x.id === id)) throw new VaultDoError(`no task with id "${id}"`, 404);
+      state.acks.push({ id, ...(by !== undefined ? { by } : {}) });
+      return { task: id, ackedAt: "2026-02-03T00:00:00.000Z", acked: [] };
     },
   };
   return vault;
@@ -579,6 +594,23 @@ describe("task tools", () => {
     expect(reset.reset).toBe(true);
     const bad = await client.callTool({ name: "task_events", arguments: { epic: "ghost" } });
     expect(bad.isError).toBe(true);
+  });
+
+  it("ack_decisions acks as the caller's label and parses; unknown tasks are isError", async () => {
+    const result = await client.callTool({ name: "ack_decisions", arguments: { taskId: "task-a", by: "fleet-1" } });
+    expect(result.isError ?? false).toBe(false);
+    const payload = JSON.parse(textBlocks(result)[0]);
+    expect(getMcpTool("ack_decisions").outputSchema.safeParse(payload).success).toBe(true);
+    expect(payload.task).toBe("task-a");
+    expect(vault.state.acks.at(-1)).toEqual({ id: "task-a", by: "fleet-1" });
+    expect((await client.callTool({ name: "ack_decisions", arguments: { taskId: "nope" } })).isError).toBe(true);
+  });
+
+  it("take_task carries the inherited decision fields", async () => {
+    const payload = JSON.parse(textBlocks(await client.callTool({ name: "take_task", arguments: { id: "task-a" } }))[0]);
+    expect(getMcpTool("take_task").outputSchema.safeParse(payload).success).toBe(true);
+    expect(payload.decisions).toEqual([]);
+    expect(payload.decisionsSince).toEqual([]);
   });
 
   it("set_lane / clear_lane return the task without its body; unknown ids are isError", async () => {
@@ -1338,6 +1370,7 @@ describe("public-vault viewer surface (only: PUBLIC_VAULT_READ_TOOL_NAMES)", () 
     "task_events",
     "set_lane",
     "clear_lane",
+    "ack_decisions",
   ];
 
   it("exposes EXACTLY the read tools — no write/onboard/task/claim tools", async () => {

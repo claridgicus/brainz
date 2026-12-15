@@ -2,7 +2,7 @@
 	import Icon from "$lib/components/Icon.svelte";
 	// The vault workspace: force-directed graph + concept panel + editor +
 	// search + type filters + stats bar.
-	import type { ApiConcept, ConceptTypeEntry, GraphNode, GraphPayload } from "@brainz/contracts";
+	import type { ApiConcept, ConceptTypeEntry, GraphNode, GraphPayload, TaskDecisionsResponse } from "@brainz/contracts";
 	import { ApiError, createApi, roleOf, type UpsertConceptBody, type VaultStats } from "$lib/api";
 	import { colorForType, typeColorsFromRegistry } from "$lib/graph-data";
 	import {
@@ -218,12 +218,33 @@
 		incoming: selectedId ? graph.edges.filter((e) => e.to === selectedId) : [],
 	});
 
+	// The selected task's inherited decisions (SPEC.md "Decision flow"); best-effort.
+	let decisions = $state<TaskDecisionsResponse | null>(null);
+	async function loadDecisions(id: string) {
+		try {
+			const loaded = await api.taskDecisions(vault.id, id);
+			if (selectedId === id) decisions = loaded;
+		} catch {
+			if (selectedId === id) decisions = null;
+		}
+	}
+	async function ackDecisions(id: string) {
+		try {
+			await api.ackDecisions(vault.id, id);
+		} catch {
+			/* reloading shows the truth */
+		}
+		await loadDecisions(id);
+	}
+
 	async function select(id: string) {
 		selectedId = id;
 		concept = null;
+		decisions = null;
 		conceptError = null;
 		const node = nodeById(id);
 		if (!node || node.pending) return;
+		if (node.type === "task") void loadDecisions(id);
 		conceptLoading = true;
 		try {
 			const loaded = await api.getConcept(vault.id, id);
@@ -246,6 +267,7 @@
 	function closePanel() {
 		selectedId = null;
 		concept = null;
+		decisions = null;
 	}
 
 	// `?focus=<id>` (the feature tree's "Open in graph"): open with that concept
@@ -469,6 +491,8 @@
 				{titleFor}
 				colors={typeColors}
 				readonly={!canEdit}
+				{decisions}
+				onackdecisions={canEdit ? () => void ackDecisions(selectedNode.id) : undefined}
 				focused={focusId !== null && focusId === selectedId}
 				onfocustoggle={() => (focusId = focusId === selectedId ? null : selectedId)}
 				onnavigate={navigate}

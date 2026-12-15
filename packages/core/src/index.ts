@@ -15,6 +15,7 @@ export type {
 } from "@brainz/engine";
 
 export { Vault } from "./vault.js";
+export type { DecisionNudge, TaskDecisionFields } from "./vault.js";
 export {
   ONBOARDING_NOTICE,
   ONBOARDING_NUDGE,
@@ -46,6 +47,14 @@ export {
 export type { DreamDiaryEntry, DreamLlm, DreamOptions, DreamTrigger } from "@brainz/engine";
 export type { LocalDreamOp, LocalDreamRecord } from "./dream.js";
 export { UnknownScopeError, BurndownInputError } from "@brainz/engine";
+export {
+  DECISION_FLOW_CONTEXT_TASKS,
+  DecisionGraph,
+  decisionsMark,
+  decisionsSection,
+  withDecisionsSection,
+} from "@brainz/engine";
+export type { InheritedDecision, ScopeSuggestion } from "@brainz/engine";
 export type { BurndownOptions, BurndownResult, TaskEvent } from "@brainz/engine";
 export type {
   SessionHookClient,

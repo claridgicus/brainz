@@ -42,6 +42,7 @@
         "take_task",
         "complete_task",
         "create_task",
+        "ack_decisions",
         "create_vault"
       ],
       "oauthMultiVaultExtraTools": [
@@ -69,6 +70,7 @@
         "take_task",
         "complete_task",
         "create_task",
+        "ack_decisions",
         "claim"
       ],
       "agentEndpoint": "https://brainz.brownmatter.ai/mcp/agent",

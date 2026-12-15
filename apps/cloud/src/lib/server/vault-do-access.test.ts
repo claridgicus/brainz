@@ -185,7 +185,7 @@ describe("VaultDO last accessed", () => {
     expect(accessOf(db, "login")?.by).toBe("x");
     expect(
       (db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string }).value,
-    ).toBe("13");
+    ).toBe("14");
   });
 });
 

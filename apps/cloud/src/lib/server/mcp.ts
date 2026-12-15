@@ -222,13 +222,26 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
     get_concept: async ({ id, accessedBy }) =>
       guarded(async () => {
         const by = await accessorFor(accessedBy);
-        const { concept } = await vault.getConcept(id, by === undefined ? {} : { accessedBy: by });
+        const { concept } = await vault.getConcept(id, {
+          decisions: true,
+          ...(by === undefined ? {} : { accessedBy: by }),
+        });
         if (!concept) {
           return fail(
             `no concept with id "${id}" — use search_concepts or list_concepts to find valid ids`,
           );
         }
-        const { neighbors, body, createdAt, updatedAt, ...meta } = concept;
+        const {
+          neighbors,
+          body,
+          createdAt,
+          updatedAt,
+          decisions,
+          decisionsTotal,
+          decisionsSince,
+          decisionsAckedAt,
+          ...meta
+        } = concept;
         return ok({
           ...meta,
           ...(createdAt !== undefined ? { createdAt } : {}),
@@ -236,6 +249,9 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
           filePath: syntheticFilePath(concept.id),
           body,
           neighbors,
+          // Tasks: the decisions they inherit (SPEC.md "Decision flow").
+          ...(decisions !== undefined ? { decisions, decisionsTotal, decisionsSince } : {}),
+          ...(decisionsAckedAt !== undefined ? { decisionsAckedAt } : {}),
         });
       }),
 
@@ -305,7 +321,7 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
       relations,
     }) =>
       guarded(async () => {
-        const { concept } = await vault.upsertConcept({
+        const { concept, warning, suggestedScopes } = await vault.upsertConcept({
           id,
           title,
           body,
@@ -339,6 +355,8 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
           ...(concept.endDate !== undefined ? { endDate: concept.endDate } : {}),
           ...(concept.estimate !== undefined ? { estimate: concept.estimate } : {}),
           filePath: syntheticFilePath(concept.id),
+          // A decision linked to nothing (SPEC.md "Decision flow").
+          ...(warning !== undefined ? { warning, suggestedScopes: suggestedScopes ?? [] } : {}),
         });
       }),
 
@@ -700,6 +718,17 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
         try {
           const result = await vault.takeTask({ id, takenBy });
           return ok(result);
+        } catch (err) {
+          if (err instanceof VaultDoError) return fail(err.message);
+          throw err;
+        }
+      }),
+
+    ack_decisions: async ({ taskId, by }) =>
+      guarded(async () => {
+        try {
+          const label = (await accessorFor(by)) ?? by;
+          return ok(await vault.ackDecisions({ id: taskId, ...(label !== undefined ? { by: label } : {}) }));
         } catch (err) {
           if (err instanceof VaultDoError) return fail(err.message);
           throw err;

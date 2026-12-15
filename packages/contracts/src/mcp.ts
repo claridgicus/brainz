@@ -20,6 +20,12 @@ import {
   taskFeedResultSchema,
 } from "./task-feed.js";
 import {
+  ackDecisionsInputSchema,
+  ackDecisionsOutputSchema,
+  decisionFlowFields,
+  decisionNudgeFields,
+} from "./decisions.js";
+import {
   CONCEPT_STATUSES,
   CONCEPT_TYPES,
   TASK_STATUSES,
@@ -525,6 +531,11 @@ export const getConceptOutputSchema = toolConceptMetaSchema.extend({
   updatedAt: z.string().optional(),
   filePath: z.string(),
   body: z.string(),
+  /** Tasks only (SPEC.md "Decision flow"): the decisions the task inherits. */
+  decisions: decisionFlowFields.decisions.optional(),
+  decisionsTotal: decisionFlowFields.decisionsTotal.optional(),
+  decisionsSince: decisionFlowFields.decisionsSince.optional(),
+  decisionsAckedAt: decisionFlowFields.decisionsAckedAt,
   neighbors: z.array(
     toolConceptMetaSchema.extend({
       relation: z.string(),
@@ -568,6 +579,7 @@ export const getContextOutputSchema = z
 
 export const upsertConceptOutputSchema = toolConceptMetaSchema.extend({
   filePath: z.string(),
+  ...decisionNudgeFields,
 });
 
 export const deleteConceptOutputSchema = z
@@ -892,6 +904,10 @@ export const taskMetaSchema = toolConceptMetaSchema.extend({
    * board flag stuck claims. Absent/false for fresh claims and non-taken tasks.
    */
   staleClaim: z.boolean().optional(),
+  /** list_tasks (SPEC.md "Decision flow"): how many decisions the task inherits (absent = none). */
+  decisionCount: z.number().int().optional(),
+  /** list_tasks: how many of them are new since it was taken or last acknowledged (absent = none). */
+  newDecisionCount: z.number().int().optional(),
 });
 
 export const listTasksOutputSchema = z
@@ -918,6 +934,12 @@ export const takeTaskOutputSchema = z
         approxTokens: z.number(),
       })
       .strict(),
+    /**
+     * The decisions the task inherits (SPEC.md "Decision flow"), also listed
+     * at the top of `context.markdown`. `decisionsSince` holds the ones new
+     * since the previous claim or acknowledgement (empty on a first take).
+     */
+    ...decisionFlowFields,
   })
   .strict();
 
@@ -925,8 +947,10 @@ export const completeTaskOutputSchema = z
   .object({
     task: taskMetaSchema,
     reminder: z.string(),
+    ...decisionNudgeFields,
   })
   .strict();
+
 
 /** set_lane / clear_lane respond with the task as stored after the write. */
 export const laneOutputSchema = z
@@ -1061,7 +1085,10 @@ export const MCP_TOOLS = [
       "(each with the relation that connects it). Use after search_concepts or when another note " +
       "wiki-links an id you need in full. The neighbors list tells you what to fetch next. " +
       "If you don't know the id, use search_concepts instead. The read is recorded as the concept's " +
-      "last access (lastAccessedAt / lastAccessedBy); the values returned are from before this read.",
+      "last access (lastAccessedAt / lastAccessedBy); the values returned are from before this read. " +
+      "On a task it also returns the decisions and constraints the task inherits from itself and its " +
+      "ancestors (`decisions`, with where each came from) and `decisionsSince`, the ones new since it " +
+      "was taken or last acknowledged (ack_decisions).",
     inputSchema: getConceptInputSchema,
     outputSchema: getConceptOutputSchema,
     annotations: READ_ONLY_TOOL,
@@ -1086,7 +1113,8 @@ export const MCP_TOOLS = [
       "expanded through the graph and trimmed to a token budget. The briefing is self-contained, so it " +
       "can be handed to another agent or pasted into a prompt as-is. The final JSON line reports which " +
       "concept ids were included, whether the bundle was truncated, and its approximate token count. " +
-      "Provide at least one of `query` or `ids`. Every included concept records a last access.",
+      "Provide at least one of `query` or `ids`. Every included concept records a last access. A task " +
+      "passed in `ids` gets a Decisions section listing the decisions it inherits from its ancestors.",
     inputSchema: getContextInputSchema,
     outputSchema: getContextOutputSchema,
     annotations: READ_ONLY_TOOL,
@@ -1099,7 +1127,9 @@ export const MCP_TOOLS = [
       "Use to capture new product knowledge discovered during a task — a decision made, a constraint hit, " +
       "a pattern adopted — so future agents can find it. Omit `id` to derive a slug from the title; pass " +
       "an existing id to update that note. Body is markdown; [[wiki-links]] to other concept ids create " +
-      "graph edges. Returns the saved concept's metadata.",
+      "graph edges. Returns the saved concept's metadata. A decision or constraint linked to nothing " +
+      "comes back with a `warning` and `suggestedScopes`: tasks inherit decisions only through links to " +
+      "themselves or their feature, epic or domain.",
     inputSchema: upsertConceptInputSchema,
     outputSchema: upsertConceptOutputSchema,
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
@@ -1221,7 +1251,8 @@ export const MCP_TOOLS = [
     description:
       "List the vault's work pile: `task`-type concepts with their lifecycle (open/taken/done), oldest " +
       "first, including who has taken each one (takenBy). Filter by taskStatus or by the domain the " +
-      "tasks are part_of. Read-only; take_task is what claims a task.",
+      "tasks are part_of. Each task carries decisionCount (decisions it inherits) and newDecisionCount " +
+      "(new since it was taken or last acknowledged) when non-zero. Read-only; take_task is what claims a task.",
     inputSchema: listTasksInputSchema,
     outputSchema: listTasksOutputSchema,
     annotations: READ_ONLY_TOOL,
@@ -1248,8 +1279,8 @@ export const MCP_TOOLS = [
     description:
       "Read the vault's task events in the order they were recorded: created, taken, released, done, " +
       "reopened, scope_added / scope_removed (tags, epics, iterations), estimated, deleted, edited (task " +
-      "fields changed), decision (a decision or constraint linked to the task was created, edited, linked, " +
-      "unlinked or deleted) and lane (set_lane / clear_lane). Pass the returned `cursor` back as `since` to " +
+      "fields changed), decision (a decision or constraint linked to the task, or to a feature, epic or " +
+      "domain the task is in (`via`), was created, edited, linked, unlinked or deleted) and lane (set_lane / clear_lane). Pass the returned `cursor` back as `since` to " +
       "get only what happened after it; `hasMore` means another page is ready. `reset: true` means `since` " +
       "is no longer valid: no events are returned, and `cursor` is the current head. `tags` and `epic` " +
       "filter by the task. Read-only.",
@@ -1288,7 +1319,9 @@ export const MCP_TOOLS = [
       "to claim the next open task (oldest open by createdAt then id). Atomically flips the task to " +
       "\"taken\" and records takenBy/takenAt; errors if it's already taken or done. Returns the task " +
       "and a get_context-style briefing for its part_of domain plus the concepts it realizes / is " +
-      "governed_by (with code_areas). complete_task marks it done.",
+      "governed_by (with code_areas). It also lists the decisions and constraints the task inherits " +
+      "from itself and its ancestors (feature, epic, domain), newest first, each naming where it came " +
+      "from; `decisionsSince` holds the ones new since a previous claim. complete_task marks it done.",
     inputSchema: takeTaskInputSchema,
     outputSchema: takeTaskOutputSchema,
     annotations: ADDITIVE_WRITE_TOOL,
@@ -1299,7 +1332,8 @@ export const MCP_TOOLS = [
     description:
       "Mark a task done. Sets taskStatus=done + doneAt and appends `outcome` to the task body as an " +
       "Outcome section. The result carries a one-line `reminder` that the rest of the graph is not " +
-        "updated automatically.",
+        "updated automatically. When the outcome reads like a decision (\"decided\", \"chose\"), a " +
+        "`warning` suggests recording it as a decision concept linked to the task's feature or epic.",
     inputSchema: completeTaskInputSchema,
     outputSchema: completeTaskOutputSchema,
     annotations: ADDITIVE_WRITE_TOOL,
@@ -1318,6 +1352,18 @@ export const MCP_TOOLS = [
       "also reopens it if done); `force: true` creates a separate task, linked related_to the candidates.",
     inputSchema: createTaskInputSchema,
     outputSchema: createTaskOutputSchema,
+    annotations: ADDITIVE_WRITE_TOOL,
+  },
+  // Decision flow (SPEC.md "Decision flow").
+  {
+    name: "ack_decisions",
+    title: "Acknowledge a task's decisions",
+    description:
+      "Mark the decisions a task inherits as read: the ones new since it was taken (or last " +
+      "acknowledged) stop being flagged new on take_task, get_concept and the board. Returns the ids " +
+      "that were new.",
+    inputSchema: ackDecisionsInputSchema,
+    outputSchema: ackDecisionsOutputSchema,
     annotations: ADDITIVE_WRITE_TOOL,
   },
 ] as const;

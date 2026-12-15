@@ -84,6 +84,8 @@ function vaultWith(overrides: Partial<VaultClient>): VaultClient {
     taskFeed: async () => notFound("feed unsupported in this fake"),
     setLane: async (args) => notFound(args.id),
     clearLane: async (args) => notFound(args.id),
+    taskDecisions: async (args) => notFound(args.id),
+    ackDecisions: async (args) => notFound(args.id),
   };
   return { ...base, ...overrides };
 }

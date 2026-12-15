@@ -86,6 +86,7 @@ const INPUT_SAMPLES: Record<AnyToolName, unknown> = {
   take_task: { takenBy: "fleet-1" },
   complete_task: { id: "task-a", outcome: "Shipped it." },
   create_task: { title: "Fix auth", body: "Details", domain: "auth", tags: ["high"] },
+  ack_decisions: { taskId: "task-a", by: "fleet-1" },
   signup: { vaultName: "Acme Brain" },
   sign_in: { email: "human@example.com" },
   claim: { email: "human@example.com" },
@@ -199,11 +200,30 @@ const OUTPUT_SAMPLES: Record<AnyToolName, unknown> = {
     task: { ...META, id: "task-a", title: "Task A", type: "task", taskStatus: "taken" },
     body: "Do the thing.",
     context: { markdown: "## Task A", included: ["task-a"], truncated: false, approxTokens: 8 },
+    decisions: [
+      {
+        id: "decision-x",
+        title: "Use X",
+        type: "decision",
+        status: "active",
+        from: "epic-a",
+        relation: "governs",
+        depth: 2,
+        at: "2026-12-01T00:00:00.000Z",
+        supersedes: ["decision-w"],
+        new: true,
+      },
+    ],
+    decisionsTotal: 1,
+    decisionsSince: ["decision-x"],
   },
   complete_task: {
     task: { ...META, id: "task-a", title: "Task A", type: "task", taskStatus: "done" },
     reminder: "index what changed via upsert_concept",
+    warning: "This outcome reads like a decision.",
+    suggestedScopes: [{ id: "epic-a", title: "Epic A", type: "epic" }],
   },
+  ack_decisions: { task: "task-a", ackedAt: "2026-12-02T00:00:00.000Z", acked: ["decision-x"] },
   create_task: {
     ...META,
     id: "task-a",
@@ -282,6 +302,7 @@ describe("tool registry integrity (MCP_TOOLS + PUBLIC_MCP_TOOLS + CLOUD_MCP_TOOL
       task_events: { limit: 0 },
       set_lane: { id: "task-a", state: "bogus" },
       clear_lane: {},
+      ack_decisions: {},
       signup: { email: "not-an-email" },
       sign_in: { email: "not-an-email" },
       claim: { email: "not-an-email" },
@@ -335,6 +356,7 @@ describe("tool registry integrity (MCP_TOOLS + PUBLIC_MCP_TOOLS + CLOUD_MCP_TOOL
       "task_events",
       "set_lane",
       "clear_lane",
+      "ack_decisions",
     ];
     for (const w of WRITE_OR_MUTATION) {
       expect(PUBLIC_VAULT_READ_TOOL_NAMES).not.toContain(w);
@@ -388,6 +410,7 @@ describe("tool registry integrity (MCP_TOOLS + PUBLIC_MCP_TOOLS + CLOUD_MCP_TOOL
       take_task: [false, false, false],
       complete_task: [false, false, false],
       create_task: [false, false, false],
+      ack_decisions: [false, false, false],
       signup: [false, false, true],
       sign_in: [false, false, true],
       claim: [false, false, true],

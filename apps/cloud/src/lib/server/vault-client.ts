@@ -21,6 +21,8 @@ import type {
 } from "@brainz/engine";
 import type {
   ContextArgs,
+  DecisionNudge,
+  TaskDecisionFields,
   ListArgs,
   DreamApplyResult,
   DreamRevertResult,
@@ -75,28 +77,37 @@ export interface TakeTaskResult {
   };
 }
 
-export interface CompleteTaskResult {
+/** take_task also carries the task's inherited decisions (SPEC.md "Decision flow"). */
+export type TakeTaskWithDecisions = TakeTaskResult & TaskDecisionFields;
+
+export interface CompleteTaskResult extends DecisionNudge {
   task: ToolConceptMeta & { createdAt?: string; updatedAt?: string };
   reminder: string;
 }
 
 export interface VaultClient {
-  upsertConcept(input: UpsertInput): Promise<{ concept: WireConcept }>;
+  upsertConcept(input: UpsertInput): Promise<{ concept: WireConcept } & DecisionNudge>;
   deleteConcept(id: string): Promise<{ ok: true; deleted: boolean }>;
   /** With `accessedBy` the read is recorded as an access (SPEC.md "Last accessed"). */
   getConcept(
     id: string,
-    opts?: { accessedBy?: string },
-  ): Promise<{ concept: (WireConcept & { neighbors: WireNeighbor[] }) | null }>;
+    opts?: { accessedBy?: string; decisions?: boolean },
+  ): Promise<{ concept: (WireConcept & { neighbors: WireNeighbor[] } & Partial<TaskDecisionFields>) | null }>;
   list(filter?: ListArgs): Promise<{
     count: number;
     concepts: ToolConceptMeta[];
   }>;
   listTasks(filter?: { taskStatus?: TaskStatus; domain?: string }): Promise<{
     count: number;
-    tasks: (ToolConceptMeta & { createdAt?: string; updatedAt?: string; staleClaim?: boolean })[];
+    tasks: (ToolConceptMeta & {
+      createdAt?: string;
+      updatedAt?: string;
+      staleClaim?: boolean;
+      decisionCount?: number;
+      newDecisionCount?: number;
+    })[];
   }>;
-  takeTask(args?: { id?: string; takenBy?: string }): Promise<TakeTaskResult>;
+  takeTask(args?: { id?: string; takenBy?: string }): Promise<TakeTaskWithDecisions>;
   completeTask(args: { id: string; outcome: string }): Promise<CompleteTaskResult>;
   reopenTask(args: { id: string }): Promise<{
     task: ToolConceptMeta & { createdAt?: string; updatedAt?: string };
@@ -131,6 +142,10 @@ export interface VaultClient {
   /** set_lane / clear_lane (SPEC.md "Orchestration protocol"); unknown id ⇒ 404, not a task ⇒ 400. */
   setLane(args: { id: string; lane?: TaskLanePatch; state?: LaneState | null }): Promise<{ task: WireConcept }>;
   clearLane(args: { id: string }): Promise<{ task: WireConcept }>;
+  /** A task's inherited decisions (SPEC.md "Decision flow"); unknown id ⇒ 404, not a task ⇒ 400. */
+  taskDecisions(args: { id: string }): Promise<{ task: string } & TaskDecisionFields>;
+  /** ack_decisions; unknown id ⇒ 404, not a task ⇒ 400. */
+  ackDecisions(args: { id: string; by?: string }): Promise<{ task: string; ackedAt: string; acked: string[] }>;
   onboarding(): Promise<{ onboardedAt: string | null }>;
   setOnboardedAt(onboardedAt: string): Promise<{ ok: true; onboardedAt: string }>;
   syncState(): Promise<{ lastSyncedAt: string | null }>;
@@ -192,6 +207,8 @@ export function vaultClient(ns: DurableObjectNamespace, vaultId: string): VaultC
     taskFeed: (opts = {}) => call("taskFeed", opts),
     setLane: (args) => call("setLane", args),
     clearLane: (args) => call("clearLane", args),
+    taskDecisions: (args) => call("taskDecisions", args),
+    ackDecisions: (args) => call("ackDecisions", args),
     onboarding: () => call("onboarding"),
     setOnboardedAt: (onboardedAt) => call("setOnboardedAt", { onboardedAt }),
     syncState: () => call("syncState"),

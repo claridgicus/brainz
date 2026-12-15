@@ -1,5 +1,17 @@
 import type DatabaseType from "better-sqlite3";
 import {
+  DECISION_OUTCOME_RE,
+  DecisionGraph,
+  SCOPE_SUGGESTION_TYPES,
+  decisionsMark,
+  isDecisionType,
+  markNewDecisions,
+  outcomeDecisionWarning,
+  taskScopeSuggestions,
+  unlinkedDecisionWarning,
+  type DecisionFlowConcept,
+  type InheritedDecision,
+  type ScopeSuggestion,
   ACCESS_UPSERT_SQL,
   AccessThrottle,
   accessIds,
@@ -331,6 +343,7 @@ export class Vault {
     this.#db.prepare("DELETE FROM edges WHERE from_id = ?").run(id);
     this.#db.prepare("DELETE FROM embeddings WHERE id = ?").run(id);
     this.#db.prepare("DELETE FROM concept_access WHERE id = ?").run(id);
+    this.#db.prepare("DELETE FROM decision_ack WHERE task = ?").run(id);
     this.#accessThrottle.forget(id);
   }
 
@@ -631,6 +644,112 @@ export class Vault {
       },
       { depth: opts.depth, tokenBudget: opts.tokenBudget, product: opts.product },
     );
+  }
+
+  // ----------------------------------------------------------- decision flow
+
+  /**
+   * The graph indexed for decision flow (SPEC.md "Decision flow"). Pass one
+   * to {@link taskDecisions} when reading several tasks.
+   */
+  decisionGraph(): DecisionGraph {
+    const metas = new Map<string, DecisionFlowConcept>();
+    for (const m of this.listConcepts()) {
+      // Local notes rarely carry updatedAt: a decision's file mtime dates its last write.
+      if (isDecisionType(m.type) && m.updatedAt === undefined) {
+        let mtime: string | undefined;
+        try {
+          mtime = fs.statSync(m.filePath).mtime.toISOString();
+        } catch {
+          mtime = undefined;
+        }
+        metas.set(m.id, mtime ? { ...m, updatedAt: mtime } : m);
+      } else {
+        metas.set(m.id, m);
+      }
+    }
+    return new DecisionGraph(this.edges(), (id) => metas.get(id));
+  }
+
+  /** A task's last decision acknowledgement (ack_decisions). */
+  decisionAck(taskId: string): { at: string; by: string } | undefined {
+    return this.#db.prepare("SELECT at, by FROM decision_ack WHERE task = ?").get(taskId) as
+      | { at: string; by: string }
+      | undefined;
+  }
+
+  /**
+   * A task's inherited decisions, the new ones flagged. Locally a decision is
+   * new when it was written after the task's mark (takenAt / last ack); there
+   * is no feed, so a link added from the scope's side is not flagged.
+   * `markOverride` replaces the stored mark (take_task measures from the
+   * claim before its own). Null for an unknown id or a non-task.
+   */
+  taskDecisions(
+    taskId: string,
+    opts: { markOverride?: { mark: string | undefined }; graph?: DecisionGraph } = {},
+  ): TaskDecisionFields | null {
+    const meta = this.#getMeta(taskId);
+    if (!meta || meta.type !== "task") return null;
+    const ack = this.decisionAck(taskId);
+    const mark = opts.markOverride ? opts.markOverride.mark : decisionsMark(meta, ack?.at);
+    const flow = (opts.graph ?? this.decisionGraph()).inherited(taskId);
+    const marked = markNewDecisions(flow.decisions, mark);
+    return {
+      decisions: marked.decisions,
+      decisionsTotal: flow.total,
+      decisionsSince: marked.since,
+      ...(ack ? { decisionsAckedAt: ack.at } : {}),
+    };
+  }
+
+  /** ack_decisions: record that a task's decisions were read; returns the ids that were new. */
+  ackDecisions(taskId: string, by?: string): { task: string; ackedAt: string; acked: string[] } {
+    const current = this.taskDecisions(taskId);
+    if (!current) {
+      const meta = this.#getMeta(taskId);
+      throw new Error(meta ? `concept "${taskId}" is not a task` : `no task with id "${taskId}"`);
+    }
+    const ackedAt = new Date().toISOString();
+    this.#db
+      .prepare(
+        `INSERT INTO decision_ack (task, at, by) VALUES (?, ?, ?)
+         ON CONFLICT(task) DO UPDATE SET at = excluded.at, by = excluded.by`,
+      )
+      .run(taskId, ackedAt, normalizeAccessor(by, "local"));
+    return { task: taskId, ackedAt, acked: current.decisionsSince };
+  }
+
+  /** The upsert_concept nudge: a decision/constraint linked to no existing concept. */
+  async unlinkedDecisionNudge(concept: ConceptMeta & { body?: string }): Promise<DecisionNudge> {
+    if (!isDecisionType(concept.type)) return {};
+    const linked = this.edges().some((e) => {
+      const other = e.from === concept.id ? e.to : e.to === concept.id ? e.from : undefined;
+      return other !== undefined && other !== concept.id && this.#getMeta(other) !== null;
+    });
+    if (linked) return {};
+    let suggestedScopes: ScopeSuggestion[] = [];
+    try {
+      const hits = await this.search({
+        query: `${concept.title}\n\n${(concept.body ?? "").slice(0, 400)}`,
+        mode: "keyword",
+        limit: 20,
+      });
+      suggestedScopes = hits
+        .filter((h) => h.concept.id !== concept.id && SCOPE_SUGGESTION_TYPES.includes(h.concept.type))
+        .slice(0, 3)
+        .map((h) => ({ id: h.concept.id, title: h.concept.title, type: h.concept.type }));
+    } catch {
+      /* suggestions are best-effort */
+    }
+    return { warning: unlinkedDecisionWarning(concept.id, concept.type, suggestedScopes), suggestedScopes };
+  }
+
+  /** The complete_task nudge: an outcome that reads like a decision. */
+  outcomeDecisionNudge(taskId: string, outcome: string): DecisionNudge {
+    if (!DECISION_OUTCOME_RE.test(outcome)) return {};
+    const suggestedScopes = taskScopeSuggestions(this.decisionGraph(), taskId, (id) => this.#getMeta(id));
+    return { warning: outcomeDecisionWarning(suggestedScopes), suggestedScopes };
   }
 
   // ----------------------------------------------------------------- writes
@@ -1495,4 +1614,18 @@ export class Vault {
     this.#closed = true;
     this.#db.close();
   }
+}
+
+/** The decision fields of a task read (contracts decisionFlowFields; SPEC.md "Decision flow"). */
+export interface TaskDecisionFields {
+  decisions: InheritedDecision[];
+  decisionsTotal: number;
+  decisionsSince: string[];
+  decisionsAckedAt?: string;
+}
+
+/** The write-path nudge (contracts decisionNudgeFields). */
+export interface DecisionNudge {
+  warning?: string;
+  suggestedScopes?: ScopeSuggestion[];
 }

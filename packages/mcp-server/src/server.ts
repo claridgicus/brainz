@@ -21,6 +21,10 @@ import {
   TASK_COMPLETE_REMINDER,
   BurndownInputError,
   UnknownScopeError,
+  DECISION_FLOW_CONTEXT_TASKS,
+  decisionsMark,
+  decisionsSection,
+  withDecisionsSection,
   type ConceptMeta,
   type DreamLlm,
   type Vault,
@@ -210,6 +214,8 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
             direction: edge ? (edge.from === id ? "out" : "in") : "out",
           };
         });
+        // Tasks: the decisions they inherit (SPEC.md "Decision flow").
+        const decisions = concept.type === "task" ? vault.taskDecisions(id) : null;
         const result = ok({
           ...compactMeta(concept),
           ...(concept.createdAt !== undefined ? { createdAt: concept.createdAt } : {}),
@@ -217,6 +223,7 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
           filePath: concept.filePath,
           body: concept.body,
           neighbors,
+          ...(decisions ?? {}),
         });
         // Recorded after the read, so the result shows the access before this one.
         vault.recordAccess([id], accessor(accessedBy));
@@ -257,12 +264,27 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
         // Un-onboarded vaults get the onboarding nudge; onboarded-but-stale vaults
         // get the sync nudge (never both) atop the markdown.
         const notice = nudgeNotice();
-        const markdown =
-          notice && bundle.markdown ? `${notice}\n\n${bundle.markdown}` : bundle.markdown;
+        // A task passed by id gets the decisions it inherits (SPEC.md "Decision flow").
+        const taskIds = [...new Set(ids ?? [])]
+          .filter((tid) => vault.getConcept(tid)?.type === "task")
+          .slice(0, DECISION_FLOW_CONTEXT_TASKS);
+        const graph = taskIds.length > 0 ? vault.decisionGraph() : undefined;
+        const sections = taskIds.map((tid) => {
+          const d = vault.taskDecisions(tid, { graph })!;
+          const heading =
+            taskIds.length > 1 ? `Decisions for ${vault.getConcept(tid)!.title} (${tid})` : undefined;
+          return decisionsSection(
+            { decisions: d.decisions, total: d.decisionsTotal },
+            (cid) => vault.getConcept(cid)?.title,
+            heading,
+          );
+        });
+        const briefing = withDecisionsSection(bundle.markdown, sections.filter(Boolean).join("\n\n"));
+        const markdown = notice && briefing ? `${notice}\n\n${briefing}` : briefing;
         const footer = JSON.stringify({
           included: bundle.included.map((c) => c.id),
           truncated: bundle.truncated,
-          approxTokens: bundle.approxTokens,
+          approxTokens: Math.ceil(briefing.length / 4),
         });
         return {
           content: [
@@ -309,7 +331,13 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
           estimate,
           relations,
         });
-        return ok({ ...compactMeta(saved), filePath: saved.filePath });
+        // A decision linked to nothing (SPEC.md "Decision flow").
+        const nudge = await vault.unlinkedDecisionNudge(saved);
+        return ok({
+          ...compactMeta(saved),
+          filePath: saved.filePath,
+          ...(nudge.warning !== undefined ? { warning: nudge.warning, suggestedScopes: nudge.suggestedScopes ?? [] } : {}),
+        });
       }),
 
     delete_concept: async ({ id }) =>
@@ -594,7 +622,20 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
             (a, b) =>
               (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id),
           );
-        return ok({ count: tasks.length, tasks: tasks.map(compactMeta) });
+        // Decision flow counts (SPEC.md "Decision flow"), present when non-zero.
+        const graph = vault.decisionGraph();
+        return ok({
+          count: tasks.length,
+          tasks: tasks.map((t) => {
+            const d = vault.taskDecisions(t.id, { graph });
+            if (!d || d.decisionsTotal === 0) return compactMeta(t);
+            return {
+              ...compactMeta(t),
+              decisionCount: d.decisionsTotal,
+              ...(d.decisionsSince.length > 0 ? { newDecisionCount: d.decisionsSince.length } : {}),
+            };
+          }),
+        });
       }),
 
     burndown: async ({ scope, from, to, bucket, unit, staleAfterHours, metrics }) =>
@@ -642,6 +683,8 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
           target = open[0];
         }
 
+        // "New since" for this take is measured from the previous claim or ack.
+        const priorMark = decisionsMark(target, vault.decisionAck(target.id)?.at);
         const takenAt = new Date().toISOString();
         const saved = await vault.upsertConcept({
           id: target.id,
@@ -660,6 +703,14 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
           for (const e of edges) if (e.from === saved.id && e.relation === rel) seedIds.push(e.to);
         }
         const bundle = await vault.assembleContext({ ids: seedIds, depth: 1, tokenBudget: 4000 });
+        const decisions = vault.taskDecisions(saved.id, { markOverride: { mark: priorMark } })!;
+        const markdown = withDecisionsSection(
+          bundle.markdown,
+          decisionsSection(
+            { decisions: decisions.decisions, total: decisions.decisionsTotal },
+            (cid) => vault.getConcept(cid)?.title,
+          ),
+        );
         // The claimed task and its briefing count as accessed by the claimer
         // (recorded after `saved` was read, like get_concept).
         vault.recordAccess(
@@ -674,11 +725,12 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
           },
           body: vault.getConcept(saved.id)?.body ?? "",
           context: {
-            markdown: bundle.markdown,
+            markdown,
             included: bundle.included.map((c) => c.id),
             truncated: bundle.truncated,
-            approxTokens: bundle.approxTokens,
+            approxTokens: Math.ceil(markdown.length / 4),
           },
+          ...decisions,
         });
       }),
 
@@ -707,8 +759,11 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
             ...(saved.updatedAt !== undefined ? { updatedAt: saved.updatedAt } : {}),
           },
           reminder: TASK_COMPLETE_REMINDER,
+          ...vault.outcomeDecisionNudge(saved.id, outcome),
         });
       }),
+
+    ack_decisions: async ({ taskId, by }) => guarded(() => ok(vault.ackDecisions(taskId, accessor(by)))),
 
     create_task: async (args) =>
       guarded(async () => {
