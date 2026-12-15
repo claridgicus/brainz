@@ -52,3 +52,22 @@ export { readCommit, walkFirstParent } from "./log.js";
 export type { WalkOptions } from "./log.js";
 export { idFromPath, nodeBlob, nodePath, parseNodeDoc, serializeNodeDoc } from "./node.js";
 export type { NodeDoc } from "./node.js";
+export {
+  MERGE_CONFLICT_TAG,
+  diffLines,
+  mergeLines,
+  mergeNode,
+  mergeTrees,
+} from "./merge.js";
+export type {
+  LineConflictHunk,
+  LineMergeResult,
+  MergeConflict,
+  MergeConflictNode,
+  MergeNode,
+  MergeOptions,
+  MergeTreeNode,
+  MergeTreeSide,
+  NodeMergeResult,
+  TreeMergeResult,
+} from "./merge.js";
