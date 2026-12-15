@@ -2300,6 +2300,17 @@
 		renderGraph();
 	}
 
+	/**
+	 * Sticky-focus `id` and centre it (exported: the workspace calls it when
+	 * the ego view closes, so the graph opens on the concept you were on).
+	 * Never toggles an existing focus off.
+	 */
+	export function focusOn(id: string): void {
+		if (!nodeById.has(id)) return;
+		if (focused !== id) setFocus(id);
+		panTo(id);
+	}
+
 	/** Pan/zoom so `id` is centered (exported: parents call via bind:this). In the
 	 * clustered layout this also zooms far enough for its cluster to open. */
 	export function panTo(id: string): void {

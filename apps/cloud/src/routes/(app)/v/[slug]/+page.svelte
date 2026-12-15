@@ -311,7 +311,12 @@
 		void select(id);
 	}
 	function exitEgo() {
+		const last = egoCenter;
 		egoTrail = [];
+		// Back on the graph, focused and centred on the concept the walk ended
+		// on. Next frame, once the key or click that closed the view has run its
+		// course (the graph's own Escape clears focus).
+		if (last) requestAnimationFrame(() => graphRef?.focusOn(last));
 	}
 
 	async function select(id: string) {
