@@ -146,3 +146,62 @@ export function chainGraph(n: number): GraphPayload {
 	}
 	return { nodes, edges };
 }
+
+/** Task-feed events in the wire shape (contracts `taskFeedEventSchema`). */
+export type SyntheticFeedEvent = { at: string; task: string; kind: "created" | "taken" | "done" | "edited" | "decision"; by?: string; concept?: string; change?: "edited" };
+
+/**
+ * A history for the Gource bench: every concept gets a `createdAt` spread over
+ * `days` (domains first, then by index), and `actors` agents (`herdr:lane-<k>`)
+ * plus one person (`james`) take, edit and complete tasks along the way, a few
+ * decisions edited in between. Some tasks are still taken at the end (live
+ * lanes). Deterministic for a given graph, seed and minute.
+ */
+export function withHistory(g: GraphPayload, actors = 24, days = 60, seed = 7): { graph: GraphPayload; events: SyntheticFeedEvent[] } {
+	const rand = rng(seed + g.nodes.length);
+	// Ends a minute ago, so live mode (the clock) sees the whole history on any machine.
+	const end = Math.floor(Date.now() / 60_000) * 60_000 - 60_000;
+	const start = end - days * 86_400_000;
+	const span = end - start;
+	const n = g.nodes.length;
+	const born = new Map<string, number>();
+	const nodes = g.nodes.map((node, i) => {
+		// Domains in the first tenth, everything else spread by index with jitter.
+		const f = node.type === "domain" ? (i / n) * 0.1 : Math.min(0.98, (i / n) * 0.9 + rand() * 0.08);
+		const at = Math.round(start + f * span);
+		born.set(node.id, at);
+		return { ...node, createdAt: new Date(at).toISOString() };
+	});
+	const tasks = nodes.filter((x) => x.type === "task").sort((a, b) => born.get(a.id)! - born.get(b.id)!);
+	const decisions = nodes.filter((x) => x.type === "decision");
+	const names = [...Array.from({ length: actors }, (_, k) => `herdr:lane-${k}`), "james"];
+	const events: SyntheticFeedEvent[] = [];
+	const status = new Map<string, { s: "open" | "taken" | "done"; by?: string }>();
+	for (const t of tasks) {
+		const at0 = born.get(t.id)!;
+		events.push({ at: new Date(at0).toISOString(), task: t.id, kind: "created" });
+		status.set(t.id, { s: "open" });
+		if (rand() < 0.15) continue; // never picked up
+		const by = names[Math.floor(rand() * names.length)]!;
+		const took = at0 + rand() * 2 * 86_400_000;
+		if (took >= end) continue;
+		events.push({ at: new Date(took).toISOString(), task: t.id, kind: "taken", by });
+		status.set(t.id, { s: "taken", by });
+		const edit = took + rand() * 6 * 3_600_000;
+		if (edit < end) events.push({ at: new Date(edit).toISOString(), task: t.id, kind: "edited" });
+		if (decisions.length > 0 && rand() < 0.2 && edit < end) {
+			events.push({ at: new Date(edit + 60_000).toISOString(), task: t.id, kind: "decision", concept: decisions[Math.floor(rand() * decisions.length)]!.id, change: "edited" });
+		}
+		const done = took + (0.2 + rand() * 3) * 86_400_000;
+		if (done < end) {
+			events.push({ at: new Date(done).toISOString(), task: t.id, kind: "done", by });
+			status.set(t.id, { s: "done", by });
+		}
+	}
+	events.sort((a, b) => a.at.localeCompare(b.at));
+	const withStatus = nodes.map((x) => {
+		const st = status.get(x.id);
+		return st ? { ...x, taskStatus: st.s, ...(st.s === "taken" && st.by ? { takenBy: st.by } : {}) } : x;
+	});
+	return { graph: { ...g, nodes: withStatus }, events };
+}

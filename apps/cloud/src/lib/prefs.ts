@@ -29,8 +29,6 @@ export const MIRROR_KEY = "brainz:prefs";
 export const MIRROR_OWNER_KEY = "brainz:prefs:owner";
 export const MIGRATED_KEY = "brainz:prefs:migrated";
 export const THEME_KEY = "brainz-theme";
-/** The radial lane's old per-browser Radial/Force key (seeds `graph.layoutKind` once). */
-export const LEGACY_LAYOUT_KIND_KEY = "brainz:graph-layout-kind";
 export const pendingKey = (userId: string): string => `brainz:prefs:pending:${userId}`;
 export const refusedKey = (userId: string): string => `brainz:prefs:refused:${userId}`;
 
@@ -137,9 +135,14 @@ function roundLegacyAnchors(value: unknown): unknown {
  * account holds that pref). A value that doesn't validate (malformed, or an
  * anchor map over the size cap) is not listed, so it stays in this browser,
  * where Graph.svelte's fallback still reads anchors. The public viewer's
- * `public:<token>` ids are not vaults: they are neither read nor listed.
+ * `public:<token>` ids are not vaults: they are read only with
+ * `browserOnly` (the signed-out store, which keeps them in this browser),
+ * never listed for an account.
  */
-export function readLegacyPrefs(storage: KeyValueStorage): {
+export function readLegacyPrefs(
+  storage: KeyValueStorage,
+  opts: { browserOnly?: boolean } = {},
+): {
   prefs: Record<string, unknown>;
   sources: Record<string, string>;
 } {
@@ -147,11 +150,6 @@ export function readLegacyPrefs(storage: KeyValueStorage): {
   const sources: Record<string, string> = {};
   const theme = storage.getItem(THEME_KEY);
   if (theme === "light" || theme === "dark") prefs["theme"] = theme;
-  // Radial is the default (stored as no row): only a saved Force choice seeds the account.
-  if (storage.getItem(LEGACY_LAYOUT_KIND_KEY) === "force") {
-    prefs["graph.layoutKind"] = "force";
-    sources["graph.layoutKind"] = LEGACY_LAYOUT_KIND_KEY;
-  }
   const all: string[] = [];
   for (let i = 0; i < storage.length; i++) {
     const k = storage.key(i);
@@ -161,7 +159,7 @@ export function readLegacyPrefs(storage: KeyValueStorage): {
     const legacy = LEGACY.find((l) => k.startsWith(l.prefix));
     if (!legacy) continue;
     const vaultId = k.slice(legacy.prefix.length);
-    if (vaultId.includes(":")) continue;
+    if (vaultId.includes(":") && !opts.browserOnly) continue;
     const raw = storage.getItem(k);
     let value: unknown = raw;
     if (!legacy.raw) {
@@ -207,7 +205,7 @@ export class PrefsStore {
 
     if (!this.account) {
       // Signed out: the mirror, with any not-yet-migrated per-browser values under it.
-      this.values = this.storage ? { ...readLegacyPrefs(this.storage).prefs, ...mirror } : mirror;
+      this.values = this.storage ? { ...readLegacyPrefs(this.storage, { browserOnly: true }).prefs, ...mirror } : mirror;
       return;
     }
 

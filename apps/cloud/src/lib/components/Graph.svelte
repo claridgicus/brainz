@@ -97,6 +97,7 @@
 		ROOT_SKELETON_MAX,
 		WEDGE_MAX,
 		RADIAL_EXPAND_PX,
+		radialCentreScale,
 		RADIAL_COLLAPSE_PX,
 		RING1_MIN_PX,
 		VAULT_ID,
@@ -2279,8 +2280,10 @@
 				/* ignore storage errors */
 			}
 		}
-		// Un-pin the live sim nodes and drop the pinned cue from mounted elements.
+		// Un-pin every sim node (the cached ones too: Reset in Radial must not
+		// leave Force pins waiting in memory) and drop the pinned cue.
 		clearAnchorsFromNodes(simNodeList);
+		clearAnchorsFromNodes([...simNodes.values()]);
 		clearAnchorsFromNodes([...units.values()]);
 		for (const g of nodeEls.values()) g.classList.remove("pinned");
 		// Clear any sticky focus so the dim + off-type reveal don't survive a reset.
@@ -2315,7 +2318,7 @@
 		if (mode === "tree") {
 			const cid = index.clusterOf.get(id);
 			const u = cid ? units.get(cid) : undefined;
-			if (u && u.size > 1) targetK = Math.max(targetK, expandScaleFor(u.R, view.k));
+			if (u && u.size > 1) targetK = Math.max(targetK, radial ? radialCentreScale(u.R, view.k) : expandScaleFor(u.R, view.k));
 		}
 		const tx = rect.width / 2 - p.x * targetK;
 		const ty = rect.height / 2 - p.y * targetK;
@@ -2493,7 +2496,8 @@
 			<li><span class="swatch path"></span>path from the selection to the vault</li>
 		</ul>
 	{:else if legend.length > 0}
-		<ul class="edge-legend" aria-label="Edge colours by relation">
+		<!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrollable region on phones must be keyboard-reachable) -->
+		<ul class="edge-legend" aria-label="Edge colours by relation" tabindex="0">
 			{#each legend as l (l.rel)}
 				<li><span class="swatch" style="background:{l.color}"></span>{l.rel.replaceAll("_", " ")}</li>
 			{/each}
@@ -2607,13 +2611,17 @@
 		border-radius: var(--radius);
 		pointer-events: none;
 	}
-	/* Phone: the legend moves to the top-right corner, clear of the stats bar. */
+	/* Phone: the legend moves to the top-right corner, clear of the stats bar,
+	   and scrolls when the relations on screen don't fit (none are hidden). */
 	@media (max-width: 640px) {
 		.edge-legend {
 			top: 12px;
 			bottom: auto;
 			max-height: 40%;
-			overflow: hidden;
+			overflow-y: auto;
+			overscroll-behavior: contain;
+			touch-action: pan-y;
+			pointer-events: auto;
 		}
 	}
 	.edge-legend li {

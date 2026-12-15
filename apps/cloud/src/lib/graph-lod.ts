@@ -259,7 +259,9 @@ export function expansionCandidates(
 		const m = margin + (was ? 200 : 0);
 		if (sx + rho < -m || sx - rho > view.width + m || sy + rho < -m || sy - rho > view.height + m) continue;
 		if (!isManual) {
-			if (policy === "none") continue;
+			// "Collapse all" folds clusters into bubbles, but a one-member cluster
+			// has no bubble (it renders as its node), so it stays a candidate.
+			if (policy === "none" && c.size > 1) continue;
 			if (policy === "auto" && c.size > 1 && (rho < (was ? collapsePx : expandPx) || view.k < minAutoK * (was ? 0.85 : 1))) continue;
 		}
 		const d = Math.max(0, Math.hypot(sx - cx, sy - cy) - rho);

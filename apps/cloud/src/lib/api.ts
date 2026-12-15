@@ -30,6 +30,8 @@ import {
   ackDecisionsOutputSchema,
   type TaskDecisionsResponse,
   type AckDecisionsOutput,
+  taskEventsResponseSchema,
+  type TaskFeedResultWire,
   inviteCreateResponseSchema,
   inviteListResponseSchema,
   publicEnableResponseSchema,
@@ -250,6 +252,14 @@ export function createApi(fetchFn: Fetch) {
     async search(vaultId: string, q: string, limit = 8): Promise<SearchHit[]> {
       const path = `/api/vaults/${enc(vaultId)}/search?q=${enc(q)}&limit=${limit}`;
       return (await request(searchResponseSchema, path)).hits;
+    },
+    /** One page of the task event feed (SPEC.md "Task event feed"), oldest first. */
+    taskEvents(vaultId: string, q: { since?: string; limit?: number } = {}): Promise<TaskFeedResultWire> {
+      const params = new URLSearchParams();
+      if (q.since) params.set("since", q.since);
+      if (q.limit !== undefined) params.set("limit", String(q.limit));
+      const qs = params.toString();
+      return request(taskEventsResponseSchema, `/api/vaults/${enc(vaultId)}/task-events${qs ? `?${qs}` : ""}`);
     },
     burndown(vaultId: string, q: BurndownQuery = {}): Promise<Burndown> {
       const params = new URLSearchParams();

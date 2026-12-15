@@ -1,6 +1,9 @@
 <script lang="ts">
 	import type { GraphPayload } from "@brainz/contracts";
+	import EgoView from "$lib/components/EgoView.svelte";
 	import Graph from "$lib/components/Graph.svelte";
+	import { egoIndex, nextTrail, type Hops } from "$lib/ego";
+	import { TYPE_PAINT } from "$lib/graph-data";
 	import type { LayoutKind } from "$lib/graph-radial";
 	import { ALL_TYPES } from "$lib/graph-data";
 	import { onMount } from "svelte";
@@ -14,6 +17,8 @@
 		focus = null,
 		panel = false,
 		layout: initialLayout = "force",
+		ego: initialEgo = null,
+		hops: initialHops = 1,
 	}: {
 		graph: GraphPayload;
 		mode: "auto" | "all";
@@ -26,7 +31,16 @@
 		panel?: boolean;
 		/** Graph layout: radial (the workspace default) or force. */
 		layout?: LayoutKind;
+		/** Open this concept's ego view over the graph (the workspace's click). */
+		ego?: string | null;
+		hops?: Hops;
 	} = $props();
+	// svelte-ignore state_referenced_locally
+	let egoTrail = $state<string[]>(initialEgo ? [initialEgo] : []);
+	// svelte-ignore state_referenced_locally
+	let egoHops = $state<Hops>(initialHops);
+	const egoIdx = $derived(egoIndex(graph.nodes, graph.edges));
+	const egoCenter = $derived(egoTrail.at(-1) ?? null);
 	let selectedId = $state<string | null>(null);
 	// svelte-ignore state_referenced_locally
 	let layout = $state<LayoutKind>(initialLayout);
@@ -68,11 +82,20 @@
 		setLayout: (next: LayoutKind) => {
 			layout = next;
 		},
+		/** Re-centre the ego view (the workspace's node click); null closes it. */
+		ego: (id: string | null) => {
+			egoTrail = id ? nextTrail(egoTrail, id) : [];
+		},
+		egoCenter: () => egoCenter,
+		egoTrail: () => [...egoTrail],
+		setHops: (h: Hops) => {
+			egoHops = h;
+		},
 	};
 </script>
 
 <div style="height:100%;display:flex">
-	<div style="flex:1;min-width:0;height:100%">
+	<div style="flex:1;min-width:0;height:100%;position:relative">
 	<Graph
 		bind:this={graphRef}
 		{graph}
@@ -88,6 +111,22 @@
 		flatMaxNodes={flatMax}
 		onselect={(id) => (selectedId = id)}
 	/>
+	{#if egoCenter}
+		<EgoView
+			index={egoIdx}
+			center={egoCenter}
+			trail={egoTrail}
+			hops={egoHops}
+			typeColors={TYPE_PAINT}
+			vaultName="Bench vault"
+			onrecentre={(id) => {
+				egoTrail = nextTrail(egoTrail, id);
+				selectedId = id;
+			}}
+			onexit={() => (egoTrail = [])}
+			onhops={(h) => (egoHops = h)}
+		/>
+	{/if}
 	</div>
 	{#if panel && selectedId}
 		<aside class="bench-panel" style="width:380px;flex:none">{selectedId}</aside>

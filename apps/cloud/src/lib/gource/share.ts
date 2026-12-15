@@ -2,8 +2,27 @@
 // fully described by its URL, so "Share range" copies a link that reopens the
 // same replay: `?view=gource&mode=replay&from=…&to=…&t=…&speed=…&follow=…`.
 
-/** Replay speeds on the transport (sim seconds per real second). */
+/** Replay speeds on the transport (multiples of `HISTORY_SECONDS_PER_SPEED`). */
 export const SPEEDS = [1, 10, 100, 1000] as const;
+/**
+ * 1× replays an hour of history per second, so 1000× runs ~42 days a second:
+ * a vault's weeks of history fit the 1×–1000× range (real time would take an
+ * hour at 1000× to cover two months).
+ */
+export const HISTORY_SECONDS_PER_SPEED = 3600;
+
+/** History seconds per real second at a speed. */
+export function replayRate(speed: number): number {
+	return speed * HISTORY_SECONDS_PER_SPEED;
+}
+
+/** "1 h/s", "10 h/s", "4.2 d/s", "42 d/s": what a speed means, for the transport. */
+export function rateLabel(speed: number): string {
+	const h = replayRate(speed) / 3600;
+	if (h < 24) return `${h} h/s`;
+	const d = h / 24;
+	return `${d >= 10 ? Math.round(d) : Math.round(d * 10) / 10} d/s`;
+}
 export type Speed = (typeof SPEEDS)[number];
 export const DEFAULT_SPEED: Speed = 100;
 

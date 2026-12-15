@@ -571,8 +571,9 @@ async function featuresTreeBrowserSteps() {
   const chip = await browserUntil(`document.querySelector('.scope-chip')?.dataset.scope ?? ''`);
   step("browser: Show on board opens the board scoped to the node", chip === "checkout-epic", chip ?? "(timed out)");
 
-  // "Open in graph" lands on the graph workspace with the node selected,
-  // sticky-focused and centred (the workspace reads ?focus=).
+  // "Open in graph" lands on the graph workspace in the node's ego view, with
+  // the node selected; Esc returns to the graph, focused and centred on it
+  // (the workspace reads ?focus=).
   agentBrowser(["open", featuresUrl]);
   const again = await browserUntil(hydratedExpr);
   step("browser: the features tree hydrates again", again !== null, again === null ? browserDiagnostics() : "");
@@ -597,19 +598,30 @@ async function featuresTreeBrowserSteps() {
     const off = Math.hypot(a.x + a.width / 2 - (b.x + b.width / 2), a.y + a.height / 2 - (b.y + b.height / 2));
     return off < 60 ? 'centred' : '';
   })()`;
+  const egoOpen = await browserUntil(`(() => { const e = document.querySelector('[data-testid="ego-view"]');
+    return e?.dataset.center === 'checkout-epic' && document.querySelector('aside.panel h2')?.textContent?.trim() === 'Checkout v2' ? 'ego' : ''; })()`);
+  step("browser: Open in graph opens the node's ego view with the panel", egoOpen === "ego", egoOpen ?? browserDiagnostics());
+  agentBrowser(["eval", `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`]);
   const focused = await browserUntil(focusedExpr);
-  step("browser: Open in graph selects, focuses and centres the node", focused === "centred", focused ?? browserDiagnostics());
+  step("browser: Esc leaves the ego view for the graph, focused and centred on the node", focused === "centred", focused ?? browserDiagnostics());
+
+  // Gource: the third layout reads the vault's real task feed and is stored as graph.layoutKind.
+  agentBrowser(["eval", `document.querySelector('[data-testid="layout-gource"]')?.click()`]);
+  const gource = await browserUntil(`(() => { const g = document.querySelector('[data-testid="gource-scene"]'); return g?.dataset.loaded === 'true' && Number(g.dataset.concepts) > 0 ? g.dataset.concepts : ''; })()`);
+  step("browser: Gource loads the vault's history and draws its concepts", gource !== null, gource ?? browserDiagnostics());
+  const gourcePref = await prefsUntil((p) => p["graph.layoutKind"] === "gource");
+  step("browser: choosing Gource stores graph.layoutKind", gourcePref !== null, JSON.stringify(gourcePref));
 
   // The Radial/Force toggle is the account pref graph.layoutKind: Force reaches
   // GET /api/prefs, the next server render already highlights it, and Radial
   // (the default) clears the row.
-  agentBrowser(["eval", `document.querySelector('[data-testid="layout-toggle"] button:nth-child(2)')?.click()`]);
+  agentBrowser(["eval", `document.querySelector('[data-testid="layout-toggle"] button:nth-child(3)')?.click()`]);
   const forced = await prefsUntil((p) => p["graph.layoutKind"] === "force");
   step("browser: choosing Force stores graph.layoutKind in the account's prefs", forced !== null, JSON.stringify(forced));
   const ssr = await api("GET", "/v/ui-vault");
   const forceOn = typeof ssr.text === "string" && /aria-pressed="true"[^>]*>\s*Force/.test(ssr.text.replace(/<!--[^>]*-->/g, ""));
   step("SSR: the workspace renders the stored layout (Force highlighted on first paint)", ssr.status === 200 && forceOn, `status ${ssr.status}`);
-  agentBrowser(["eval", `document.querySelector('[data-testid="layout-toggle"] button:nth-child(1)')?.click()`]);
+  agentBrowser(["eval", `document.querySelector('[data-testid="layout-toggle"] button:nth-child(2)')?.click()`]);
   const cleared = await prefsUntil((p) => !("graph.layoutKind" in p));
   step("browser: back to Radial (the default) clears the pref", cleared !== null, JSON.stringify(cleared));
 }

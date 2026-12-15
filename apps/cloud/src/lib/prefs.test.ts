@@ -386,6 +386,8 @@ describe("public viewer prefs across sign-in", () => {
     expect(storage.getItem("brainz:graph:anchors:public:tok")).not.toBeNull();
     expect(JSON.parse(storage.getItem(MIRROR_KEY)!)).toEqual({
       "vault:public:tok:graph.expandPolicy": "none",
+      // The viewer adopted its old-format anchors as this browser's own pref.
+      "vault:public:tok:graph.anchors": { a: { x: 1, y: 2 } },
       theme: "dark",
       "board.groupBy": "epic",
     });
@@ -438,12 +440,18 @@ describe("readLegacyPrefs", () => {
     expect(sources).toEqual({ "vault:v2:graph.filterMode": "brainz:graph:filter-mode:v2" });
   });
 
-  it("seeds graph.layoutKind from the old Radial/Force key (only Force: radial is the default)", () => {
-    const force = readLegacyPrefs(memoryStorage({ "brainz:graph-layout-kind": "force" }));
-    expect(force.prefs).toEqual({ "graph.layoutKind": "force" });
-    expect(force.sources).toEqual({ "graph.layoutKind": "brainz:graph-layout-kind" });
-    expect(readLegacyPrefs(memoryStorage({ "brainz:graph-layout-kind": "radial" })).prefs).toEqual({});
-    expect(readLegacyPrefs(memoryStorage({ "brainz:graph-layout-kind": "junk" })).prefs).toEqual({});
+  it("has no layout-kind migration (that per-browser key never shipped on main)", () => {
+    expect(readLegacyPrefs(memoryStorage({ "brainz:graph-layout-kind": "force" })).prefs).toEqual({});
+  });
+
+  it("reads the public viewer's old keys only for the signed-out store", () => {
+    const storage = memoryStorage({ "brainz:graph-expand:public:tok": "none", "brainz:graph-expand:v1": "all" });
+    // An account never lists them (they aren't vaults)…
+    expect(readLegacyPrefs(storage).prefs).toEqual({ "vault:v1:graph.expandPolicy": "all" });
+    // …but the signed-out viewer keeps its old expand setting on the first load.
+    expect(readLegacyPrefs(storage, { browserOnly: true }).prefs).toMatchObject({ "vault:public:tok:graph.expandPolicy": "none" });
+    const viewer = new PrefsStore({ storage, schedule: clock().schedule });
+    expect(viewer.get("graph.expandPolicy", "public:tok")).toBe("none");
   });
 
   it("rounds old anchors, which can bring a map under the size cap", () => {

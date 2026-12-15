@@ -6,7 +6,7 @@
 	// from the /api/public/<token>/* endpoints (no session, no bearer).
 	import type { ApiConcept, GraphNode, GraphPayload } from "@brainz/contracts";
 	import { ApiError, createPublicApi, type VaultStats } from "$lib/api";
-	import { ALL_TYPES, paintForType, typeColorsFromRegistry } from "$lib/graph-data";
+	import { ALL_TYPES, colorForType, typeColorsFromRegistry } from "$lib/graph-data";
 	import {
 		defaultVisibleTypes,
 		type FilterMode,
@@ -116,7 +116,7 @@
 			<div class="legend" role="group" aria-label="Node types">
 				{#each ALL_TYPES as t (t)}
 					<span class="chip" class:off={!isTypeShown(t)} title={t}>
-						<span class="dot" style="background:{paintForType(t)}; color:{paintForType(t)}"></span>{t}
+						<span class="dot" style="background:{colorForType(t, typeColors)}; color:{colorForType(t, typeColors)}"></span>{t}
 					</span>
 				{/each}
 			</div>
@@ -135,6 +135,7 @@
 						bind:this={graphRef}
 						{graph}
 						{enabledTypes}
+						registry={graph.types ?? []}
 						vaultId={viewId}
 						{filterMode}
 						{focusId}

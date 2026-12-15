@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_SHARE, parseShare, shareQuery, wantsGource, windowOf } from "./share";
+import { DEFAULT_SHARE, parseShare, rateLabel, replayRate, shareQuery, wantsGource, windowOf } from "./share";
 
 const q = (s: string) => new URLSearchParams(s);
 
@@ -23,6 +23,14 @@ describe("gource share URL", () => {
 		expect(s.from).toBe(Date.parse("2026-12-01T00:00:00Z"));
 		expect(s.to).toBe(Date.parse("2026-12-02T00:00:00Z"));
 		expect(s.t).toBe(s.to);
+	});
+
+	it("scales speeds to an hour of history per second at 1×", () => {
+		expect(replayRate(1)).toBe(3600);
+		expect(rateLabel(1)).toBe("1 h/s");
+		expect(rateLabel(10)).toBe("10 h/s");
+		expect(rateLabel(100)).toBe("4.2 d/s");
+		expect(rateLabel(1000)).toBe("42 d/s");
 	});
 
 	it("clamps a window to the timeline", () => {
