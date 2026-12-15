@@ -523,6 +523,11 @@
 					{/if}
 				</div>
 			{:else if showGource}
+				<!-- Client-only: the scene lays out and replays the whole vault, which
+				     the Worker's server render shouldn't spend CPU on. Keyed per vault
+				     so moving between vaults reloads the history. -->
+				{#if mounted}
+				{#key vault.id}
 				<GourceScene
 					graph={shownGraph}
 					{registry}
@@ -536,6 +541,10 @@
 					onstale={() => void refresh()}
 					paused={egoCenter !== null}
 				/>
+				{/key}
+				{:else}
+					<div class="gource-boot" data-testid="gource-scene" data-loaded="false"></div>
+				{/if}
 			{:else}
 				<Graph
 					bind:this={graphRef}
@@ -859,6 +868,11 @@
 		border-radius: var(--radius);
 		padding: 6px 10px;
 		pointer-events: auto;
+	}
+	.gource-boot {
+		position: absolute;
+		inset: 0;
+		background: #070707;
 	}
 	.statsbar.hidden {
 		display: none;
