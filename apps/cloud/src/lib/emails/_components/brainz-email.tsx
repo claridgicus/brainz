@@ -34,7 +34,22 @@ export const colors = {
 } as const;
 
 /** Self-hosted Archivo (variable width + weight), served by the cloud app. */
-export const ARCHIVO_URL = "https://brainz.brownmatter.ai/fonts/archivo-latin.woff2";
+export const ARCHIVO_PATH = "/fonts/archivo-latin.woff2";
+/** Production's copy: the font for an email whose link isn't an http(s) URL. */
+export const ARCHIVO_URL = `https://brainz.brownmatter.ai${ARCHIVO_PATH}`;
+
+/**
+ * The font from the app that sent the email: the origin of its link (the
+ * button), so dev and preview emails load their own copy, not production's.
+ */
+export function archivoUrlFor(link: string): string {
+  try {
+    const u = new URL(link);
+    return u.protocol === "https:" || u.protocol === "http:" ? `${u.origin}${ARCHIVO_PATH}` : ARCHIVO_URL;
+  } catch {
+    return ARCHIVO_URL;
+  }
+}
 
 export const SANS = "Archivo, 'Helvetica Neue', Helvetica, Arial, sans-serif";
 /** Condensed caps: Archivo narrowed, else the narrow system faces, else plain sans. */
@@ -45,14 +60,14 @@ export const MONO = "Menlo, Consolas, 'Courier New', monospace";
 /** Card width in px: fixed for Outlook, 100% on phones via the media query. */
 export const CARD_WIDTH = 520;
 
-const headCss = `
+const headCss = (fontUrl: string) => `
 @font-face {
   font-family: 'Archivo';
   font-style: normal;
   font-weight: 100 900;
   font-stretch: 62% 125%;
   mso-font-alt: 'Arial';
-  src: url(${ARCHIVO_URL}) format('woff2');
+  src: url(${fontUrl}) format('woff2');
 }
 @media only screen and (max-width: 600px) {
   .bz-card { width: 100% !important; }
@@ -82,7 +97,7 @@ export function BrainzEmail({ preview, heading, button, children, footnote }: Br
       <Head>
         <meta name="color-scheme" content="light only" />
         <meta name="supported-color-schemes" content="light only" />
-        <style dangerouslySetInnerHTML={{ __html: headCss }} />
+        <style dangerouslySetInnerHTML={{ __html: headCss(archivoUrlFor(button.url)) }} />
       </Head>
       <Preview>{preview}</Preview>
       <Body style={{ backgroundColor: colors.plate, margin: 0, padding: "32px 12px", fontFamily: SANS, color: colors.ink }}>

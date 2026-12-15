@@ -15,6 +15,18 @@ vi.mock("cloudflare:email", () => ({
   },
 }));
 
+// A switch the render-failure test flips: @react-email/render's `render`
+// rejects while it is on, and is the real one otherwise.
+const renderControl = vi.hoisted(() => ({ fail: false }));
+vi.mock("@react-email/render", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@react-email/render")>();
+  return {
+    ...real,
+    render: (...args: Parameters<typeof real.render>) =>
+      renderControl.fail ? Promise.reject(new Error("RENDER_BOOM")) : real.render(...args),
+  };
+});
+
 import {
   claimApprovalTemplate,
   claimNoticeTemplate,
@@ -66,6 +78,28 @@ describe("MailChannelsMailer", () => {
 });
 
 describe("MailChannelsMailer graceful degradation", () => {
+  it("does NOT throw when the template fails to render: it logs and sends nothing", async () => {
+    // SPEC-CLOUD.md: a render or send failure never fails the auth request.
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const send = vi.fn();
+    renderControl.fail = true;
+    try {
+      await expect(
+        new MailChannelsMailer({ send } as unknown as SendEmail).sendMagicLink({
+          to: "u@example.com",
+          url: "https://brainz.brownmatter.ai/api/auth/magic-link/verify?token=abc",
+        }),
+      ).resolves.toBeUndefined();
+    } finally {
+      renderControl.fail = false;
+    }
+    expect(send).not.toHaveBeenCalled();
+    const logged = spy.mock.calls.map((c) => c.join(" ")).join(" ");
+    expect(logged).toContain("send FAILED");
+    expect(logged).toContain("RENDER_BOOM");
+    spy.mockRestore();
+  });
+
   it("does NOT throw when the binding send() rejects — it logs instead", async () => {
     // Simulates the production failure: Cloudflare's Email Sending rejects an
     // unverified recipient, so binding.send() throws. sendMagicLink must

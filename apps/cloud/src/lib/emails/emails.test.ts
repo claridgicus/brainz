@@ -13,7 +13,7 @@ import {
   inviteTemplate,
   magicLinkTemplate,
 } from "../server/mailer";
-import { CARD_WIDTH } from "./_components/brainz-email";
+import { ARCHIVO_URL, archivoUrlFor, CARD_WIDTH } from "./_components/brainz-email";
 import ClaimApprovalEmail from "./claim-approval";
 import { NOTICE_SIGN_IN_URL } from "./claim-notice";
 import InviteEmail from "./invite";
@@ -58,8 +58,11 @@ describe.each(cases)("$name email", ({ name, url, heading, build }) => {
     // The card is a fixed-width table (Outlook ignores max-width), shrunk on phones by the media query.
     expect(html).toContain(`width="${CARD_WIDTH}" class="bz-card"`);
     expect(html).toMatch(/@media only screen and \(max-width: 600px\)[^}]*\.bz-card \{ width: 100% !important; \}/);
-    // Only the hidden preheader uses divs; everything visible is tables.
-    expect(html.match(/<div/g)?.length).toBe(2);
+    // Only the hidden preheader uses divs; everything visible is tables. (No
+    // exact div count: how React Email's Preview pads the preheader is its own.)
+    const firstDiv = html.indexOf("<div");
+    expect(html.slice(firstDiv, html.indexOf(">", firstDiv))).toMatch(/display:none/);
+    expect(html.slice(html.indexOf("<table"))).not.toContain("<div");
     expect(html).not.toMatch(/display:\s*flex|display:\s*grid/);
     // Padding and backgrounds live on cells, never on the tables Word ignores them on.
     expect(html).not.toMatch(/<table[^>]*style="[^"]*padding/);
@@ -84,5 +87,21 @@ describe.each(cases)("$name email", ({ name, url, heading, build }) => {
     expect(tpl.text).toContain(url);
     expect(tpl.text).not.toMatch(/<[a-z]/i);
     expect(tpl.text).toContain("Brainz is a Brownmatter product.");
+  });
+});
+
+describe("the Archivo font", () => {
+  it("comes from the app that sent the email, so dev and preview never load production's", async () => {
+    const { html } = await magicLinkTemplate("http://localhost:5173/api/auth/magic-link/verify?token=t");
+    expect(html).toContain("src: url(http://localhost:5173/fonts/archivo-latin.woff2)");
+    expect(html).not.toContain(ARCHIVO_URL);
+  });
+
+  it("falls back to production's copy for a link that isn't an http(s) URL", () => {
+    expect(archivoUrlFor("https://brainz-preview.example.dev/invite/x")).toBe(
+      "https://brainz-preview.example.dev/fonts/archivo-latin.woff2",
+    );
+    expect(archivoUrlFor("not a url")).toBe(ARCHIVO_URL);
+    expect(archivoUrlFor("mailto:x@example.com")).toBe(ARCHIVO_URL);
   });
 });
