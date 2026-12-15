@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * brainz-orch: the local half of the brainz-orchestrate Claude Code plugin (SPEC.md "Orchestration").
- * Zero dependencies, Node >= 20. Worktrees, tmux worker windows, the heavy-step semaphore, landing.
+ * Zero dependencies, Node >= 26 (the repo's .nvmrc, what CI tests). Worktrees, tmux worker windows, the heavy-step semaphore, landing.
  * Brainz itself (tasks, config concept) is reached by the orchestrator through MCP, never from here.
  *
  *   brainz-orch config set <file|->        cache the orchestrate-config concept (markdown or JSON)

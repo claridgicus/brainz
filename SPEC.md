@@ -368,7 +368,7 @@ integrations/claude-code/brainz-orchestrate/
   .claude-plugin/plugin.json        # plugin manifest (name "brainz-orchestrate")
   skills/orchestrate/SKILL.md       # /orchestrate: the orchestrator loop
   skills/orchestrate/worker-brief.md  # worker contract template ({{TASK}} {{PATH}} {{BRANCH}} {{BASE}} {{REPO}} {{ORCH}} {{EXTRA}})
-  scripts/brainz-orch.mjs           # Node >= 20, no dependencies; the only executable
+  scripts/brainz-orch.mjs           # Node >= 26 (the repo's .nvmrc, what CI tests), no dependencies; the only executable
   test/*.test.mjs                   # node:test, run by the root `npm test`
   README.md
 ```
