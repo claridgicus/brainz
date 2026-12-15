@@ -1,10 +1,16 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "a2199dd5a79eecff668f13d1fa04af2cc9ddc891",
+  "mchangelog": "07cdda7705951afb3c336bcf7fb7318d97000327",
   "days": [
     {
       "date": "2026-12-15",
       "added": [
+        {
+          "text": "Add a Workers-safe git core and canonical note serializer",
+          "pr": 14,
+          "breaking": false,
+          "sha": "07cdda7705951afb3c336bcf7fb7318d97000327"
+        },
         {
           "text": "Make Brainz installable in Claude Cowork",
           "pr": 10,
