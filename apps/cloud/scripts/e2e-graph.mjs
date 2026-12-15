@@ -539,6 +539,13 @@ try {
 	console.log("gource: a 5k vault replays its history (synthetic, 24 agents) within the frame budget");
 	await page.navigate(`${server.url}/?n=5000&view=gource&mode=replay&speed=100`);
 	const G = `document.querySelector('[data-testid="gource-scene"]')`;
+	// The sphere is WebGL: on a box without a GPU it renders in software (SwiftShader/llvmpipe),
+	// which measures a CPU rasteriser, not the scene. There the budget only proves it keeps
+	// drawing; the real numbers come from perf:graph --layouts gource on a GPU (60fps at 5k on a T4).
+	const glRenderer = await page.evaluate("(() => { const c = document.createElement('canvas').getContext('webgl2'); const d = c && c.getExtension('WEBGL_debug_renderer_info'); return d ? c.getParameter(d.UNMASKED_RENDERER_WEBGL) : 'unknown'; })()");
+	const softwareGL = /swiftshader|llvmpipe|software/i.test(glRenderer);
+	const budget = (gpuMs) => (softwareGL ? 100 : gpuMs);
+	console.log(`  (WebGL renderer: ${glRenderer}${softwareGL ? " — software, loose frame budget" : ""})`);
 	const gs = () => page.evaluate(`(() => { const d = ${G}?.dataset; return d ? { loaded: d.loaded, mode: d.mode, playing: d.playing, concepts: Number(d.concepts), open: Number(d.openTasks), lanes: Number(d.liveLanes), t: Number(d.t) } : null; })()`);
 	const g0 = await until(gs, (v) => v !== null && v.loaded === "true" && v.t > 0, 200);
 	step("the scene loads its history and parks at the window's start", g0 !== null && g0.mode === "replay" && g0.playing === "false", JSON.stringify(g0));
@@ -549,7 +556,7 @@ try {
 	step("playing at 100× (~4 days a second) grows the tree and advances time", g1 !== null && g1.playing === "true" && g1.t > (g0?.t ?? 0) && g1.concepts > (g0?.concepts ?? 0), `${g0?.concepts}→${g1?.concepts} concepts, t +${Math.round(((g1?.t ?? 0) - (g0?.t ?? 0)) / 60000)}min`);
 	const frames = await page.evaluate(`(() => { const f = [...window.__frames].sort((a, b) => a - b); return { n: f.length, p50: f[Math.floor(f.length / 2)] ?? 999, p95: f[Math.floor(f.length * 0.95)] ?? 999 }; })()`);
 	// Headless CI boxes are slow and noisy: the gate is a loose median (≥ ~24fps); graph-perf reports the real numbers.
-	step("5k replay holds its frame budget (median frame ≤ 42ms)", frames.n > 20 && frames.p50 <= 42, JSON.stringify(frames));
+	step(`5k replay holds its frame budget (median frame ≤ ${budget(20)}ms)`, frames.n > 20 && frames.p50 <= budget(20), JSON.stringify(frames));
 	const draws = await page.evaluate(`new Promise((resolve) => { const el = ${G}; const f0 = Number(el.dataset.frames); setTimeout(() => {
 		const o = el.querySelector('canvas.overlay'); const x = o.getContext('2d'); const d = x.getImageData(0, 0, o.width, o.height).data; let lit = 0;
 		for (let i = 0; i < d.length; i += 16) if (d[i + 3] > 200) lit++;
@@ -575,7 +582,7 @@ try {
 	// Live at 5k: the whole sphere every frame.
 	await sleep(800);
 	const liveFrames = await page.evaluate(`new Promise((resolve) => { const f = []; let last = 0; const loop = (t) => { if (last) f.push(t - last); last = t; if (f.length < 90) requestAnimationFrame(loop); else { f.sort((a, b) => a - b); resolve({ n: f.length, p50: f[Math.floor(f.length / 2)], p95: f[Math.floor(f.length * 0.95)] }); } }; requestAnimationFrame(loop); })`);
-	step("5k live holds its frame budget (median frame ≤ 34ms)", liveFrames.p50 <= 34, JSON.stringify(liveFrames));
+	step(`5k live holds its frame budget (median frame ≤ ${budget(20)}ms)`, liveFrames.p50 <= budget(20), JSON.stringify(liveFrames));
 
 	console.log("gource: exporting a replay shorter than a recording's minimum (60 days at 1000× ≈ 1.4s) still produces a video");
 	await page.navigate(`${server.url}/?n=300&view=gource&mode=replay&speed=1000`);
