@@ -445,6 +445,12 @@ export const graphNodeSchema = z
     pending: z.literal(true).optional(),
     /** Last access (SPEC.md "Last accessed"), for the "not accessed in N days" filter. */
     lastAccessedAt: z.string().optional(),
+    /** When the concept was created / last written (ISO), for the Gource replay (SPEC-CLOUD "Gource mode"). */
+    createdAt: z.string().optional(),
+    updatedAt: z.string().optional(),
+    /** Tasks: lifecycle and claimant, so the Gource scene can seed task state and live lanes. */
+    taskStatus: taskStatusSchema.optional(),
+    takenBy: z.string().optional(),
   })
   .strict();
 export type GraphNode = z.infer<typeof graphNodeSchema>;
@@ -531,8 +537,8 @@ export const PREF_REGISTRY = {
     scope: "account",
     value: z.enum(["status", "concept", "priority", "takenBy", "epic"]),
   },
-  /** The graph workspace's layout; absent = radial (the default). */
-  "graph.layoutKind": { scope: "account", value: z.enum(["radial", "force"]) },
+  /** The graph workspace's layout; absent = radial (the default). `gource` = the live/replay scene. */
+  "graph.layoutKind": { scope: "account", value: z.enum(["radial", "force", "gource"]) },
   /**
    * Type chips switched on in the graph's manual filter mode. The type registry
    * caps neither the count nor the key length, so only the value byte cap

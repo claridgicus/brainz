@@ -199,6 +199,10 @@ export function buildGraphPayload(concepts: ConceptMeta[], edges: Edge[]): Graph
     tags: c.tags,
     degree: degree.get(c.id) ?? 0,
     ...(c.lastAccessedAt !== undefined ? { lastAccessedAt: c.lastAccessedAt } : {}),
+    ...(c.createdAt ? { createdAt: c.createdAt } : {}),
+    ...(c.updatedAt ? { updatedAt: c.updatedAt } : {}),
+    ...(c.taskStatus !== undefined ? { taskStatus: c.taskStatus } : {}),
+    ...(c.takenBy !== undefined ? { takenBy: c.takenBy } : {}),
   }));
 
   const pendingIds = new Set<string>();

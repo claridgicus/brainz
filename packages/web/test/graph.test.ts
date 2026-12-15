@@ -31,6 +31,12 @@ describe("buildGraph (server)", () => {
     expect(ghost).toMatchObject({ id: "ghost", title: "ghost", type: "pending", pending: true, degree: 2 });
   });
 
+  it("passes createdAt/updatedAt through when the note has them", () => {
+    const { nodes } = buildGraph([{ ...meta("a"), createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-03T00:00:00.000Z" }, meta("b")], []);
+    expect(nodes[0]).toMatchObject({ createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-03T00:00:00.000Z" });
+    expect(nodes[1]?.createdAt).toBeUndefined();
+  });
+
   it("counts self-loops once and handles zero-degree nodes", () => {
     const { nodes } = buildGraph([meta("solo"), meta("loop")], [edge("loop", "loop")]);
     const byId = new Map(nodes.map((n) => [n.id, n]));

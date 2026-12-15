@@ -55,7 +55,10 @@ import {
 } from "../src/index.js";
 
 describe("CONTRACTS_VERSION", () => {
-  it('is "34"', () => {
+  it('is "35"', () => {
+    // 35: graph nodes gain optional createdAt / updatedAt / taskStatus /
+    //     takenBy (the Gource replay); the graph.layoutKind pref gains
+    //     "gource". Additive.
     // 34: decision flow — take_task output gains decisions / decisionsTotal /
     //     decisionsSince (+ decisionsAckedAt), get_concept gains them optionally
     //     (tasks), list_tasks meta gains decisionCount / newDecisionCount,
@@ -150,7 +153,7 @@ describe("CONTRACTS_VERSION", () => {
     //     MCP tool (remove a concept + its edges; idempotent no-op on missing id).
     // 8: Wave M — vault membership & email invites (role on vault shapes,
     //    member/invite schemas + endpoints).
-    expect(CONTRACTS_VERSION).toBe("34");
+    expect(CONTRACTS_VERSION).toBe("35");
   });
 });
 

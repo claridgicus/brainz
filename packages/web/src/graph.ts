@@ -25,6 +25,10 @@ export function buildGraph(concepts: ConceptMeta[], edges: Edge[]): GraphPayload
     ...(c.product !== undefined ? { product: c.product } : {}),
     tags: c.tags,
     degree: degree.get(c.id) ?? 0,
+    ...(c.createdAt ? { createdAt: c.createdAt } : {}),
+    ...(c.updatedAt ? { updatedAt: c.updatedAt } : {}),
+    ...(c.taskStatus !== undefined ? { taskStatus: c.taskStatus } : {}),
+    ...(c.takenBy !== undefined ? { takenBy: c.takenBy } : {}),
   }));
 
   const pendingIds = new Set<string>();

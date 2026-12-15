@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Brainz gource mocks</title>
+<style>
+@font-face{font-family:"Archivo";src:url(../../../static/fonts/archivo-latin.woff2) format("woff2");font-weight:100 900;font-stretch:62% 125%}
+@font-face{font-family:"Martian Mono";src:url(../../../static/fonts/martian-mono-latin.woff2) format("woff2");font-weight:100 800;font-stretch:75% 112.5%}
+:root{--sans:"Archivo",sans-serif;--mono:"Martian Mono",monospace;
+ --bg:#0f0f0e;--deep:#0b0b0a;--raised:#181817;--overlay:#242422;--grid:#171716;--line:#2b2a28;--line2:#6a6863;--ink:#f1f0ec;--dim:#a6a39c;--faint:#8d8a84;--acc:#f27aa3;--live:#b5d94a;--livesoft:rgb(181 217 74/.14);--warn:#f2c14e;--done:#78a6ff;
+ --n-concept:#a594f9;--n-feature:#4fd39a;--n-decision:#f2c14e;--n-constraint:#f2787d;--n-pattern:#45c8e6;--n-glossary:#f08cbf;--n-domain:#78a6ff;--n-workflow:#f5965a;--n-story:#b5d94a;--n-spec:#3fd0bd;--n-task:#e0a43a;--n-epic:#ff8aa0;--n-pending:#7f7c75}
+*{box-sizing:border-box}body{margin:0;background:#333}
+.frame{width:1440px;height:900px;overflow:hidden;position:relative;background:var(--bg);color:var(--ink);font:14px/1.5 var(--sans);display:flex;flex-direction:column}
+.bar{height:52px;flex:none;background:#e2457a;color:#111;display:flex;align-items:center;gap:14px;padding:0 16px 0 12px}
+.tile{width:30px;height:30px;background:#111;border-radius:2px;display:grid;place-items:center}
+.word{font:850 21px/1 var(--sans);font-stretch:78%;text-transform:uppercase}
+.crumb{font:800 19px/1 var(--sans);font-stretch:78%;text-transform:uppercase;padding-left:14px;border-left:1px solid #111}
+.tabs{display:flex;gap:2px}.tabs span{font:700 11.5px/1 var(--sans);text-transform:uppercase;letter-spacing:.06em;padding:9px 10px;border-radius:2px}
+.tabs .on{background:#111;color:#f5a9c3}
+.right{margin-left:auto;display:flex;gap:10px;align-items:center;font:700 11px/1 var(--sans);text-transform:uppercase;letter-spacing:.06em}
+.right b{border:1px solid #111;padding:7px 8px;border-radius:2px}
+.tool{flex:none;display:flex;align-items:center;gap:8px;padding:8px 12px;background:var(--raised);border-bottom:1px solid var(--line)}
+.search{width:260px;height:32px;border:1px solid var(--line2);border-radius:2px;background:var(--deep);color:var(--faint);display:flex;align-items:center;padding:0 10px;font-size:13px}
+.seg{display:inline-flex;border:1px solid var(--line2);border-radius:2px}
+.seg span{font:700 11px/1 var(--sans);text-transform:uppercase;letter-spacing:.06em;padding:9px 10px;color:var(--dim)}
+.seg span+span{border-left:1px solid var(--line2)}
+.seg .on{background:var(--ink);color:var(--deep)}
+.seg .live{display:inline-flex;gap:6px;align-items:center}.seg .live i{width:7px;height:7px;border-radius:50%;background:var(--live);box-shadow:0 0 0 3px var(--livesoft)}
+.chip{display:inline-flex;align-items:center;gap:6px;font:500 12px/1 var(--sans);padding:6px 8px;border:1px solid var(--line);border-radius:2px;background:var(--deep);color:var(--dim)}
+.chip i{width:8px;height:8px;border-radius:50%}
+.sp{margin-left:auto}
+.btn{font:700 11px/1 var(--sans);text-transform:uppercase;letter-spacing:.06em;padding:9px 10px;border-radius:2px;border:1px solid var(--line2);color:var(--ink)}
+.work{flex:1;display:flex;min-height:0;position:relative}
+.scene{flex:1;position:relative;overflow:hidden;background:#070707}
+.scene.plate{background-color:var(--deep);background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:32px 32px}
+canvas{position:absolute;inset:0}
+.hud{position:absolute;font:500 11px/1.3 var(--mono);font-stretch:85%;color:var(--dim)}
+.clock{left:24px;top:20px}
+.clock b{display:block;font:850 54px/.86 var(--sans);font-stretch:62%;text-transform:uppercase;color:var(--ink);letter-spacing:0}
+.clock span{display:block;margin-top:8px;font:500 13px/1 var(--mono);font-stretch:85%;color:var(--dim)}
+.counters{right:22px;top:22px;display:flex;gap:0;border:1px solid var(--line);border-radius:2px;background:rgb(11 11 10/.72)}
+.counters div{padding:8px 12px;border-left:1px solid var(--line)}.counters div:first-child{border-left:0}
+.counters b{display:block;font:800 24px/1 var(--sans);font-stretch:70%;color:var(--ink);margin-bottom:4px}
+.counters .lv b{color:var(--live)}
+.transport{position:absolute;left:0;right:0;bottom:0;height:78px;display:flex;align-items:center;gap:14px;padding:0 20px;background:linear-gradient(transparent,rgb(7 7 7/.92) 40%)}
+.tbtn{width:34px;height:34px;border:1px solid var(--line2);border-radius:2px;display:grid;place-items:center;color:var(--ink);flex:none}
+.speed{display:inline-flex;border:1px solid var(--line2);border-radius:2px;flex:none}
+.speed span{font:500 11px/1 var(--mono);font-stretch:85%;padding:10px 8px;color:var(--dim)}.speed span+span{border-left:1px solid var(--line2)}.speed .on{background:var(--ink);color:var(--deep)}
+.track{flex:1;position:relative;height:34px}
+.track canvas{position:absolute;inset:0;width:100%;height:100%}
+.tlabels{display:flex;justify-content:space-between;font:500 10px/1 var(--mono);font-stretch:85%;color:var(--faint);position:absolute;left:0;right:0;bottom:-14px}
+.share{font:700 11px/1 var(--sans);text-transform:uppercase;letter-spacing:.06em;padding:11px 10px;border:1px solid var(--line2);border-radius:2px;color:var(--ink);flex:none}
+.log{width:330px;flex:none;background:var(--raised);border-left:1px solid var(--line);display:flex;flex-direction:column}
+.log h4{font:700 11.5px/1.2 var(--sans);text-transform:uppercase;letter-spacing:.07em;color:var(--dim);margin:0;padding:16px 18px 10px;border-bottom:1px solid var(--line)}
+.log ol{list-style:none;margin:0;padding:0;overflow:hidden;flex:1}
+.log li{padding:9px 18px;border-bottom:1px solid var(--line);font-size:13px;line-height:1.4}
+.log li .t{font:500 10.5px/1 var(--mono);font-stretch:85%;color:var(--faint);display:flex;gap:8px;margin-bottom:5px}
+.log li .who{color:var(--live)}
+.log li .k{display:inline-block;font:700 10px/1 var(--sans);letter-spacing:.06em;text-transform:uppercase;padding:3px 5px;border:1px solid var(--line2);border-radius:2px;margin-right:6px;color:var(--dim)}
+.log li.new{background:rgb(181 217 74/.06)}
+.lanes{position:absolute;left:0;right:0;bottom:0;height:206px;background:rgb(11 11 10/.94);border-top:1px solid var(--line)}
+.lanes canvas{position:absolute;inset:0}
+.caption{position:absolute;left:24px;bottom:96px;font:500 10.5px/1.5 var(--mono);font-stretch:85%;color:var(--faint)}
+.side{width:380px;flex:none;background:var(--raised);border-left:1px solid var(--line);padding:20px 22px}
+.side h2{font:800 28px/.98 var(--sans);font-stretch:74%;text-transform:uppercase;margin:8px 0 12px}
+.badge{display:inline-flex;align-items:center;gap:6px;font:500 11px/1.2 var(--mono);font-stretch:85%;padding:3px 6px;border:1px solid var(--line);border-radius:2px;color:var(--dim);margin-right:4px}
+.badge i{width:7px;height:7px;border-radius:50%}
+.lane{display:inline-flex;align-items:center;gap:6px;font:500 11px/1.2 var(--mono);font-stretch:85%;padding:3px 6px;border-radius:2px;background:var(--livesoft)}
+.lane i{width:7px;height:7px;border-radius:50%;background:var(--live)}
+.side p{font-size:14px;line-height:1.65;color:var(--ink)}
+.side h4{font:700 11.5px/1.2 var(--sans);text-transform:uppercase;letter-spacing:.07em;color:var(--dim);margin:18px 0 8px;padding-top:12px;border-top:1px solid var(--line)}
+.hist{font-size:13px;line-height:1.5}.hist div{display:flex;gap:10px;padding:3px 0}.hist span{font:500 10.5px/1.6 var(--mono);font-stretch:85%;color:var(--faint);width:86px;flex:none}
+</style>
+</head>
+<body><div id="root"></div>
+<script type="module">
+const V = new URLSearchParams(location.search).get("v") ?? "a";
+// ---------- deterministic synthetic vault shaped like the Brainz dogfood vault ----------
+let seed = 7;
+const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+const pick = (a) => a[Math.floor(rnd() * a.length)];
+const DOMAINS = ["Knowledge graph", "Tasks & orchestration", "Graph workspace", "Cloud platform", "MCP server", "Auth & accounts", "Dreaming", "Marketing site", "Search & embeddings", "Distribution", "Brand & identity", "Board", "Burndown", "Local CLI"];
+const LEAF_TYPES = ["task", "task", "task", "task", "spec", "spec", "decision", "constraint", "story", "pattern", "glossary", "workflow"];
+const FEATURE_NAMES = ["Radial layout", "Task feed", "Epics", "View prefs", "Dream sweep", "Remote MCP", "Feature tree", "Last access", "Create guard", "Changelog", "Lane badges", "Hybrid search", "Better Auth", "Cowork plugin", "Viewport culling", "Node focus", "Burndown chart", "Durable Objects", "Share pages", "Onboarding"];
+const nodes = [{ id: "@vault", type: "vault", depth: 0, parent: null, title: "Brainz" }];
+const kids = new Map([["@vault", []]]);
+const add = (n) => { nodes.push(n); kids.set(n.id, []); kids.get(n.parent).push(n.id); return n; };
+let fi = 0;
+for (const d of DOMAINS) {
+  const dn = add({ id: "d:" + d, type: "domain", depth: 1, parent: "@vault", title: d });
+  const nf = 1 + Math.floor(rnd() * 4);
+  for (let f = 0; f < nf; f++) {
+    const fn = add({ id: "f" + fi, type: rnd() < 0.15 ? "epic" : "feature", depth: 2, parent: dn.id, title: FEATURE_NAMES[fi++ % FEATURE_NAMES.length] });
+    const nl = 3 + Math.floor(rnd() * 11);
+    for (let l = 0; l < nl; l++) {
+      const ln = add({ id: fn.id + "-" + l, type: pick(LEAF_TYPES), depth: 3, parent: fn.id, title: "" });
+      if (rnd() < 0.22) for (let m = 0; m < 1 + Math.floor(rnd() * 3); m++) add({ id: ln.id + "-" + m, type: pick(["task", "spec", "constraint"]), depth: 4, parent: ln.id, title: "" });
+    }
+  }
+}
+// birth times: the vault grew over ~5 weeks; replay playhead at 78%
+for (const n of nodes) n.born = n.depth === 0 ? 0 : Math.min(0.995, (n.depth - 1) * 0.06 + rnd() * 0.92);
+for (const n of nodes) { const p = nodes.find((x) => x.id === n.parent); if (p && n.born < p.born) n.born = p.born + 0.01; }
+const NOW = V === "a" ? 0.78 : V === "b" ? 1 : 0.86;
+// ---------- radial tree layout (leaf-count wedges, ring per depth) ----------
+const leaves = new Map();
+const cnt = (id) => { const k = kids.get(id); const v = k.length ? k.reduce((a, c) => a + cnt(c), 0) : 1; leaves.set(id, v); return v; };
+cnt("@vault");
+const ang = new Map();
+const place = (id, a0, a1) => { ang.set(id, (a0 + a1) / 2); let a = a0; for (const c of kids.get(id)) { const s = ((a1 - a0) * leaves.get(c)) / leaves.get(id); place(c, a, a + s); a += s; } };
+place("@vault", -Math.PI / 2, 1.5 * Math.PI);
+const byId = new Map(nodes.map((n) => [n.id, n]));
+const COL = Object.fromEntries(["concept","feature","decision","constraint","pattern","glossary","domain","workflow","story","spec","task","epic","pending"].map((t) => [t, getComputedStyle(document.documentElement).getPropertyValue("--n-" + t).trim()]));
+COL.vault = "#f27aa3";
+// ---------- actors (real lane labels) ----------
+const TITLES = { "f2-4": "Gource mode", "f7-2": "Follow-up sweep", "f11-1": "gitmodel core", "f14-3": "better-auth advisory", "f5-0": "decision-flow" };
+const resolve = (id) => byId.get(id) ?? byId.get(kids.get(id.split("-")[0])?.at(-1));
+for (const [k, v] of Object.entries(TITLES)) { const n = resolve(k); if (n) { n.title = v; n.born = Math.min(n.born, 0.5); } }
+const ACTORS = [
+  { name: "herdr:gource", hue: "#b5d94a", target: "f2-4", beam: true, state: "taken" },
+  { name: "herdr:followups", hue: "#b5d94a", target: "f7-2", beam: true, state: "edited" },
+  { name: "herdr:git-core", hue: "#b5d94a", target: "f11-1", beam: true, state: "done" },
+  { name: "herdr:sec-deps", hue: "#b5d94a", target: "f14-3", beam: true, state: "created" },
+  { name: "james", hue: "#f1f0ec", target: "f5", beam: true, state: "decision", person: true },
+  { name: "herdr:decision-flow", hue: "#b5d94a", target: "f5-0", beam: false, state: "idle" },
+];
+function frameFor(W, H, cx, cy, R) {
+  const step = R / 4.15;
+  const rOf = (n) => (n.depth === 0 ? 0 : n.depth === 1 ? step * 1.35 : n.depth === 2 ? step * 2.35 : n.depth === 3 ? step * 3.35 : step * 4.1);
+  for (const n of nodes) { const r = rOf(n), a = ang.get(n.id); n.x = cx + r * Math.cos(a); n.y = cy + r * Math.sin(a); }
+}
+function drawScene(cv, { W, H, cx, cy, R, glow = 1, plate = false, labels = "domains", follow = null }) {
+  const dpr = 2; cv.width = W * dpr; cv.height = H * dpr; cv.style.width = W + "px"; cv.style.height = H + "px";
+  const g = cv.getContext("2d"); g.scale(dpr, dpr);
+  frameFor(W, H, cx, cy, R);
+  const alive = nodes.filter((n) => n.born <= NOW);
+  const fresh = (n) => Math.max(0, 1 - (NOW - n.born) / 0.025); // just-born flare
+  // branches
+  g.lineCap = "round";
+  for (const pass of [0, 1]) {
+    g.globalCompositeOperation = pass ? "lighter" : "source-over";
+    for (const n of alive) {
+      if (!n.parent) continue;
+      const p = byId.get(n.parent);
+      const a = ang.get(n.id), pr = Math.hypot(p.x - cx, p.y - cy), r = Math.hypot(n.x - cx, n.y - cy);
+      const mr = (pr + r) / 2, mx = cx + mr * Math.cos(a), my = cy + mr * Math.sin(a);
+      const c = COL[n.type] ?? COL.concept;
+      g.strokeStyle = c; g.globalAlpha = pass ? 0.18 * glow : n.depth <= 2 ? 0.55 : 0.32;
+      g.lineWidth = pass ? (n.depth <= 2 ? 6 : 3.5) : n.depth === 1 ? 2.2 : n.depth === 2 ? 1.6 : 1;
+      g.beginPath(); g.moveTo(p.x, p.y); g.quadraticCurveTo(mx, my, n.x, n.y); g.stroke();
+    }
+  }
+  g.globalAlpha = 1;
+  // nodes with bloom
+  for (const n of alive) {
+    if (n.depth === 0) continue;
+    const c = COL[n.type] ?? COL.concept;
+    const r = n.depth === 1 ? 7.5 : n.depth === 2 ? 5.5 : n.type === "task" ? 2.6 : 3.2;
+    const f = fresh(n);
+    g.globalCompositeOperation = "lighter";
+    const gr = g.createRadialGradient(n.x, n.y, 0, n.x, n.y, r * (4 + f * 6) * glow);
+    gr.addColorStop(0, c + (f > 0 ? "cc" : "55")); gr.addColorStop(1, c + "00");
+    g.fillStyle = gr; g.beginPath(); g.arc(n.x, n.y, r * (4 + f * 6) * glow, 0, 7); g.fill();
+    g.globalCompositeOperation = "source-over";
+    g.fillStyle = c; g.beginPath(); g.arc(n.x, n.y, r, 0, 7); g.fill();
+    if (f > 0) { g.strokeStyle = "#fff"; g.globalAlpha = f; g.lineWidth = 1.5; g.beginPath(); g.arc(n.x, n.y, r + 4 + (1 - f) * 10, 0, 7); g.stroke(); g.globalAlpha = 1; }
+  }
+  // vault root: the mark tile
+  g.globalCompositeOperation = "lighter";
+  const vg = g.createRadialGradient(cx, cy, 0, cx, cy, 90); vg.addColorStop(0, "#e2457a55"); vg.addColorStop(1, "#e2457a00");
+  g.fillStyle = vg; g.beginPath(); g.arc(cx, cy, 90, 0, 7); g.fill();
+  g.globalCompositeOperation = "source-over";
+  g.fillStyle = "#111"; g.strokeStyle = "#e2457a"; g.lineWidth = 1.5; g.fillRect(cx - 21, cy - 21, 42, 42); g.strokeRect(cx - 21, cy - 21, 42, 42);
+  g.drawImage(MARKIMG, cx - 15, cy - 15, 30, 30);
+  // labels
+  g.textBaseline = "middle";
+  const boxes = [];
+  for (const n of alive) {
+    if (n.depth === 1 || (labels === "features" && n.depth === 2)) {
+      const a = ang.get(n.id), out = Math.cos(a) >= 0;
+      const lx = n.x + 14 * Math.cos(a), ly = n.y + 14 * Math.sin(a);
+      g.textAlign = out ? "left" : "right";
+      g.font = n.depth === 1 ? "800 13px Archivo" : "500 11.5px Archivo";
+      if (n.depth === 1) g.font = "800 13px Archivo";
+      g.lineWidth = 4; g.strokeStyle = "#070707"; g.lineJoin = "round";
+      const t = n.depth === 1 ? n.title.toUpperCase() : n.title;
+      const w = g.measureText(t).width, bx = out ? lx : lx - w, box = [bx - 2, ly - 9, w + 4, 18];
+      if (boxes.some((b) => b[0] < box[0] + box[2] && box[0] < b[0] + b[2] && b[1] < box[1] + box[3] && box[1] < b[1] + b[3])) continue;
+      boxes.push(box);
+      g.strokeText(t, lx, ly); g.fillStyle = n.depth === 1 ? "#f1f0ec" : "#a6a39c"; g.fillText(t, lx, ly);
+    }
+  }
+  // actors: orbs that fly to a concept and beam at it
+  ACTORS.forEach((A, i) => {
+    const t = resolve(A.target); if (!t) return;
+    const a = ang.get(t.id) ?? 0;
+    const dist = A.beam ? 46 + (i % 3) * 8 : 120;
+    const off = A.beam ? 0.5 : 0.9;
+    const ax = t.x + dist * Math.cos(a + off), ay = t.y + dist * Math.sin(a + off);
+    const alpha = A.state === "idle" ? 0.38 : 1;
+    if (A.beam) {
+      g.globalCompositeOperation = "lighter";
+      const bg = g.createLinearGradient(ax, ay, t.x, t.y); bg.addColorStop(0, A.hue + "ee"); bg.addColorStop(1, A.hue + "22");
+      g.strokeStyle = bg; g.lineWidth = 2; g.beginPath(); g.moveTo(ax, ay); g.lineTo(t.x, t.y); g.stroke();
+      g.lineWidth = 8; g.globalAlpha = 0.18; g.beginPath(); g.moveTo(ax, ay); g.lineTo(t.x, t.y); g.stroke(); g.globalAlpha = 1;
+      // touched node pulse
+      const pc = A.state === "decision" ? COL.decision : A.state === "done" ? "#78a6ff" : A.hue;
+      g.strokeStyle = pc; g.lineWidth = 1.5; for (const k of [10, 18]) { g.globalAlpha = k === 10 ? 0.9 : 0.4; g.beginPath(); g.arc(t.x, t.y, k, 0, 7); g.stroke(); } g.globalAlpha = 1;
+      g.globalCompositeOperation = "source-over";
+    }
+    g.globalAlpha = alpha;
+    if (A.person) {
+      g.fillStyle = "#f1f0ec"; g.beginPath(); g.arc(ax, ay, 9, 0, 7); g.fill();
+      g.fillStyle = "#111"; g.font = "800 10px Archivo"; g.textAlign = "center"; g.fillText("J", ax, ay + 0.5);
+    } else {
+      const og = g.createRadialGradient(ax, ay, 0, ax, ay, 22); og.addColorStop(0, A.hue + "88"); og.addColorStop(1, A.hue + "00");
+      g.globalCompositeOperation = "lighter"; g.fillStyle = og; g.beginPath(); g.arc(ax, ay, 22, 0, 7); g.fill(); g.globalCompositeOperation = "source-over";
+      g.fillStyle = A.hue; g.beginPath(); g.arc(ax, ay, 6, 0, 7); g.fill();
+      g.strokeStyle = "#070707"; g.lineWidth = 2; g.beginPath(); g.arc(ax, ay, 6, 0, 7); g.stroke();
+    }
+    g.font = "500 10.5px 'Martian Mono'"; g.textAlign = "left";
+    const label = A.name; const lw = g.measureText(label).width;
+    g.fillStyle = "rgba(11,11,10,.82)"; g.fillRect(ax + 13, ay - 9, lw + 10, 18);
+    g.strokeStyle = A.state === "idle" ? "#2b2a28" : A.hue + "66"; g.lineWidth = 1; g.strokeRect(ax + 13.5, ay - 8.5, lw + 9, 17);
+    g.fillStyle = A.person ? "#f1f0ec" : A.hue; g.fillText(label, ax + 18, ay + 0.5);
+    if (follow === A.name) { g.strokeStyle = "#f27aa3"; g.lineWidth = 1.5; g.setLineDash([3, 3]); g.beginPath(); g.arc(ax, ay, 15, 0, 7); g.stroke(); g.setLineDash([]); }
+    g.globalAlpha = 1;
+    // what it's doing
+    if (A.beam && A.state !== "idle") {
+      const verb = { taken: "took", edited: "edited", done: "completed", created: "created", decision: "decided" }[A.state];
+      g.font = "600 11px Archivo"; g.fillStyle = "#a6a39c"; g.fillText(verb + " · " + (t.title || "task"), ax + 18, ay + 17);
+    }
+  });
+}
+// event density for the scrubber
+function drawTrack(cv, W, H, { ticks = true } = {}) {
+  const dpr = 2; cv.width = W * dpr; cv.height = H * dpr; const g = cv.getContext("2d"); g.scale(dpr, dpr);
+  const B = 160, bins = new Array(B).fill(0);
+  for (const n of nodes) if (n.depth) bins[Math.min(B - 1, Math.floor(n.born * B))]++;
+  for (let i = 0; i < B; i++) bins[i] += Math.floor(rnd() * 3);
+  const mx = Math.max(...bins);
+  const bw = W / B;
+  for (let i = 0; i < B; i++) {
+    const h = (bins[i] / mx) * (H - 10);
+    g.fillStyle = i / B <= NOW ? "#6a6863" : "#2b2a28";
+    g.fillRect(i * bw + 0.5, H - h, bw - 1, h);
+  }
+  if (ticks) for (const n of nodes) if (n.type === "decision" && n.depth === 3) { g.fillStyle = "#f2c14e"; g.fillRect(n.born * W, 0, 1.5, 6); }
+  g.fillStyle = "#f27aa3"; g.fillRect(NOW * W - 1, 0, 2, H);
+  g.beginPath(); g.moveTo(NOW * W - 5, 0); g.lineTo(NOW * W + 5, 0); g.lineTo(NOW * W, 6); g.fill();
+}
+function drawLanes(cv, W, H) {
+  const dpr = 2; cv.width = W * dpr; cv.height = H * dpr; cv.style.width = W + "px"; cv.style.height = H + "px"; const g = cv.getContext("2d"); g.scale(dpr, dpr);
+  const L = 150, top = 34, rowH = 24;
+  const rows = ["james", "herdr:radial", "herdr:view-prefs", "herdr:task-feed", "herdr:last-accessed", "herdr:gource", "herdr:followups"];
+  g.font = "500 10.5px 'Martian Mono'"; g.textBaseline = "middle";
+  // axis
+  const days = ["28 Nov", "1 Dec", "4 Dec", "7 Dec", "10 Dec", "13 Dec", "15 Dec"];
+  g.fillStyle = "#8d8a84"; days.forEach((d, i) => g.fillText(d, L + (i * (W - L - 20)) / (days.length - 1) - (i ? 18 : 0), 16));
+  rows.forEach((r, i) => {
+    const y = top + i * rowH;
+    g.fillStyle = "#2b2a28"; g.fillRect(L, y + rowH - 1, W - L - 20, 1);
+    g.fillStyle = r === "james" ? "#f1f0ec" : "#a6a39c"; g.fillText(r, 18, y + rowH / 2);
+    let s = 7 + i * 13;
+    for (let k = 0; k < 3; k++) {
+      const x0 = L + ((s % 97) / 100) * (W - L - 20), w = 30 + ((s * 7) % 120);
+      s = (s * 31 + 11) % 997;
+      if (x0 + w > W - 20) continue;
+      const live = x0 + w > L + NOW * (W - L - 20) && x0 < L + NOW * (W - L - 20);
+      g.fillStyle = r === "james" ? "#f2c14e" : live ? "#b5d94a" : "#78a6ff";
+      g.globalAlpha = r === "james" ? 1 : live ? 0.9 : 0.55;
+      if (r === "james") { for (let d = 0; d < 4; d++) { g.beginPath(); g.arc(x0 + d * 37, y + rowH / 2, 3.5, 0, 7); g.fill(); } }
+      else g.fillRect(x0, y + 6, w, rowH - 12);
+      g.globalAlpha = 1;
+    }
+  });
+  const px = L + NOW * (W - L - 20);
+  g.fillStyle = "#f27aa3"; g.fillRect(px - 1, 24, 2, H - 24);
+}
+const MARKSVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="60" height="60"><path fill="#F58EA8" d="M32 20A13 13 0 0 1 54 13A13 13 0 0 1 76 20A12 12 0 0 1 91 33A10.2 10.2 0 0 0 76 46A6.1 6.1 0 0 0 76 58A7.7 7.7 0 0 0 88 67A14 14 0 0 1 68 86A13 13 0 0 1 44 88A13 13 0 0 1 22 80A13 13 0 0 1 10 60A12 12 0 0 1 12 38A15 15 0 0 1 32 20Z"/><g fill="none" stroke="#C24D6F" stroke-width="7" stroke-linecap="round"><path d="M55 14C50 24 57 32 49 44"/><path d="M22 42C33 35 31 52 42 47"/><path d="M33 69C44 62 42 77 55 71"/></g><circle fill="#A4C93F" cx="92" cy="48" r="3.4"/><circle fill="#A4C93F" cx="96" cy="59" r="2.4"/></svg>`;
+const MARKIMG = new Image(); MARKIMG.src = "data:image/svg+xml;utf8," + encodeURIComponent(MARKSVG);
+await MARKIMG.decode(); await document.fonts.load("800 13px Archivo"); await document.fonts.load("500 11px 'Martian Mono'"); await document.fonts.load("850 54px Archivo");
+
+const alive = nodes.filter((n) => n.born <= NOW && n.depth);
+const openT = alive.filter((n) => n.type === "task").length;
+const shell = (inner, { mode }) => `<section class="frame">
+ <div class="bar"><span class="tile">${MARKSVG.replace('width="60" height="60"', 'width="20" height="20"')}</span><span class="word">Brainz</span><span class="crumb">Brainz</span><nav class="tabs"><span class="on">Graph</span><span>Board</span><span>Features</span><span>Burndown</span><span>Settings</span></nav><span class="right"><span>Support</span><span>◐ Dark</span><b>Sign out</b></span></div>
+ <div class="tool"><span class="search">Search concepts…</span><span class="seg"><span class="on">Gource</span><span>Radial</span><span>Force</span></span>
+  <span class="seg"><span class="${mode === "live" ? "on live" : "live"}"><i></i>Live</span><span class="${mode === "replay" ? "on" : ""}">Replay</span></span>
+  ${["domain","feature","task","decision","spec"].map((t) => `<span class="chip"><i style="background:var(--n-${t})"></i>${t[0].toUpperCase() + t.slice(1)}</span>`).join("")}<span class="chip">Epic: all ▾</span><span class="chip">Follow: ${V === "c" ? "herdr:gource" : "none"} ▾</span><span class="sp"></span><span class="btn">+ New concept</span></div>
+ <div class="work">${inner}</div></section>`;
+const clock = (d, t) => `<div class="hud clock"><b>${d}</b><span>${t}</span></div>`;
+const counters = `<div class="hud counters"><div><b>${alive.length}</b>concepts</div><div><b>${openT}</b>open tasks</div><div class="lv"><b>5</b>live lanes</div></div>`;
+const transport = (mode) => `<div class="transport"><span class="tbtn">${mode === "live" ? "■" : "❚❚"}</span><span class="speed">${["1×","10×","100×","1000×"].map((s) => `<span class="${s === "100×" ? "on" : ""}">${s}</span>`).join("")}</span><div class="track"><canvas id="trk"></canvas><div class="tlabels"><span>12 Nov</span><span>21 Nov</span><span>30 Nov</span><span>9 Dec</span><span>15 Dec</span></div></div><span class="share">Share range</span><span class="share">Export video</span></div>`;
+const root = document.getElementById("root");
+if (V === "a") {
+  // A · BLOOM: full-bleed glowing scene, HUD overlays, scrubber across the foot
+  root.innerHTML = shell(`<div class="scene"><canvas id="sc"></canvas>${clock("Thu 11 Dec", "2026-12-11 14:22 · replay 100×")}${counters}${transport("replay")}</div>`, { mode: "replay" });
+  const sc = document.getElementById("sc"); const W = 1440, H = 900 - 52 - 49;
+  drawScene(sc, { W, H, cx: W / 2, cy: H / 2 - 22, R: 330, glow: 1 });
+  const tr = document.getElementById("trk"); drawTrack(tr, tr.parentElement.clientWidth, 34);
+} else if (V === "b") {
+  // B · PLATE + LOG: restrained glow on the gridded plate, live event log beside it
+  const items = [
+    ["now", "herdr:gource", "taken", "Gource mode: the graph workspace as a live, replayable scene"],
+    ["12s", "herdr:followups", "edited", "Follow-up sweep: clear the small review follow-ups"],
+    ["41s", "herdr:git-core", "done", "gitmodel core: object model, tree hashing, commit pipeline"],
+    ["2m", "james", "decision", "Decision: the Gource upgrade is a graph-workspace mode"],
+    ["3m", "herdr:sec-deps", "created", "[security/critical] better-auth: OAuth state as a Magic Link"],
+    ["6m", "herdr:decision-flow", "lane", "decision-flow → review"],
+    ["9m", "herdr:followups", "taken", "Follow-up sweep: clear the small review follow-ups"],
+    ["14m", "herdr:cowork", "done", "Make Brainz installable in Claude Cowork"],
+    ["22m", "herdr:deploy-wf", "done", "Auto-deploy cloud and marketing after green main"],
+    ["31m", "herdr:task-feed", "edited", "task-feed follow-ups: scrub lane details"],
+  ];
+  root.innerHTML = shell(`<div class="scene plate"><canvas id="sc"></canvas>${clock("Live", "2026-12-15 13:54 AEDT")}${counters}</div>
+   <aside class="log"><h4>Activity</h4><ol>${items.map(([t, w, k, s], i) => `<li class="${i === 0 ? "new" : ""}"><div class="t"><span>${t}</span><span class="${w === "james" ? "" : "who"}">${w}</span></div><span class="k">${k}</span>${s}</li>`).join("")}</ol></aside>`, { mode: "live" });
+  const sc = document.getElementById("sc"); const W = 1440 - 330, H = 900 - 52 - 49;
+  drawScene(sc, { W, H, cx: W / 2, cy: H / 2 + 6, R: 320, glow: 0.55, labels: "domains" });
+} else {
+  // C · LANES: scene above, a lane swimlane timeline as the scrubber, follow-actor + side panel
+  root.innerHTML = shell(`<div class="scene"><canvas id="sc"></canvas>${clock("Sat 13 Dec", "2026-12-13 09:10 · replay 1000×")}${counters}<div class="lanes"><canvas id="ln"></canvas></div></div>
+   <aside class="side"><span class="badge"><i style="background:var(--n-feature)"></i>feature</span><span class="lane"><i></i>herdr:gource</span><h2>Radial layout</h2><p>Vault at the centre, domains on ring one, every concept on the ring for its hop distance from the vault.</p><h4>History</h4><div class="hist">
+   <div><span>13 Dec 09:10</span>herdr:gource took the task</div><div><span>12 Dec 16:12</span>herdr:radial completed it</div><div><span>11 Dec 22:40</span>james decided: per-account prefs</div><div><span>28 Nov 09:00</span>herdr:radial took it</div><div><span>21 Nov 03:12</span>created</div></div></aside>`, { mode: "replay" });
+  const sc = document.getElementById("sc"); const W = 1440 - 380, H = 900 - 52 - 49;
+  drawScene(sc, { W, H, cx: W / 2, cy: (H - 206) / 2 + 10, R: 268, glow: 0.85, labels: "domains", follow: "herdr:gource" });
+  const ln = document.getElementById("ln"); drawLanes(ln, W, 206);
+}
+document.body.dataset.ready = "1";
+</script>
+</body>
+</html>
