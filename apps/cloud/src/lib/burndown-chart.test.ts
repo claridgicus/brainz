@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BurndownResultWire } from "@brainz/contracts";
-import { DEFAULT_BOX, chartModel, endLabelY, fmtHours, nearestPoint, niceStep, shortDay, velocityKey } from "./burndown-chart";
+import { DEFAULT_BOX, chartModel, endLabelX, endLabelY, fmtHours, nearestPoint, niceStep, shortDay, velocityKey } from "./burndown-chart";
 
 const base: BurndownResultWire = {
   scope: { id: "s1", kind: "concept", title: "Sprint 1", type: "iteration", startDate: "2026-11-02", endDate: "2026-11-05" },
@@ -69,6 +69,19 @@ describe("velocityKey", () => {
     ];
     expect(new Set(keys).size).toBe(3);
     expect(keys[2]).toBe("week:2026-11-02T00:00:00.000Z");
+  });
+});
+
+describe("endLabelX", () => {
+  it("sits left of the point when the label fits", () => {
+    expect(endLabelX(400, "120 left", DEFAULT_BOX.width)).toEqual({ x: 394, anchor: "end" });
+  });
+
+  it("moves right of the point early in an iteration, so the count never clips at the left edge", () => {
+    // Ten minutes into a 30-day iteration the point is about at the y-axis (x≈40).
+    const { x, anchor } = endLabelX(DEFAULT_BOX.left, "120 left", DEFAULT_BOX.width);
+    expect(anchor).toBe("start");
+    expect(x).toBe(DEFAULT_BOX.left + 6);
   });
 });
 

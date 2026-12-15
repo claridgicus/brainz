@@ -1,14 +1,17 @@
 <script lang="ts">
 	// Debounced search box with a results dropdown (keyboard navigable).
 	import type { SearchHit } from "$lib/api";
-	import { paintForType } from "$lib/graph-data";
+	import { TYPE_PAINT, colorForType } from "$lib/graph-data";
 
 	let {
 		search,
 		onpick,
+		colors = TYPE_PAINT,
 	}: {
 		search: (q: string) => Promise<SearchHit[]>;
 		onpick: (id: string) => void;
+		/** The vault's type colours (typeColorsFromRegistry), so custom types paint as in the graph. */
+		colors?: Record<string, string>;
 	} = $props();
 
 	let input: HTMLInputElement;
@@ -108,7 +111,7 @@
 						}}
 					>
 						<span class="hit-title">
-							<span class="dot" style="background:{paintForType(h.type)}"></span>
+							<span class="dot" style="background:{colorForType(h.type, colors)}"></span>
 							{h.title}
 							<span class="hit-type">{h.type}</span>
 						</span>

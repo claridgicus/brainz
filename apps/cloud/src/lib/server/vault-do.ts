@@ -268,6 +268,11 @@ interface ConceptRow {
   updated_at: string | null;
 }
 
+/** The concept columns #rowToMeta reads: what listTasks selects (no body, relations or hash). */
+const TASK_META_COLUMNS =
+  "id, title, type, status, product, tags_json, code_areas_json, task_status, taken_by, taken_at, " +
+  "done_at, start_date, end_date, estimate, lane_json, created_at, updated_at";
+
 class NotFoundError extends Error {}
 /** A write refused because of the vault's current state (409). */
 class ConflictError extends Error {}
@@ -1377,21 +1382,27 @@ export class VaultDO {
     tasks: (ReturnType<typeof compactMeta> & { staleClaim?: boolean })[];
   } {
     const now = Date.now();
+    // Only the metadata columns (never body, relations or hash), and only the
+    // rows of the asked status: the dashboard asks every vault for its taken
+    // tasks, which must not read every done task's body to find them.
+    const status =
+      filter.taskStatus === undefined
+        ? { sql: "", args: [] as string[] }
+        : filter.taskStatus === "open"
+          ? { sql: " AND (task_status IS NULL OR task_status = 'open')", args: [] as string[] }
+          : { sql: " AND task_status = ?", args: [filter.taskStatus] };
     const rows = this.#sql
-      .exec<ConceptRow>(`SELECT * FROM concept WHERE type = 'task'`)
+      .exec<ConceptRow>(`SELECT ${TASK_META_COLUMNS} FROM concept WHERE type = 'task'${status.sql}`, ...status.args)
       .toArray();
-    const edges = this.#edges();
-    const domainOf = (id: string): string[] =>
-      edges.filter((e) => e.from === id && e.relation === "part_of").map((e) => e.to);
+    let domainOf: ((id: string) => string[]) | null = null;
+    if (filter.domain) {
+      const edges = this.#edges();
+      domainOf = (id) => edges.filter((e) => e.from === id && e.relation === "part_of").map((e) => e.to);
+    }
     const access = this.#accessMap();
     const tasks = rows
       .map((r) => this.#rowToMeta(r, access))
-      .filter((m) => {
-        const status = m.taskStatus ?? "open";
-        if (filter.taskStatus && status !== filter.taskStatus) return false;
-        if (filter.domain && !domainOf(m.id).includes(filter.domain)) return false;
-        return true;
-      })
+      .filter((m) => !(filter.domain && domainOf && !domainOf(m.id).includes(filter.domain)))
       .sort(
         (a, b) =>
           (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id),

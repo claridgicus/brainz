@@ -21,6 +21,8 @@ export const IMPLICIT_DEPENDENCIES: ReadonlyArray<string> = [
   "docs/submissions/seed-reviewer-vault.mjs",
   // The dashboard's shared chrome.
   "apps/cloud/src/app.css",
+  // The self-hosted fonts app.css loads: a new font under the same name changes every screen.
+  "apps/cloud/static/fonts/**",
   "apps/cloud/src/app.html",
   "apps/cloud/src/routes/+layout.svelte",
   "apps/cloud/src/routes/(app)/+layout.svelte",

@@ -303,7 +303,7 @@
 			<h1 class="visually-hidden">{vault.name}</h1>
 		</div>
 
-		<SearchBox search={(q) => api.search(vault.id, q)} onpick={navigate} />
+		<SearchBox search={(q) => api.search(vault.id, q)} onpick={navigate} colors={typeColors} />
 
 		<div class="layout-toggle" role="group" aria-label="Graph layout" data-testid="layout-toggle">
 			<button
@@ -467,6 +467,7 @@
 				edges={selectedEdges}
 				{vaultPath}
 				{titleFor}
+				colors={typeColors}
 				readonly={!canEdit}
 				focused={focusId !== null && focusId === selectedId}
 				onfocustoggle={() => (focusId = focusId === selectedId ? null : selectedId)}

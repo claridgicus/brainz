@@ -188,3 +188,26 @@ describe("VaultDO last accessed", () => {
     ).toBe("13");
   });
 });
+
+describe("VaultDO listTasks", () => {
+  it("filters by status in the query (a task with no status is open) and by domain, without reading bodies", async () => {
+    const { vault, db } = await seeded();
+    for (const [id, part] of [["t-open", "auth"], ["t-taken", "auth"], ["t-done", "billing"], ["t-legacy", "auth"]]) {
+      await vault.upsertConcept({ id, title: id, body: "x".repeat(4000), type: "task", relations: { part_of: [part] } });
+    }
+    await vault.takeTask({ id: "t-taken", takenBy: "lane-a" });
+    await vault.takeTask({ id: "t-done", takenBy: "lane-b" });
+    await vault.completeTask({ id: "t-done", outcome: "shipped" });
+    db.prepare("UPDATE concept SET task_status = NULL WHERE id = 't-legacy'").run();
+
+    const ids = (f: Parameters<VaultDO["listTasks"]>[0]) => vault.listTasks(f).tasks.map((t) => t.id).sort();
+    expect(ids({ taskStatus: "open" })).toEqual(["t-legacy", "t-open"]);
+    expect(ids({ taskStatus: "taken" })).toEqual(["t-taken"]);
+    expect(ids({ taskStatus: "done" })).toEqual(["t-done"]);
+    expect(ids({ domain: "auth" })).toEqual(["t-legacy", "t-open", "t-taken"]);
+    expect(ids({ taskStatus: "open", domain: "billing" })).toEqual([]);
+    const [taken] = vault.listTasks({ taskStatus: "taken" }).tasks;
+    expect(taken).toMatchObject({ id: "t-taken", taskStatus: "taken", takenBy: "lane-a" });
+    expect(taken).not.toHaveProperty("body");
+  });
+});

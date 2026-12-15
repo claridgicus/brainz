@@ -33,7 +33,10 @@
 		}
 	}
 
-	/** The type-share strip: each type's slice of the vault, biggest first (tasks and pending left out). */
+	/**
+	 * The type-share strip: each type's slice of the vault's KNOWLEDGE, biggest first. Tasks and pending
+	 * are left out (the strip is labelled so: its total is not the card's concept count).
+	 */
 	function shares(byType: Record<string, number>): { type: string; pct: number }[] {
 		const rows = Object.entries(byType).filter(([t, n]) => n > 0 && t !== "task" && t !== "pending");
 		const total = rows.reduce((a, [, n]) => a + n, 0);
@@ -74,7 +77,12 @@
 						{@const strip = shares(card.byType)}
 						{@const paint = typeColorsFromRegistry(card.types)}
 						{#if strip.length > 0}
-							<div class="strip" role="img" aria-label="Concept types: {strip.map((x) => `${x.type} ${Math.round(x.pct)}%`).join(', ')}">
+							<div
+								class="strip"
+								role="img"
+								title="Knowledge by type (tasks not counted)"
+								aria-label="Non-task concepts by type: {strip.map((x) => `${x.type} ${Math.round(x.pct)}%`).join(', ')}"
+							>
 								{#each strip as x (x.type)}<span style="width:{x.pct}%; background:{colorForType(x.type, paint)}"></span>{/each}
 							</div>
 						{/if}

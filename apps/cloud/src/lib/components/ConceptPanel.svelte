@@ -3,7 +3,7 @@
 	// Right-hand concept panel: rendered markdown body (sanitized — see
 	// $lib/markdown), meta badges, incoming/outgoing edges, edit/delete.
 	import type { ApiConcept, Edge, GraphNode } from "@brainz/contracts";
-	import { paintForType } from "$lib/graph-data";
+	import { TYPE_PAINT, colorForType } from "$lib/graph-data";
 	import { TASK_CLAIM_TTL_MS, claimHeartbeat, isClaimFresh } from "@brainz/engine";
 	import type { PathEntry } from "$lib/graph-radial";
 	import { renderMarkdown } from "$lib/markdown";
@@ -24,6 +24,7 @@
 		onedit,
 		ondelete,
 		onclose,
+		colors = TYPE_PAINT,
 	}: {
 		/** The selected graph node (always known, even for pending nodes). */
 		node: GraphNode;
@@ -45,6 +46,8 @@
 		onedit: () => void;
 		ondelete: () => void;
 		onclose: () => void;
+		/** The vault's type colours (typeColorsFromRegistry), so custom types paint as in the graph. */
+		colors?: Record<string, string>;
 	} = $props();
 
 	const bodyHtml = $derived(concept ? renderMarkdown(concept.body) : "");
@@ -109,7 +112,7 @@
 
 	<div class="badges">
 		<span class="badge">
-			<span class="dot" style="background:{paintForType(node.type)}"></span>
+			<span class="dot" style="background:{colorForType(node.type, colors)}"></span>
 			{node.pending ? "pending" : node.type}
 		</span>
 		{#if concept?.type === "task"}
@@ -166,7 +169,7 @@
 					{#each vaultPath as hop, i (hop.id)}
 						<li>
 							<span class="hop">{i + 1}</span>
-							<span class="dot" style="background:{paintForType(hop.type)}"></span>
+							<span class="dot" style="background:{colorForType(hop.type, colors)}"></span>
 							{#if hop.id === node.id}
 								<span class="here">{hop.title}</span>
 							{:else}
