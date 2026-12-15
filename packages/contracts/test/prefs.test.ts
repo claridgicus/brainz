@@ -74,6 +74,13 @@ describe("validatePref", () => {
     if (!r.ok) expect(r.error).toMatch(/over 8192 bytes/);
   });
 
+  it("lets graph.typeFilters hold many and long custom types, bounded only by the byte cap", () => {
+    const many = Array.from({ length: 200 }, (_, i) => `t${i}`);
+    expect(validatePref("vault:v1:graph.typeFilters", many).ok).toBe(true);
+    expect(validatePref("vault:v1:graph.typeFilters", ["x".repeat(100)]).ok).toBe(true);
+    expect(validatePref("vault:v1:graph.typeFilters", ["x".repeat(PREF_VALUE_MAX_BYTES)]).ok).toBe(false);
+  });
+
   it("counts UTF-8 bytes, not UTF-16 units", () => {
     expect(prefValueBytes("a")).toBe(3);
     expect(prefValueBytes("é")).toBe(4);

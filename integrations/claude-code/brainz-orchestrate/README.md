@@ -13,7 +13,7 @@ Turns one Claude Code session into an orchestrator over a [Brainz](https://brain
    ```
 
    Or try it from a checkout with `claude --plugin-dir integrations/claude-code/brainz-orchestrate`.
-3. Requirements: git, Node >= 20 and `claude` on PATH. tmux is optional but recommended: with it, workers start on their own; without it, `job start` prints the command for you to run. `gh` is needed for PR landing.
+3. Requirements: git, Node >= 26 (the current LTS, what CI tests it on) and `claude` on PATH. tmux is optional but recommended: with it, workers start on their own; without it, `job start` prints the command for you to run. `gh` is needed for PR landing.
 
 Start the orchestrator in your repo with `/orchestrate`.
 

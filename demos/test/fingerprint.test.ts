@@ -17,6 +17,7 @@ const blobs: ReadonlyArray<Blob> = [
   { path: "apps/cloud/src/lib/components/Graph.svelte", oid: "b1" },
   { path: "apps/cloud/src/lib/components/Graph.test.ts", oid: "b2" },
   { path: "apps/cloud/src/app.css", oid: "c1" },
+  { path: "apps/cloud/static/fonts/archivo-latin.woff2", oid: "c2" },
   { path: "demos/src/take.ts", oid: "d1" },
   { path: "demos/test/take.test.ts", oid: "d2" },
   { path: "packages/cli/src/bin.ts", oid: "e1" },
@@ -69,6 +70,9 @@ describe("fingerprint", () => {
     expect(fingerprint(deps, shared)).not.toBe(a);
     const test = blobs.map((b) => (b.path.endsWith("Graph.test.ts") ? { ...b, oid: "zz" } : b));
     expect(fingerprint(deps, test)).toBe(a);
+    // So are the self-hosted fonts app.css loads: a font replaced under the same name.
+    const font = blobs.map((b) => (b.path.endsWith("archivo-latin.woff2") ? { ...b, oid: "zz" } : b));
+    expect(fingerprint(deps, font)).not.toBe(a);
     // A file no demo shows is not part of any fingerprint.
     const unrelated = blobs.map((b) => (b.path === "packages/cli/src/bin.ts" || b.path === "README.md" ? { ...b, oid: "zz" } : b));
     expect(fingerprint(deps, unrelated)).toBe(a);

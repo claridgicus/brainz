@@ -6,7 +6,7 @@
 	// dataviz palette check; identity never rides on colour alone (legend +
 	// direct end labels + dash pattern), and a data table mirrors the chart.
 	import type { BurndownResultWire } from "@brainz/contracts";
-	import { chartModel, endLabelY, nearestPoint, shortDay, type ChartModel } from "$lib/burndown-chart";
+	import { chartModel, endLabelX, endLabelY, nearestPoint, shortDay, type ChartModel } from "$lib/burndown-chart";
 
 	let { result }: { result: BurndownResultWire } = $props();
 	const uid = $props.id();
@@ -98,8 +98,9 @@
 
 				<!-- end markers + direct labels -->
 				{#if model.last}
+					{@const endX = endLabelX(model.last.x, `${model.last.remaining} left`, model.box.width)}
 					<circle class="marker m-remaining" cx={model.last.x} cy={model.last.yRemaining} r="4" />
-					<text class="end-label" x={model.last.x - 6} y={endLabelY(model.last.yRemaining, model.box.top)} text-anchor="end">
+					<text class="end-label" x={endX.x} y={endLabelY(model.last.yRemaining, model.box.top)} text-anchor={endX.anchor}>
 						{model.last.remaining} left
 					</text>
 				{/if}

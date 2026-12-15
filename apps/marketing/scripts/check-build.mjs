@@ -211,7 +211,12 @@ for (const file of htmlFiles.filter((f) => !f.endsWith("404.html"))) {
 		const xml = readFileSync(join(buildDir, "changelog.xml"), "utf8");
 		if (!xml.includes('<feed xmlns="http://www.w3.org/2005/Atom">')) errors.push("changelog.xml: not an Atom feed");
 		const entries = (xml.match(/<entry>/g) ?? []).length;
-		if (entries !== days.length) errors.push(`changelog.xml: ${entries} entries, expected ${days.length} (one per day)`);
+		// A date listed twice is one day (changelogDays merges it): one entry per date.
+		const dates = new Set(days.map((d) => d.date)).size;
+		if (entries !== dates) errors.push(`changelog.xml: ${entries} entries, expected ${dates} (one per day)`);
+		for (const u of xml.match(/<updated>[^<]*<\/updated>/g) ?? []) {
+			if (!/^<updated>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z<\/updated>$/.test(u)) errors.push(`changelog.xml: bad ${u}`);
+		}
 	} catch {
 		errors.push("changelog.xml: missing from build/");
 	}
@@ -221,6 +226,16 @@ for (const file of htmlFiles.filter((f) => !f.endsWith("404.html"))) {
 		const links = (html.match(/href="\/changelog"/g) ?? []).length;
 		if (links < 2) errors.push(`${file.slice(buildDir.length + 1)}: nav and footer must both link /changelog (found ${links})`);
 	}
+}
+
+// --- 1f. build version ---------------------------------------------------------
+// build/version.json names the commit the site was built from; the deploy smoke
+// check (apps/cloud/scripts/smoke-prod.mjs --marketing-sha) requires it.
+try {
+	const v = JSON.parse(readFileSync(join(buildDir, "version.json"), "utf8"));
+	if (!(v.sha === null || /^[0-9a-f]{40}$/.test(v.sha))) errors.push("version.json: sha must be a full commit hash or null");
+} catch (e) {
+	errors.push(`version.json: missing or unreadable (${e.message}); npm run build writes it`);
 }
 
 // --- 2. no external assets --------------------------------------------------

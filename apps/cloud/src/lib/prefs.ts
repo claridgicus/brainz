@@ -9,6 +9,11 @@
  *
  * localStorage layout:
  * - `brainz:prefs`               key → value mirror (what a signed-out page reads)
+ * - `brainz:prefs:owner`         the account the mirror was last written for (absent:
+ *                                 a signed-out page wrote it); a signed-in load whose
+ *                                 server prefs failed only trusts a mirror it owns
+ * - `brainz:prefs:refused:<uid>`  values the server refused for good (the key cap):
+ *                                 kept in this browser, re-applied on each load
  * - `brainz:prefs:pending:<uid>` unsent writes of that account, key → {v} | {del}
  * - `brainz:prefs:migrated`      set once the old per-browser keys were moved
  * - `brainz-theme`               the theme, mirrored for app.html's pre-paint script
@@ -21,11 +26,13 @@ import { getContext, setContext } from "svelte";
 import { parsePrefKey, prefKey, validatePref, type PrefName, type PrefValue } from "@brainz/contracts";
 
 export const MIRROR_KEY = "brainz:prefs";
+export const MIRROR_OWNER_KEY = "brainz:prefs:owner";
 export const MIGRATED_KEY = "brainz:prefs:migrated";
 export const THEME_KEY = "brainz-theme";
 /** The radial lane's old per-browser Radial/Force key (seeds `graph.layoutKind` once). */
 export const LEGACY_LAYOUT_KIND_KEY = "brainz:graph-layout-kind";
 export const pendingKey = (userId: string): string => `brainz:prefs:pending:${userId}`;
+export const refusedKey = (userId: string): string => `brainz:prefs:refused:${userId}`;
 
 /** How long writes are batched before they go to the server. */
 export const PREFS_DEBOUNCE_MS = 400;
@@ -180,6 +187,8 @@ export function readLegacyPrefs(storage: KeyValueStorage): {
 export class PrefsStore {
   private values: Record<string, unknown>;
   private readonly pending = new Map<string, Pending>();
+  /** Values the server refused for good (key cap): local to this browser and account. */
+  private refused: Record<string, unknown> = {};
   private readonly subs = new Set<(s: PrefsStore) => void>();
   private readonly storage: KeyValueStorage | null;
   private readonly account: NonNullable<PrefsOptions["account"]> | null;
@@ -203,7 +212,23 @@ export class PrefsStore {
     }
 
     const { userId, prefs } = this.account;
-    this.values = prefs ? validEntries(prefs) : mirror;
+    // The mirror isn't per account: with the server's prefs unknown, only a copy
+    // this account wrote may stand in. Another account's (a shared browser) or a
+    // signed-out page's would leak into this one and be uploaded on its next write.
+    const ownMirror = this.storage?.getItem(MIRROR_OWNER_KEY) === userId;
+    this.values = prefs
+      ? validEntries(prefs)
+      : ownMirror
+        ? Object.fromEntries(Object.entries(mirror).filter(([k]) => !isBrowserOnlyKey(k)))
+        : {};
+    // Values the server refused at the key cap still apply here, unless the
+    // account has since stored that key (then the server's value wins).
+    for (const [k, v] of Object.entries(validEntries(asRecord(readJson(this.storage, refusedKey(userId)))))) {
+      if (prefs && k in prefs) continue;
+      this.refused[k] = v;
+      this.values = { ...this.values, [k]: v };
+    }
+    this.persistRefused();
     // Unsent writes from an earlier page (offline, closed mid-debounce) go first.
     for (const [k, p] of Object.entries(asRecord(readJson(this.storage, pendingKey(userId))))) {
       if (!parsePrefKey(k) || !p || typeof p !== "object") continue;
@@ -224,9 +249,10 @@ export class PrefsStore {
       for (const source of Object.values(legacy.sources)) writeStorage(this.storage, source, null);
     }
     this.persistPending();
-    // Refresh this browser's copy, unless the server's prefs are unknown (then
-    // the copy, theme included, is still the best guess and stays as it is).
-    if (prefs || this.pending.size > 0) this.persistMirror();
+    // Refresh this browser's copy, unless the server's prefs are unknown and the
+    // copy is this account's own (then it, theme included, is still the best guess
+    // and stays as it is). Someone else's copy is replaced, so its theme stops painting.
+    if (prefs || !ownMirror || this.pending.size > 0) this.persistMirror();
     if (this.pending.size > 0) this.scheduleFlush(this.debounceMs);
   }
 
@@ -298,18 +324,20 @@ export class PrefsStore {
       try {
         if ("del" in p) await transport.remove(key);
         else await transport.put(key, p.v);
-        this.settle(key, p);
+        if (this.settle(key, p)) delete this.refused[key];
       } catch (err) {
         const status = (err as { status?: unknown }).status;
         // 401 (session expired) and 429 are retried; any other 4xx is final.
         if (typeof status === "number" && status >= 400 && status < 500 && status !== 401 && status !== 429) {
-          this.settle(key, p); // refused for good (bad value, key cap): keep it local only
+          // Refused for good (key cap): keep it in this browser, across reloads too.
+          if (this.settle(key, p) && "v" in p) this.refused[key] = p.v;
         } else {
           retry = true;
         }
       }
     }
     this.persistPending();
+    this.persistRefused();
     if (retry) {
       const delay = PREFS_RETRY_MS[Math.min(this.failures, PREFS_RETRY_MS.length - 1)]!;
       this.failures++;
@@ -320,9 +348,11 @@ export class PrefsStore {
     }
   }
 
-  /** Drop `key` from pending unless it was written again while in flight. */
-  private settle(key: string, sent: Pending): void {
-    if (this.pending.get(key) === sent) this.pending.delete(key);
+  /** Drop `key` from pending unless it was written again while in flight; true if dropped. */
+  private settle(key: string, sent: Pending): boolean {
+    if (this.pending.get(key) !== sent) return false;
+    this.pending.delete(key);
+    return true;
   }
 
   private stage(key: string, p: Pending): void {
@@ -363,6 +393,7 @@ export class PrefsStore {
         )
       : {};
     writeStorage(this.storage, MIRROR_KEY, JSON.stringify({ ...local, ...this.values }));
+    writeStorage(this.storage, MIRROR_OWNER_KEY, this.account ? this.account.userId : null);
     const theme = this.values["theme"];
     writeStorage(this.storage, THEME_KEY, theme === "light" || theme === "dark" ? theme : null);
   }
@@ -372,6 +403,12 @@ export class PrefsStore {
     const out: Record<string, Pending> = {};
     for (const [k, p] of this.pending) out[k] = p;
     writeStorage(this.storage, pendingKey(this.account.userId), this.pending.size ? JSON.stringify(out) : null);
+  }
+
+  private persistRefused(): void {
+    if (!this.account) return;
+    const has = Object.keys(this.refused).length > 0;
+    writeStorage(this.storage, refusedKey(this.account.userId), has ? JSON.stringify(this.refused) : null);
   }
 }
 

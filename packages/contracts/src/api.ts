@@ -533,8 +533,12 @@ export const PREF_REGISTRY = {
   },
   /** The graph workspace's layout; absent = radial (the default). */
   "graph.layoutKind": { scope: "account", value: z.enum(["radial", "force"]) },
-  /** Type chips switched on in the graph's manual filter mode. */
-  "graph.typeFilters": { scope: "vault", value: z.array(z.string().min(1).max(64)).max(64) },
+  /**
+   * Type chips switched on in the graph's manual filter mode. The type registry
+   * caps neither the count nor the key length, so only the value byte cap
+   * (PREF_VALUE_MAX_BYTES) bounds it.
+   */
+  "graph.typeFilters": { scope: "vault", value: z.array(z.string().min(1)).max(1000) },
   /** Semantic-zoom LOD ("auto") or the chips ("manual"). */
   "graph.filterMode": { scope: "vault", value: z.enum(["auto", "manual"]) },
   /** Cluster expansion; absent = auto. */

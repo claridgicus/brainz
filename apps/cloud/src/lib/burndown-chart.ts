@@ -210,3 +210,19 @@ export function endLabelY(yRemaining: number, top: number): number {
   const above = yRemaining - 10;
   return above - 11 < top ? yRemaining + 18 : above;
 }
+
+/** Rough advance of one character of the 11px end label (tabular digits, short words). */
+const END_LABEL_CHAR_PX = 7;
+
+/**
+ * Where the "N left" end label goes: to the left of the last point
+ * (`text-anchor: end`) when it fits inside the chart, else to its right
+ * (`start`): early in an iteration the point sits near the y-axis and the
+ * label would run past the SVG's left edge.
+ */
+export function endLabelX(x: number, label: string, width: number): { x: number; anchor: "start" | "end" } {
+  const w = label.length * END_LABEL_CHAR_PX;
+  if (x - 6 - w >= 0) return { x: x - 6, anchor: "end" };
+  if (x + 6 + w <= width) return { x: x + 6, anchor: "start" };
+  return { x: x - 6, anchor: "end" };
+}

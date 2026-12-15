@@ -55,7 +55,9 @@ import {
 } from "../src/index.js";
 
 describe("CONTRACTS_VERSION", () => {
-  it('is "32"', () => {
+  it('is "33"', () => {
+    // 33: `graph.typeFilters` pref drops its 64-entry / 64-char caps (only the
+    //     value byte cap bounds it), so vaults with many or long custom types save.
     // 32: last accessed — concept meta (conceptMetaSchema, toolConceptMetaSchema,
     //     so every concept/task shape) gains lastAccessedAt / lastAccessedBy;
     //     graph nodes gain lastAccessedAt; get_concept / get_context gain an
@@ -139,7 +141,7 @@ describe("CONTRACTS_VERSION", () => {
     //     MCP tool (remove a concept + its edges; idempotent no-op on missing id).
     // 8: Wave M — vault membership & email invites (role on vault shapes,
     //    member/invite schemas + endpoints).
-    expect(CONTRACTS_VERSION).toBe("32");
+    expect(CONTRACTS_VERSION).toBe("33");
   });
 });
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 // @ts-expect-error: plain .mjs script, no type declarations
-import { ciRunsPath, decideTarget, pickDispatchSha, skipsCi } from "./deploy-target.mjs";
+import { ciRunsPath, decideTarget, followUp, pickDispatchSha, skipsCi } from "./deploy-target.mjs";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
@@ -86,8 +86,40 @@ describe("decideTarget", () => {
     expect(d.reason).toContain("no ci run");
   });
 
+  it("blocks a skip-ci merge commit after the gated sha, whatever it touched", () => {
+    const merge = { ...changelogCommit(B), merge: true };
+    const d = decideTarget({ ...base, later: [merge] });
+    expect(d).toMatchObject({ action: "blocked", target: A });
+    expect(d.reason).toContain("merge commit");
+  });
+
+  it("blocks a skip-ci commit that touches nothing it can vouch for (empty diff)", () => {
+    const empty = { ...changelogCommit(B), files: [] };
+    expect(decideTarget({ ...base, later: [empty] })).toMatchObject({ action: "blocked" });
+  });
+
   it("never deploys a sha that is no longer on main", () => {
     expect(decideTarget({ ...base, onMain: false, later: [] })).toMatchObject({ action: "superseded", target: A });
+  });
+});
+
+describe("followUp", () => {
+  it("dispatches one more run for a changelog commit pushed while this one deployed", () => {
+    expect(followUp({ deployed: A, tip: B, later: [changelogCommit(B)] })).toMatchObject({ dispatch: true });
+  });
+
+  it("does nothing when main has not moved", () => {
+    expect(followUp({ deployed: A, tip: A, later: [] })).toMatchObject({ dispatch: false });
+  });
+
+  it("leaves a commit that runs ci to its own deploy run", () => {
+    expect(followUp({ deployed: A, tip: C, later: [changelogCommit(B), featCommit(C)] })).toMatchObject({ dispatch: false });
+  });
+
+  it("never dispatches for a merge or a skip-ci commit that changes code", () => {
+    expect(followUp({ deployed: A, tip: B, later: [{ ...changelogCommit(B), merge: true }] }).dispatch).toBe(false);
+    const hotfix = { ...changelogCommit(B), files: ["apps/cloud/src/x.ts"] };
+    expect(followUp({ deployed: A, tip: B, later: [hotfix] }).dispatch).toBe(false);
   });
 });
 

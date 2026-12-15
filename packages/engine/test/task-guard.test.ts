@@ -357,6 +357,23 @@ describe("runCreateTask", () => {
     expect(await runCreateTask({ title: "x", body: "", duplicateOf: "auth" }, host)).toMatchObject({ ok: false, status: 400 });
   });
 
+  it("refuses conflicting flags instead of ignoring one: reopen alone, duplicateOf with force", async () => {
+    const { host, writes } = memHost([task("billing-total", "Billing total", "", { taskStatus: "done" })]);
+    expect(await runCreateTask({ title: "Billing total wrong", body: "", reopen: true }, host)).toMatchObject({
+      ok: false,
+      status: 400,
+      invalid: expect.stringContaining("reopen only applies with duplicateOf"),
+    });
+    expect(
+      await runCreateTask({ title: "Billing total wrong", body: "", duplicateOf: "billing-total", force: true }, host),
+    ).toMatchObject({ ok: false, status: 400, invalid: expect.stringContaining("duplicateOf and force conflict") });
+    expect(writes).toHaveLength(0);
+    // The false values are not conflicts.
+    expect(
+      await runCreateTask({ title: "Billing total wrong", body: "", duplicateOf: "billing-total", force: false, reopen: false }, host),
+    ).toMatchObject({ ok: true, resolution: "merged" });
+  });
+
   it("an existing non-task id is refused with a pick-another-title hint", async () => {
     const { host } = memHost([{ ...task("billing", "Billing"), type: "domain", taskStatus: undefined }]);
     const out = await runCreateTask({ title: "Billing", body: "" }, host);

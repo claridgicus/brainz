@@ -74,7 +74,8 @@ A vault is a directory:
 
 ```
 my-vault/
-  brainz.config.json   # { "name": "...", "embedding": { "provider": "cloudflare" | "local" | "none" } }
+  brainz.config.json   # { "name": "...", "embedding": { "provider": "cloudflare" | "local" | "none" },
+                       #   "taskGuard": { "similarity": true, "lexicalThreshold": 0.7, "semanticThreshold": 0.9 } }
   concepts/            # all *.md notes, may be nested in subfolders
   .brainz/             # derived SQLite index — gitignored, rebuilt from markdown
 ```
@@ -135,6 +136,9 @@ brainz init [dir]                      # scaffold vault + config + sample note
 brainz onboard [--status | --complete --summary "..."]   # onboarding playbook / progress / completion
 brainz hook [--client claude-code|other] [--install [--dir <repo>]]   # session-hook playbook / install the Claude Code SessionStart hook
 brainz add <title> [--type --product --tags --code-areas --body|--stdin]
+brainz create-task <title> [--body|--stdin --domain --epic --realizes --governed-by --tags --code-areas]
+                       # file a task; never overwrites: a same-id or similar task is refused (exit 1)
+                       # with candidates; resolve with --duplicate-of <id> [--reopen] or --force
 brainz search <query> [--mode --product --limit]
 brainz show <id>
 brainz related <id> [--depth]
@@ -144,6 +148,11 @@ brainz reindex | validate              # validate: broken links, dup ids, bad fr
 brainz mcp [--vault dir]               # run the MCP stdio server
 brainz web [--vault dir --port 4680]   # run the graph-view web app
 ```
+
+`taskGuard` in `brainz.config.json` (all optional) tunes the duplicate check `create-task` and
+the `create_task` tool run: `similarity: false` turns the similar-task check off (a task whose id
+already exists is always refused), and the two thresholds (lexical 0.3–1, semantic 0.5–1) set how
+close a match must be. See SPEC.md "create_task guard".
 
 Global flags: `--vault <dir>` (default cwd), `--json` for machine-readable output.
 

@@ -10,6 +10,7 @@ import { memberUpdateRequestSchema } from "@brainz/contracts";
 import { guarded, HttpError, parseBody, requirePlatform } from "$lib/server/api-util";
 import { createDb } from "$lib/server/db";
 import { changeMemberRole, membersDbFrom, removeMember } from "$lib/server/members";
+import { deleteUserVaultPrefs, type PrefsDb } from "$lib/server/prefs";
 import { requireUser, requireVaultAccess } from "$lib/server/vault-access";
 
 export const PATCH = guarded(async (event) => {
@@ -52,5 +53,8 @@ export const DELETE = guarded(async (event) => {
     callerRole: role,
   });
   if (!result.ok) throw new HttpError(result.status, result.message);
+  // The account can no longer open the vault: its view prefs there would only
+  // count against the key cap forever.
+  await deleteUserVaultPrefs(d1 as unknown as PrefsDb, event.params.userId!, vault.id);
   return new Response(null, { status: 204 });
 });

@@ -4,7 +4,7 @@
  *
  * `npm run test:all` (repo root) runs, in order:
  *   1. typecheck        — tsc/svelte-check across every workspace
- *   2. unit tests       — vitest for packages/*, apps/cloud and demos, node:test for integrations/
+ *   2. unit tests       — vitest for packages/*, apps/cloud and demos, node:test for integrations/ and the gate scripts (scripts/*.test.mjs)
  *   3. svelte-check     — apps/cloud + apps/marketing `check` scripts
  *   4. build            — every workspace (cloud: vite build + DO patch)
  *   5. marketing check  — scripts/check-build.mjs over the fresh build
@@ -38,6 +38,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { requireNode } from "./require-node.mjs";
 import { requireAgentBrowser } from "./e2e-preflight.mjs";
+import { COUNTS, checkCount } from "./gate-count.mjs";
 
 const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const cloudDir = path.join(root, "apps", "cloud");
@@ -82,6 +83,11 @@ const FULL_STEPS = [
     args: ["run", "test:integrations"],
   },
   {
+    name: "gate script tests (scripts/*.test.mjs)",
+    cmd: "npm",
+    args: ["run", "test:scripts"],
+  },
+  {
     // apps/cloud's svelte-check already ran in step 1 (its `typecheck` IS
     // `svelte-kit sync && svelte-check`); marketing's check only lives here.
     name: "svelte-check (apps/marketing; cloud's ran in typecheck)",
@@ -102,7 +108,7 @@ const FULL_STEPS = [
     name: "cloud backend E2E (wrangler dev journey)",
     cmd: "npm",
     args: ["run", "e2e", "-w", "@brainz/cloud"],
-    count: { key: "cloud-backend-e2e", pattern: /== E2E summary: (\d+) passed, \d+ failed ==/ },
+    count: COUNTS.backend,
   },
   {
     name: "cloud UI E2E (SSR journey)",
@@ -111,7 +117,7 @@ const FULL_STEPS = [
     cwd: cloudDir,
     // The build step above already produced .svelte-kit/cloudflare/_worker.js.
     env: { E2E_UI_SKIP_BUILD: "1" },
-    count: { key: "cloud-ui-e2e", pattern: /== UI E2E: (\d+) passed, \d+ failed ==/ },
+    count: COUNTS.ui,
   },
   {
     // The real Graph.svelte over synthetic vaults in headless Chrome (bench
@@ -120,7 +126,7 @@ const FULL_STEPS = [
     name: "cloud graph E2E (bench harness)",
     cmd: "npm",
     args: ["run", "e2e:graph", "-w", "@brainz/cloud"],
-    count: { key: "cloud-graph-e2e", pattern: /e2e-graph: (\d+) passed, \d+ failed/ },
+    count: COUNTS.graph,
   },
 ];
 
@@ -197,25 +203,6 @@ function runStep(step) {
   });
 }
 
-/**
- * The step-count floor: `null` when the suite ran at least its recorded
- * minimum, else why not. The last matching line wins (the suite's summary).
- */
-function checkCount(step, output) {
-  const matches = [...output.matchAll(new RegExp(step.count.pattern, "g"))];
-  const min = BASELINE[step.count.key]?.min;
-  if (typeof min !== "number") return { steps: null, problem: `no minimum for "${step.count.key}" in scripts/e2e-baseline.json` };
-  if (matches.length === 0) return { steps: null, problem: `no "N passed" summary line found (minimum ${min})` };
-  const steps = Number(matches.at(-1)[1]);
-  if (steps < min) {
-    return {
-      steps,
-      problem: `${steps} steps passed, fewer than the recorded minimum ${min} — a section was skipped (scripts/e2e-baseline.json)`,
-    };
-  }
-  return { steps, problem: null };
-}
-
 const results = [];
 let failedStep = null;
 
@@ -231,7 +218,7 @@ for (const step of steps) {
   let ok = res.code === 0;
   let note = "";
   if (ok && step.count) {
-    const { steps: n, problem } = checkCount(step, res.output);
+    const { steps: n, problem } = checkCount(step.count, res.output, BASELINE);
     note = n === null ? "" : `${n} steps, min ${BASELINE[step.count.key].min}`;
     if (problem) {
       ok = false;

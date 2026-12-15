@@ -6,6 +6,10 @@
  *
  *   node apps/cloud/scripts/deploy-target.mjs <ci'd sha>     (workflow_run)
  *   node apps/cloud/scripts/deploy-target.mjs --dispatch     (manual run)
+ *   node apps/cloud/scripts/deploy-target.mjs --follow-up <deployed sha>
+ *       (after a LIVE deploy: `dispatch=yes` when main has since gained only
+ *       skip-ci changelog commits, which no ci run will ever deploy, so the
+ *       workflow dispatches one more run for them)
  *
  * Outcomes (`action=`):
  * The newest later commit that runs CI ("next") decides:
@@ -21,7 +25,8 @@
  *               everything. This run cancels itself.
  * - blocked     next's `ci` run failed (main is red); next has no `ci` run (it
  *               was pushed under a skip-ci head); a skip-ci commit after the
- *               gated sha touches files outside SKIP_CI_PATHS; or, on a manual
+ *               gated sha touches files outside SKIP_CI_PATHS or is a merge
+ *               commit (whatever it resolved was never CI'd); or, on a manual
  *               run, main's newest CI'd commit failed or is still running. The
  *               run fails with the reason; a later green CI run (or a dispatch)
  *               retries.
@@ -47,7 +52,8 @@ export function skipsCi(message) {
 }
 
 /**
- * @typedef {{ sha: string, message: string, files: string[] }} Commit
+ * @typedef {{ sha: string, message: string, files: string[], merge?: boolean }} Commit
+ *   files: for a merge, what it changed against its first parent (main)
  * @typedef {{ status: string, conclusion: string | null } | null} CiRun  the newest `ci` push run for a sha
  * @param {{ deploySha: string, tip: string, onMain: boolean, later: Commit[], ciRun: (sha: string) => CiRun }} input
  *   later: the commits in deploySha..tip, oldest first
@@ -81,7 +87,15 @@ export function decideTarget({ deploySha, tip, onMain, later, ciRun }) {
 
   // Commits after the newest gated one were never CI'd: only the changelog may ship.
   const unchecked = later.slice(gatedIdx + 1);
-  const ungated = unchecked.filter((c) => c.files.some((f) => !SKIP_CI_PATHS.includes(f)));
+  const merge = unchecked.find((c) => c.merge);
+  if (merge) {
+    return {
+      action: "blocked",
+      target: deploySha,
+      reason: `skip-ci merge commit ${short(merge.sha)} was never CI'd; push a commit that runs ci`,
+    };
+  }
+  const ungated = unchecked.filter((c) => !changelogOnly(c));
   if (ungated.length > 0) {
     return {
       action: "blocked",
@@ -94,6 +108,27 @@ export function decideTarget({ deploySha, tip, onMain, later, ciRun }) {
     target: tip,
     reason: `${gatedNote}the ${unchecked.length} commit(s) after it only update the changelog, so the tip ships with this run`,
   };
+}
+
+/** A commit that touches only SKIP_CI_PATHS (and at least one of them). */
+function changelogOnly(c) {
+  return c.files.length > 0 && c.files.every((f) => SKIP_CI_PATHS.includes(f));
+}
+
+/**
+ * After a LIVE deploy of `deployed`: should one more run be dispatched? Yes
+ * when main has moved on only by skip-ci, changelog-only, non-merge commits
+ * (the merge orchestrator's `docs(changelog)` push that landed while this run
+ * was deploying): no ci run comes for them, so without a dispatch they would
+ * wait for the next landing. Anything else is left to its own ci/deploy run.
+ * @param {{ deployed: string, tip: string, later: Commit[] }} input  later: deployed..tip
+ * @returns {{ dispatch: boolean, reason: string }}
+ */
+export function followUp({ deployed, tip, later }) {
+  if (deployed === tip || later.length === 0) return { dispatch: false, reason: "main has not moved" };
+  const other = later.find((c) => c.merge || !skipsCi(c.message) || !changelogOnly(c));
+  if (other) return { dispatch: false, reason: `${other.sha.slice(0, 7)} is not a skip-ci changelog commit; its own run deploys it` };
+  return { dispatch: true, reason: `${later.length} changelog commit(s) landed during this deploy` };
 }
 
 /**
@@ -115,6 +150,24 @@ export function pickDispatchSha(shas, ciRun) {
 
 function git(...args) {
   return execFileSync("git", args, { encoding: "utf8" });
+}
+
+/** The commits in `from..to`, oldest first (a merge's files are its diff against main, its first parent). */
+function commitsBetween(from, to) {
+  return git("rev-list", "--reverse", `${from}..${to}`)
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((sha) => ({
+      sha,
+      message: git("log", "-1", "--format=%B", sha),
+      merge: git("rev-list", "--parents", "-n", "1", sha).trim().split(" ").length > 2,
+      // -m --first-parent: without them diff-tree prints nothing for a merge.
+      files: git("diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent", sha)
+        .trim()
+        .split("\n")
+        .filter(Boolean),
+    }));
 }
 
 /**
@@ -147,6 +200,16 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     process.exit(2);
   }
   const tip = git("rev-parse", "origin/main").trim();
+  if (arg === "--follow-up") {
+    const deployed = process.argv[3];
+    if (!deployed) {
+      console.error("usage: deploy-target.mjs --follow-up <deployed sha>");
+      process.exit(2);
+    }
+    const f = followUp({ deployed, tip, later: commitsBetween(deployed, tip) });
+    emit({ dispatch: f.dispatch ? "yes" : "no", tip, reason: f.reason });
+    process.exit(0);
+  }
   let deploySha = arg;
   if (arg === "--dispatch") {
     const picked = pickDispatchSha(git("rev-list", "--max-count=30", tip).trim().split("\n"), githubCiRun);
@@ -162,17 +225,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   } catch {
     onMain = false;
   }
-  const later = onMain
-    ? git("rev-list", "--reverse", `${deploySha}..${tip}`)
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((sha) => ({
-          sha,
-          message: git("log", "-1", "--format=%B", sha),
-          files: git("diff-tree", "--no-commit-id", "--name-only", "-r", sha).trim().split("\n").filter(Boolean),
-        }))
-    : [];
+  const later = onMain ? commitsBetween(deploySha, tip) : [];
   // A just-pushed commit's ci run can take a few seconds to appear: look again
   // before calling it missing.
   const ciRunWithRetry = (sha) => {

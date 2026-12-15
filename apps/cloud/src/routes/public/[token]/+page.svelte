@@ -6,7 +6,7 @@
 	// from the /api/public/<token>/* endpoints (no session, no bearer).
 	import type { ApiConcept, GraphNode, GraphPayload } from "@brainz/contracts";
 	import { ApiError, createPublicApi, type VaultStats } from "$lib/api";
-	import { ALL_TYPES, paintForType } from "$lib/graph-data";
+	import { ALL_TYPES, paintForType, typeColorsFromRegistry } from "$lib/graph-data";
 	import {
 		defaultVisibleTypes,
 		type FilterMode,
@@ -26,6 +26,8 @@
 
 	// svelte-ignore state_referenced_locally
 	let graph = $state<GraphPayload>(data.graph);
+	/** The vault's type colours, so search results and the panel match the graph. */
+	const typeColors = $derived(typeColorsFromRegistry(graph.types));
 	// svelte-ignore state_referenced_locally
 	let stats = $state<VaultStats>(data.stats);
 
@@ -109,7 +111,7 @@
 				<span class="badge role-viewer" title="Anonymous read-only view">read-only</span>
 			</div>
 
-			<SearchBox search={(q) => api.search(q)} onpick={navigate} />
+			<SearchBox search={(q) => api.search(q)} onpick={navigate} colors={typeColors} />
 
 			<div class="legend" role="group" aria-label="Node types">
 				{#each ALL_TYPES as t (t)}
@@ -167,6 +169,7 @@
 					error={conceptError}
 					edges={selectedEdges}
 					{titleFor}
+					colors={typeColors}
 					readonly={true}
 					focused={focusId !== null && focusId === selectedId}
 					onfocustoggle={() => (focusId = focusId === selectedId ? null : selectedId)}

@@ -107,7 +107,86 @@ describe("smoke", () => {
   });
 });
 
+describe("smoke: the new version must be the one answering", () => {
+  const versioned = (id: string | null): Record<string, Route> => {
+    const h = (res: Response) => {
+      if (id) res.headers.set("x-brainz-version", id);
+      return res;
+    };
+    return {
+      "https://c.test/": () => h(new Response("ok")),
+      "https://c.test/login": () => h(new Response("ok")),
+      "https://m.test/changelog": () => new Response("ok"),
+      "https://c.test/mcp": () => h(sse(INIT_RESULT)),
+      "https://m.test/version.json": () => Response.json({ sha: "abc123" }),
+    };
+  };
+
+  it("passes when the deployed cloud version and marketing build answer", async () => {
+    const { impl } = fakeFetch(versioned("v-new"));
+    const results = await smoke({ ...opts, cloudVersion: "v-new", marketingSha: "abc123", fetchImpl: impl });
+    expect(results.map((r: { name: string; ok: boolean }) => [r.name, r.ok])).toEqual([
+      ["cloud /", true],
+      ["cloud /login", true],
+      ["marketing /changelog", true],
+      ["cloud /mcp initialize", true],
+      ["marketing build", true],
+    ]);
+    expect(results[0].detail).toBe("HTTP 200, version v-new");
+  });
+
+  it("fails every cloud check while the previous version answers", async () => {
+    const { impl } = fakeFetch(versioned("v-old"));
+    const results = await smoke({ ...opts, only: "cloud", cloudVersion: "v-new", fetchImpl: impl });
+    expect(results).toHaveLength(3);
+    for (const r of results) {
+      expect(r).toMatchObject({ ok: false, attempts: 3, detail: "served by version v-old, expected v-new" });
+    }
+  });
+
+  it("fails a cloud response without the version header", async () => {
+    const { impl } = fakeFetch(versioned(null));
+    const [root] = await smoke({ ...opts, only: "cloud", cloudVersion: "v-new", fetchImpl: impl });
+    expect(root.detail).toBe("served by version (no header), expected v-new");
+  });
+
+  it("passes once propagation reaches the new version", async () => {
+    let n = 0;
+    const { impl } = fakeFetch({
+      "https://c.test/": () => {
+        const res = new Response("ok");
+        res.headers.set("x-brainz-version", ++n < 3 ? "v-old" : "v-new");
+        return res;
+      },
+    });
+    const [check] = buildChecks({ ...opts, cloudVersion: "v-new" });
+    expect(await runCheck(check, { ...opts, fetchImpl: impl })).toMatchObject({ ok: true, attempts: 3 });
+  });
+
+  it("fails marketing while the previous build is served", async () => {
+    const routes = versioned("v-new");
+    routes["https://m.test/version.json"] = () => Response.json({ sha: "old999" });
+    const results = await smoke({ ...opts, only: "marketing", marketingSha: "abc123", fetchImpl: fakeFetch(routes).impl });
+    expect(results.map((r: { name: string }) => r.name)).toEqual(["marketing /changelog", "marketing build"]);
+    expect(results[1]).toMatchObject({ ok: false, detail: "serving build old999, expected abc123" });
+  });
+
+  it("scopes checks to one app, so only that app is judged", () => {
+    expect(buildChecks({ ...opts, only: "marketing" }).map((c: { app: string }) => c.app)).toEqual(["marketing"]);
+    expect(new Set(buildChecks({ ...opts, only: "cloud" }).map((c: { app: string }) => c.app))).toEqual(new Set(["cloud"]));
+  });
+});
+
 describe("parseArgs", () => {
+  it("reads the app scope and the versions to expect", () => {
+    expect(parseArgs(["--only", "cloud", "--cloud-version", "v1", "--marketing-sha", "abc"])).toEqual({
+      only: "cloud",
+      cloudVersion: "v1",
+      marketingSha: "abc",
+    });
+    expect(() => parseArgs(["--only", "both"])).toThrow("--only must be cloud or marketing");
+  });
+
   it("reads origins (trailing slashes dropped) and retry settings", () => {
     expect(parseArgs(["--cloud", "https://c.test/", "--marketing", "https://m.test", "--attempts", "2", "--delay-ms", "10"])).toEqual({
       cloud: "https://c.test",

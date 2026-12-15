@@ -10,12 +10,19 @@
  *   - cloud `/mcp` completes an MCP `initialize` handshake (no auth needed:
  *     initialize and tools/list are public, see mcp-endpoint.ts) and names
  *     itself `brainz-cloud`
+ *   - with --cloud-version: every cloud check also requires the response's
+ *     `x-brainz-version` header (src/lib/server/version-header.ts) to be that
+ *     version, so a previous version still answering at an edge never passes
+ *   - with --marketing-sha: marketing `/version.json` (written by its build)
+ *     must name that commit
  *
  * Exits 0 when every check passes, 1 otherwise. On GitHub Actions each failure
  * becomes an `::error::` annotation and the results table goes to the step
  * summary.
  *
  * Flags: --cloud <origin> --marketing <origin> (defaults: production),
+ * --only cloud|marketing (one app's checks, so deploy.yml rolls back only the
+ * app that failed), --cloud-version <id>, --marketing-sha <sha>,
  * --attempts <n> (default 6), --delay-ms <ms> (default 5000).
  */
 import { appendFileSync } from "node:fs";
@@ -65,23 +72,39 @@ export function parseMcpBody(contentType, body) {
   }
 }
 
-/** The checks to run against a cloud and a marketing origin. */
-export function buildChecks({ cloud, marketing }) {
-  const status200 = (name, url) => ({
+/** The header the cloud Worker names its version in (src/lib/server/version-header.ts). */
+export const VERSION_HEADER = "x-brainz-version";
+
+/**
+ * Throws unless the cloud response came from `expected` (no expectation: passes).
+ * Returns a note for the result's detail.
+ */
+function checkVersion(res, expected) {
+  if (!expected) return "";
+  const got = res.headers.get(VERSION_HEADER);
+  if (got !== expected) throw new Error(`served by version ${got ?? "(no header)"}, expected ${expected}`);
+  return `, version ${got}`;
+}
+
+/** The checks to run against a cloud and a marketing origin; each names its `app`. */
+export function buildChecks({ cloud, marketing, only, cloudVersion, marketingSha }) {
+  const status200 = (app, name, url) => ({
+    app,
     name,
     url,
     async run(fetchImpl) {
       const res = await fetchImpl(url, { redirect: "follow", signal: AbortSignal.timeout(15_000) });
       await res.body?.cancel();
       if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
-      return `HTTP ${res.status}`;
+      return `HTTP ${res.status}${app === "cloud" ? checkVersion(res, cloudVersion) : ""}`;
     },
   });
-  return [
-    status200("cloud /", `${cloud}/`),
-    status200("cloud /login", `${cloud}/login`),
-    status200("marketing /changelog", `${marketing}/changelog`),
+  const checks = [
+    status200("cloud", "cloud /", `${cloud}/`),
+    status200("cloud", "cloud /login", `${cloud}/login`),
+    status200("marketing", "marketing /changelog", `${marketing}/changelog`),
     {
+      app: "cloud",
       name: "cloud /mcp initialize",
       url: `${cloud}/mcp`,
       async run(fetchImpl) {
@@ -103,10 +126,30 @@ export function buildChecks({ cloud, marketing }) {
         if (info?.name !== "brainz-cloud") {
           throw new Error(`unexpected serverInfo ${JSON.stringify(info)}`);
         }
-        return `${info.name} ${info.version}, protocol ${msg.result.protocolVersion}`;
+        const version = checkVersion(res, cloudVersion);
+        return `${info.name} ${info.version}, protocol ${msg.result.protocolVersion}${version}`;
       },
     },
   ];
+  if (marketingSha) {
+    checks.push({
+      app: "marketing",
+      name: "marketing build",
+      url: `${marketing}/version.json`,
+      async run(fetchImpl) {
+        const url = `${marketing}/version.json`;
+        const res = await fetchImpl(url, { cache: "no-store", signal: AbortSignal.timeout(15_000) });
+        if (res.status !== 200) {
+          await res.body?.cancel();
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const sha = (await res.json().catch(() => null))?.sha;
+        if (sha !== marketingSha) throw new Error(`serving build ${sha ?? "(unknown)"}, expected ${marketingSha}`);
+        return `build ${sha.slice(0, 12)}`;
+      },
+    });
+  }
+  return only ? checks.filter((c) => c.app === only) : checks;
 }
 
 /** Run one check, retrying until it passes or attempts run out. */
@@ -152,6 +195,11 @@ export function parseArgs(argv) {
     if (value === undefined || value.startsWith("--")) throw new Error(`${flag} needs a value`);
     if (flag === "--cloud") opts.cloud = value.replace(/\/+$/, "");
     else if (flag === "--marketing") opts.marketing = value.replace(/\/+$/, "");
+    else if (flag === "--only") {
+      if (value !== "cloud" && value !== "marketing") throw new Error("--only must be cloud or marketing");
+      opts.only = value;
+    } else if (flag === "--cloud-version") opts.cloudVersion = value;
+    else if (flag === "--marketing-sha") opts.marketingSha = value;
     else if (flag === "--attempts") opts.attempts = Number(value);
     else if (flag === "--delay-ms") opts.delayMs = Number(value);
     else throw new Error(`unknown flag ${flag}`);
@@ -162,6 +210,10 @@ export function parseArgs(argv) {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const results = await smoke(parseArgs(process.argv.slice(2)));
+  if (results.length === 0) {
+    console.error("smoke-prod: no checks selected");
+    process.exit(2);
+  }
   for (const r of results) {
     console.log(`${r.ok ? "PASS" : "FAIL"} ${r.name} (${r.url}): ${r.detail} [${r.attempts} attempt(s)]`);
     if (!r.ok && process.env.GITHUB_ACTIONS) console.log(`::error title=Smoke check failed::${r.name}: ${r.detail}`);

@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   MIGRATED_KEY,
   MIRROR_KEY,
+  MIRROR_OWNER_KEY,
   PREFS_RETRY_MS,
   PrefsStore,
   THEME_KEY,
   pendingKey,
   readLegacyPrefs,
+  refusedKey,
   type KeyValueStorage,
   type PrefsTransport,
 } from "./prefs";
@@ -278,6 +280,89 @@ describe("PrefsStore (signed in)", () => {
     new PrefsStore({ account: { userId: "u1", prefs: {}, transport: transport().t }, storage, schedule: clock().schedule });
     expect(storage.getItem(THEME_KEY)).toBeNull();
     expect(JSON.parse(storage.getItem(MIRROR_KEY)!)).toEqual({});
+  });
+});
+
+describe("a failed prefs load on a shared browser", () => {
+  const signIn = (storage: KeyValueStorage, userId: string, prefs: Record<string, unknown> | null) =>
+    new PrefsStore({ account: { userId, prefs, transport: transport().t }, storage, schedule: clock().schedule });
+
+  it("never shows another account's prefs, and stops painting its theme", () => {
+    const storage = memoryStorage({ [MIGRATED_KEY]: "1" });
+    signIn(storage, "alice", { theme: "dark", "vault:v1:graph.filterMode": "all" });
+    expect(storage.getItem(MIRROR_OWNER_KEY)).toBe("alice");
+    // Alice signs out; Bob signs in while D1 is down.
+    const bob = signIn(storage, "bob", null);
+    expect(bob.snapshot()).toEqual({});
+    expect(storage.getItem(THEME_KEY)).toBeNull();
+    expect(JSON.parse(storage.getItem(MIRROR_KEY)!)).toEqual({});
+    expect(storage.getItem(MIRROR_OWNER_KEY)).toBe("bob");
+  });
+
+  it("falls back to the account's own copy", () => {
+    const storage = memoryStorage({ [MIGRATED_KEY]: "1" });
+    signIn(storage, "alice", { theme: "dark" });
+    const again = signIn(storage, "alice", null);
+    expect(again.get("theme")).toBe("dark");
+    expect(storage.getItem(THEME_KEY)).toBe("dark");
+  });
+
+  it("does not trust a copy a signed-out page wrote", () => {
+    const storage = memoryStorage({ [MIGRATED_KEY]: "1" });
+    signIn(storage, "alice", { theme: "dark" });
+    new PrefsStore({ storage, schedule: clock().schedule }).set("theme", "light");
+    expect(storage.getItem(MIRROR_OWNER_KEY)).toBeNull();
+    expect(signIn(storage, "alice", null).get("theme")).toBeUndefined();
+  });
+
+  it("ignores the copy when the browser predates the owner tag", () => {
+    const storage = memoryStorage({ [MIGRATED_KEY]: "1", [MIRROR_KEY]: JSON.stringify({ theme: "dark" }) });
+    expect(signIn(storage, "bob", null).get("theme")).toBeUndefined();
+  });
+});
+
+describe("prefs refused at the key cap", () => {
+  it("keep applying in this browser after a reload, until the account stores that key", async () => {
+    const storage = memoryStorage({ [MIGRATED_KEY]: "1" });
+    const c = clock();
+    const { t } = transport(() => httpError(409));
+    const store = new PrefsStore({ account: { userId: "u1", prefs: {}, transport: t }, storage, schedule: c.schedule });
+    store.set("board.groupBy", "epic");
+    await c.run();
+    expect(store.pendingCount).toBe(0);
+    expect(JSON.parse(storage.getItem(refusedKey("u1"))!)).toEqual({ "board.groupBy": "epic" });
+    // Reload: the server still doesn't hold it, the browser does.
+    const reload = new PrefsStore({ account: { userId: "u1", prefs: {}, transport: transport().t }, storage, schedule: clock().schedule });
+    expect(reload.get("board.groupBy")).toBe("epic");
+    expect(reload.pendingCount).toBe(0); // not re-sent on every load
+    // The account later stores the key elsewhere: the server's value wins.
+    const later = new PrefsStore({
+      account: { userId: "u1", prefs: { "board.groupBy": "status" }, transport: transport().t },
+      storage,
+      schedule: clock().schedule,
+    });
+    expect(later.get("board.groupBy")).toBe("status");
+    expect(storage.getItem(refusedKey("u1"))).toBeNull();
+  });
+
+  it("are dropped once a later write of the key is accepted", async () => {
+    const storage = memoryStorage({ [MIGRATED_KEY]: "1", [refusedKey("u1")]: JSON.stringify({ "board.groupBy": "epic" }) });
+    const c = clock();
+    const store = new PrefsStore({ account: { userId: "u1", prefs: {}, transport: transport().t }, storage, schedule: c.schedule });
+    store.set("board.groupBy", "status");
+    await c.run();
+    expect(storage.getItem(refusedKey("u1"))).toBeNull();
+  });
+
+  it("keep a migrated per-browser value whose old key was already removed", async () => {
+    const storage = memoryStorage({ "brainz:board:epic-collapsed:v1": JSON.stringify(["e1"]) });
+    const c = clock();
+    const { t } = transport(() => httpError(409));
+    new PrefsStore({ account: { userId: "u1", prefs: {}, transport: t }, storage, schedule: c.schedule });
+    await c.run();
+    expect(storage.getItem("brainz:board:epic-collapsed:v1")).toBeNull();
+    const reload = new PrefsStore({ account: { userId: "u1", prefs: {}, transport: transport().t }, storage, schedule: clock().schedule });
+    expect(reload.get("board.epicCollapsed", "v1")).toEqual(["e1"]);
   });
 });
 

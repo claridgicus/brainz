@@ -7,7 +7,7 @@
 	// moves issue take/complete/reopen mutations with an optimistic update.
 	import type { ApiConcept, GraphNode, GraphPayload, TaskMeta } from "@brainz/contracts";
 	import { ApiError, createApi, roleOf } from "$lib/api";
-	import { TYPE_PAINT } from "$lib/graph-data";
+	import { TYPE_PAINT, typeColorsFromRegistry } from "$lib/graph-data";
 	import ConceptPanel from "$lib/components/ConceptPanel.svelte";
 	import Mark from "$lib/components/Mark.svelte";
 	import { usePrefs } from "$lib/prefs";
@@ -49,6 +49,8 @@
 	let tasks = $state<TaskMeta[]>(data.tasks);
 	// svelte-ignore state_referenced_locally
 	let graph = $state<GraphPayload>(data.graph);
+	/** The vault's type colours, so the concept panel matches the graph. */
+	const typeColors = $derived(typeColorsFromRegistry(graph.types));
 	$effect(() => {
 		tasks = data.tasks;
 		graph = data.graph;
@@ -649,6 +651,7 @@
 				error={conceptError}
 				edges={selectedEdges}
 				{titleFor}
+				colors={typeColors}
 				readonly={!canEdit}
 				focused={false}
 				onfocustoggle={() => {}}
@@ -865,9 +868,8 @@
 	.task-card:hover {
 		border-color: var(--text);
 	}
-	.task-card.status-done {
-		opacity: 0.72;
-	}
+	/* Done reads from the struck-through title alone: fading the whole card took
+	   its tags and actions below 4.5:1 contrast. */
 	.task-card.status-done h3 {
 		text-decoration: line-through;
 		text-decoration-color: var(--text-faint);

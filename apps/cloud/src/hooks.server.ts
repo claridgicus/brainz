@@ -16,6 +16,7 @@ import {
   recordPasswordFailure,
 } from "$lib/server/reviewer-login";
 import { resolveRateLimitIp } from "$lib/server/rate-limit";
+import { withVersionHeader } from "$lib/server/version-header";
 
 /**
  * Anti-clickjacking (Wave OA): no page of the app is meant to be framed, and
@@ -48,7 +49,7 @@ async function readMagicLinkEmail(request: Request): Promise<string | null> {
   }
 }
 
-export const handle: Handle = async ({ event, resolve }) => {
+const appHandle: Handle = async ({ event, resolve }) => {
   // CSRF: SvelteKit's built-in cross-site form-POST check is switched off in
   // svelte.config.js (it can't exempt the OAuth token/revoke endpoints), so
   // the same rule is enforced here for every other path.
@@ -128,3 +129,7 @@ export const handle: Handle = async ({ event, resolve }) => {
   }
   return withFrameProtection(response);
 };
+
+/** Every response names the Worker version that served it (see version-header.ts). */
+export const handle: Handle = async (input) =>
+  withVersionHeader(await appHandle(input), input.event.platform?.env?.CF_VERSION_METADATA?.id);

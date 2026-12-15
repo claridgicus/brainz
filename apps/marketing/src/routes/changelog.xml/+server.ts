@@ -1,4 +1,5 @@
-import { changelogDays, formatDate } from "$lib/changelog";
+import { execFileSync } from "node:child_process";
+import { changelogDays, dayUpdated, formatDate } from "$lib/changelog";
 import { GITHUB_URL, SITE_URL } from "$lib/links";
 
 /** Atom feed of the changelog: one entry per landing day, prerendered to build/changelog.xml. */
@@ -12,11 +13,21 @@ function esc(s: string): string {
 		.replaceAll('"', "&quot;");
 }
 
+/** A commit's committer time (the landing time of a squashed PR), or null when git can't tell. */
+function commitTime(sha: string): string | null {
+	try {
+		return execFileSync("git", ["show", "-s", "--format=%cI", sha], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || null;
+	} catch {
+		return null;
+	}
+}
+
 export function GET(): Response {
 	const days = changelogDays();
 	const page = `${SITE_URL}/changelog`;
-	const updated = `${days[0]?.date ?? "2026-01-01"}T00:00:00Z`;
-	const entries = days.map((day) => {
+	const dayTimes = days.map((day) => dayUpdated(day, commitTime));
+	const updated = dayTimes.reduce((a, b) => (a > b ? a : b), "2026-01-01T00:00:00Z");
+	const entries = days.map((day, i) => {
 		// The entry's HTML, escaped once more as Atom `type="html"` content.
 		const html = day.groups
 			.map(
@@ -35,7 +46,7 @@ export function GET(): Response {
     <title>${esc(formatDate(day.date))}</title>
     <id>tag:brownmatter.ai,2026:changelog/${day.date}</id>
     <link href="${page}#${day.date}"/>
-    <updated>${day.date}T00:00:00Z</updated>
+    <updated>${dayTimes[i]}</updated>
     <content type="html">${esc(html)}</content>
   </entry>`;
 	});

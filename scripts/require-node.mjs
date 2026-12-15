@@ -12,13 +12,16 @@ const nvmrc = new URL("../.nvmrc", import.meta.url);
 /** The required Node major, from the root .nvmrc. */
 export const MIN_NODE_MAJOR = Number(readFileSync(nvmrc, "utf8").trim().replace(/^v/, "").split(".")[0]);
 
-/** Exits with a clear message when this Node is older than the repo's. */
-export function requireNode(what) {
-  const major = Number(process.versions.node.split(".")[0]);
+/**
+ * Exits with a clear message when this Node is older than the repo's.
+ * `version`, `exit` and `log` are seams for the test (scripts/require-node.test.mjs).
+ */
+export function requireNode(what, { version = process.versions.node, exit = process.exit, log = console.error } = {}) {
+  const major = Number(version.split(".")[0]);
   if (major >= MIN_NODE_MAJOR) return;
-  console.error(
+  log(
     `${what} needs Node >= ${MIN_NODE_MAJOR} (the repo's .nvmrc); ` +
-      `this is Node ${process.versions.node}. Switch Node (e.g. \`nvm use\`) and re-run.`,
+      `this is Node ${version}. Switch Node (e.g. \`nvm use\`) and re-run.`,
   );
-  process.exit(1);
+  exit(1);
 }

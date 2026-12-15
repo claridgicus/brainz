@@ -32,7 +32,10 @@ migrations to a scratch `--persist-to` dir and boot their own
 `wrangler dev --local`, so no state leaks between runs and no Cloudflare
 login is needed. Each picks its port itself: 8788 (backend) / 8791 (UI), or
 the next free one above when something else holds it, and prints the one it
-used (`E2E_PORT` / `E2E_UI_PORT` only move the starting point). If `apps/cloud/.dev.vars` is missing, the
+used (`E2E_PORT` / `E2E_UI_PORT` only move the starting point). The port is
+claimed with a lock file in the temp dir until the run exits, so two runs on
+one box that start together never pick the same port before their wrangler
+binds it. If `apps/cloud/.dev.vars` is missing, the
 gate writes a minimal one containing only `BETTER_AUTH_SECRET` —
 deliberately **no `BETTER_AUTH_URL` line**, so Better Auth infers the base
 URL from the wrangler-dev origin. An existing `.dev.vars` is left untouched.
@@ -53,7 +56,9 @@ is not an npm package: the preflight (`scripts/e2e-preflight.mjs`, run by
 `test:all` and the UI E2E) launches it headless, and when that fails runs
 `agent-browser install` once, which caches Chrome in
 `~/.agent-browser/browsers`. The graph E2E uses a system Chrome when there
-is one, else that cached Chrome. By hand:
+is one, else that cached Chrome; when agent-browser launched a Chrome the
+graph E2E can't see (Playwright's or Puppeteer's cache), it runs
+`agent-browser install` itself so the two always agree. By hand:
 
 ```sh
 nvm use                          # the repo's Node (.nvmrc)

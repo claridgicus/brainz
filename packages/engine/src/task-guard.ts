@@ -400,7 +400,8 @@ export function planDuplicateReport(
 }
 
 /**
- * Run `create_task` through the guard. Order:
+ * Run `create_task` through the guard. `reopen` without `duplicateOf`, and
+ * `duplicateOf` with `force`, are invalid (400). Order:
  * 1. `duplicateOf` → merge into that task (no other check runs).
  * 2. The derived id exists → refuse `exists` (unless `force`).
  * 3. Similar tasks (settings.similarity) → refuse `similar` (unless `force`).
@@ -415,6 +416,19 @@ export async function runCreateTask<T>(
   const settings = opts.settings ?? DEFAULT_TASK_GUARD_SETTINGS;
   const title = req.title?.trim() ?? "";
   if (!title) return { ok: false, invalid: "create_task requires a non-empty title", status: 400 };
+  // Flags that can't mean anything together are refused rather than ignored:
+  // `reopen` alone would silently do nothing, and `force` with `duplicateOf`
+  // would silently merge when the caller may have meant a separate task.
+  if (req.reopen === true && req.duplicateOf === undefined) {
+    return { ok: false, invalid: "reopen only applies with duplicateOf (the task to reopen)", status: 400 };
+  }
+  if (req.force === true && req.duplicateOf !== undefined) {
+    return {
+      ok: false,
+      invalid: "duplicateOf and force conflict: pass duplicateOf to merge into that task, or force to create a separate one",
+      status: 400,
+    };
+  }
   const body = req.body ?? "";
   const links = createTaskRelations(req) ?? {};
 
