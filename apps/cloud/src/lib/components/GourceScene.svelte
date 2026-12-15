@@ -36,6 +36,7 @@
 		paused = false,
 		focusId = null,
 		onunfocus,
+		knownIds = null,
 	}: {
 		graph: GraphPayload;
 		registry?: readonly ConceptTypeEntry[];
@@ -57,6 +58,8 @@
 		focusId?: string | null;
 		/** Esc (or the core button) left the click view. */
 		onunfocus?: () => void;
+		/** Every concept the vault has (unfiltered), for spotting events about new ones; defaults to `graph`'s. */
+		knownIds?: ReadonlyMap<string, unknown> | ReadonlySet<string> | null;
 	} = $props();
 
 	// ------------------------------------------------------------ state
@@ -183,7 +186,9 @@
 			}
 			if (read.events.length === 0) return;
 			events = [...events, ...read.events];
-			const known = new Set(graph.nodes.map((n) => n.id));
+			// Stale only when an event names a concept the vault itself doesn't have yet: one
+			// hidden by a filter is known, so it mustn't trigger a refetch.
+			const known = knownIds ?? new Set(graph.nodes.map((n) => n.id));
 			if (read.events.some((e) => !known.has(e.concept))) onstale?.();
 		} catch {
 			/* keep the last good history; try again next tick */
@@ -746,7 +751,7 @@
 		width: max-content;
 		border: 1px solid var(--g-line);
 		border-radius: var(--radius);
-		background: rgb(11 11 10 / 0.72);
+		background: rgb(11 11 10 / 0.96);
 		font: 500 10.5px/1.7 var(--font-mono);
 		font-stretch: 85%;
 		color: var(--g-dim);
@@ -794,6 +799,7 @@
 		font: 500 10.5px/1.3 var(--font-mono);
 		font-stretch: 85%;
 		color: var(--g-faint);
+		text-shadow: 0 0 6px #070707;
 		pointer-events: none;
 	}
 	.clock {
@@ -806,6 +812,7 @@
 		pointer-events: none;
 	}
 	.clock b {
+		text-shadow: 0 0 12px #070707, 0 0 4px #070707;
 		display: block;
 		font: 850 54px/0.86 var(--font-sans);
 		font-stretch: 62%;

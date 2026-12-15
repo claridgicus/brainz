@@ -24,6 +24,7 @@
 	import Graph from "$lib/components/Graph.svelte";
 	import { egoIndex, nextTrail, type Hops } from "$lib/ego";
 	import { taskFeedSource } from "$lib/gource/history";
+	import { forCurrent } from "$lib/for-current";
 	import { hasWebGL } from "$lib/gource/sphere-render";
 	import { parseShare, shareQuery, wantsGource, type GourceShare } from "$lib/gource/share";
 	import { replaceState } from "$app/navigation";
@@ -64,8 +65,11 @@
 	});
 
 	async function refresh() {
+		const id = vault.id;
 		try {
-			[graph, stats] = await Promise.all([api.graph(vault.id), api.stats(vault.id)]);
+			// Dropped if the user moved to another vault while it loaded.
+			const loaded = await forCurrent(id, () => vault.id, () => Promise.all([api.graph(id), api.stats(id)]));
+			if (loaded) [graph, stats] = loaded;
 		} catch {
 			/* keep showing the last good data */
 		}
@@ -603,6 +607,7 @@
 					onselect={focusSphere}
 					onsharechange={onGourceShare}
 					onstale={() => void refresh()}
+					knownIds={nodeIndex}
 					focusId={sphereFocus}
 					onunfocus={exitSphereFocus}
 				/>

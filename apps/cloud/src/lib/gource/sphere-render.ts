@@ -314,9 +314,11 @@ export class SphereRenderer {
 	}
 	/** Scroll to fly in or out (deltaY > 0 = out). */
 	zoomBy(deltaY: number): void {
-		// Flying in drifts a pan back to the centre (the shells are centred on it).
-		if (deltaY < 0) this.pan.multiplyScalar(0.85);
-		this.targetDistance = Math.max(0.6, Math.min(this.fitDistance() * 1.8, this.targetDistance * Math.exp(deltaY * 0.0012)));
+		const next = Math.max(0.6, Math.min(this.fitDistance() * 1.8, this.targetDistance * Math.exp(deltaY * 0.0012)));
+		// The pan is in world units: scale it with the distance so a pan's place on
+		// screen holds, and flying in also drifts it toward the centre.
+		this.pan.multiplyScalar((next / this.targetDistance) * (deltaY < 0 ? 0.9 : 1));
+		this.targetDistance = next;
 	}
 	/** Fly to the distance that shows `shell` (2 = the whole sphere). */
 	flyToShell(shell: Shell): void {
@@ -416,7 +418,10 @@ export class SphereRenderer {
 			// Thick, normally blended arcs: saturated pink (tree links) and violet (cross links), as in mock C.
 			const geo = new LineGeometry();
 			geo.setPositions(pts.flatMap((p) => [p.x, p.y, p.z]));
-			const mat = new LineMaterial({ color: tree ? DARK.accent : "#a594f9", linewidth: tree ? 2.6 : 2, transparent: true, opacity: 0.92, depthWrite: false });
+			// LineMaterial encodes its output to sRGB; colour management is off, so hand it the
+			// token in linear space or it comes out one sRGB step too pale.
+			const color = new THREE.Color(tree ? DARK.accent : "#a594f9").convertSRGBToLinear();
+			const mat = new LineMaterial({ color, linewidth: tree ? 2.6 : 2, transparent: true, opacity: 0.92, depthWrite: false });
 			mat.resolution.set(this.width, this.height);
 			this.arcs.add(new Line2(geo, mat));
 		}
@@ -527,6 +532,9 @@ export class SphereRenderer {
 			g.fillStyle = color;
 			g.fillText(text, cx, y);
 		};
+		// The vault's name first: it always shows.
+		this.projected.set(0, 0, 0).project(this.camera);
+		label(this.rootLabel.toUpperCase(), ((this.projected.x + 1) / 2) * w, ((1 - this.projected.y) / 2) * h + 30, "800 13px Archivo, sans-serif", DARK.text);
 		const at = (id: string): [number, number, number] | null => {
 			const i = this.index.get(id);
 			if (i === undefined) return null;
@@ -544,9 +552,6 @@ export class SphereRenderer {
 		}
 		const domains = this.points.filter((p) => p.shell === 0 && ph.isBorn(p.id)).map((p) => ({ p, s: at(p.id)! })).filter((d) => d.s[2] < 1).sort((a, b) => a.s[2] - b.s[2]);
 		for (const { p, s } of domains) if (fades[0]! > 0.3 && (!o.focusId || this.arcNeighbours.has(p.id))) label(short(p.title, 28).toUpperCase(), s[0], s[1] - 15, "800 12px Archivo, sans-serif", DARK.text);
-		// The vault's name last, so it never pushes a domain label out.
-		this.projected.set(0, 0, 0).project(this.camera);
-		label(this.rootLabel.toUpperCase(), ((this.projected.x + 1) / 2) * w, ((1 - this.projected.y) / 2) * h + 30, "800 13px Archivo, sans-serif", DARK.text);
 		if (o.focusId) {
 			let n = 0;
 			for (const p of this.points) {
