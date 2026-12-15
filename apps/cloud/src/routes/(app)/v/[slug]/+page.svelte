@@ -223,6 +223,8 @@
 	let viewKind = $state<ViewKind>(wantsGource(page.url.searchParams) ? "gource" : parseViewKind(prefs.get("graph.layoutKind")));
 	function setViewKind(next: ViewKind) {
 		viewKind = next;
+		// The sphere has its own click view; the flat ego view never sits over it (decision-gource-sphere).
+		if (next === "gource") egoTrail = [];
 		if (next === "radial") prefs.remove("graph.layoutKind");
 		else prefs.set("graph.layoutKind", next);
 		if (next !== "gource") clearShareParams();
@@ -394,9 +396,9 @@
 
 	function navigate(id: string) {
 		if (!nodeById(id)) return;
-		// Walking from the panel while in the ego view keeps walking; on the sphere, it turns to face.
-		if (egoCenter) return openEgo(id);
+		// On the sphere a link turns it to face the concept; in the 2D ego view it keeps walking.
 		if (showGource) return focusSphere(id);
+		if (egoCenter) return openEgo(id);
 		graphRef?.panTo(id);
 		void select(id);
 	}
@@ -634,7 +636,7 @@
 				{/key}
 			{/if}
 
-			{#if egoCenter}
+			{#if egoCenter && !showGource}
 				<EgoView
 					index={egoIdx}
 					center={egoCenter}

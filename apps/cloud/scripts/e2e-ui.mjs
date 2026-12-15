@@ -642,6 +642,17 @@ async function featuresTreeBrowserSteps() {
   const cleared = await prefsUntil((p) => !("graph.layoutKind" in p));
   step("browser: back to Radial (the default) clears the pref", cleared !== null, JSON.stringify(cleared));
 
+  // The flat ego view never sits over the sphere: open it in Radial, switch to Gource.
+  agentBrowser(["open", `${BASE}/v/ui-vault?focus=checkout-epic`]);
+  const egoFirst = await browserUntil(`document.querySelector('.workspace')?.dataset.hydrated === 'true' && document.querySelector('[data-testid="ego-view"]')?.dataset.center === 'checkout-epic' ? 'ego' : ''`);
+  agentBrowser(["eval", `document.querySelector('[data-testid="layout-gource"]')?.click()`]);
+  const overSphere = await browserUntil(`(() => { const g = document.querySelector('[data-testid="gource-scene"]');
+    if (g?.dataset.loaded === 'true') return document.querySelector('[data-testid="ego-view"]') ? 'ego-over-sphere' : 'sphere-clear';
+    return /no WebGL/.test(document.querySelector('.motion-note')?.textContent ?? '') ? 'fallback' : ''; })()`);
+  step("browser: switching to Gource closes the flat ego view (the sphere has its own click view)", egoFirst === "ego" && (overSphere === "sphere-clear" || overSphere === "fallback"), `${egoFirst} → ${overSphere ?? browserDiagnostics()}`);
+  agentBrowser(["eval", `document.querySelector('[data-testid="layout-toggle"] button:nth-child(2)')?.click()`]);
+  await prefsUntil((p) => !("graph.layoutKind" in p));
+
   // Moving to another vault by a client-side link (same route) resets the ego
   // walk, the panel and a shared replay's window: none of it belongs there.
   // A throwaway vault, deleted after so later vault counts are unchanged.

@@ -6,6 +6,9 @@
 // the exported video's HUD draw on a 2D overlay canvas above the WebGL one.
 
 import * as THREE from "three";
+import { Line2 } from "three/examples/jsm/lines/Line2.js";
+import { LineGeometry } from "three/examples/jsm/lines/LineGeometry.js";
+import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import { DARK, sceneColor, withAlpha } from "./palette";
 import { SHELL_NAMES, SHELL_RADII, type Shell, type SpherePoint } from "./sphere-layout";
 import type { Playhead, SceneEvent } from "./timeline";
@@ -140,6 +143,8 @@ export class SphereRenderer {
 	private readonly projected = new THREE.Vector3();
 	private screen: Float32Array = new Float32Array(0);
 	rootLabel = "Vault";
+	/** Screen rects (the HUD's boxes) labels, tags and orbs keep out of. */
+	avoid: Array<{ x: number; y: number; w: number; h: number }> = [];
 	/** The click view's shell (the depth buttons show it), null outside the click view. */
 	private focusShell: Shell | null = null;
 	/** Frames drawn (the bench reads it). */
@@ -215,6 +220,7 @@ export class SphereRenderer {
 		this.camera.aspect = this.width / this.height;
 		this.camera.updateProjectionMatrix();
 		this.pointMat.uniforms["scale"]!.value = this.height * 0.42;
+		for (const c of this.arcs.children) ((c as Line2).material as LineMaterial).resolution.set(this.width, this.height);
 		const fit = this.fitDistance();
 		if (this.targetQuat === null && Math.abs(this.targetDistance - fit) > 0.01 && this.distance >= this.targetDistance - 0.01) this.targetDistance = fit;
 	}
@@ -308,10 +314,13 @@ export class SphereRenderer {
 	}
 	/** Scroll to fly in or out (deltaY > 0 = out). */
 	zoomBy(deltaY: number): void {
+		// Flying in drifts a pan back to the centre (the shells are centred on it).
+		if (deltaY < 0) this.pan.multiplyScalar(0.85);
 		this.targetDistance = Math.max(0.6, Math.min(this.fitDistance() * 1.8, this.targetDistance * Math.exp(deltaY * 0.0012)));
 	}
 	/** Fly to the distance that shows `shell` (2 = the whole sphere). */
 	flyToShell(shell: Shell): void {
+		this.pan.set(0, 0);
 		this.targetDistance = shell === 2 ? this.fitDistance() : SHELL_RADII[(shell + 1) as 1 | 2] * 0.92;
 	}
 	/** Turn the sphere so `id` faces the camera, and fly in to its shell. */
@@ -329,6 +338,7 @@ export class SphereRenderer {
 	/** Back out to the whole sphere. */
 	unfocus(): void {
 		this.targetQuat = null;
+		this.pan.set(0, 0);
 		this.targetDistance = this.fitDistance();
 	}
 	/** Which shell the camera is looking at (for the depth buttons). */
@@ -389,7 +399,8 @@ export class SphereRenderer {
 		this.arcNeighbours = focus ? neighbours : new Set();
 		for (const child of [...this.arcs.children]) {
 			this.arcs.remove(child);
-			(child as THREE.Line).geometry.dispose();
+			(child as Line2).geometry.dispose();
+			((child as Line2).material as LineMaterial).dispose();
 		}
 		const f = focus ? this.point(focus) : null;
 		if (!f) return;
@@ -402,12 +413,12 @@ export class SphereRenderer {
 			const lift = (mid.length() < 1e-3 ? a.clone() : mid.clone()).normalize().multiplyScalar(Math.max(a.length(), b.length()) * 1.06 + a.distanceTo(b) * 0.16);
 			const pts = new THREE.QuadraticBezierCurve3(a, lift, b).getPoints(36);
 			const tree = treeLinks.has(id);
-			this.arcs.add(
-				new THREE.Line(
-					new THREE.BufferGeometry().setFromPoints(pts),
-					new THREE.LineBasicMaterial({ color: tree ? DARK.accent : "#a594f9", transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false }),
-				),
-			);
+			// Thick, normally blended arcs: saturated pink (tree links) and violet (cross links), as in mock C.
+			const geo = new LineGeometry();
+			geo.setPositions(pts.flatMap((p) => [p.x, p.y, p.z]));
+			const mat = new LineMaterial({ color: tree ? DARK.accent : "#a594f9", linewidth: tree ? 2.6 : 2, transparent: true, opacity: 0.92, depthWrite: false });
+			mat.resolution.set(this.width, this.height);
+			this.arcs.add(new Line2(geo, mat));
 		}
 	}
 
@@ -500,6 +511,8 @@ export class SphereRenderer {
 		}
 		const ph = o.playhead;
 		const boxes = new Boxes();
+		for (const r of this.avoid) boxes.claim(r.x, r.y, r.w, r.h);
+		const inHud = (x: number, y: number, pad: number) => this.avoid.some((r) => x + pad > r.x && x - pad < r.x + r.w && y + pad > r.y && y - pad < r.y + r.h);
 		g.textBaseline = "middle";
 		g.lineJoin = "round";
 		const label = (text: string, x: number, y: number, font: string, color: string): void => {
@@ -521,8 +534,6 @@ export class SphereRenderer {
 		};
 		const short = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
 		// The vault, the focused / selected / hovered concepts, then domains (nearest first).
-		this.projected.set(0, 0, 0).project(this.camera);
-		label(this.rootLabel.toUpperCase(), ((this.projected.x + 1) / 2) * w, ((1 - this.projected.y) / 2) * h + 30, "800 13px Archivo, sans-serif", DARK.text);
 		for (const [id, color] of [
 			[o.focusId, DARK.accent],
 			[o.selectedId, DARK.accent],
@@ -533,6 +544,9 @@ export class SphereRenderer {
 		}
 		const domains = this.points.filter((p) => p.shell === 0 && ph.isBorn(p.id)).map((p) => ({ p, s: at(p.id)! })).filter((d) => d.s[2] < 1).sort((a, b) => a.s[2] - b.s[2]);
 		for (const { p, s } of domains) if (fades[0]! > 0.3 && (!o.focusId || this.arcNeighbours.has(p.id))) label(short(p.title, 28).toUpperCase(), s[0], s[1] - 15, "800 12px Archivo, sans-serif", DARK.text);
+		// The vault's name last, so it never pushes a domain label out.
+		this.projected.set(0, 0, 0).project(this.camera);
+		label(this.rootLabel.toUpperCase(), ((this.projected.x + 1) / 2) * w, ((1 - this.projected.y) / 2) * h + 30, "800 13px Archivo, sans-serif", DARK.text);
 		if (o.focusId) {
 			let n = 0;
 			for (const p of this.points) {
@@ -548,6 +562,7 @@ export class SphereRenderer {
 			this.projected.copy(a.pos).project(this.camera);
 			if (this.projected.z > 1) continue;
 			const x = ((this.projected.x + 1) / 2) * w, y = ((1 - this.projected.y) / 2) * h;
+			if (y < 12 || y > h - 12 || x < 12 || x > w - 12 || inHud(x, y, 12)) continue;
 			const hue = a.person ? DARK.text : DARK.live;
 			g.globalAlpha = a.alpha;
 			const glow = g.createRadialGradient(x, y, 0, x, y, 20);
@@ -581,7 +596,10 @@ export class SphereRenderer {
 			g.textAlign = "left";
 			const tw = g.measureText(a.name).width;
 			const lx = x + 13 + tw + 10 > w - 4 ? x - 13 - tw - 10 : x + 13;
-			boxes.claim(lx - 1, y - 9, tw + 12, 18);
+			if (!boxes.claim(lx - 1, y - 9, tw + 12, 18)) {
+				g.globalAlpha = 1;
+				continue;
+			}
 			g.fillStyle = "rgba(11,11,10,0.82)";
 			g.fillRect(lx, y - 9, tw + 10, 18);
 			g.strokeStyle = withAlpha(hue, 0.45);

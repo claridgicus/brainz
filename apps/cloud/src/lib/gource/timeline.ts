@@ -303,13 +303,18 @@ function lowerBound(s: readonly SceneEvent[], t: number, hi: number): number {
 	return lo;
 }
 
+/** The events that move a task between open, taken and done. */
+const LIFECYCLE: ReadonlySet<string> = new Set(["taken", "done", "released", "reopened"]);
+
 /**
  * Each task's state before its first lifecycle event: what the graph says now
  * when the history never mentions it (pre-log tasks), else open.
  */
 export function initialTaskStates(nodes: readonly GraphNode[], timeline: Timeline): Map<string, TaskState> {
+	// Only lifecycle events change a task's state (as for standingClaims): a task the
+	// history mentions only through edits, decisions or lane updates keeps its graph status.
 	const mentioned = new Set<string>();
-	for (const e of timeline.stream) if (e.kind !== "born" && e.kind !== "edited" && e.kind !== "decision") mentioned.add(e.concept);
+	for (const e of timeline.stream) if (LIFECYCLE.has(e.kind)) mentioned.add(e.concept);
 	const out = new Map<string, TaskState>();
 	for (const n of nodes) {
 		if (n.type !== "task") continue;
@@ -325,7 +330,7 @@ export function initialTaskStates(nodes: readonly GraphNode[], timeline: Timelin
  */
 export function standingClaims(nodes: readonly GraphNode[], timeline: Timeline): Map<string, string> {
 	const mentioned = new Set<string>();
-	for (const e of timeline.stream) if (e.kind === "taken" || e.kind === "done" || e.kind === "released" || e.kind === "reopened") mentioned.add(e.concept);
+	for (const e of timeline.stream) if (LIFECYCLE.has(e.kind)) mentioned.add(e.concept);
 	const out = new Map<string, string>();
 	for (const n of nodes) if (n.type === "task" && n.taskStatus === "taken" && n.takenBy && !mentioned.has(n.id)) out.set(n.id, n.takenBy);
 	return out;

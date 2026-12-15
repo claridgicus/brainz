@@ -165,6 +165,21 @@ describe("timeline", () => {
 		expect(t2.actors).toEqual(["herdr:old"]);
 	});
 
+	it("keeps the graph status of a task the history mentions only by lane updates or edits", () => {
+		const n3 = [node("dom", "domain", { createdAt: iso(T0) }), node("lt", "task", { createdAt: iso(T0), taskStatus: "taken", takenBy: "herdr:l" }), node("dn", "task", { createdAt: iso(T0), taskStatus: "done" })];
+		const p3 = new Map([["lt", "dom"], ["dn", "dom"], ["dom", "@vault"]]);
+		const ev3: GourceEvent[] = [
+			{ at: T0 + H, concept: "lt", kind: "lane", actor: "herdr:l" },
+			{ at: T0 + H, concept: "dn", kind: "edited", actor: null },
+		];
+		const t3 = buildTimeline({ nodes: n3, parent: p3, events: ev3, now: T0 + 2 * H });
+		const init = initialTaskStates(n3, t3);
+		expect(init.get("lt")).toBe("taken");
+		expect(init.get("dn")).toBe("done");
+		const ph = new Playhead(t3, init, standingClaims(n3, t3)).seek(t3.end);
+		expect(ph.counts()).toMatchObject({ openTasks: 1, liveLanes: 1 }); // the taken one; the done one isn't open
+	});
+
 	it("builds a density histogram with decision ticks", () => {
 		const d = density(tl, 15);
 		expect(d.counts.reduce((a, b) => a + b, 0)).toBe(tl.stream.length);

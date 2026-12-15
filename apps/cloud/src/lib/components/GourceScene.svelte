@@ -294,6 +294,8 @@
 	/** Can this browser record the canvas? */
 	const canRecord = typeof MediaRecorder !== "undefined" && typeof HTMLCanvasElement !== "undefined" && "captureStream" in HTMLCanvasElement.prototype;
 	let recorder: MediaRecorder | null = null;
+	/** Set when the scene closes mid-recording: the cut-off video is dropped, not downloaded. */
+	let discardRecording = false;
 	let composite: HTMLCanvasElement | null = null;
 	/** A recording runs at least this long (a short window holds its last frame), so the file is never empty. */
 	const MIN_RECORD_MS = 2500;
@@ -313,6 +315,7 @@
 		recorder.onstop = () => {
 			recording = false;
 			composite = null;
+			if (discardRecording) return;
 			const blob = new Blob(chunks, { type: "video/webm" });
 			if (blob.size === 0) {
 				exportError = "The recording came out empty. Try a longer window or a slower speed.";
@@ -499,6 +502,14 @@
 				frameT = ph.t;
 				counts = ph.counts();
 				framesDrawn = renderer.frames;
+				// Keep canvas labels and actor tags out of the HUD's boxes.
+				if (wrap) {
+					const base = wrap.getBoundingClientRect();
+					renderer.avoid = [...wrap.querySelectorAll<HTMLElement>("[data-hud]")].map((el) => {
+						const r = el.getBoundingClientRect();
+						return { x: r.left - base.left - 4, y: r.top - base.top - 4, w: r.width + 8, h: r.height + 8 };
+					});
+				}
 				shellInView = renderer.shellInView();
 				const latest = [...ph.actors.values()].sort((x, y) => y.lastAt - x.lastAt)[0];
 				const title = latest ? renderer.point(latest.target)?.title : null;
@@ -512,6 +523,7 @@
 			// A share update still pending must not write ?view=gource back after Gource closes.
 			if (shareTimer) clearTimeout(shareTimer);
 			shareTimer = null;
+			discardRecording = true;
 			stopRecording();
 			renderer?.dispose();
 			renderer = null;
@@ -589,14 +601,14 @@
 	></canvas>
 	<canvas class="overlay" bind:this={overlay} aria-hidden="true"></canvas>
 
-	<div class="depth" role="group" aria-label="Fly to a shell">
+	<div class="depth" role="group" aria-label="Fly to a shell" data-hud>
 		{#each [2, 1, 0] as const as sh (sh)}
 			<button type="button" class:on={shellInView === sh} aria-pressed={shellInView === sh} onclick={() => flyTo(sh)} data-testid="gource-shell-{sh}">{SHELL_NAMES[sh]}</button>
 		{/each}
 	</div>
-	<p class="navhint" aria-hidden="true">drag rotate · right-drag pan · scroll fly in</p>
+	<p class="navhint" aria-hidden="true" data-hud>drag rotate · right-drag pan · scroll fly in</p>
 
-	<div class="clock">
+	<div class="clock" data-hud>
 		<b>{mode === "live" ? "Live" : clock.day}</b>
 		<span>{clock.stamp}{mode === "replay" ? ` · replay ${speed}× (${rateLabel(speed)})` : ""}</span>
 		<div class="hud-row">
@@ -632,11 +644,16 @@
 				</select>
 			</label>
 		</div>
+		<dl class="shellkey" aria-label="Shells">
+			<div><dt>core</dt><dd>vault + domains</dd></div>
+			<div><dt>middle</dt><dd>epics · features · specs · decisions</dd></div>
+			<div><dt>outer</dt><dd>tasks + leaves</dd></div>
+		</dl>
 		{#if historyError}<p class="note">{historyError}</p>{/if}
 		{#if exportError}<p class="note err" role="alert">{exportError}</p>{/if}
 	</div>
 
-	<div class="counters" aria-hidden="true">
+	<div class="counters" aria-hidden="true" data-hud>
 		<div><b>{counts.concepts}</b>concepts</div>
 		<div><b>{counts.openTasks}</b>open tasks</div>
 		<div class="lv"><b>{counts.liveLanes}</b>live lanes</div>
@@ -644,7 +661,7 @@
 
 	<div class="visually-hidden" aria-live="polite">{liveSentence}</div>
 
-	<div class="transport">
+	<div class="transport" data-hud>
 		<button type="button" class="tbtn" onclick={togglePlay} aria-label={mode === "live" ? "Replay history" : playing ? "Pause" : "Play"} data-testid="gource-play">
 			{#if mode === "live" || !playing}
 				<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 2.5v11l9-5.5z" fill="currentColor" /></svg>
@@ -722,6 +739,28 @@
 	}
 	canvas.overlay {
 		pointer-events: none;
+	}
+	.shellkey {
+		margin: 12px 0 0;
+		padding: 8px 10px;
+		width: max-content;
+		border: 1px solid var(--g-line);
+		border-radius: var(--radius);
+		background: rgb(11 11 10 / 0.72);
+		font: 500 10.5px/1.7 var(--font-mono);
+		font-stretch: 85%;
+		color: var(--g-dim);
+	}
+	.shellkey div {
+		display: flex;
+		gap: 8px;
+	}
+	.shellkey dt {
+		color: var(--g-text);
+		min-width: 6ch;
+	}
+	.shellkey dd {
+		margin: 0;
 	}
 	.depth {
 		position: absolute;
@@ -985,10 +1024,13 @@
 		.navhint {
 			display: none;
 		}
+		/* Beside the counters, clear of the wrapped transport at the foot. */
 		.depth {
-			top: auto;
-			bottom: 128px;
+			top: 150px;
 			right: 12px;
+		}
+		.shellkey {
+			display: none;
 		}
 		.clock {
 			left: 14px;
