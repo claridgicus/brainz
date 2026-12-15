@@ -2406,7 +2406,8 @@
 		// Escape clears sticky focus (only when it's active — otherwise let other
 		// handlers, e.g. closing the concept panel, own the key).
 		const onKeyDown = (ev: KeyboardEvent): void => {
-			if (ev.key === "Escape" && focused !== null) setFocus(null);
+			// An Escape another layer already handled (the ego view closing) isn't ours.
+			if (ev.key === "Escape" && !ev.defaultPrevented && focused !== null) setFocus(null);
 		};
 		window.addEventListener("keydown", onKeyDown);
 		return () => {

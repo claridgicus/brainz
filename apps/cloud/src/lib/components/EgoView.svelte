@@ -81,7 +81,8 @@
 	}
 </script>
 
-<svelte:window onkeydown={onKey} />
+<!-- Capture phase: the ego view owns Esc before the graph's own handler (which would drop its focus). -->
+<svelte:window onkeydowncapture={onKey} />
 
 <div class="ego" data-testid="ego-view" data-center={center} data-hops={hops}>
 	<nav class="crumbs" aria-label="Ego walk">
