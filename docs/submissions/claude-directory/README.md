@@ -77,7 +77,7 @@ The portal reads these from the repo; to change one, edit the file, land it and 
 | Question | Answer |
 |---|---|
 | Does the plugin read or store personal data? | The plugin itself stores nothing and runs no code. Through its declared connector it reads and writes the user's own Brainz vault content (product concepts and tasks they or their team wrote), and Brainz knows the user's account email. |
-| Does it send data to services other than its declared connectors? | **No.** Its only endpoint is the declared connector `https://brainz.brownmatter.ai/mcp`. |
+| Does it send data to services other than its declared connectors? | **No** from the plugin: its only endpoint is the declared connector `https://brainz.brownmatter.ai/mcp`. **Behind the connector**, Brainz sends vault text to an LLM provider: dreaming (the nightly consolidation sweep, on by default, off per vault in its settings or with `dream {action:"configure", enabled:false}`) sends excerpts of vault concepts, never conversation content, to Cloudflare Workers AI or, if the vault owner added their own key, to that Anthropic or OpenAI-compatible provider. Concept text is also embedded on Workers AI for search, whether or not dreaming is on. The plugin README's Data section says the same, and https://brownmatter.ai/privacy lists these processors. |
 | How long is data kept? | The plugin keeps nothing. Vault content stays in the user's Brainz vault until they delete it or the vault (see https://brownmatter.ai/privacy). |
 | Intended for people under 18? | **No.** |
 
@@ -121,7 +121,7 @@ anthropic packet's "Reviewer vault upkeep").
 The plugin listing reads its text and icon from the repo and has no screenshot field.
 Screenshots from James's account stay out of the repo.
 
-## Live run on claude.ai, 2026-12-14 (James's account, `feat/cowork` @ 41a8d67)
+## Live run on claude.ai, 2026-12-14 (James's account, PR #10's `feat/cowork` branch, before it landed on `main` as dedbf0b)
 
 - **Upload plugin** (zip of the folder): accepted. The plugin page lists the `brainz` connector
   (brainz.brownmatter.ai, "Not connected"), both skills and the three commands. The uploaded
