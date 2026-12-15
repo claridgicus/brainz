@@ -211,7 +211,12 @@ for (const file of htmlFiles.filter((f) => !f.endsWith("404.html"))) {
 		const xml = readFileSync(join(buildDir, "changelog.xml"), "utf8");
 		if (!xml.includes('<feed xmlns="http://www.w3.org/2005/Atom">')) errors.push("changelog.xml: not an Atom feed");
 		const entries = (xml.match(/<entry>/g) ?? []).length;
-		if (entries !== days.length) errors.push(`changelog.xml: ${entries} entries, expected ${days.length} (one per day)`);
+		// A date listed twice is one day (changelogDays merges it): one entry per date.
+		const dates = new Set(days.map((d) => d.date)).size;
+		if (entries !== dates) errors.push(`changelog.xml: ${entries} entries, expected ${dates} (one per day)`);
+		for (const u of xml.match(/<updated>[^<]*<\/updated>/g) ?? []) {
+			if (!/^<updated>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z<\/updated>$/.test(u)) errors.push(`changelog.xml: bad ${u}`);
+		}
 	} catch {
 		errors.push("changelog.xml: missing from build/");
 	}

@@ -7,7 +7,7 @@
  * is the marker of the last commit it read. Edit entries by hand only to fix
  * wording; keep the shape.
  */
-import raw from "./changelog.json";
+import raw from "./changelog.json" with { type: "json" };
 
 export interface ChangelogItem {
 	text: string;
@@ -36,17 +36,46 @@ interface RawDay extends Partial<Record<GroupKey, ChangelogItem[]>> {
 	date: string;
 }
 
-/** Days newest first, each with only its non-empty groups; days with no items are dropped. */
+/**
+ * Days newest first, each with only its non-empty groups; days with no items
+ * are dropped. A date listed twice (a hand edit, a replayed landing) becomes
+ * one day with both lists, in file order, so the page and the feed each show
+ * it once (one anchor, one feed entry).
+ */
 export function changelogDays(data: { days?: RawDay[] } = raw as { days?: RawDay[] }): ChangelogDay[] {
-	return (data.days ?? [])
-		.map((day) => ({
-			date: day.date,
-			groups: GROUPS.map(([key, label]) => ({ key, label, items: day[key] ?? [] })).filter(
-				(g) => g.items.length > 0,
-			),
+	const byDate = new Map<string, Record<GroupKey, ChangelogItem[]>>();
+	for (const day of data.days ?? []) {
+		const into = byDate.get(day.date) ?? { added: [], fixed: [], improved: [], changed: [] };
+		for (const [key] of GROUPS) into[key].push(...(day[key] ?? []));
+		byDate.set(day.date, into);
+	}
+	return [...byDate]
+		.map(([date, items]) => ({
+			date,
+			groups: GROUPS.map(([key, label]) => ({ key, label, items: items[key] })).filter((g) => g.items.length > 0),
 		}))
 		.filter((day) => day.groups.length > 0)
 		.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+}
+
+/**
+ * The Atom `<updated>` of a day: the latest commit time of its items, so a
+ * second landing on the same day (mchangelog appends it to that day) shows as
+ * an update in feed readers. `commitTime` maps a sha to its ISO time, or null
+ * when it can't tell (a shallow clone); with no time known, the day's midnight UTC.
+ */
+export function dayUpdated(day: ChangelogDay, commitTime: (sha: string) => string | null): string {
+	// Not clamped to the date's midnight UTC: the date is the landing's local day,
+	// which can start before it (a morning landing east of UTC).
+	let latest = Number.NEGATIVE_INFINITY;
+	for (const g of day.groups) {
+		for (const it of g.items) {
+			const t = Date.parse(commitTime(it.sha) ?? "");
+			if (Number.isFinite(t) && t > latest) latest = t;
+		}
+	}
+	if (!Number.isFinite(latest)) latest = Date.parse(`${day.date}T00:00:00Z`);
+	return new Date(latest).toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
 /** "2026-12-13" → "13 Dec 2026" (UTC, so prerendering never shifts the day). */
