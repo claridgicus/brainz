@@ -95,25 +95,35 @@ Every green `ci` run of a push to `main` deploys that commit to production:
    Commits after the newest CI'd one ship only if they skip CI and touch only
    `apps/marketing/src/lib/changelog.json` (the merge orchestrator's
    `docs(changelog)` commit right after each landing); anything else blocks.
-   So the changelog commit must be its own push, after the landing's. Runs
-   never overlap (concurrency group `deploy-production`), and a burst of
-   landings deploys once.
+   So the changelog commit must be its own push, after the landing's. A merge
+   commit in that unchecked tail always blocks (whatever it resolved was never
+   CI'd). Runs never overlap (concurrency group `deploy-production`), and a
+   burst of landings deploys once.
 2. **Backup.** The run summary records the D1 Time Travel bookmark taken
    before migrating. When migrations are pending, `wrangler d1 export brainz
    --remote` is encrypted with `age` to the `D1_BACKUP_AGE_RECIPIENT` public
    key and kept as a 7-day workflow artifact. The repo is public, so only the
-   ciphertext is ever uploaded.
+   ciphertext is ever uploaded. Cloudflare's `d1 export` blocks other requests
+   to the database while it runs, so a deploy with pending migrations briefly
+   stalls sign-in, the vault registry and API-key checks (seconds at today's
+   size; revisit if D1 grows).
 3. **Migrate.** `wrangler d1 migrations apply brainz --remote`.
 4. **Deploy.** `npm run build` (every workspace), then `wrangler deploy` in
    `apps/cloud` (plus `scripts/publish-registry.mjs`, which only warns in CI)
    and in `apps/marketing`. There is no `predeploy` gate here: CI already ran
    `test:all` on this sha.
-5. **Smoke check.** `node scripts/smoke-prod.mjs`: cloud `/` and `/login`
-   return 200, marketing `/changelog` returns 200, and `/mcp` completes an
-   MCP `initialize` handshake as `brainz-cloud`. Each check is retried for
-   about 30 seconds while the new version propagates.
-6. **Rollback.** If the smoke check fails, `wrangler rollback` puts each Worker
-   the run deployed back on the version that was live before it. D1 migrations
+5. **Smoke check**, once per app (`node scripts/smoke-prod.mjs --only cloud
+   --cloud-version <id>`, `--only marketing --marketing-sha <sha>`): cloud `/`
+   and `/login` return 200 and `/mcp` completes an MCP `initialize` handshake
+   as `brainz-cloud`, each answered with the `x-brainz-version` header of the
+   version this run deployed (the Worker's `CF_VERSION_METADATA` binding);
+   marketing `/changelog` returns 200 and `/version.json` (written by its
+   build) names the deployed sha. So a previous version still answering at an
+   edge never passes. Each check is retried for about 30 seconds while the new
+   version propagates.
+6. **Rollback.** `wrangler rollback` puts only the app whose smoke check
+   failed back on the version that was live before the run: a healthy cloud is
+   not rolled back for a marketing failure, or the reverse. D1 migrations
    stay applied, so a migration must keep working with the previous Worker
    (apply first, deploy second; the old code ignores new columns and tables).
    A failed `wrangler deploy` leaves the previous version live by itself. If
@@ -121,8 +131,16 @@ Every green `ci` run of a push to `main` deploys that commit to production:
    new cloud stays live (it is not rolled back for a static-site failure); the
    run fails with a "Deploy partly failed" annotation and `Result: PARTIAL`.
 
+7. **Follow-up.** After a LIVE run, if main has since gained only skip-ci
+   changelog commits (the changelog was pushed after the guard ran), the run
+   dispatches one more deploy so the changelog page doesn't wait for the next
+   landing (`deploy-target.mjs --follow-up`; warn-only).
+
 The Cloudflare token reaches only the steps that run wrangler, never `npm ci`
-or the build.
+or the build. That keeps it out of install scripts' environment, but it is not
+a sandbox: a compromised dependency could rewrite `node_modules/.bin/wrangler`
+during `npm ci` and see the token in a later step (it would already ship to
+production through the build anyway).
 
 The run is named `deploy <sha>` after the CI'd sha. A run that ends
 **success** means that sha is LIVE in production (the summary names the

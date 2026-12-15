@@ -228,6 +228,16 @@ for (const file of htmlFiles.filter((f) => !f.endsWith("404.html"))) {
 	}
 }
 
+// --- 1f. build version ---------------------------------------------------------
+// build/version.json names the commit the site was built from; the deploy smoke
+// check (apps/cloud/scripts/smoke-prod.mjs --marketing-sha) requires it.
+try {
+	const v = JSON.parse(readFileSync(join(buildDir, "version.json"), "utf8"));
+	if (!(v.sha === null || /^[0-9a-f]{40}$/.test(v.sha))) errors.push("version.json: sha must be a full commit hash or null");
+} catch (e) {
+	errors.push(`version.json: missing or unreadable (${e.message}); npm run build writes it`);
+}
+
 // --- 2. no external assets --------------------------------------------------
 // HTML: any resource-loading tag whose src/href/srcset points off-origin.
 const RESOURCE_TAG =

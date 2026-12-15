@@ -14,6 +14,12 @@ export interface CloudEnv {
   AI: import("@cloudflare/workers-types").Ai;
   ASSETS: import("@cloudflare/workers-types").Fetcher;
   /**
+   * Worker version metadata (wrangler.jsonc `version_metadata`): `id` is the
+   * deployed version, sent as `x-brainz-version` for the deploy smoke check.
+   * Absent in local dev/tests.
+   */
+  CF_VERSION_METADATA?: { id: string; tag?: string; timestamp?: string };
+  /**
    * Cloudflare `send_email` binding (Email Routing → MailChannels). Present in
    * production (wrangler.jsonc); absent in local dev/tests, where the mailer
    * factory falls back to DevMailer.
