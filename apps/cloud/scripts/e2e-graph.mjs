@@ -581,7 +581,7 @@ try {
 	const recentre = await page.evaluate(`(async () => { const hub = window.__bench.egoTrail()[0]; const t = performance.now(); window.__bench.ego(hub);
 		await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); return { ms: Math.round(performance.now() - t), center: ${E}?.dataset.center === hub }; })()`);
 	step("re-centring on the 5k hub with 2 hops renders within 400ms", recentre.center && recentre.ms < 400, JSON.stringify(recentre));
-	await page.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+	await page.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
 	const gone = await until(() => page.evaluate(`${E} === null`), (v) => v === true);
 	step("Esc returns to the full graph", gone === true);
 

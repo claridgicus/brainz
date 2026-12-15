@@ -76,7 +76,10 @@
 		if (e.key !== "Escape" || e.defaultPrevented) return;
 		// A modal or an open select owns its own Escape.
 		if ((e.target as HTMLElement | null)?.closest?.("dialog, [role=dialog], select, input, textarea")) return;
+		// The ego view consumes this Escape: nothing under it (the graph's
+		// focus, the panel) also reacts to the same key.
 		e.preventDefault();
+		e.stopImmediatePropagation();
 		onexit();
 	}
 </script>

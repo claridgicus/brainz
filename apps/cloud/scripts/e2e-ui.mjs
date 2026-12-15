@@ -601,7 +601,7 @@ async function featuresTreeBrowserSteps() {
   const egoOpen = await browserUntil(`(() => { const e = document.querySelector('[data-testid="ego-view"]');
     return e?.dataset.center === 'checkout-epic' && document.querySelector('aside.panel h2')?.textContent?.trim() === 'Checkout v2' ? 'ego' : ''; })()`);
   step("browser: Open in graph opens the node's ego view with the panel", egoOpen === "ego", egoOpen ?? browserDiagnostics());
-  agentBrowser(["eval", `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`]);
+  agentBrowser(["eval", `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`]);
   const focused = await browserUntil(focusedExpr);
   step("browser: Esc leaves the ego view for the graph, focused and centred on the node", focused === "centred", focused ?? browserDiagnostics());
 
