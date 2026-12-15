@@ -189,9 +189,17 @@
 		emitShare();
 	}
 	let scrubbing = false;
+	/** Capture the pointer for a drag; a pointer that isn't active (or a synthetic event) can't be captured, which is fine. */
+	function capture(e: PointerEvent) {
+		try {
+			(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+		} catch {
+			/* not capturable: the drag still works while the pointer stays over the element */
+		}
+	}
 	function onTrackDown(e: PointerEvent) {
 		scrubbing = true;
-		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+		capture(e);
 		onTrackMove(e);
 	}
 	function onTrackMove(e: PointerEvent) {
@@ -258,7 +266,7 @@
 	let drag: { x: number; y: number; cx: number; cy: number; moved: boolean } | null = null;
 	function onPointerDown(e: PointerEvent) {
 		drag = { x: e.clientX, y: e.clientY, cx: camera.x, cy: camera.y, moved: false };
-		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+		capture(e);
 	}
 	function onPointerMove(e: PointerEvent) {
 		const r = canvas!.getBoundingClientRect();
