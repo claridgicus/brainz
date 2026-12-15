@@ -550,10 +550,11 @@ try {
 	const frames = await page.evaluate(`(() => { const f = [...window.__frames].sort((a, b) => a - b); return { n: f.length, p50: f[Math.floor(f.length / 2)] ?? 999, p95: f[Math.floor(f.length * 0.95)] ?? 999 }; })()`);
 	// Headless CI boxes are slow and noisy: the gate is a loose median (≥ ~24fps); graph-perf reports the real numbers.
 	step("5k replay holds its frame budget (median frame ≤ 42ms)", frames.n > 20 && frames.p50 <= 42, JSON.stringify(frames));
-	const lit = await page.evaluate(`(() => { const c = ${G}.querySelector('canvas'); const x = c.getContext('2d'); const w = c.width, h = c.height;
-		const d = x.getImageData(Math.floor(w / 2) - 150, Math.floor(h / 2) - 150, 300, 300).data; let n = 0;
-		for (let i = 0; i < d.length; i += 4) if (d[i] + d[i + 1] + d[i + 2] > 120) n++; return n; })()`);
-	step("the scene paints the glowing tree", lit > 200, `${lit} lit px in the centre`);
+	const draws = await page.evaluate(`new Promise((resolve) => { const el = ${G}; const f0 = Number(el.dataset.frames); setTimeout(() => {
+		const o = el.querySelector('canvas.overlay'); const x = o.getContext('2d'); const d = x.getImageData(0, 0, o.width, o.height).data; let lit = 0;
+		for (let i = 0; i < d.length; i += 16) if (d[i + 3] > 200) lit++;
+		resolve({ frames: Number(el.dataset.frames) - f0, webgl: !!el.querySelector('canvas:not(.overlay)').getContext('webgl2'), lit }); }, 1000); })`);
+	step("the sphere draws in WebGL every frame, labels on its overlay", draws.frames > 10 && draws.lit > 50, JSON.stringify(draws));
 	// Scrub back to the window's first 2% (the playhead is ~17% in by now): fewer concepts than now.
 	await page.evaluate(`(() => { const t = document.querySelector('[data-testid="gource-track"]'); const r = t.getBoundingClientRect();
 		const ev = (type) => new PointerEvent(type, { clientX: r.left + r.width * 0.02, clientY: r.top + r.height / 2, pointerId: 1, bubbles: true });
@@ -563,7 +564,15 @@ try {
 	await page.evaluate(`document.querySelector('[data-testid="gource-live"]').click()`);
 	const g3 = await until(gs, (v) => v !== null && v.mode === "live" && v.concepts === 5000, 50);
 	step("live shows the whole vault and the lanes still running", g3 !== null && g3.lanes > 0, JSON.stringify(g3));
-	// Live at 5k is the whole tree every frame: the cached layer must keep it cheap.
+	// The click view: the sphere turns to face a concept and flies in a shell; Esc backs out.
+	const hub = await page.evaluate(`(() => { const g = window.__bench.graph(); return g.nodes.find((n) => n.type === "feature")?.id ?? ""; })()`);
+	await page.evaluate(`window.__bench.focus(${JSON.stringify(hub)})`);
+	const faced = await until(() => page.evaluate(`(() => { const d = ${G}.dataset; return { focus: d.focus, shell: d.shell }; })()`), (v) => v.focus === hub && v.shell !== "2", 60);
+	step("clicking a concept faces it and flies in past the outer shell", faced !== null, `${hub}: ${JSON.stringify(faced)}`);
+	await page.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+	const backed = await until(() => page.evaluate(`(() => { const d = ${G}.dataset; return { focus: d.focus, shell: d.shell }; })()`), (v) => v.focus === "" && v.shell === "2", 60);
+	step("Esc leaves the click view and flies back out", backed !== null, JSON.stringify(backed));
+	// Live at 5k: the whole sphere every frame.
 	await sleep(800);
 	const liveFrames = await page.evaluate(`new Promise((resolve) => { const f = []; let last = 0; const loop = (t) => { if (last) f.push(t - last); last = t; if (f.length < 90) requestAnimationFrame(loop); else { f.sort((a, b) => a - b); resolve({ n: f.length, p50: f[Math.floor(f.length / 2)], p95: f[Math.floor(f.length * 0.95)] }); } }; requestAnimationFrame(loop); })`);
 	step("5k live holds its frame budget (median frame ≤ 34ms)", liveFrames.p50 <= 34, JSON.stringify(liveFrames));

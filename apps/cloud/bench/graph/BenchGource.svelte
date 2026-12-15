@@ -8,6 +8,7 @@
 
 	let { graph, events, initial = DEFAULT_SHARE }: { graph: GraphPayload; events: SyntheticFeedEvent[]; initial?: GourceShare } = $props();
 	let selectedId = $state<string | null>(null);
+	let focusId = $state<string | null>(null);
 	// An in-memory task feed: cursors are `b.<index>`, pages of 500.
 	// svelte-ignore state_referenced_locally
 	const source = taskFeedSource(async (since) => {
@@ -19,9 +20,23 @@
 	(window as unknown as { __bench: unknown }).__bench = {
 		graph: () => graph,
 		selected: () => selectedId,
+		/** The workspace's click on the sphere (null leaves the click view). */
+		focus: (id: string | null) => {
+			focusId = id;
+			if (id) selectedId = id;
+		},
 	};
 </script>
 
 <div style="position:relative;height:100%">
-	<GourceScene {graph} history={source} vaultName="Bench vault" {selectedId} {initial} onselect={(id) => (selectedId = id)} />
+	<GourceScene
+		{graph}
+		history={source}
+		vaultName="Bench vault"
+		{selectedId}
+		{initial}
+		{focusId}
+		onselect={(id) => ((selectedId = id), (focusId = id))}
+		onunfocus={() => (focusId = null)}
+	/>
 </div>

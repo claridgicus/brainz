@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ActorState } from "./timeline";
-import { actorAlpha, axisLabels, easeCamera, fitCamera, isBeaming, isPerson, windows } from "./scene";
+import { actorAlpha, actorHome3, axisLabels, isBeaming, isPerson, windows } from "./scene";
 
 const actor = (over: Partial<ActorState> = {}): ActorState => ({ name: "herdr:x", target: "t", lastAt: 0, lastKind: "edited", holding: new Set(), ...over });
 
@@ -40,11 +40,13 @@ describe("gource scene helpers", () => {
 		expect(isPerson("james")).toBe(true);
 	});
 
-	it("fits the tree and eases the camera without overshooting", () => {
-		const cam = fitCamera(1000, 1200, 800);
-		expect(cam.k).toBeCloseTo((400 - 90) / 1000, 6);
-		const half = easeCamera({ x: 0, y: 0, k: 1 }, { x: 100, y: 0, k: 4 }, 380);
-		expect(half.x).toBeCloseTo(50, 6);
-		expect(half.k).toBeCloseTo(2, 6);
+	it("parks an actor just outside what it touches, further out when idle", () => {
+		const t = { x: 0, y: 0, z: 3.3 };
+		const busy = actorHome3(t, "herdr:a", false);
+		const idle = actorHome3(t, "herdr:a", true);
+		expect(Math.hypot(...busy)).toBeGreaterThan(3.3);
+		expect(Math.hypot(...idle)).toBeGreaterThan(Math.hypot(...busy));
+		expect(actorHome3(t, "herdr:a", false)).toEqual(busy);
+		expect(actorHome3(t, "herdr:b", false)).not.toEqual(busy);
 	});
 });

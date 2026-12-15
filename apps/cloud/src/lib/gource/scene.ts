@@ -6,29 +6,21 @@
 import type { Edge, GraphNode } from "@brainz/contracts";
 import { scopeClosure } from "@brainz/engine";
 import { VAULT_ID, type RadialLayout } from "$lib/graph-radial";
-import type { Camera, SceneNode } from "./render";
-import type { ActorState } from "./timeline";
 
-/** The renderer's nodes from a radial layout (vault-relative world coords). */
-export function sceneNodes(layout: RadialLayout, nodes: readonly GraphNode[]): SceneNode[] {
-	const out: SceneNode[] = [];
-	for (const n of nodes) {
-		const p = layout.pos.get(n.id);
-		if (!p) continue;
-		const parent = layout.parent.get(n.id);
-		out.push({
-			id: n.id,
-			title: n.title,
-			type: n.type,
-			depth: layout.depth.get(n.id) ?? 0,
-			parent: parent === undefined ? null : parent === VAULT_ID ? "@vault" : parent,
-			x: p.x,
-			y: p.y,
-			angle: layout.angle.get(n.id) ?? Math.atan2(p.y, p.x),
-		});
-	}
-	return out;
-}
+/** What an actor did, for its caption ("herdr:x took · Gource mode"). */
+export const VERB: Record<string, string> = {
+	born: "created",
+	created: "created",
+	taken: "took",
+	released: "released",
+	done: "completed",
+	reopened: "reopened",
+	edited: "edited",
+	decision: "decided",
+	lane: "is working on",
+	deleted: "deleted",
+};
+import type { ActorState } from "./timeline";
 
 /** The scene's parent map for the timeline (concept → tree parent). */
 export function parentMap(layout: RadialLayout): Map<string, string> {
@@ -78,30 +70,28 @@ export function actorAngle(name: string): number {
 	return ((h % 3600) / 3600) * Math.PI * 2;
 }
 
-/** Where an actor hovers near its target (world coords), at a screen distance from it. */
-export function actorHome(target: { x: number; y: number }, name: string, k: number, idle: boolean): { x: number; y: number } {
+/**
+ * Where an actor hovers near what it touches (scene coords): just outside
+ * the concept, off to one side by a stable per-actor angle; further out when
+ * idle.
+ */
+export function actorHome3(target: { x: number; y: number; z: number }, name: string, idle: boolean): [number, number, number] {
+	const len = Math.hypot(target.x, target.y, target.z) || 1;
+	const n = [target.x / len, target.y / len, target.z / len];
+	// A tangent: n × up (or n × x near the poles), turned by the actor's angle around n.
+	const up = Math.abs(n[1]!) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+	const u = [n[1]! * up[2]! - n[2]! * up[1]!, n[2]! * up[0]! - n[0]! * up[2]!, n[0]! * up[1]! - n[1]! * up[0]!];
+	const ul = Math.hypot(u[0]!, u[1]!, u[2]!) || 1;
+	const v = [n[1]! * u[2]! - n[2]! * u[1]!, n[2]! * u[0]! - n[0]! * u[2]!, n[0]! * u[1]! - n[1]! * u[0]!];
 	const a = actorAngle(name);
-	const d = (idle ? 70 : 42) / Math.max(k, 1e-6);
-	return { x: target.x + d * Math.cos(a), y: target.y + d * Math.sin(a) };
+	const out = idle ? 0.9 : 0.45;
+	const side = idle ? 0.5 : 0.32;
+	return [0, 1, 2].map((k) => [target.x, target.y, target.z][k]! + n[k]! * out + ((u[k]! / ul) * Math.cos(a) + (v[k]! / ul) * Math.sin(a)) * side) as [number, number, number];
 }
 
 /** Is this label a person rather than an agent? Agent lanes look like `runner:lane`. */
 export function isPerson(name: string): boolean {
 	return !name.includes(":");
-}
-
-/** The camera that fits a disc of `radius` around the vault into the viewport. */
-export function fitCamera(radius: number, width: number, height: number, margin = 90): Camera {
-	const span = Math.max(40, Math.min(width, height) / 2 - margin);
-	const k = Math.max(0.004, Math.min(2.2, span / Math.max(radius, 60)));
-	return { x: 0, y: 0, k };
-}
-
-/** Ease a camera toward a target (exponential smoothing over `dt` ms). */
-export function easeCamera(cur: Camera, target: Camera, dtMs: number, halfLifeMs = 380): Camera {
-	const f = 1 - Math.pow(0.5, dtMs / halfLifeMs);
-	const k = Math.exp(Math.log(cur.k) + (Math.log(target.k) - Math.log(cur.k)) * f);
-	return { x: cur.x + (target.x - cur.x) * f, y: cur.y + (target.y - cur.y) * f, k };
 }
 
 /**

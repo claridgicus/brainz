@@ -1,8 +1,11 @@
 <script lang="ts">
-	// Gource mode (SPEC-CLOUD "Gource mode"; James picked the "Bloom" layout,
-	// decision-gource-bloom-layout): the vault as a glowing tree that grows
-	// as concepts are created, with agents and people flying to what they
-	// touch. Live by default; Replay scrubs the vault's history at 1×–1000×.
+	// Gource mode (SPEC-CLOUD "Gource mode"; decision-gource-sphere): the
+	// vault as a navigable 3D sphere of shells (core: domains; middle: epics,
+	// features, specs, decisions; outer: tasks and leaves) that grows as
+	// concepts are created, with agents and people flying to what they touch.
+	// Drag rotates, right-drag pans, scroll flies in through the shells;
+	// clicking a concept turns the sphere to face it and lights its links as
+	// arcs. Live by default; Replay scrubs the vault's history at 1×–1000×.
 	// The history arrives through one `HistorySource` (task_events today, the
 	// git commit log later).
 	import type { ConceptTypeEntry, GraphNode, GraphPayload } from "@brainz/contracts";
@@ -11,20 +14,10 @@
 	import { conceptEvents, LivePoller, type GourceEvent, type HistorySource } from "$lib/gource/history";
 	import { MARK_DATA_URL } from "$lib/gource/mark";
 	import { gourcePalette } from "$lib/gource/palette";
-	import { GourceRenderer, VERB, type ActorSprite, type Camera } from "$lib/gource/render";
-	import {
-		actorAlpha,
-		actorHome,
-		clockLines,
-		easeCamera,
-		filterToEpic,
-		fitCamera,
-		isBeaming,
-		isPerson,
-		parentMap,
-		sceneNodes,
-		windows,
-	} from "$lib/gource/scene";
+	import * as THREE from "three";
+	import { actorAlpha, actorHome3, clockLines, filterToEpic, isBeaming, isPerson, parentMap, VERB, windows } from "$lib/gource/scene";
+	import { neighboursOf, SHELL_NAMES, sphereLayout, type Shell } from "$lib/gource/sphere-layout";
+	import { SphereRenderer, type SphereActor } from "$lib/gource/sphere-render";
 	import { SPEEDS, rateLabel, replayRate, shareQuery, windowOf, type GourceMode, type GourceShare, type Speed } from "$lib/gource/share";
 	import { buildTimeline, density, initialTaskStates, Playhead, standingClaims } from "$lib/gource/timeline";
 	import { axisLabels } from "$lib/gource/scene";
@@ -41,6 +34,8 @@
 		onsharechange,
 		onstale,
 		paused = false,
+		focusId = null,
+		onunfocus,
 	}: {
 		graph: GraphPayload;
 		registry?: readonly ConceptTypeEntry[];
@@ -56,8 +51,12 @@
 		onsharechange?: (share: GourceShare) => void;
 		/** Live mode saw an event for a concept the graph doesn't have yet. */
 		onstale?: () => void;
-		/** Covered (the ego view is open): stop drawing until uncovered. */
+		/** Covered: stop drawing until uncovered. */
 		paused?: boolean;
+		/** The click view's concept: the sphere faces it and lights its links as arcs. */
+		focusId?: string | null;
+		/** Esc (or the core button) left the click view. */
+		onunfocus?: () => void;
 	} = $props();
 
 	// ------------------------------------------------------------ state
@@ -84,13 +83,14 @@
 	let historyError = $state<string | null>(null);
 	let loaded = $state(false);
 	let hoverId = $state<string | null>(null);
-	let autoCamera = $state(true);
+	let shellInView = $state<Shell>(2);
 	let copied = $state(false);
 	let recording = $state(false);
 	let exportError = $state<string | null>(null);
 
 	let wrap = $state<HTMLDivElement>();
 	let canvas = $state<HTMLCanvasElement>();
+	let overlay = $state<HTMLCanvasElement>();
 	let track = $state<HTMLCanvasElement>();
 	let width = $state(800);
 	let height = $state(600);
@@ -117,17 +117,47 @@
 	const hist = $derived(density(timeline, 180));
 	const actorNames = $derived(timeline.actors);
 
-	let renderer: GourceRenderer | null = null;
+	const sphere = $derived(sphereLayout(nodesForScene, layout));
+	let renderer: SphereRenderer | null = null;
 	$effect(() => {
 		// Read every dependency before the renderer check, so a new layout,
 		// filter or palette reloads the scene (the first run has no renderer yet).
-		const scene = sceneNodes(layout, nodesForScene);
+		const points = sphere.points;
 		const pal = palette;
 		const name = vaultName;
 		if (!renderer) return;
 		renderer.rootLabel = name;
-		renderer.setScene(scene, pal);
+		renderer.setScene(points, pal);
 	});
+
+	// The click view: face the concept, light its links (tree links pink).
+	const focusLinks = $derived(focusId ? neighboursOf(focusId, scoped.edges) : new Set<string>());
+	const focusTree = $derived.by(() => {
+		const out = new Set<string>();
+		if (!focusId) return out;
+		const p = sphere.points.find((x) => x.id === focusId);
+		if (p?.parent && p.parent !== "@vault") out.add(p.parent);
+		for (const q of sphere.points) if (q.parent === focusId) out.add(q.id);
+		return out;
+	});
+	$effect(() => {
+		const id = focusId;
+		if (!renderer) return;
+		if (id) renderer.face(id);
+		else renderer.unfocus();
+	});
+	function onKey(e: KeyboardEvent) {
+		if (e.key !== "Escape" || !focusId || e.defaultPrevented) return;
+		// An open modal owns Escape.
+		if (document.querySelector('[aria-modal="true"]')) return;
+		e.preventDefault();
+		e.stopImmediatePropagation();
+		onunfocus?.();
+	}
+	function flyTo(shell: Shell) {
+		if (shell === 2 && focusId) onunfocus?.();
+		renderer?.flyToShell(shell);
+	}
 
 	// ------------------------------------------------------------ history
 	async function loadHistory(signal: AbortSignal) {
@@ -264,19 +294,25 @@
 	/** Can this browser record the canvas? */
 	const canRecord = typeof MediaRecorder !== "undefined" && typeof HTMLCanvasElement !== "undefined" && "captureStream" in HTMLCanvasElement.prototype;
 	let recorder: MediaRecorder | null = null;
+	let composite: HTMLCanvasElement | null = null;
 	/** A recording runs at least this long (a short window holds its last frame), so the file is never empty. */
 	const MIN_RECORD_MS = 2500;
 	let recordStart = 0;
 	function exportVideo() {
 		if (!canvas || recording || !canRecord) return;
 		exportError = null;
-		const stream = canvas.captureStream(30);
+		// The video is the WebGL scene plus the 2D overlay (labels, actors, HUD), composited each frame.
+		composite = document.createElement("canvas");
+		composite.width = canvas.width;
+		composite.height = canvas.height;
+		const stream = composite.captureStream(30);
 		const type = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"].find((m) => MediaRecorder.isTypeSupported(m)) ?? "";
 		recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
 		const chunks: Blob[] = [];
 		recorder.ondataavailable = (e) => e.data.size > 0 && chunks.push(e.data);
 		recorder.onstop = () => {
 			recording = false;
+			composite = null;
 			const blob = new Blob(chunks, { type: "video/webm" });
 			if (blob.size === 0) {
 				exportError = "The recording came out empty. Try a longer window or a slower speed.";
@@ -308,79 +344,70 @@
 		else setTimeout(stopRecording, left);
 	}
 
-	// ------------------------------------------------------------ camera + input
-	let camera: Camera = { x: 0, y: 0, k: 1 };
-	let drag: { x: number; y: number; cx: number; cy: number; moved: boolean } | null = null;
+	// ------------------------------------------------------------ navigation
+	// Drag rotates the sphere, right-drag (or shift-drag) pans, scroll flies in
+	// through the shells; a click (no drag) selects and faces a concept.
+	let drag: { x: number; y: number; lx: number; ly: number; pan: boolean; moved: boolean } | null = null;
 	function onPointerDown(e: PointerEvent) {
-		drag = { x: e.clientX, y: e.clientY, cx: camera.x, cy: camera.y, moved: false };
+		drag = { x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, pan: e.button === 2 || e.shiftKey, moved: false };
 		capture(e);
 	}
 	function onPointerMove(e: PointerEvent) {
 		const r = canvas!.getBoundingClientRect();
 		if (drag) {
-			const dx = e.clientX - drag.x;
-			const dy = e.clientY - drag.y;
-			if (Math.hypot(dx, dy) > 3) {
-				drag.moved = true;
-				autoCamera = false;
-				camera = { ...camera, x: drag.cx - dx / camera.k, y: drag.cy - dy / camera.k };
+			if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 3) drag.moved = true;
+			if (drag.moved) {
+				const dx = e.clientX - drag.lx, dy = e.clientY - drag.ly;
+				if (drag.pan) renderer?.panBy(dx, dy);
+				else renderer?.rotateBy(dx, dy);
 			}
+			drag.lx = e.clientX;
+			drag.ly = e.clientY;
 			return;
 		}
-		hoverId = renderer?.pick(e.clientX - r.left, e.clientY - r.top, camera, width, height, playhead) ?? null;
+		hoverId = renderer?.pick(e.clientX - r.left, e.clientY - r.top, playhead) ?? null;
 	}
 	function onPointerUp(e: PointerEvent) {
 		const wasDrag = drag?.moved;
 		drag = null;
 		if (wasDrag) return;
 		const r = canvas!.getBoundingClientRect();
-		const id = renderer?.pick(e.clientX - r.left, e.clientY - r.top, camera, width, height, playhead);
+		const id = renderer?.pick(e.clientX - r.left, e.clientY - r.top, playhead);
 		if (id) onselect(id);
 	}
 	function onWheel(e: WheelEvent) {
 		e.preventDefault();
-		autoCamera = false;
-		const r = canvas!.getBoundingClientRect();
-		const sx = e.clientX - r.left - width / 2;
-		const sy = e.clientY - r.top - height / 2;
-		const k = Math.max(0.003, Math.min(6, camera.k * Math.exp(-e.deltaY * 0.0015)));
-		// Keep the point under the cursor fixed.
-		const wx = camera.x + sx / camera.k;
-		const wy = camera.y + sy / camera.k;
-		camera = { x: wx - sx / k, y: wy - sy / k, k };
-	}
-	function refit() {
-		autoCamera = true;
+		renderer?.zoomBy(e.deltaY);
 	}
 
 	// ------------------------------------------------------------ frame loop
-	const actorPos = new Map<string, { x: number; y: number }>();
+	const actorPos = new Map<string, THREE.Vector3>();
 	let liveSentence = $state("");
 	let frameT = $state(0);
 	let counts = $state({ concepts: 0, openTasks: 0, liveLanes: 0 });
-	/** Static-layer re-renders so far (perf checks read it off the element). */
-	let layerRenders = $state(0);
+	/** Frames drawn so far (perf checks read it off the element). */
+	let framesDrawn = $state(0);
 
 	onMount(() => {
-		if (!canvas || !wrap) return;
-		renderer = new GourceRenderer(canvas);
+		if (!canvas || !wrap || !overlay) return;
+		renderer = new SphereRenderer(canvas, overlay);
+		// For the bench and perf checks: the renderer, reachable from the scene element.
+		Object.defineProperty(wrap, "gourceRenderer", { value: renderer, configurable: true });
 		renderer.rootLabel = vaultName;
-		renderer.setScene(sceneNodes(layout, nodesForScene), palette);
+		renderer.setScene(sphere.points, palette);
 		const img = new Image();
 		img.src = MARK_DATA_URL;
 		renderer.setMark(img);
+		if (focusId) renderer.face(focusId);
 
 		const ro = new ResizeObserver(() => {
-			if (!wrap || !canvas) return;
+			if (!wrap || !renderer) return;
 			const r = wrap.getBoundingClientRect();
 			width = Math.max(1, r.width);
 			height = Math.max(1, r.height);
-			const dpr = Math.min(2, window.devicePixelRatio || 1);
-			canvas.width = Math.round(width * dpr);
-			canvas.height = Math.round(height * dpr);
+			renderer.resize(width, height, Math.min(2, window.devicePixelRatio || 1));
 		});
 		ro.observe(wrap);
-		camera = fitCamera(1, width, height);
 
 		let last = performance.now();
 		let raf = 0;
@@ -406,7 +433,8 @@
 			const w = windows(mode === "live" ? 1 : replayRate(speed));
 
 			// Actors: fly from the vault to what they touch, then hover there.
-			const sprites: ActorSprite[] = [];
+			const sprites: SphereActor[] = [];
+			const tp = new THREE.Vector3();
 			for (const name of actorNames) {
 				const a = ph.actors.get(name);
 				if (!a) continue;
@@ -415,17 +443,16 @@
 					actorPos.delete(name);
 					continue;
 				}
-				const target = renderer.position(a.target) ?? { x: 0, y: 0 };
+				const target = renderer.worldPos(a.target, tp) ?? tp.set(0, 0, 0);
 				const beaming = isBeaming(a, ph.t, w);
-				const home = actorHome(target, name, camera.k, !beaming);
-				const cur = actorPos.get(name) ?? { x: 0, y: 0 };
+				const [hx, hy, hz] = actorHome3(target, name, !beaming);
+				const cur = actorPos.get(name) ?? new THREE.Vector3();
 				const f = 1 - Math.pow(0.5, dt / 260);
-				const next = { x: cur.x + (home.x - cur.x) * f, y: cur.y + (home.y - cur.y) * f };
-				actorPos.set(name, next);
+				cur.set(cur.x + (hx - cur.x) * f, cur.y + (hy - cur.y) * f, cur.z + (hz - cur.z) * f);
+				actorPos.set(name, cur);
 				sprites.push({
 					name,
-					x: next.x,
-					y: next.y,
+					pos: cur,
 					beamTo: beaming ? a.target : null,
 					verb: beaming ? (VERB[a.lastKind] ?? null) : null,
 					alpha,
@@ -433,46 +460,48 @@
 					followed: follow === name,
 				});
 			}
+			renderer.follow(follow ? (actorPos.get(follow) ?? null) : null, dt);
 
-			// Camera: fit the grown tree (or follow an actor) unless the user took over.
-			if (autoCamera) {
-				const fit = fitCamera(renderer.extent || 60, width, height);
-				const followed = follow ? actorPos.get(follow) : null;
-				const target: Camera = followed ? { x: followed.x, y: followed.y, k: Math.max(fit.k, 0.35) } : fit;
-				camera = easeCamera(camera, target, dt);
+			renderer.draw(
+				{
+					playhead: ph,
+					actors: sprites,
+					pulseWindow: w.pulse,
+					hoverId,
+					selectedId,
+					focusId,
+					now,
+					burnIn: recording
+						? {
+								title: clockLines(ph.t).day,
+								subtitle: `${clockLines(ph.t).stamp} · ${vaultName}`,
+								counters: [
+									[String(ph.counts().concepts), "concepts"],
+									[String(ph.counts().openTasks), "open tasks"],
+									[String(ph.counts().liveLanes), "live lanes"],
+								],
+							}
+						: null,
+				},
+				dt,
+				focusLinks,
+				focusTree,
+			);
+			if (recording && composite && canvas && overlay) {
+				const g = composite.getContext("2d")!;
+				g.drawImage(canvas, 0, 0, composite.width, composite.height);
+				g.drawImage(overlay, 0, 0, composite.width, composite.height);
 			}
-
-			renderer.draw({
-				playhead: ph,
-				camera,
-				width,
-				height,
-				actors: sprites,
-				pulseWindow: w.pulse,
-				hoverId,
-				selectedId,
-				now,
-				burnIn: recording
-					? {
-							title: clockLines(ph.t).day,
-							subtitle: `${clockLines(ph.t).stamp} · ${vaultName}`,
-							counters: [
-								[String(ph.counts().concepts), "concepts"],
-								[String(ph.counts().openTasks), "open tasks"],
-								[String(ph.counts().liveLanes), "live lanes"],
-							],
-						}
-					: null,
-			});
 
 			// HUD (Svelte state) at a few Hz, not every frame.
 			if (now - lastSentenceAt > 250) {
 				lastSentenceAt = now;
 				frameT = ph.t;
 				counts = ph.counts();
-				layerRenders = renderer.layerRenders;
+				framesDrawn = renderer.frames;
+				shellInView = renderer.shellInView();
 				const latest = [...ph.actors.values()].sort((x, y) => y.lastAt - x.lastAt)[0];
-				const title = latest ? renderer.node(latest.target)?.title : null;
+				const title = latest ? renderer.point(latest.target)?.title : null;
 				liveSentence = latest && title ? `${latest.name} ${VERB[latest.lastKind] ?? "touched"} ${title}` : "";
 			}
 		};
@@ -484,6 +513,7 @@
 			if (shareTimer) clearTimeout(shareTimer);
 			shareTimer = null;
 			stopRecording();
+			renderer?.dispose();
 			renderer = null;
 		};
 	});
@@ -527,6 +557,8 @@
 	const trackLabels = $derived(axisLabels(win.from, win.to));
 </script>
 
+<svelte:window onkeydowncapture={onKey} />
+
 <div
 	class="gource"
 	bind:this={wrap}
@@ -538,7 +570,9 @@
 	data-open-tasks={counts.openTasks}
 	data-live-lanes={counts.liveLanes}
 	data-t={Math.round(frameT)}
-	data-layer-renders={layerRenders}
+	data-frames={framesDrawn}
+	data-focus={focusId ?? ""}
+	data-shell={shellInView}
 	role="region"
 	aria-label="Gource view of {vaultName}: {counts.concepts} concepts, {counts.openTasks} open tasks, {counts.liveLanes} live lanes"
 >
@@ -551,8 +585,16 @@
 		onpointerup={onPointerUp}
 		onpointerleave={() => (hoverId = null)}
 		onwheel={onWheel}
-		ondblclick={refit}
+		oncontextmenu={(e) => e.preventDefault()}
 	></canvas>
+	<canvas class="overlay" bind:this={overlay} aria-hidden="true"></canvas>
+
+	<div class="depth" role="group" aria-label="Fly to a shell">
+		{#each [2, 1, 0] as const as sh (sh)}
+			<button type="button" class:on={shellInView === sh} aria-pressed={shellInView === sh} onclick={() => flyTo(sh)} data-testid="gource-shell-{sh}">{SHELL_NAMES[sh]}</button>
+		{/each}
+	</div>
+	<p class="navhint" aria-hidden="true">drag rotate · right-drag pan · scroll fly in</p>
 
 	<div class="clock">
 		<b>{mode === "live" ? "Live" : clock.day}</b>
@@ -581,7 +623,6 @@
 					value={follow ?? ""}
 					onchange={(e) => {
 						follow = e.currentTarget.value || null;
-						autoCamera = true;
 						emitShare();
 					}}
 					data-testid="gource-follow"
@@ -590,9 +631,6 @@
 					{#each actorNames as a (a)}<option value={a}>{a}</option>{/each}
 				</select>
 			</label>
-			{#if !autoCamera}
-				<button type="button" class="hud-btn" onclick={refit}>Fit</button>
-			{/if}
 		</div>
 		{#if historyError}<p class="note">{historyError}</p>{/if}
 		{#if exportError}<p class="note err" role="alert">{exportError}</p>{/if}
@@ -682,6 +720,43 @@
 	canvas.hovering {
 		cursor: pointer;
 	}
+	canvas.overlay {
+		pointer-events: none;
+	}
+	.depth {
+		position: absolute;
+		right: 22px;
+		top: 128px;
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
+	.depth button {
+		font: 700 10px/1 var(--font-sans);
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+		padding: 7px 9px;
+		border: 1px solid var(--g-line2);
+		border-radius: var(--radius);
+		color: var(--g-dim);
+		background: rgb(11 11 10 / 0.72);
+		text-align: right;
+		cursor: pointer;
+	}
+	.depth button.on {
+		background: var(--g-text);
+		color: #0b0b0a;
+	}
+	.navhint {
+		position: absolute;
+		right: 22px;
+		top: 100px;
+		margin: 0;
+		font: 500 10.5px/1.3 var(--font-mono);
+		font-stretch: 85%;
+		color: var(--g-faint);
+		pointer-events: none;
+	}
 	.clock {
 		position: absolute;
 		left: 24px;
@@ -727,7 +802,6 @@
 	}
 	.seg button,
 	.speed button,
-	.hud-btn,
 	.tool {
 		font: 700 11px/1 var(--font-sans);
 		text-transform: uppercase;
@@ -789,14 +863,12 @@
 	.pick select option {
 		background: #181817;
 	}
-	.hud-btn,
 	.tool {
 		border: 1px solid var(--g-line2);
 		border-radius: var(--radius);
 		color: var(--g-text);
 		background: rgb(11 11 10 / 0.72);
 	}
-	.hud-btn:hover,
 	.tool:hover:not(:disabled),
 	.seg button:hover:not(.on),
 	.speed button:hover:not(.on) {
@@ -910,6 +982,14 @@
 		pointer-events: none;
 	}
 	@media (max-width: 860px) {
+		.navhint {
+			display: none;
+		}
+		.depth {
+			top: auto;
+			bottom: 128px;
+			right: 12px;
+		}
 		.clock {
 			left: 14px;
 			top: 14px;

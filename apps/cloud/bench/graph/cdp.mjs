@@ -75,6 +75,9 @@ export async function launch({ width = 1600, height = 1000, headless = true } = 
 		"--disable-background-timer-throttling",
 		"--disable-renderer-backgrounding",
 		"--disable-backgrounding-occluded-windows",
+		// Software WebGL when there's no GPU (the Gource sphere is WebGL; headless Chrome
+		// otherwise refuses the SwiftShader fallback).
+		"--enable-unsafe-swiftshader",
 		"about:blank",
 	];
 	if (headless) args.unshift("--headless=new");

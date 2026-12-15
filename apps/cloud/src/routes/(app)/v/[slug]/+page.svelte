@@ -24,6 +24,7 @@
 	import Graph from "$lib/components/Graph.svelte";
 	import { egoIndex, nextTrail, type Hops } from "$lib/ego";
 	import { taskFeedSource } from "$lib/gource/history";
+	import { hasWebGL } from "$lib/gource/sphere-render";
 	import { parseShare, shareQuery, wantsGource, type GourceShare } from "$lib/gource/share";
 	import { replaceState } from "$app/navigation";
 	import { page } from "$app/state";
@@ -237,7 +238,17 @@
 		mq.addEventListener("change", on);
 		return () => mq.removeEventListener("change", on);
 	});
-	const showGource = $derived(viewKind === "gource" && !reducedMotion);
+	/** The sphere needs WebGL; without it (or with reduced motion) Gource shows the static radial view. */
+	let webgl = $state(true);
+	onMount(() => (webgl = hasWebGL()));
+	const showGource = $derived(viewKind === "gource" && !reducedMotion && webgl);
+	/** The sphere's click view (decision-gource-sphere): it turns to face this concept and lights its links as arcs. */
+	let sphereFocus = $state<string | null>(null);
+	function focusSphere(id: string) {
+		if (!shownIndex.has(id)) return;
+		sphereFocus = id;
+		void select(id);
+	}
 	// svelte-ignore state_referenced_locally
 	let gourceInitial = $state<GourceShare>(parseShare(page.url.searchParams));
 	const gourceHistory = $derived.by(() => {
@@ -326,6 +337,7 @@
 		if (id === shownVaultId) return;
 		shownVaultId = id;
 		egoTrail = [];
+		sphereFocus = null;
 		selectedId = null;
 		concept = null;
 		conceptError = null;
@@ -333,6 +345,16 @@
 		// The old vault's ?focus is not this vault's (the Graph is keyed per vault and remounts).
 		initialFocus = null;
 	});
+
+	/** Leaving the sphere's click view: back out to the whole sphere, and drop ?focus like the ego view does. */
+	function exitSphereFocus() {
+		sphereFocus = null;
+		if (new URL(location.href).searchParams.has("focus")) {
+			const url = new URL(location.href);
+			url.searchParams.delete("focus");
+			replaceState(url, page.state);
+		}
+	}
 
 	function exitEgo() {
 		const last = egoCenter;
@@ -372,8 +394,9 @@
 
 	function navigate(id: string) {
 		if (!nodeById(id)) return;
-		// Walking from the panel while in the ego view keeps walking.
+		// Walking from the panel while in the ego view keeps walking; on the sphere, it turns to face.
 		if (egoCenter) return openEgo(id);
+		if (showGource) return focusSphere(id);
 		graphRef?.panTo(id);
 		void select(id);
 	}
@@ -393,7 +416,11 @@
 	let mounted = $state(false);
 	onMount(() => {
 		mounted = true;
-		if (initialFocus) openEgo(initialFocus);
+		if (initialFocus) {
+			// The sphere opens on its own click view; the 2D layouts on the ego view.
+			if (viewKind === "gource" && !reducedMotion && hasWebGL()) focusSphere(initialFocus);
+			else openEgo(initialFocus);
+		}
 	});
 
 	// --------------------------------------------------------------- editor
@@ -571,10 +598,11 @@
 					vaultName={vault.name}
 					{selectedId}
 					initial={gourceInitial}
-					onselect={openEgo}
+					onselect={focusSphere}
 					onsharechange={onGourceShare}
 					onstale={() => void refresh()}
-					paused={egoCenter !== null}
+					focusId={sphereFocus}
+					onunfocus={exitSphereFocus}
 				/>
 				{/key}
 				{:else}
@@ -620,11 +648,13 @@
 				/>
 			{/if}
 
-			{#if viewKind === "gource" && reducedMotion}
-				<p class="motion-note" role="status">Reduced motion is on, so Gource shows the static radial view.</p>
+			{#if viewKind === "gource" && (reducedMotion || !webgl)}
+				<p class="motion-note" role="status">
+					{reducedMotion ? "Reduced motion is on, so Gource shows the static radial view." : "This browser has no WebGL, so Gource shows the static radial view."}
+				</p>
 			{/if}
 
-			<div class="statsbar" class:hidden={showGource && !egoCenter}>
+			<div class="statsbar" class:hidden={showGource}>
 				<span>{stats.concepts} concepts · {stats.edges} edges{pendingCount > 0 ? ` · ${pendingCount} pending` : ""}{radialLayout
 						? ` · ${radialLayout.sectors.length} domain${radialLayout.sectors.length === 1 ? "" : "s"} · ${placedRingCount(radialLayout)} rings`
 						: ""}</span>
