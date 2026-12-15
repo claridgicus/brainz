@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   DECISION_OUTCOME_RE,
+  capDecisions,
+  fitDecisionsSections,
   DecisionGraph,
   decisionScopeLinks,
   decisionsMark,
@@ -198,6 +200,75 @@ describe("decisionsMark / markNewDecisions", () => {
 
   it("flags nothing without a mark", () => {
     expect(markNewDecisions(list, undefined).since).toEqual([]);
+  });
+});
+
+describe("capDecisions", () => {
+  it("keeps every new decision inside the cap, filling with the rest in order", () => {
+    const list = Array.from({ length: 35 }, (_, i) => ({ id: `d${i}`, ...(i === 33 ? { new: true as const } : {}) }));
+    const capped = capDecisions(list, 30);
+    expect(capped).toHaveLength(30);
+    expect(capped.map((d) => d.id)).toContain("d33");
+    expect(capped.map((d) => d.id).slice(0, 3)).toEqual(["d0", "d1", "d2"]);
+    expect(capped.map((d) => d.id)).not.toContain("d29");
+    expect(capDecisions(list.slice(0, 5), 30)).toHaveLength(5);
+  });
+});
+
+describe("new decisions are never lost to the cap", () => {
+  it("an old decision linked late to a task with 35 inherited decisions is listed, flagged and acked", () => {
+    const cs = [c("t", "task", { taskStatus: "taken", takenAt: "2026-12-01T00:00:00.000Z" }), c("ep", "epic"), c("old", "decision", { updatedAt: "2025-01-01T00:00:00.000Z" })];
+    const es: Edge[] = [e("t", "part_of", "ep"), e("ep", "governed_by", "old")];
+    for (let i = 0; i < 35; i++) {
+      const id = `d${String(i).padStart(2, "0")}`;
+      cs.push(c(id, "decision", { updatedAt: `2026-11-${String(10 + (i % 18)).padStart(2, "0")}T00:00:00.000Z` }));
+      es.push(e("t", "governed_by", id));
+    }
+    const flow = inheritedDecisions("t", es, vault(cs), Number.POSITIVE_INFINITY);
+    expect(flow.total).toBe(36);
+    // "old" sorts last (oldest); the cloud delivered its link after the claim.
+    expect(flow.decisions.at(-1)!.id).toBe("old");
+    const marked = markNewDecisions(flow.decisions, "2026-12-01T00:00:00.000Z", new Map([["old", "2026-12-02T00:00:00.000Z"]]));
+    expect(marked.since).toEqual(["old"]);
+    const shown = capDecisions(marked.decisions, 30);
+    expect(shown).toHaveLength(30);
+    expect(shown.find((d) => d.id === "old")?.new).toBe(true);
+  });
+});
+
+describe("fitDecisionsSections", () => {
+  const many = (n: number, fresh: number[] = []) => ({
+    total: n,
+    decisions: Array.from({ length: n }, (_, i) => ({
+      id: `decision-number-${i}`,
+      title: `A fairly long decision title number ${i} about retries`,
+      type: "decision",
+      status: "active",
+      from: "epic-with-a-long-id",
+      relation: "governed_by",
+      depth: 2,
+      ...(fresh.includes(i) ? { new: true as const } : {}),
+    })),
+  });
+
+  it("keeps sections within half the budget, cutting old ones before new ones", () => {
+    const fit = fitDecisionsSections([{ flow: many(30, [29]) }], () => "Epic", 400);
+    expect(fit.truncated).toBe(true);
+    expect(fit.tokens).toBeLessThanOrEqual(200);
+    expect(fit.remaining).toBe(400 - fit.tokens);
+    expect(fit.section).toContain("decision-number-29");
+    expect(fit.section).toContain("more.");
+  });
+
+  it("leaves a small section whole and splits the half between several tasks", () => {
+    const small = fitDecisionsSections([{ flow: many(2) }], () => "Epic", 4000);
+    expect(small.truncated).toBe(false);
+    expect(small.section).toContain("decision-number-1");
+    const two = fitDecisionsSections([{ flow: many(30), heading: "A" }, { flow: many(30), heading: "B" }], () => "Epic", 1000);
+    expect(two.tokens).toBeLessThanOrEqual(500);
+    expect(two.section).toContain("## A");
+    expect(two.section).toContain("## B");
+    expect(fitDecisionsSections([], () => undefined, 100)).toEqual({ section: "", tokens: 0, remaining: 100, truncated: false });
   });
 });
 

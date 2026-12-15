@@ -52,6 +52,7 @@ export {
   DecisionGraph,
   decisionsMark,
   decisionsSection,
+  fitDecisionsSections,
   withDecisionsSection,
 } from "@brainz/engine";
 export type { InheritedDecision, ScopeSuggestion } from "@brainz/engine";

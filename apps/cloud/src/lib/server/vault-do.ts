@@ -56,11 +56,12 @@ import {
   DECISION_OUTCOME_RE,
   DecisionGraph,
   SCOPE_SUGGESTION_TYPES,
+  capDecisions,
   decisionScopeLinks,
   decisionsMark,
-  decisionsSection,
   fanOutDecisionEvents,
   feedEditedFields,
+  fitDecisionsSections,
   isDecisionType,
   latestDeliveries,
   liveTasksInScope,
@@ -1561,14 +1562,21 @@ export class VaultDO {
     for (const rel of ["part_of", "realizes", "governed_by"]) {
       for (const target of relations[rel] ?? []) seedIds.push(target);
     }
-    const assembled = this.#assemble(seedIds, 1, 4000);
+    // The Decisions section counts against the briefing's 4000-token budget.
     const decisions = this.#taskDecisions(claimed.id, { mark: priorMark });
-    const section = decisionsSection(
-      { decisions: decisions.decisions, total: decisions.decisionsTotal },
+    const fit = fitDecisionsSections(
+      [{ flow: { decisions: decisions.decisions, total: decisions.decisionsTotal } }],
       (cid) => this.#getRow(cid)?.title,
+      4000,
     );
-    const markdown = withDecisionsSection(assembled.markdown, section);
-    const context = { ...assembled, markdown, approxTokens: Math.ceil(markdown.length / 4) };
+    const assembled = this.#assemble(seedIds, 1, fit.remaining);
+    const markdown = withDecisionsSection(assembled.markdown, fit.section);
+    const context = {
+      ...assembled,
+      markdown,
+      truncated: assembled.truncated || fit.truncated,
+      approxTokens: Math.ceil(markdown.length / 4),
+    };
 
     const meta = this.#rowToMeta(claimed);
     // The claimed task and its briefing count as accessed by the claimer,
@@ -1702,11 +1710,12 @@ export class VaultDO {
     const meta = allMetas.get(id);
     const ack = this.#decisionAck(id);
     const mark = markOverride ? markOverride.mark : meta ? decisionsMark(meta, ack?.at) : undefined;
-    const flow = g.inherited(id);
+    // Mark the whole list, then cap: a new decision never falls outside the cap.
+    const flow = g.inherited(id, Number.POSITIVE_INFINITY);
     const delivered = mark !== undefined ? this.#deliveries(id, mark) : undefined;
     const marked = markNewDecisions(flow.decisions, mark, delivered);
     return {
-      decisions: marked.decisions,
+      decisions: capDecisions(marked.decisions),
       decisionsTotal: flow.total,
       decisionsSince: marked.since,
       ...(ack ? { decisionsAckedAt: ack.at } : {}),
@@ -1742,7 +1751,7 @@ export class VaultDO {
     if (!row) throw new NotFoundError(`no task with id "${args.id}"`);
     if (row.type !== "task") throw new Error(`concept "${args.id}" is not a task`);
     const { decisionsSince } = this.#taskDecisions(row.id);
-    // Strictly later than every delivery and write read above (same-ms writes stay new).
+    // Marks compare strictly (`at > mark`): a write in the same millisecond as the ack counts as read.
     const ackedAt = new Date().toISOString();
     this.#sql.exec(
       `INSERT INTO decision_ack (task, at, by) VALUES (?, ?, ?)
@@ -1789,7 +1798,7 @@ export class VaultDO {
       }
     }
     for (const id of taskIds) {
-      const flow = graph.inherited(id);
+      const flow = graph.inherited(id, Number.POSITIVE_INFINITY);
       if (flow.total === 0) continue;
       const mark = marks.get(id);
       const fresh = mark === undefined ? 0 : markNewDecisions(flow.decisions, mark, latestDeliveries(byTask.get(id) ?? [])).since.length;
@@ -2324,6 +2333,23 @@ export class VaultDO {
     for (const row of rows) {
       concepts.set(row.id, { ...this.#rowToMeta(row, access), body: row.body });
     }
+    // A task passed by id gets the decisions it inherits (SPEC.md "Decision
+    // flow"), counted against the token budget before the briefing is trimmed.
+    const tokenBudget = args.tokenBudget ?? 4000;
+    const taskIds = [...new Set(args.ids ?? [])]
+      .filter((id) => concepts.get(id)?.type === "task")
+      .slice(0, DECISION_FLOW_CONTEXT_TASKS);
+    const flows: Array<{ flow: { decisions: InheritedDecision[]; total: number }; heading?: string }> = [];
+    if (taskIds.length > 0) {
+      const metas = this.#flowMetas();
+      const graph = this.#decisionGraph(metas);
+      for (const id of taskIds) {
+        const d = this.#taskDecisions(id, undefined, graph, metas);
+        const heading = taskIds.length > 1 ? `Decisions for ${concepts.get(id)!.title} (${id})` : undefined;
+        flows.push({ flow: { decisions: d.decisions, total: d.decisionsTotal }, ...(heading ? { heading } : {}) });
+      }
+    }
+    const fit = fitDecisionsSections(flows, (cid) => concepts.get(cid)?.title, tokenBudget);
     const bundle = assembleContext(
       seedIds,
       {
@@ -2336,7 +2362,7 @@ export class VaultDO {
         },
         getConcept: (id) => concepts.get(id) ?? null,
       },
-      { depth: args.depth, tokenBudget: args.tokenBudget, product: args.product },
+      { depth: args.depth, tokenBudget: fit.remaining, product: args.product },
     );
     // Every concept the briefing returned counts as accessed (after the read).
     if (args.accessedBy !== undefined) {
@@ -2345,27 +2371,11 @@ export class VaultDO {
         args.accessedBy,
       );
     }
-    // A task passed by id gets the decisions it inherits (SPEC.md "Decision flow").
-    const taskIds = [...new Set(args.ids ?? [])]
-      .filter((id) => concepts.get(id)?.type === "task")
-      .slice(0, DECISION_FLOW_CONTEXT_TASKS);
-    const sections: string[] = [];
-    if (taskIds.length > 0) {
-      const metas = this.#flowMetas();
-      const graph = this.#decisionGraph(metas);
-      for (const id of taskIds) {
-        const d = this.#taskDecisions(id, undefined, graph, metas);
-        const heading = taskIds.length > 1 ? `Decisions for ${concepts.get(id)!.title} (${id})` : undefined;
-        sections.push(
-          decisionsSection({ decisions: d.decisions, total: d.decisionsTotal }, (cid) => concepts.get(cid)?.title, heading),
-        );
-      }
-    }
-    const markdown = withDecisionsSection(bundle.markdown, sections.filter(Boolean).join("\n\n"));
+    const markdown = withDecisionsSection(bundle.markdown, fit.section);
     return {
       markdown,
       included: bundle.included.map(compactMeta),
-      truncated: bundle.truncated,
+      truncated: bundle.truncated || fit.truncated,
       approxTokens: Math.ceil(markdown.length / 4),
     };
   }

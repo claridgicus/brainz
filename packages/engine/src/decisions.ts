@@ -289,6 +289,24 @@ export function markNewDecisions(
   return { decisions: out, since };
 }
 
+/**
+ * Cap a flagged list at `max` without losing a new decision: every `new` one
+ * is kept (up to `max`), the rest fill the remaining places, order unchanged.
+ * Callers mark the full list ({@link DecisionGraph.inherited} with no cap)
+ * first, so a new decision that sorts low (an old decision linked late) is
+ * still listed, flagged and acknowledged.
+ */
+export function capDecisions<T extends { new?: true }>(decisions: readonly T[], max = DECISION_FLOW_MAX): T[] {
+  if (decisions.length <= max) return [...decisions];
+  const keep = new Set<T>();
+  for (const d of decisions) if (d.new && keep.size < max) keep.add(d);
+  for (const d of decisions) {
+    if (keep.size >= max) break;
+    keep.add(d);
+  }
+  return decisions.filter((d) => keep.has(d));
+}
+
 /** Events a store delivered, as the latest delivery time per decision (for {@link markNewDecisions}). */
 export function latestDeliveries(
   events: Iterable<{ concept?: string; change?: string; at: string }>,
@@ -329,6 +347,44 @@ export function decisionsSection(
   const ack =
     newCount > 0 ? `\n\n${newCount} new since this task was taken or last acknowledged (ack_decisions marks them read).` : "";
   return `## ${heading}\n\n${lines.join("\n")}${more}${ack}`;
+}
+
+/** Approximate tokens of a briefing part (chars / 4, as assembleContext counts). */
+function tokensOf(text: string): number {
+  return Math.ceil(text.length / 4);
+}
+
+/**
+ * Fit decisions sections into a briefing's token budget: together they get
+ * at most half of `tokenBudget` (the rest is left for the briefing), each an
+ * equal share. A section over its share drops decisions from the end, keeping
+ * new ones first ({@link capDecisions}); its "…and N more" line counts what
+ * was cut. Returns the joined sections, the tokens they use (separators
+ * included), the budget left for the briefing, and whether anything was cut.
+ */
+export function fitDecisionsSections(
+  flows: ReadonlyArray<{ flow: DecisionFlow; heading?: string }>,
+  titleOf: (id: string) => string | undefined,
+  tokenBudget: number,
+): { section: string; tokens: number; remaining: number; truncated: boolean } {
+  const live = flows.filter((f) => f.flow.decisions.length > 0);
+  if (live.length === 0) return { section: "", tokens: 0, remaining: tokenBudget, truncated: false };
+  const share = Math.floor(Math.max(0, tokenBudget) / 2 / live.length);
+  let truncated = false;
+  const parts: string[] = [];
+  for (const { flow, heading } of live) {
+    let section = decisionsSection(flow, titleOf, heading);
+    // Measured with the separator that follows it, so the shares add up to the half.
+    for (let k = flow.decisions.length - 1; tokensOf(`${section}\n\n`) > share && k >= 0; k--) {
+      section = k === 0 ? "" : decisionsSection({ decisions: capDecisions(flow.decisions, k), total: flow.total }, titleOf, heading);
+      truncated = true;
+    }
+    if (section) parts.push(section);
+  }
+  const section = parts.join("\n\n");
+  // The briefing follows after a "\n\n" separator.
+  const tokens = section ? tokensOf(`${section}\n\n`) : 0;
+  return { section, tokens, remaining: Math.max(0, tokenBudget - tokens), truncated };
 }
 
 /** Prepend a decisions section to a briefing (unchanged when the section is empty). */

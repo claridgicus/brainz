@@ -223,6 +223,39 @@ describe("VaultDO decision flow: new since, ack, fan-out", () => {
     expect(retaken.context.markdown).toContain("**NEW**");
   });
 
+  it("an old decision linked late is new even when the task inherits more than the cap", async () => {
+    const { vault } = await seeded();
+    await vault.upsertConcept({ id: "d-old", title: "Old rule", body: "x", type: "decision" });
+    for (let i = 0; i < 35; i++) {
+      tick();
+      await vault.upsertConcept({ id: `d${i}`, title: `Rule ${i}`, body: "x", type: "decision", relations: { governs: ["feat"] } });
+    }
+    tick();
+    await vault.takeTask({ id: "t1", takenBy: "w" });
+    tick();
+    await vault.link({ from: "ep", to: "d-old", relation: "governed_by" });
+    const read = vault.getConcept("t1", { decisions: true }).concept!;
+    expect(read.decisionsTotal).toBe(38);
+    expect(read.decisions).toHaveLength(30);
+    expect(read.decisionsSince).toEqual(["d-old"]);
+    expect(read.decisions!.find((d) => d.id === "d-old")?.new).toBe(true);
+    expect(vault.listTasks().tasks.find((t) => t.id === "t1")).toMatchObject({ newDecisionCount: 1 });
+    expect(vault.ackDecisions({ id: "t1" }).acked).toEqual(["d-old"]);
+  });
+
+  it("get_context counts the Decisions section against the token budget", async () => {
+    const { vault } = await seeded();
+    for (let i = 0; i < 30; i++) {
+      await vault.upsertConcept({ id: `d${i}`, title: `A long decision title number ${i}`, body: "x", type: "decision", relations: { governs: ["feat"] } });
+    }
+    const bundle = await vault.context({ ids: ["t1", "feat", "ep", "dom"], depth: 1, tokenBudget: 300 });
+    expect(bundle.approxTokens).toBeLessThanOrEqual(300);
+    expect(bundle.truncated).toBe(true);
+    expect(bundle.markdown.startsWith("## Decisions (inherited)")).toBe(true);
+    const taken = await vault.takeTask({ id: "t1", takenBy: "w" });
+    expect(taken.context.approxTokens).toBeLessThanOrEqual(4000);
+  });
+
   it("deleting a task drops its ack", async () => {
     const { vault, db } = await seeded();
     await vault.takeTask({ id: "t1", takenBy: "w" });

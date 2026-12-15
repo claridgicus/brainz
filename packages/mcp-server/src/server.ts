@@ -23,7 +23,7 @@ import {
   UnknownScopeError,
   DECISION_FLOW_CONTEXT_TASKS,
   decisionsMark,
-  decisionsSection,
+  fitDecisionsSections,
   withDecisionsSection,
   type ConceptMeta,
   type DreamLlm,
@@ -253,7 +253,23 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
         if (!query && (!ids || ids.length === 0)) {
           return fail("get_context requires at least one of `query` or `ids`");
         }
-        const bundle = await vault.assembleContext({ query, ids, product, depth, tokenBudget });
+        // A task passed by id gets the decisions it inherits (SPEC.md "Decision
+        // flow"), counted against the token budget before the briefing is trimmed.
+        const taskIds = [...new Set(ids ?? [])]
+          .filter((tid) => vault.getConcept(tid)?.type === "task")
+          .slice(0, DECISION_FLOW_CONTEXT_TASKS);
+        const graph = taskIds.length > 0 ? vault.decisionGraph() : undefined;
+        const fit = fitDecisionsSections(
+          taskIds.map((tid) => {
+            const d = vault.taskDecisions(tid, { graph })!;
+            const heading =
+              taskIds.length > 1 ? `Decisions for ${vault.getConcept(tid)!.title} (${tid})` : undefined;
+            return { flow: { decisions: d.decisions, total: d.decisionsTotal }, ...(heading ? { heading } : {}) };
+          }),
+          (cid) => vault.getConcept(cid)?.title,
+          tokenBudget ?? 4000,
+        );
+        const bundle = await vault.assembleContext({ query, ids, product, depth, tokenBudget: fit.remaining });
         // Every concept the briefing actually returned counts as accessed.
         vault.recordAccess(
           bundle.included.map((c) => c.id),
@@ -264,26 +280,11 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
         // Un-onboarded vaults get the onboarding nudge; onboarded-but-stale vaults
         // get the sync nudge (never both) atop the markdown.
         const notice = nudgeNotice();
-        // A task passed by id gets the decisions it inherits (SPEC.md "Decision flow").
-        const taskIds = [...new Set(ids ?? [])]
-          .filter((tid) => vault.getConcept(tid)?.type === "task")
-          .slice(0, DECISION_FLOW_CONTEXT_TASKS);
-        const graph = taskIds.length > 0 ? vault.decisionGraph() : undefined;
-        const sections = taskIds.map((tid) => {
-          const d = vault.taskDecisions(tid, { graph })!;
-          const heading =
-            taskIds.length > 1 ? `Decisions for ${vault.getConcept(tid)!.title} (${tid})` : undefined;
-          return decisionsSection(
-            { decisions: d.decisions, total: d.decisionsTotal },
-            (cid) => vault.getConcept(cid)?.title,
-            heading,
-          );
-        });
-        const briefing = withDecisionsSection(bundle.markdown, sections.filter(Boolean).join("\n\n"));
+        const briefing = withDecisionsSection(bundle.markdown, fit.section);
         const markdown = notice && briefing ? `${notice}\n\n${briefing}` : briefing;
         const footer = JSON.stringify({
           included: bundle.included.map((c) => c.id),
-          truncated: bundle.truncated,
+          truncated: bundle.truncated || fit.truncated,
           approxTokens: Math.ceil(briefing.length / 4),
         });
         return {
@@ -702,15 +703,15 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
         for (const rel of ["part_of", "realizes", "governed_by"]) {
           for (const e of edges) if (e.from === saved.id && e.relation === rel) seedIds.push(e.to);
         }
-        const bundle = await vault.assembleContext({ ids: seedIds, depth: 1, tokenBudget: 4000 });
+        // The Decisions section counts against the briefing's 4000-token budget.
         const decisions = vault.taskDecisions(saved.id, { markOverride: { mark: priorMark } })!;
-        const markdown = withDecisionsSection(
-          bundle.markdown,
-          decisionsSection(
-            { decisions: decisions.decisions, total: decisions.decisionsTotal },
-            (cid) => vault.getConcept(cid)?.title,
-          ),
+        const fit = fitDecisionsSections(
+          [{ flow: { decisions: decisions.decisions, total: decisions.decisionsTotal } }],
+          (cid) => vault.getConcept(cid)?.title,
+          4000,
         );
+        const bundle = await vault.assembleContext({ ids: seedIds, depth: 1, tokenBudget: fit.remaining });
+        const markdown = withDecisionsSection(bundle.markdown, fit.section);
         // The claimed task and its briefing count as accessed by the claimer
         // (recorded after `saved` was read, like get_concept).
         vault.recordAccess(
@@ -727,7 +728,7 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
           context: {
             markdown,
             included: bundle.included.map((c) => c.id),
-            truncated: bundle.truncated,
+            truncated: bundle.truncated || fit.truncated,
             approxTokens: Math.ceil(markdown.length / 4),
           },
           ...decisions,

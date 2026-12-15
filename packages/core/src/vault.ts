@@ -3,6 +3,7 @@ import {
   DECISION_OUTCOME_RE,
   DecisionGraph,
   SCOPE_SUGGESTION_TYPES,
+  capDecisions,
   decisionsMark,
   isDecisionType,
   markNewDecisions,
@@ -693,10 +694,11 @@ export class Vault {
     if (!meta || meta.type !== "task") return null;
     const ack = this.decisionAck(taskId);
     const mark = opts.markOverride ? opts.markOverride.mark : decisionsMark(meta, ack?.at);
-    const flow = (opts.graph ?? this.decisionGraph()).inherited(taskId);
+    // Mark the whole list, then cap: a new decision never falls outside the cap.
+    const flow = (opts.graph ?? this.decisionGraph()).inherited(taskId, Number.POSITIVE_INFINITY);
     const marked = markNewDecisions(flow.decisions, mark);
     return {
-      decisions: marked.decisions,
+      decisions: capDecisions(marked.decisions),
       decisionsTotal: flow.total,
       decisionsSince: marked.since,
       ...(ack ? { decisionsAckedAt: ack.at } : {}),
