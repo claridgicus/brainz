@@ -24,7 +24,7 @@ import { spawnSync } from "node:child_process";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { findChrome, launch, serveDir } from "../bench/graph/cdp.mjs";
-import { ensureAgentBrowser, requireTool } from "../../../scripts/e2e-preflight.mjs";
+import { ensureAgentBrowser, installAgentBrowserChrome, requireTool } from "../../../scripts/e2e-preflight.mjs";
 
 const appDir = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -43,7 +43,13 @@ function step(name, ok, detail = "") {
 // No system Chrome: use agent-browser's (fetched once per box by its
 // preflight). Still none fails the run (E2E_UI_ALLOW_SKIP=1 skips it
 // knowingly, never in CI).
-if (!findChrome()) ensureAgentBrowser();
+// agent-browser can launch a Chrome this script doesn't look for (Playwright's
+// or Puppeteer's cache), so its probe passing doesn't mean findChrome() will
+// find one: then fetch its own Chrome, which findChrome() does read.
+if (!findChrome()) {
+	const { bin } = ensureAgentBrowser();
+	if (bin && !findChrome()) installAgentBrowserChrome(bin);
+}
 if (
 	!requireTool({
 		what: "e2e-graph",

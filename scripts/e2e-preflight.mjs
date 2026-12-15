@@ -13,11 +13,14 @@
  *   run anyway.
  * - `pickPort()`: the default port when it is free, else the next free one,
  *   so an unrelated process holding :8788 or :8791 doesn't need a manual
- *   override.
+ *   override. The port is also claimed with a lock file (released when the
+ *   process exits), so two runs on one box that start together never pick
+ *   the same port in the gap before their wrangler binds it.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -65,13 +68,19 @@ function launchProbe(bin) {
  * `agent-browser install` when the first launch fails (one-time per box: it
  * lands in ~/.agent-browser/browsers). Returns { bin } or { problem, fix }.
  */
+/** `agent-browser install`: fetch its Chrome into ~/.agent-browser/browsers. "" on success, else why not. */
+export function installAgentBrowserChrome(bin) {
+  console.log("-- running `agent-browser install` for a Chrome (one-time per box)…");
+  const inst = spawnSync(bin, ["install"], { stdio: "inherit", timeout: 600_000 });
+  return inst.status === 0 ? "" : `agent-browser install exited ${inst.status ?? inst.signal}`;
+}
+
 export function ensureAgentBrowser() {
   const bin = agentBrowserBin();
   if (!bin) return { problem: "agent-browser not found (repo node_modules or PATH)", fix: AGENT_BROWSER_INSTALL };
   if (!launchProbe(bin)) return { bin };
-  console.log("-- agent-browser can't launch a browser yet: running `agent-browser install` (one-time per box)…");
-  const inst = spawnSync(bin, ["install"], { stdio: "inherit", timeout: 600_000 });
-  const why = inst.status === 0 ? launchProbe(bin) : `agent-browser install exited ${inst.status ?? inst.signal}`;
+  console.log("-- agent-browser can't launch a browser yet");
+  const why = installAgentBrowserChrome(bin) || launchProbe(bin);
   if (!why) return { bin };
   return {
     problem: `agent-browser (${bin}) can't launch Chrome: ${why}`,
@@ -113,7 +122,7 @@ export function requireAgentBrowser(what, { skippable = true } = {}) {
 }
 
 /** Resolves true when nothing listens on host:port. */
-function portFree(port, host) {
+export function portFree(port, host) {
   return new Promise((resolve) => {
     const srv = createServer();
     srv.once("error", (err) => {
@@ -124,18 +133,61 @@ function portFree(port, host) {
   });
 }
 
+/** True while `pid` is a live process (EPERM: alive, someone else's). */
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+}
+
 /**
- * The first port from `preferred` up (at most `span` tries) that is free on
- * both loopbacks. Prints the choice. Throws when none is.
+ * Claim `port` for this process with a lock file in `lockDir`: the lock path,
+ * or null when a live process already holds it. A lock left by a dead process
+ * (killed before its exit handler ran) is taken over.
  */
-export async function pickPort(preferred, { label = "E2E", span = 50 } = {}) {
+export function claimPort(port, lockDir = tmpdir()) {
+  const file = path.join(lockDir, `brainz-e2e-port-${port}.lock`);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      writeFileSync(file, String(process.pid), { flag: "wx" });
+      return file;
+    } catch (err) {
+      if (err.code !== "EEXIST") return null;
+      let owner = NaN;
+      try {
+        owner = Number(readFileSync(file, "utf8"));
+      } catch {
+        /* removed meanwhile: try again */
+      }
+      if (owner === process.pid || (Number.isInteger(owner) && owner > 0 && alive(owner))) return null;
+      rmSync(file, { force: true });
+    }
+  }
+  return null;
+}
+
+/**
+ * The first port from `preferred` up (at most `span` tries) that no other run
+ * on this box has claimed and that is free on both loopbacks. The claim is
+ * held until this process exits. Prints the choice. Throws when none is.
+ */
+export async function pickPort(preferred, { label = "E2E", span = 50, lockDir = tmpdir(), quiet = false } = {}) {
   for (let port = preferred; port < preferred + span; port++) {
+    const lock = claimPort(port, lockDir);
+    if (!lock) continue;
     if ((await portFree(port, "127.0.0.1")) && (await portFree(port, "::1"))) {
-      console.log(
-        port === preferred ? `-- ${label}: using port ${port}` : `-- ${label}: port ${preferred} is busy, using ${port}`,
-      );
+      process.once("exit", () => rmSync(lock, { force: true }));
+      if (!quiet) {
+        console.log(
+          port === preferred ? `-- ${label}: using port ${port}` : `-- ${label}: port ${preferred} is busy, using ${port}`,
+        );
+      }
       return port;
     }
+    rmSync(lock, { force: true });
   }
   throw new Error(`${label}: no free port in ${preferred}-${preferred + span - 1}`);
 }

@@ -13,10 +13,11 @@
   },
   "scripts": {
     "build": "npm run build --workspaces --if-present",
-    "test": "npm test --workspaces --if-present && npm run test:integrations",
+    "test": "npm test --workspaces --if-present && npm run test:integrations && npm run test:scripts",
     "test:all": "node scripts/test-all.mjs",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test:integrations": "node --test integrations/claude-code/brainz-orchestrate/test/brainz-orch.test.mjs integrations/claude/test/brainz-plugin.test.mjs",
+    "test:scripts": "node --test scripts/*.test.mjs",
     "demos:record": "npm run record -w @brainz/demos --",
     "demos:check": "npm run check -w @brainz/demos --",
     "demos:stack": "npm run stack -w @brainz/demos --"

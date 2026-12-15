@@ -20,8 +20,7 @@ const CHROME_CANDIDATES = [
  * The newest Chrome for Testing that `agent-browser install` cached (the UI
  * E2E preflight fetches one on boxes without a system Chrome), or null.
  */
-export function agentBrowserChrome() {
-	const dir = path.join(homedir(), ".agent-browser", "browsers");
+export function agentBrowserChrome(dir = path.join(homedir(), ".agent-browser", "browsers")) {
 	let versions;
 	try {
 		versions = readdirSync(dir).filter((d) => /^chrome-[\d.]+$/.test(d));
