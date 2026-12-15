@@ -603,7 +603,11 @@ async function featuresTreeBrowserSteps() {
   step("browser: Open in graph opens the node's ego view with the panel", egoOpen === "ego", egoOpen ?? browserDiagnostics());
   agentBrowser(["eval", `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`]);
   const focused = await browserUntil(focusedExpr);
-  step("browser: Esc leaves the ego view for the graph, focused and centred on the node", focused === "centred", focused ?? browserDiagnostics());
+  const whyNot = () =>
+    agentBrowser(["eval", `JSON.stringify({ ego: !!document.querySelector('[data-testid="ego-view"]'), title: document.querySelector('aside.panel h2')?.textContent?.trim() ?? null,
+      focused: document.querySelector('svg g.node.focused')?.dataset.id ?? null, nodes: document.querySelectorAll('svg g.node').length,
+      off: (() => { const g = document.querySelector('svg g.node.focused'); const svg = g?.ownerSVGElement; if (!g || !svg) return null; const a = g.getBoundingClientRect(), b = svg.getBoundingClientRect(); return Math.round(Math.hypot(a.x + a.width / 2 - (b.x + b.width / 2), a.y + a.height / 2 - (b.y + b.height / 2))); })() })`]);
+  step("browser: Esc leaves the ego view for the graph, focused and centred on the node", focused === "centred", focused ?? `${whyNot()} ${browserDiagnostics()}`);
 
   // Gource: the third layout reads the vault's real task feed and is stored as graph.layoutKind.
   agentBrowser(["eval", `document.querySelector('[data-testid="layout-gource"]')?.click()`]);
