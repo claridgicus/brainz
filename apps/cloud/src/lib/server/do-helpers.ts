@@ -38,8 +38,11 @@ export function compactMeta(meta: ConceptMeta): ToolConceptMeta {
 
 // ------------------------------------------------------ last accessed
 
-/** The access fields a public (anonymous) reader must never see. */
-const ACCESS_KEYS = new Set(["lastAccessedAt", "lastAccessedBy"]);
+/**
+ * The access fields a public (anonymous) reader must never see, including a
+ * task's decision acknowledgement time (a read receipt, SPEC.md "Decision flow").
+ */
+const ACCESS_KEYS = new Set(["lastAccessedAt", "lastAccessedBy", "decisionsAckedAt"]);
 
 /**
  * Deep copy of `data` without lastAccessedAt / lastAccessedBy anywhere

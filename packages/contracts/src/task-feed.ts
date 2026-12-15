@@ -29,6 +29,8 @@ export const taskFeedEventSchema = z
     concept: z.string().optional(),
     /** `decision`: what happened to it. */
     change: z.enum(DECISION_CHANGE_NAMES).optional(),
+    /** `decision` fanned out to a task in scope: the scope concept the decision is linked to. */
+    via: z.string().optional(),
     /** `lane`: the task's new lane, null when cleared. */
     lane: taskLaneSchema.nullable().optional(),
   })

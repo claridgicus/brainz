@@ -26,6 +26,10 @@ import {
   taskListResponseSchema,
   taskCreateResponseSchema,
   taskMoveResponseSchema,
+  taskDecisionsResponseSchema,
+  ackDecisionsOutputSchema,
+  type TaskDecisionsResponse,
+  type AckDecisionsOutput,
   inviteCreateResponseSchema,
   inviteListResponseSchema,
   publicEnableResponseSchema,
@@ -317,6 +321,17 @@ export function createApi(fetchFn: Fetch) {
       return request(taskMoveResponseSchema, `/api/vaults/${enc(vaultId)}/tasks/${enc(id)}`, {
         method: "PATCH",
         body: move,
+      });
+    },
+    /** The decisions a task inherits (SPEC.md "Decision flow"). */
+    taskDecisions(vaultId: string, id: string): Promise<TaskDecisionsResponse> {
+      return request(taskDecisionsResponseSchema, `/api/vaults/${enc(vaultId)}/tasks/${enc(id)}/decisions`);
+    },
+    /** Mark a task's new decisions as read (ack_decisions). */
+    ackDecisions(vaultId: string, id: string): Promise<AckDecisionsOutput> {
+      return request(ackDecisionsOutputSchema, `/api/vaults/${enc(vaultId)}/tasks/${enc(id)}/decisions/ack`, {
+        method: "POST",
+        body: {},
       });
     },
 

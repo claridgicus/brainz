@@ -132,10 +132,11 @@ Env/arg: vault dir via `--vault <dir>` or `BRAINZ_VAULT` (default cwd). Binary: 
 | tool | input | returns |
 |---|---|---|
 | `search_concepts` | `{query, mode?, product?, tags?, type?, limit?, notAccessedSince?}` | hits: id, title, type, score, snippet |
-| `get_concept` | `{id, accessedBy?}` | full markdown + meta + direct neighbors list (records an access, see Last accessed) |
+| `get_concept` | `{id, accessedBy?}` | full markdown + meta + direct neighbors list (records an access, see Last accessed); a task also gets `decisions` / `decisionsTotal` / `decisionsSince` (+ `decisionsAckedAt`), see Decision flow |
 | `get_related` | `{id, depth?, limit?, relations?}` | related nodes w/ distance & path relations |
-| `get_context` | `{query?, ids?, product?, depth?, tokenBudget?, accessedBy?}` | **the flagship**: assembled markdown bundle for injection into a coding agent's prompt |
-| `upsert_concept` | `{id?, title, body, type?, product?, tags?, relations?}` | saved concept meta |
+| `get_context` | `{query?, ids?, product?, depth?, tokenBudget?, accessedBy?}` | **the flagship**: assembled markdown bundle for injection into a coding agent's prompt; a task in `ids` adds a Decisions section (Decision flow) |
+| `upsert_concept` | `{id?, title, body, type?, product?, tags?, relations?}` | saved concept meta; a decision/constraint linked to nothing adds `warning` + `suggestedScopes` |
+| `ack_decisions` | `{taskId, by?}` | `{task, ackedAt, acked}`: marks the task's inherited decisions read (Decision flow) |
 | `link_concepts` | `{from, to, relation?}` | ok |
 | `list_concepts` | `{product?, type?, tag?, notAccessedSince?}` | metas |
 | `burndown` | `{scope?, from?, to?, bucket?, unit?, staleAfterHours?, metrics?}` | BurndownResult (see Burndown) |
@@ -161,6 +162,7 @@ Every tool in every registry (`MCP_TOOLS`, `PUBLIC_MCP_TOOLS`, `CLOUD_MCP_TOOLS`
 | `create_task` | — | — | — | creates a new task concept; never overwrites (an existing id is refused). `duplicateOf` only appends an "Also reported" section and merges tags/codeAreas/relations into the named task (and `reopen` reopens it if done) |
 | `take_task`, `complete_task` | — | — | — | task lifecycle transitions; `complete_task` appends an Outcome section |
 | `set_lane`, `clear_lane` | — | — | — | write one task's lane field and its `job-*` tags; title, body and lifecycle untouched |
+| `ack_decisions` | — | — | — | records one task's decision acknowledgement (side metadata, never the note) |
 | `onboard`, `sync` | — | — | — | `start`/`status` read; `complete` stamps onboarding/sync time and writes or appends the vault's own onboarding-summary note |
 | `signup` | — | — | ✓ | provisions a new workspace; with `email` it sends a claim email |
 | `sign_in` | — | — | ✓ | emails a magic sign-in link |
@@ -344,7 +346,7 @@ Local vaults don't have the feed or lanes yet (see "Known limitations").
 | `scope_added` / `scope_removed` | `scope`: a container id (epic, feature, iteration, … via `part_of`/`realizes`) or `tag:<tag>` | tag, epic, iteration and other membership changes |
 | `estimated` | `points` (null = cleared) | |
 | `edited` | `fields`: any of `title`, `body`, `type`, `status`, `product`, `codeAreas`, `startDate`, `endDate`, `relations` (non-membership edges, wiki-links included) | a task's other fields changed (complete_task's Outcome is a `body` edit) |
-| `decision` | `concept` (the decision/constraint id), `change`: `created` / `edited` (+ `fields`, which can also name `tags`: a decision has no lifecycle, so a tag flip such as `pending` → `approved` is an edit) / `linked` / `unlinked` / `deleted` | a `decision` or `constraint` linked to the task (an edge either way, typed or wiki-link) was written; one event per linked task. Linking from the task's side gives `linked` / `unlinked` too |
+| `decision` | `concept` (the decision/constraint id), `change`: `created` / `edited` (+ `fields`, which can also name `tags`: a decision has no lifecycle, so a tag flip such as `pending` → `approved` is an edit) / `linked` / `unlinked` / `deleted`; `via` (fan-out only): the scope it reached the task through | a `decision` or `constraint` linked to the task (an edge either way, typed or wiki-link) was written; one event per linked task. Linking from the task's side gives `linked` / `unlinked` too. A decision linked to a feature, epic, domain or other scope reaches every open or taken task inside it the same way, with `via` (see Decision flow) |
 | `lane` | `lane`: the new lane, or `null` when cleared | `set_lane` / `clear_lane` changed it |
 
 Every event has `at` (ISO) and `task`. Events are returned in **append order** (the order they were recorded), which is the cursor order; `at` normally rises with it. Synthesized pre-log events that burndown persists (`backfilled: true`) never appear in the feed.
@@ -355,6 +357,21 @@ Every event has `at` (ISO) and `task`. Events are returned in **append order** (
 - **Retention.** The VaultDO keeps the whole log today (burndown needs it); the reset rule covers a future prune.
 - **Filters** (AND-ed). `tags`: the task carries one of them now, or the event adds/removes one (`scope: "tag:<t>"`). `epic` (any container id): the task is in its burndown closure now, or the event moves it in or out. An unknown `epic` is an error (MCP `isError`, REST 404). A deleted task's events match only through a scope event.
 - **Annotations.** `task_events`: readOnly ✓, destructive —, openWorld —. It is not in `PUBLIC_VAULT_READ_TOOL_NAMES` (like `list_tasks`).
+
+## Decision flow
+
+Decisions follow tasks through the graph (Brainz decision `decision-graph-run-orchestration`, point 3): when a task is taken or read, the decisions and constraints governing it **and its ancestors** come with it, and a decision recorded later reaches every open or taken task it affects, flagged as new. Single source: engine `decisions.ts` (pure); shapes: contracts `decisions.ts`.
+
+- **Inherited decisions.** A task inherits every `decision` / `constraint` concept linked to the task itself or to an **ancestor**: any concept reached up its `part_of` / `realizes` edges (feature → epic → domain), breadth-first, cycle-safe, at most 6 hops, never walking through a decision. "Linked" is any edge in either direction (typed relation or wiki-link). Each entry (`InheritedDecision`) carries `id, title, type, status, from` (the task or ancestor it came through, nearest wins), `relation`, `depth` (0 = the task), `at` (the decision's last write: `updatedAt`, else `createdAt`; locally the note's file mtime) and, when it supersedes others, `supersedes`. Ordered newest first (undated last), then nearest, then id; capped at 30 (`decisionsTotal` counts all). The whole list is marked before the cap, and the cap keeps every new decision (`capDecisions`), so an old decision linked late is never cut.
+- **Supersede.** `A supersedes B` (or `B superseded_by A`), both decisions/constraints, folds B under its newest successor: the successor is listed instead (on B's path when it isn't linked to the scope itself) with B in `supersedes`. A supersede cycle keeps both.
+- **New since.** A task's **mark** is the later of its `takenAt` (while `taken`) and its last acknowledgement; done tasks and never-taken, never-acked tasks have none. A decision is **new** (`new: true`, listed in `decisionsSince`) when its `at` is after the mark, or (cloud) a `decision` feed event delivered it, or a decision it folds, to the task after the mark (unlinked/deleted events don't count). Locally there is no feed, so a link added from the scope's side alone is not flagged.
+- **take_task** returns `decisions`, `decisionsTotal` and `decisionsSince` and prepends a `## Decisions (inherited)` section to `context.markdown` (one line per decision: title, id, type, day, where it came from, **NEW**, folded predecessors). `decisionsSince` is measured from the mark **before** this claim (a reclaimed stale claim, or a re-take after an ack); a first take has none.
+- **Token budget.** Decisions sections count against the briefing's budget (`fitDecisionsSections`): together they take at most half of it (an equal share per task), dropping old decisions before new ones and saying "…and N more"; the briefing is assembled in what is left. `truncated` is true when either part was cut, and `approxTokens` covers both. take_task's budget is 4000.
+- **get_concept** on a task adds the same fields plus `decisionsAckedAt`; **get_context** prepends a Decisions section for each task passed in `ids` (at most 3; headed `Decisions for <title> (<id>)` when more than one). **list_tasks** adds `decisionCount` and `newDecisionCount` per task when non-zero.
+- **ack_decisions `{taskId, by?}`** records `{at: now, by}` for the task (one row per task, latest wins) and returns `{task, ackedAt, acked}` (the ids that were new). Unknown id or non-task ⇒ error. Acks are side metadata (table `decision_ack`, like `concept_access`): never in the note. Locally they live in the derived `.brainz/` index; deleting it only re-flags decisions as new. Deleting the task drops its ack.
+- **Fan-out (cloud).** Every write that records the task diff also compares the written concept's **scope links**: `scope>decision` pairs for edges (either way) between an existing decision/constraint and an existing scope (any type but task, decision or constraint). Each pair added ⇒ `decision` `created` (new decision) / `linked`; removed ⇒ `deleted` / `unlinked`; kept while the decision's fields changed ⇒ `edited` (+ `fields`). The event goes to every open or taken task in the scope's burndown closure, with **`via: <scope>`**, once per task and decision per write, skipping a task that already got the direct-link event. This is the hook other runners subscribe to through the feed.
+- **Write-path nudges.** `upsert_concept` writing a decision/constraint that has no edge to any existing concept adds `warning` and `suggestedScopes` (up to 3 features, epics, stories, domains or tasks from a search on its title and body head). `complete_task` whose outcome matches `decided` / `chose` (`DECISION_OUTCOME_RE`) adds a `warning` and the task's nearest ancestors as `suggestedScopes`. Wording describes, doesn't steer (directory policy).
+- **Teaching.** The session primer (`sessionInstructions`) and the neutral `serverInstructions` describe inherited decisions, `decisionsSince` and `ack_decisions`; so do the `take_task`, `get_concept`, `get_context`, `upsert_concept`, `complete_task`, `list_tasks` and `task_events` descriptions.
 
 ## brainz-orchestrate plugin (`integrations/claude-code/brainz-orchestrate`)
 

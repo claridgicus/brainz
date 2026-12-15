@@ -141,6 +141,7 @@ export {
   diffFeedEvents,
   encodeFeedCursor,
   feedLimit,
+  feedEditedFields,
   feedLineCheck,
   feedSnapshot,
   isLifecycleEvent,
@@ -271,3 +272,35 @@ export { validateGraph } from "./validate.js";
 export type { GraphIssue, GraphValidation } from "./validate.js";
 
 export * from "./git/index.js";
+
+export {
+  DECISION_ACK_TABLE_SQL,
+  DECISION_FLOW_CONTEXT_TASKS,
+  DECISION_FLOW_MAX,
+  DECISION_FLOW_MAX_HOPS,
+  DECISION_OUTCOME_RE,
+  DecisionGraph,
+  SCOPE_SUGGESTION_TYPES,
+  capDecisions,
+  decisionScopeLinks,
+  decisionsMark,
+  decisionsSection,
+  fanOutDecisionEvents,
+  fitDecisionsSections,
+  inheritedDecisions,
+  isDecisionType,
+  latestDeliveries,
+  liveTasksInScope,
+  markNewDecisions,
+  outcomeDecisionWarning,
+  taskScopeSuggestions,
+  unlinkedDecisionWarning,
+  withDecisionsSection,
+} from "./decisions.js";
+export type {
+  DecisionFlow,
+  DecisionFlowConcept,
+  InheritedDecision,
+  ScopeLinkState,
+  ScopeSuggestion,
+} from "./decisions.js";

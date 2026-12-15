@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { ACCESS_TABLE_SQL } from "@brainz/engine";
+import { ACCESS_TABLE_SQL, DECISION_ACK_TABLE_SQL } from "@brainz/engine";
 
 export function openDb(path: string): Database.Database {
   const db = new Database(path);
@@ -77,5 +77,8 @@ export function openDb(path: string): Database.Database {
   // Last accessed (SPEC.md "Last accessed"): side metadata, never in the notes.
   // Lives in the derived index, so deleting .brainz/ forgets it.
   db.exec(ACCESS_TABLE_SQL);
+  // Decision acknowledgements (SPEC.md "Decision flow"): read receipts, side
+  // metadata like access. Forgotten with .brainz/, which only re-flags decisions new.
+  db.exec(DECISION_ACK_TABLE_SQL);
   return db;
 }

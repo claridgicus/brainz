@@ -76,6 +76,7 @@ describe("tool registration", () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([
+      "ack_decisions",
       "burndown",
       "clear_lane",
       "complete_task",

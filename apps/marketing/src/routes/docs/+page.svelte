@@ -205,8 +205,8 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
 			description:
 				"Read the vault's task events in the order they were recorded: created, taken, released, done, " +
 				"reopened, scope_added / scope_removed (tags, epics, iterations), estimated, deleted, edited " +
-				"(task fields changed), decision (a decision or constraint linked to the task was created, " +
-				"edited, linked, unlinked or deleted) and lane (set_lane / clear_lane). Pass the returned " +
+				"(task fields changed), decision (a decision or constraint linked to the task, or to a feature, " +
+				"epic or domain the task is in, was created, edited, linked, unlinked or deleted) and lane (set_lane / clear_lane). Pass the returned " +
 				"`cursor` back as `since` to get only what happened after it; `hasMore` means another page is " +
 				"ready. `reset: true` means `since` is no longer valid: no events are returned, and `cursor` is " +
 				"the current head. `tags` and `epic` filter by the task. Read-only.",
@@ -236,7 +236,9 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
 				"it to claim the next open task (oldest open by createdAt then id). Atomically flips the task to " +
 				"\"taken\" and records takenBy/takenAt; errors if it's already taken or done. Returns the task and " +
 				"a get_context-style briefing for its part_of domain plus the concepts it realizes / is " +
-				"governed_by (with code_areas). complete_task marks it done.",
+				"governed_by (with code_areas). It also lists the decisions and constraints the task inherits " +
+				"from itself and its ancestors (feature, epic, domain), newest first, each naming where it came " +
+				"from. complete_task marks it done.",
 		},
 		{
 			name: "complete_task",
@@ -279,6 +281,14 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
 				"codeAreas pointing at where the work lands. Use when you discover work that isn't reflected in " +
 				"the codebase yet (a gap, a needed fix, a follow-up). The task then shows up in list_tasks / " +
 				"take_task and on the Kanban board.",
+		},
+		{
+			name: "ack_decisions",
+			title: "Acknowledge a task's decisions",
+			description:
+				"Mark the decisions a task inherits as read: the ones new since it was taken (or last " +
+				"acknowledged) stop being flagged new on take_task, get_concept and the board. Returns the ids " +
+				"that were new.",
 		},
 	];
 </script>

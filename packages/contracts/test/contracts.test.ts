@@ -55,7 +55,16 @@ import {
 } from "../src/index.js";
 
 describe("CONTRACTS_VERSION", () => {
-  it('is "33"', () => {
+  it('is "34"', () => {
+    // 34: decision flow — take_task output gains decisions / decisionsTotal /
+    //     decisionsSince (+ decisionsAckedAt), get_concept gains them optionally
+    //     (tasks), list_tasks meta gains decisionCount / newDecisionCount,
+    //     upsert_concept / complete_task output gain warning / suggestedScopes,
+    //     feed events gain `via`; new `ack_decisions` tool
+    //     (ackDecisionsInputSchema / ackDecisionsOutputSchema), REST GET
+    //     .../tasks/:id/decisions (taskDecisionsResponseSchema) and POST
+    //     .../tasks/:id/decisions/ack. Breaking: take_task's decision fields
+    //     are required.
     // 33: `graph.typeFilters` pref drops its 64-entry / 64-char caps (only the
     //     value byte cap bounds it), so vaults with many or long custom types save.
     // 32: last accessed — concept meta (conceptMetaSchema, toolConceptMetaSchema,
@@ -141,7 +150,7 @@ describe("CONTRACTS_VERSION", () => {
     //     MCP tool (remove a concept + its edges; idempotent no-op on missing id).
     // 8: Wave M — vault membership & email invites (role on vault shapes,
     //    member/invite schemas + endpoints).
-    expect(CONTRACTS_VERSION).toBe("33");
+    expect(CONTRACTS_VERSION).toBe("34");
   });
 });
 
@@ -169,6 +178,7 @@ describe("MCP_TOOLS registry", () => {
       "take_task",
       "complete_task",
       "create_task",
+      "ack_decisions",
     ]);
   });
 

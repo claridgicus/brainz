@@ -104,6 +104,7 @@ Concept writes parse the submitted markdown body with engine's `parseNote` (wiki
 - `GET .../graph` → nodes+edges (pending nodes flagged, same shape as packages/web /api/graph)
 - `GET .../burndown?scope=&from=&to=&bucket=&unit=&staleAfterHours=&metrics=` → BurndownResult (see "Burndown")
 - `GET .../task-events?since=&limit=&tags=&epic=` → the task event feed; `PUT|DELETE .../tasks/:id/lane` → set / clear a task's lane (see "Task event feed and lanes")
+- `GET .../tasks/:id/decisions` (viewer+) → a task's inherited decisions; `POST .../tasks/:id/decisions/ack` (editor+, body `{by?}` optional) → ack_decisions (see "Decision flow (cloud)")
 - `GET /api/prefs`, `PUT|DELETE /api/prefs/:key` (session only) → the signed-in account's view preferences (see "View preferences")
 - `GET /api/keys/self` (bearer only) → `{vaultId, vaultSlug, vaultName, keyName}`: the vault a key belongs to, for scripts that hold only a key
 - `POST .../tasks` (session, editor+) runs the create_task guard: 201 created/forced, 200 merged, 409 with `createTaskConflictSchema` (it carries `error`, so it is also an `{error}` body); `GET/PATCH .../task-guard` reads (viewer+) / changes (editor+) the guard settings (see "create_task guard (cloud)")
@@ -234,6 +235,17 @@ The rules are SPEC.md "Last accessed"; this is the cloud side.
 - **Who is recorded.** A `bz_` key's reads record the key's **name**; an OAuth connection's, the user's **display name** (looked up once per request, only when a read records); a dashboard session's REST reads, the signed-in user's name. An explicit `accessedBy` (MCP `get_concept` / `get_context`, REST context body) wins, and `take_task` records its `takenBy`.
 - **Public reads record nothing and show nothing.** The public-token MCP surface and `/api/public/:token/…` routes (and the `/public/:token` page) never write an access (an anonymous viewer never writes to the vault, not even side metadata); a public context call's `accessedBy` is dropped. They also never return `lastAccessedAt` / `lastAccessedBy`: `redactAccess` (do-helpers) strips them from public REST responses and the graph, and the public MCP server (`redactAccess: true`) from every JSON result, so a member's or key's name is never published to whoever holds the link. The public MCP surface also refuses `notAccessedSince` (`isError`) on `list_concepts` / `search_concepts`, and the public REST search doesn't forward it, since the filter would let a link holder binary-search each concept's access time. Internal reads (support inbox, onboarding) pass no accessor and record nothing.
 - **UI.** The concept panel shows "Last accessed 3d ago by herdr:radial" (or "Never accessed"): the access before this one, since opening the panel is itself recorded. The board has a "Not accessed in" chip group (Any / 7d / 30d / 90d) and the graph a "Not accessed in" select (any time / 7 / 30 / 90 days); both keep never-accessed concepts. The graph filter drops pending nodes and keeps only edges between shown nodes. Helpers: `$lib/last-accessed.ts`.
+
+### Decision flow (cloud)
+
+The rules are SPEC.md "Decision flow"; this is the cloud side. In flight on lane `decision-flow`.
+
+- **Storage.** VaultDO schema v14 adds the `decision_ack` side table (`task` PK, `at`, `by`; engine `DECISION_ACK_TABLE_SQL`; additive, fresh vaults create it at init). An ack never touches the concept row. Deleting a task drops its ack.
+- **Reads.** `getConcept(id, {decisions: true})` (MCP `get_concept` only; the REST concept routes keep `apiConceptSchema`) adds the decision fields on a task. `takeTask` computes the prior mark from the row and ack before it claims. `listTasks` builds one `DecisionGraph` and reads the `decision` events after the earliest mark once. `#deliveries` reads `task_event` rows of kind `decision` for the task after its mark (`data.concept`, `data.change`).
+- **Fan-out.** `TaskState` carries the written concept's scope links (`#scopeLinkState`); `#recordTaskDiff` appends `fanOutDecisionEvents` after the direct feed events, in the same transaction, with `via` stored in `task_event.data`.
+- **REST.** `GET /api/vaults/:vaultId/tasks/:id/decisions` (viewer+, session or bearer) → `taskDecisionsResponseSchema`; `POST .../tasks/:id/decisions/ack` (editor+; empty body or `{by?}`, default the caller's name or key name) → `ackDecisionsOutputSchema`. Unknown id ⇒ 404, not a task ⇒ 400.
+- **Public surfaces.** `decisionsAckedAt` is redacted with the access fields (`redactAccess`): a read receipt is not published. `ack_decisions` is a write, so it is not in `PUBLIC_VAULT_READ_TOOL_NAMES`.
+- **UI.** Board cards show "N decisions" when a task inherits any, with an accent dot when some are new since it was taken (`decisionCount` / `newDecisionCount` from the polled task list). The concept panel (board and graph workspace) shows a Decisions section for a task: each decision with where it came from (on this task / via <ancestor>), a "new" tag, folded predecessors, and a "Mark read" button for editors that calls the ack route.
 
 ### Epics (cloud)
 

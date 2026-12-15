@@ -2,7 +2,7 @@
 	import Icon from "$lib/components/Icon.svelte";
 	// Right-hand concept panel: rendered markdown body (sanitized — see
 	// $lib/markdown), meta badges, incoming/outgoing edges, edit/delete.
-	import type { ApiConcept, Edge, GraphNode } from "@brainz/contracts";
+	import type { ApiConcept, Edge, GraphNode, TaskDecisionsResponse } from "@brainz/contracts";
 	import { TYPE_PAINT, colorForType } from "$lib/graph-data";
 	import { TASK_CLAIM_TTL_MS, claimHeartbeat, isClaimFresh } from "@brainz/engine";
 	import type { PathEntry } from "$lib/graph-radial";
@@ -19,6 +19,8 @@
 		titleFor,
 		focused,
 		readonly: isReadonly = false,
+		decisions = null,
+		onackdecisions,
 		onfocustoggle,
 		onnavigate,
 		onedit,
@@ -41,6 +43,10 @@
 		focused: boolean;
 		/** Viewer role: hide the Edit/Delete affordances (server enforces too). */
 		readonly?: boolean;
+		/** A task's inherited decisions (SPEC.md "Decision flow"); null = not loaded / not a task. */
+		decisions?: TaskDecisionsResponse | null;
+		/** Mark the task's new decisions read; absent = no button (viewers). */
+		onackdecisions?: () => void;
 		onfocustoggle: () => void;
 		onnavigate: (id: string) => void;
 		onedit: () => void;
@@ -158,6 +164,37 @@
 			<div class="md" onclick={onBodyClick} role="presentation">{@html bodyHtml}</div>
 		{/if}
 	</div>
+
+	{#if decisions && decisions.decisionsTotal > 0}
+		{@const fresh = decisions.decisionsSince.length}
+		<section class="decisions" aria-label="Inherited decisions" data-testid="task-decisions">
+			<h3>
+				Decisions ({decisions.decisionsTotal})
+				{#if fresh > 0}<span class="new-decision-dot" title="{fresh} new since taken"></span><span class="new-count">{fresh} new</span>{/if}
+			</h3>
+			<ul>
+				{#each decisions.decisions as d (d.id)}
+					<li class:new={d.new}>
+						<span class="dot" style="background:{colorForType(d.type, colors)}"></span>
+						<button type="button" class="edge-target" onclick={() => onnavigate(d.id)}>{d.title}</button>
+						<span class="via">
+							{#if d.depth === 0}on this task{:else}via <button type="button" class="edge-target" onclick={() => onnavigate(d.from)}>{titleFor(d.from)}</button>{/if}
+						</span>
+						{#if d.new}<span class="new-tag">new</span>{/if}
+						{#if d.supersedes && d.supersedes.length > 0}
+							<span class="supersedes">supersedes {d.supersedes.map((x) => titleFor(x)).join(", ")}</span>
+						{/if}
+					</li>
+				{/each}
+			</ul>
+			{#if decisions.decisionsTotal > decisions.decisions.length}
+				<p class="muted">…and {decisions.decisionsTotal - decisions.decisions.length} more.</p>
+			{/if}
+			{#if fresh > 0 && onackdecisions && !isReadonly}
+				<button type="button" class="btn btn-ghost btn-sm" onclick={onackdecisions} data-testid="ack-decisions">Mark read</button>
+			{/if}
+		</section>
+	{/if}
 
 	{#if vaultPath}
 		<section class="vault-path" aria-label="Path to the vault" data-testid="vault-path">
@@ -295,6 +332,70 @@
 	}
 	.body {
 		flex: 1;
+	}
+	/* Inherited decisions (SPEC.md "Decision flow"): the vault-path rhythm. */
+	.decisions {
+		border-top: 1px solid var(--border);
+		padding-top: 10px;
+		margin-top: 14px;
+	}
+	.decisions h3 {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		font: 700 11.5px/1.2 var(--font-sans);
+		text-transform: uppercase;
+		letter-spacing: 0.07em;
+		color: var(--text-dim);
+		margin: 12px 0 6px;
+	}
+	.decisions .new-count {
+		color: var(--accent);
+		letter-spacing: 0.04em;
+	}
+	.decisions ul {
+		list-style: none;
+		margin: 0 0 8px;
+		padding: 0;
+	}
+	.decisions li {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 4px 8px;
+		font-size: 13px;
+		padding: 3px 0;
+	}
+	.decisions li.new {
+		font-weight: 600;
+	}
+	.decisions .dot {
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		flex: none;
+	}
+	.decisions .via,
+	.decisions .supersedes {
+		font-size: 12px;
+		color: var(--text-faint);
+	}
+	.decisions .supersedes {
+		flex-basis: 100%;
+		padding-left: 16px;
+	}
+	.decisions .new-tag {
+		font: 700 10.5px/1 var(--font-sans);
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+		color: var(--accent);
+	}
+	.new-decision-dot {
+		width: 7px;
+		height: 7px;
+		border-radius: 50%;
+		background: var(--accent);
+		flex: none;
 	}
 	.vault-path {
 		border-top: 1px solid var(--border);

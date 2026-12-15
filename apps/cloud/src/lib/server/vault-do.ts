@@ -51,6 +51,29 @@ import {
   selectFeedPage,
   taskFeedFilter,
   DECISION_TYPES,
+  DECISION_ACK_TABLE_SQL,
+  DECISION_FLOW_CONTEXT_TASKS,
+  DECISION_OUTCOME_RE,
+  DecisionGraph,
+  SCOPE_SUGGESTION_TYPES,
+  capDecisions,
+  decisionScopeLinks,
+  decisionsMark,
+  fanOutDecisionEvents,
+  feedEditedFields,
+  fitDecisionsSections,
+  isDecisionType,
+  latestDeliveries,
+  liveTasksInScope,
+  markNewDecisions,
+  outcomeDecisionWarning,
+  taskScopeSuggestions,
+  unlinkedDecisionWarning,
+  withDecisionsSection,
+  type DecisionFlowConcept,
+  type InheritedDecision,
+  type ScopeLinkState,
+  type ScopeSuggestion,
   TASK_FEED_MAX_SCAN,
   type FeedEntry,
   type FeedSnapshot,
@@ -143,7 +166,7 @@ import {
   type KillSwitch,
 } from "./dream-budget";
 
-const SCHEMA_VERSION = 13;
+const SCHEMA_VERSION = 14;
 const EMBEDDING_MODEL = "@cf/baai/bge-base-en-v1.5";
 
 /**
@@ -285,6 +308,22 @@ interface TaskState {
   snap: TaskSnapshot | null;
   /** Feed snapshot; null unless a task or decision/constraint. */
   feed: FeedSnapshot | null;
+  /** Decision ↔ scope links touching the concept (decision flow fan-out). */
+  scope: ScopeLinkState;
+}
+
+/** The decision fields of a task read (contracts decisionFlowFields). */
+export interface TaskDecisionFields {
+  decisions: InheritedDecision[];
+  decisionsTotal: number;
+  decisionsSince: string[];
+  decisionsAckedAt?: string;
+}
+
+/** The write-path nudge (contracts decisionNudgeFields). */
+export interface DecisionNudge {
+  warning?: string;
+  suggestedScopes?: ScopeSuggestion[];
 }
 
 async function sha256Hex(text: string): Promise<string> {
@@ -373,6 +412,7 @@ export class VaultDO {
       this.#createDreamTable();
       this.#createTaskEventTable();
       this.#sql.exec(ACCESS_TABLE_SQL);
+      this.#sql.exec(DECISION_ACK_TABLE_SQL);
       if (this.#metaGet("embeddings") === null) this.#metaSet("embeddings", "ready");
     } else {
       // Gated additive migrations for pre-existing vaults. Never edit past
@@ -477,6 +517,11 @@ export class VaultDO {
         // concept columns: access is read-side metadata, never content
         // (decision-git-native-datamodel). Additive; starts empty.
         this.#sql.exec(ACCESS_TABLE_SQL);
+      }
+      if (version < 14) {
+        // v13 → v14: decision acknowledgements (SPEC.md "Decision flow"). A
+        // side table like concept_access: a read receipt, never content.
+        this.#sql.exec(DECISION_ACK_TABLE_SQL);
       }
     }
     // Idempotent seed: if the registry table exists but is empty (fresh vault or
@@ -800,10 +845,10 @@ export class VaultDO {
           return json(this.deleteConcept(String(args.id ?? "")));
         case "getConcept":
           return json(
-            this.getConcept(
-              String(args.id ?? ""),
-              typeof args.accessedBy === "string" ? { accessedBy: args.accessedBy } : {},
-            ),
+            this.getConcept(String(args.id ?? ""), {
+              ...(typeof args.accessedBy === "string" ? { accessedBy: args.accessedBy } : {}),
+              ...(args.decisions === true ? { decisions: true } : {}),
+            }),
           );
         case "list":
           return json(this.list(args as ListArgs));
@@ -849,6 +894,10 @@ export class VaultDO {
           );
         case "clearLane":
           return json(await this.clearLane(args as { id: string }));
+        case "taskDecisions":
+          return json(this.taskDecisions(args as { id: string }));
+        case "ackDecisions":
+          return json(this.ackDecisions(args as { id: string; by?: string }));
         case "listTypes":
           return json(this.listTypes());
         case "createType":
@@ -917,7 +966,7 @@ export class VaultDO {
 
   // ------------------------------------------------------------------ writes
 
-  async upsertConcept(input: UpsertInput): Promise<{ concept: WireConcept }> {
+  async upsertConcept(input: UpsertInput): Promise<{ concept: WireConcept } & DecisionNudge> {
     const title = input.title?.trim();
     if (!title) throw new Error("upsertConcept requires a non-empty title");
     const id = input.id?.trim() || slugify(title);
@@ -941,7 +990,7 @@ export class VaultDO {
 
     const saved = this.#getRow(id);
     if (!saved) throw new Error(`failed to store concept: ${id}`);
-    return { concept: this.#rowToWire(saved) };
+    return { concept: this.#rowToWire(saved), ...(await this.#unlinkedDecisionNudge(saved)) };
   }
 
   /**
@@ -1109,6 +1158,7 @@ export class VaultDO {
     this.#sql.exec(`DELETE FROM edge WHERE from_id = ?`, id);
     this.#sql.exec(`DELETE FROM embedding WHERE concept_id = ?`, id);
     this.#sql.exec(`DELETE FROM concept_access WHERE id = ?`, id);
+    this.#sql.exec(`DELETE FROM decision_ack WHERE task = ?`, id);
     this.#accessThrottle.forget(id);
     this.#recordTaskDiff(before, null, new Date().toISOString());
     return { ok: true, deleted: true };
@@ -1303,12 +1353,13 @@ export class VaultDO {
    * One concept + its neighbors. With `accessedBy` the read is recorded as an
    * access (SPEC.md "Last accessed") AFTER the result is built, so the result
    * carries the access before this one. Without it (public reads) nothing is
-   * recorded.
+   * recorded. With `decisions` a task also carries the decisions it inherits
+   * (SPEC.md "Decision flow"; get_concept asks, the REST concept routes don't).
    */
   getConcept(
     id: string,
-    opts: { accessedBy?: string } = {},
-  ): { concept: (WireConcept & { neighbors: WireNeighbor[] }) | null } {
+    opts: { accessedBy?: string; decisions?: boolean } = {},
+  ): { concept: (WireConcept & { neighbors: WireNeighbor[] } & Partial<TaskDecisionFields>) | null } {
     const row = this.#getRow(id);
     if (!row) return { concept: null };
     const neighbors = bfsRelated(this.#edges(), id, { depth: 1 }, (nid) => this.#getMeta(nid)).map(
@@ -1321,7 +1372,11 @@ export class VaultDO {
         };
       },
     );
-    const concept = { ...this.#rowToWire(row), neighbors };
+    const concept = {
+      ...this.#rowToWire(row),
+      neighbors,
+      ...(opts.decisions && row.type === "task" ? this.#taskDecisions(id) : {}),
+    };
     if (opts.accessedBy !== undefined) this.recordAccess([id], opts.accessedBy);
     return { concept };
   }
@@ -1379,7 +1434,7 @@ export class VaultDO {
    * Each `taken` task carries a computed `staleClaim` flag (claim past the TTL). */
   listTasks(filter: { taskStatus?: TaskStatus; domain?: string } = {}): {
     count: number;
-    tasks: (ReturnType<typeof compactMeta> & { staleClaim?: boolean })[];
+    tasks: (ReturnType<typeof compactMeta> & { staleClaim?: boolean; decisionCount?: number; newDecisionCount?: number })[];
   } {
     const now = Date.now();
     // Only the metadata columns (never body, relations or hash), and only the
@@ -1413,7 +1468,14 @@ export class VaultDO {
           m.taskStatus === "taken" && isClaimStale(claimHeartbeat(m.takenAt, m.lane), now, CLAIM_TTL_MS);
         return stale ? { ...compact, staleClaim: true } : compact;
       });
-    return { count: tasks.length, tasks };
+    // Decision flow counts (SPEC.md "Decision flow"), present when non-zero.
+    const counts = this.#taskDecisionCounts(tasks.map((t) => t.id));
+    const withCounts = tasks.map((t) => {
+      const c = counts.get(t.id);
+      if (!c) return t;
+      return { ...t, decisionCount: c.count, ...(c.fresh > 0 ? { newDecisionCount: c.fresh } : {}) };
+    });
+    return { count: withCounts.length, tasks: withCounts };
   }
 
   /** A row's claim heartbeat: the later of taken_at and its lane's updatedAt (engine claimHeartbeat). */
@@ -1436,7 +1498,7 @@ export class VaultDO {
       truncated: boolean;
       approxTokens: number;
     };
-  }> {
+  } & TaskDecisionFields> {
     const now = Date.now();
     let row: ConceptRow | null;
     if (args.id) {
@@ -1472,6 +1534,12 @@ export class VaultDO {
     const takenBy = args.takenBy?.trim() || "an agent";
     const takenAt = new Date().toISOString();
     const target = row;
+    // "New since" for this take is measured from the previous claim or
+    // acknowledgement (a reclaimed stale claim, a re-take); a first take has none.
+    const priorMark = decisionsMark(
+      { taskStatus: target.task_status ?? "open", ...(target.taken_at ? { takenAt: target.taken_at } : {}) },
+      this.#decisionAck(target.id)?.at,
+    );
     this.#atomic(() => {
       const before = this.#taskState(target.id);
       this.#sql.exec(
@@ -1494,7 +1562,21 @@ export class VaultDO {
     for (const rel of ["part_of", "realizes", "governed_by"]) {
       for (const target of relations[rel] ?? []) seedIds.push(target);
     }
-    const context = this.#assemble(seedIds, 1, 4000);
+    // The Decisions section counts against the briefing's 4000-token budget.
+    const decisions = this.#taskDecisions(claimed.id, { mark: priorMark });
+    const fit = fitDecisionsSections(
+      [{ flow: { decisions: decisions.decisions, total: decisions.decisionsTotal } }],
+      (cid) => this.#getRow(cid)?.title,
+      4000,
+    );
+    const assembled = this.#assemble(seedIds, 1, fit.remaining);
+    const markdown = withDecisionsSection(assembled.markdown, fit.section);
+    const context = {
+      ...assembled,
+      markdown,
+      truncated: assembled.truncated || fit.truncated,
+      approxTokens: Math.ceil(markdown.length / 4),
+    };
 
     const meta = this.#rowToMeta(claimed);
     // The claimed task and its briefing count as accessed by the claimer,
@@ -1508,6 +1590,7 @@ export class VaultDO {
       },
       body: claimed.body,
       context,
+      ...decisions,
     };
   }
 
@@ -1515,7 +1598,7 @@ export class VaultDO {
   async completeTask(args: { id: string; outcome: string }): Promise<{
     task: ReturnType<typeof compactMeta> & { createdAt?: string; updatedAt?: string };
     reminder: string;
-  }> {
+  } & DecisionNudge> {
     const outcome = args.outcome?.trim();
     // The new body derives from the stored one, and hashing it is async: hash,
     // then re-read and write synchronously only if the row is still the one
@@ -1564,7 +1647,201 @@ export class VaultDO {
         ...(meta.updatedAt !== undefined ? { updatedAt: meta.updatedAt } : {}),
       },
       reminder: TASK_COMPLETE_REMINDER,
+      ...this.#outcomeDecisionNudge(saved.id, outcome ?? ""),
     };
+  }
+
+  // ----------------------------------------------------------- decision flow
+
+  /** Every concept's decision-flow fields, in one query (SPEC.md "Decision flow"). */
+  #flowMetas(): Map<string, DecisionFlowConcept> {
+    const map = new Map<string, DecisionFlowConcept>();
+    const rows = this.#sql
+      .exec<{
+        id: string;
+        title: string;
+        type: string;
+        status: string;
+        task_status: string | null;
+        taken_at: string | null;
+        created_at: string | null;
+        updated_at: string | null;
+      }>(`SELECT id, title, type, status, task_status, taken_at, created_at, updated_at FROM concept`)
+      .toArray();
+    for (const r of rows) {
+      map.set(r.id, {
+        id: r.id,
+        title: r.title,
+        type: r.type,
+        status: r.status,
+        ...(r.type === "task" ? { taskStatus: r.task_status ?? "open" } : {}),
+        ...(r.taken_at ? { takenAt: r.taken_at } : {}),
+        ...(r.created_at ? { createdAt: r.created_at } : {}),
+        ...(r.updated_at ? { updatedAt: r.updated_at } : {}),
+      });
+    }
+    return map;
+  }
+
+  #decisionGraph(metas: Map<string, DecisionFlowConcept> = this.#flowMetas()): DecisionGraph {
+    return new DecisionGraph(this.#edges(), (id) => metas.get(id));
+  }
+
+  /** A task's last decision acknowledgement. */
+  #decisionAck(task: string): { at: string; by: string } | undefined {
+    return this.#sql
+      .exec<{ at: string; by: string }>(`SELECT at, by FROM decision_ack WHERE task = ?`, task)
+      .toArray()[0];
+  }
+
+  /**
+   * A task's inherited decisions with the ones new since its mark flagged.
+   * `markOverride` replaces the stored mark (take_task measures from the
+   * claim before its own).
+   */
+  #taskDecisions(
+    id: string,
+    markOverride?: { mark: string | undefined },
+    graph?: DecisionGraph,
+    metas?: Map<string, DecisionFlowConcept>,
+  ): TaskDecisionFields {
+    const allMetas = metas ?? this.#flowMetas();
+    const g = graph ?? this.#decisionGraph(allMetas);
+    const meta = allMetas.get(id);
+    const ack = this.#decisionAck(id);
+    const mark = markOverride ? markOverride.mark : meta ? decisionsMark(meta, ack?.at) : undefined;
+    // Mark the whole list, then cap: a new decision never falls outside the cap.
+    const flow = g.inherited(id, Number.POSITIVE_INFINITY);
+    const delivered = mark !== undefined ? this.#deliveries(id, mark) : undefined;
+    const marked = markNewDecisions(flow.decisions, mark, delivered);
+    return {
+      decisions: capDecisions(marked.decisions),
+      decisionsTotal: flow.total,
+      decisionsSince: marked.since,
+      ...(ack ? { decisionsAckedAt: ack.at } : {}),
+    };
+  }
+
+  /** The `decision` events delivered to one task after `mark`, latest per decision. */
+  #deliveries(task: string, mark: string): Map<string, string> {
+    const rows = this.#sql
+      .exec<{ at: string; data: string | null }>(
+        `SELECT at, data FROM task_event WHERE task = ? AND kind = 'decision' AND at > ?`,
+        task,
+        mark,
+      )
+      .toArray();
+    return latestDeliveries(rows.map((r) => ({ at: r.at, ...decisionEventData(r.data) })));
+  }
+
+  /** GET .../tasks/:id/decisions: a task's inherited decisions. Unknown ⇒ 404, not a task ⇒ 400. */
+  taskDecisions(args: { id: string }): { task: string } & TaskDecisionFields {
+    const row = this.#getRow(args.id);
+    if (!row) throw new NotFoundError(`no task with id "${args.id}"`);
+    if (row.type !== "task") throw new Error(`concept "${args.id}" is not a task`);
+    return { task: row.id, ...this.#taskDecisions(row.id) };
+  }
+
+  /**
+   * ack_decisions: record that the task's decisions have been read. Returns
+   * the ids that were new. Unknown ⇒ 404, not a task ⇒ 400.
+   */
+  ackDecisions(args: { id: string; by?: string }): { task: string; ackedAt: string; acked: string[] } {
+    const row = this.#getRow(args.id);
+    if (!row) throw new NotFoundError(`no task with id "${args.id}"`);
+    if (row.type !== "task") throw new Error(`concept "${args.id}" is not a task`);
+    const { decisionsSince } = this.#taskDecisions(row.id);
+    // Marks compare strictly (`at > mark`): a write in the same millisecond as the ack counts as read.
+    const ackedAt = new Date().toISOString();
+    this.#sql.exec(
+      `INSERT INTO decision_ack (task, at, by) VALUES (?, ?, ?)
+       ON CONFLICT(task) DO UPDATE SET at = excluded.at, by = excluded.by`,
+      row.id,
+      ackedAt,
+      normalizeAccessor(args.by),
+    );
+    return { task: row.id, ackedAt, acked: decisionsSince };
+  }
+
+  /** Every task's decision counts for list_tasks / the board. */
+  #taskDecisionCounts(taskIds: readonly string[]): Map<string, { count: number; fresh: number }> {
+    const out = new Map<string, { count: number; fresh: number }>();
+    if (taskIds.length === 0) return out;
+    const metas = this.#flowMetas();
+    const graph = this.#decisionGraph(metas);
+    const acks = new Map(
+      this.#sql
+        .exec<{ task: string; at: string }>(`SELECT task, at FROM decision_ack`)
+        .toArray()
+        .map((r) => [r.task, r.at]),
+    );
+    const marks = new Map<string, string>();
+    for (const id of taskIds) {
+      const meta = metas.get(id);
+      const mark = meta ? decisionsMark(meta, acks.get(id)) : undefined;
+      if (mark !== undefined) marks.set(id, mark);
+    }
+    // One read of the deliveries after the earliest mark, split per task.
+    const byTask = new Map<string, Array<{ at: string; concept?: string; change?: string }>>();
+    const earliest = [...marks.values()].sort()[0];
+    if (earliest !== undefined) {
+      for (const r of this.#sql
+        .exec<{ task: string; at: string; data: string | null }>(
+          `SELECT task, at, data FROM task_event WHERE kind = 'decision' AND at > ?`,
+          earliest,
+        )
+        .toArray()) {
+        if (!marks.has(r.task)) continue;
+        const list = byTask.get(r.task) ?? [];
+        list.push({ at: r.at, ...decisionEventData(r.data) });
+        byTask.set(r.task, list);
+      }
+    }
+    for (const id of taskIds) {
+      const flow = graph.inherited(id, Number.POSITIVE_INFINITY);
+      if (flow.total === 0) continue;
+      const mark = marks.get(id);
+      const fresh = mark === undefined ? 0 : markNewDecisions(flow.decisions, mark, latestDeliveries(byTask.get(id) ?? [])).since.length;
+      out.set(id, { count: flow.total, fresh });
+    }
+    return out;
+  }
+
+  /** The upsert_concept nudge: a decision/constraint linked to no existing concept. */
+  async #unlinkedDecisionNudge(row: ConceptRow): Promise<DecisionNudge> {
+    if (!isDecisionType(row.type)) return {};
+    const linked = this.#sql
+      .exec<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM edge e JOIN concept c
+           ON c.id = CASE WHEN e.from_id = ? THEN e.to_id ELSE e.from_id END
+         WHERE (e.from_id = ? OR e.to_id = ?) AND c.id <> ?`,
+        row.id,
+        row.id,
+        row.id,
+        row.id,
+      )
+      .toArray()[0]?.n;
+    if (Number(linked ?? 0) > 0) return {};
+    let suggestedScopes: ScopeSuggestion[] = [];
+    try {
+      // Keyword only: a nudge never spends the embedding budget.
+      const { hits } = await this.search({ query: `${row.title}\n\n${row.body.slice(0, 400)}`, mode: "keyword", limit: 20 });
+      suggestedScopes = hits
+        .filter((h) => h.id !== row.id && SCOPE_SUGGESTION_TYPES.includes(h.type))
+        .slice(0, 3)
+        .map((h) => ({ id: h.id, title: h.title, type: h.type }));
+    } catch {
+      /* suggestions are best-effort */
+    }
+    return { warning: unlinkedDecisionWarning(row.id, row.type, suggestedScopes), suggestedScopes };
+  }
+
+  /** The complete_task nudge: an outcome that reads like a decision. */
+  #outcomeDecisionNudge(taskId: string, outcome: string): DecisionNudge {
+    if (!DECISION_OUTCOME_RE.test(outcome)) return {};
+    const metas = this.#flowMetas();
+    const suggestedScopes = taskScopeSuggestions(this.#decisionGraph(metas), taskId, (id) => metas.get(id));
+    return { warning: outcomeDecisionWarning(suggestedScopes), suggestedScopes };
   }
 
   /**
@@ -2056,6 +2333,23 @@ export class VaultDO {
     for (const row of rows) {
       concepts.set(row.id, { ...this.#rowToMeta(row, access), body: row.body });
     }
+    // A task passed by id gets the decisions it inherits (SPEC.md "Decision
+    // flow"), counted against the token budget before the briefing is trimmed.
+    const tokenBudget = args.tokenBudget ?? 4000;
+    const taskIds = [...new Set(args.ids ?? [])]
+      .filter((id) => concepts.get(id)?.type === "task")
+      .slice(0, DECISION_FLOW_CONTEXT_TASKS);
+    const flows: Array<{ flow: { decisions: InheritedDecision[]; total: number }; heading?: string }> = [];
+    if (taskIds.length > 0) {
+      const metas = this.#flowMetas();
+      const graph = this.#decisionGraph(metas);
+      for (const id of taskIds) {
+        const d = this.#taskDecisions(id, undefined, graph, metas);
+        const heading = taskIds.length > 1 ? `Decisions for ${concepts.get(id)!.title} (${id})` : undefined;
+        flows.push({ flow: { decisions: d.decisions, total: d.decisionsTotal }, ...(heading ? { heading } : {}) });
+      }
+    }
+    const fit = fitDecisionsSections(flows, (cid) => concepts.get(cid)?.title, tokenBudget);
     const bundle = assembleContext(
       seedIds,
       {
@@ -2068,7 +2362,7 @@ export class VaultDO {
         },
         getConcept: (id) => concepts.get(id) ?? null,
       },
-      { depth: args.depth, tokenBudget: args.tokenBudget, product: args.product },
+      { depth: args.depth, tokenBudget: fit.remaining, product: args.product },
     );
     // Every concept the briefing returned counts as accessed (after the read).
     if (args.accessedBy !== undefined) {
@@ -2077,11 +2371,12 @@ export class VaultDO {
         args.accessedBy,
       );
     }
+    const markdown = withDecisionsSection(bundle.markdown, fit.section);
     return {
-      markdown: bundle.markdown,
+      markdown,
       included: bundle.included.map(compactMeta),
-      truncated: bundle.truncated,
-      approxTokens: bundle.approxTokens,
+      truncated: bundle.truncated || fit.truncated,
+      approxTokens: Math.ceil(markdown.length / 4),
     };
   }
 
@@ -2780,7 +3075,30 @@ export class VaultDO {
       )
       .toArray()
       .map((r) => ({ from: r.from_id, to: r.to_id, relation: r.relation }));
-    return { meta, edges, snap: taskSnapshot(meta, edges), feed: this.#feedSnapshot(meta) };
+    return {
+      meta,
+      edges,
+      snap: taskSnapshot(meta, edges),
+      feed: this.#feedSnapshot(meta),
+      scope: this.#scopeLinkState(meta),
+    };
+  }
+
+  /** The decision ↔ scope links touching a concept (engine decisionScopeLinks). */
+  #scopeLinkState(meta: ConceptMeta): ScopeLinkState {
+    const touching = this.#sql
+      .exec<{ from_id: string; to_id: string; relation: string }>(
+        `SELECT from_id, to_id, relation FROM edge WHERE from_id = ? OR to_id = ?`,
+        meta.id,
+        meta.id,
+      )
+      .toArray()
+      .map((r) => ({ from: r.from_id, to: r.to_id, relation: r.relation }));
+    const typeOf = (other: string): string | undefined =>
+      other === meta.id
+        ? meta.type
+        : this.#sql.exec<{ type: string }>(`SELECT type FROM concept WHERE id = ?`, other).toArray()[0]?.type;
+    return { links: decisionScopeLinks(meta.id, touching, typeOf), isDecision: isDecisionType(meta.type) };
   }
 
   /** The feed snapshot of a task or decision/constraint (SPEC.md "Task event feed"). */
@@ -2808,6 +3126,7 @@ export class VaultDO {
     if (f.fields !== undefined) data.fields = f.fields;
     if (f.concept !== undefined) data.concept = f.concept;
     if (f.change !== undefined) data.change = f.change;
+    if (f.via !== undefined) data.via = f.via;
     if (f.lane !== undefined) data.lane = f.lane;
     this.#sql.exec(
       `INSERT INTO task_event (at, task, kind, by, scope, points, backfilled, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -2843,6 +3162,28 @@ export class VaultDO {
     }
     for (const e of events) this.#insertTaskEvent(e);
     for (const e of feed) this.#insertTaskEvent(e);
+    for (const e of this.#fanOutDecisions(before, after, at, feed)) this.#insertTaskEvent(e);
+  }
+
+  /**
+   * Decision flow fan-out (SPEC.md "Decision flow"): a decision linked to,
+   * unlinked from or edited on a scope reaches every open or taken task in
+   * the scope's closure as a `decision` event with `via: <scope>`.
+   */
+  #fanOutDecisions(before: TaskState | null, after: TaskState | null, at: string, direct: TaskFeedEvent[]): TaskFeedEvent[] {
+    const prev = before?.scope ?? null;
+    const next = after?.scope ?? null;
+    if ((prev?.links.length ?? 0) === 0 && (next?.links.length ?? 0) === 0) return [];
+    const editedFields = next?.isDecision ? feedEditedFields(before?.feed ?? null, after?.feed ?? null) : [];
+    const edges = this.#edges();
+    const status = new Map(
+      this.#sql
+        .exec<{ id: string; task_status: string | null }>(`SELECT id, task_status FROM concept WHERE type = 'task'`)
+        .toArray()
+        .map((r) => [r.id, r.task_status ?? "open"]),
+    );
+    const tasksIn = (scope: string): string[] => liveTasksInScope(scope, edges, (id) => status.get(id) ?? null);
+    return fanOutDecisionEvents(prev, next, at, tasksIn, { editedFields, existing: direct });
   }
 
   /**
@@ -2911,6 +3252,7 @@ export class VaultDO {
           if (Array.isArray(d.fields)) e.fields = d.fields.map(String);
           if (typeof d.concept === "string") e.concept = d.concept;
           if (typeof d.change === "string") e.change = d.change;
+          if (typeof d.via === "string") e.via = d.via;
           if (r.kind === "lane") e.lane = d.lane ? (normalizeLane(d.lane) ?? null) : null;
         } catch {
           /* a mangled payload: the event still carries its kind */
@@ -3175,4 +3517,18 @@ export interface ContextArgs {
   tokenBudget?: number;
   /** Record the returned concepts as accessed by this label (omit: no record, e.g. public reads). */
   accessedBy?: string;
+}
+
+/** The decision fields of a stored `decision` event's data column. */
+function decisionEventData(data: string | null): { concept?: string; change?: string } {
+  if (!data) return {};
+  try {
+    const d = JSON.parse(data) as { concept?: unknown; change?: unknown };
+    return {
+      ...(typeof d.concept === "string" ? { concept: d.concept } : {}),
+      ...(typeof d.change === "string" ? { change: d.change } : {}),
+    };
+  } catch {
+    return {};
+  }
 }

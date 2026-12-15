@@ -5,7 +5,7 @@
 	// priority / owner; grouped by epic, each epic swimlane keeps the three
 	// status columns). Polls GET /tasks every 4s and diff-animates; card
 	// moves issue take/complete/reopen mutations with an optimistic update.
-	import type { ApiConcept, GraphNode, GraphPayload, TaskMeta } from "@brainz/contracts";
+	import type { ApiConcept, GraphNode, GraphPayload, TaskDecisionsResponse, TaskMeta } from "@brainz/contracts";
 	import { ApiError, createApi, roleOf } from "$lib/api";
 	import { TYPE_PAINT, typeColorsFromRegistry } from "$lib/graph-data";
 	import ConceptPanel from "$lib/components/ConceptPanel.svelte";
@@ -337,8 +337,10 @@
 	async function openCard(id: string) {
 		selectedId = id;
 		concept = null;
+		decisions = null;
 		conceptError = null;
 		conceptLoading = true;
+		void loadDecisions(id);
 		try {
 			const loaded = await api.getConcept(vault.id, id);
 			if (selectedId === id) concept = loaded;
@@ -352,6 +354,27 @@
 	function closePanel() {
 		selectedId = null;
 		concept = null;
+		decisions = null;
+	}
+
+	// The open task's inherited decisions (SPEC.md "Decision flow"); best-effort.
+	let decisions = $state<TaskDecisionsResponse | null>(null);
+	async function loadDecisions(id: string) {
+		try {
+			const loaded = await api.taskDecisions(vault.id, id);
+			if (selectedId === id) decisions = loaded;
+		} catch {
+			if (selectedId === id) decisions = null;
+		}
+	}
+	async function ackDecisions(id: string) {
+		try {
+			await api.ackDecisions(vault.id, id);
+		} catch {
+			/* the next poll shows the truth */
+		}
+		await loadDecisions(id);
+		tasks = tasks.map((t) => (t.id === id ? { ...t, newDecisionCount: undefined } : t));
 	}
 	function gotoGraph(id: string) {
 		window.location.href = `/v/${vault.slug}?focus=${encodeURIComponent(id)}`;
@@ -405,6 +428,17 @@
 			{/if}
 			{#if task.estimate !== undefined}
 				<span class="areas" title="Estimate">{task.estimate} pts</span>
+			{/if}
+			{#if task.decisionCount}
+				<!-- Inherited decisions (SPEC.md "Decision flow"); the dot marks unread ones. -->
+				<span
+					class="areas decisions-count"
+					data-testid="decision-count"
+					title="{task.decisionCount} inherited {task.decisionCount === 1 ? 'decision' : 'decisions'}{task.newDecisionCount ? `, ${task.newDecisionCount} new since taken` : ''}"
+				>
+					{#if task.newDecisionCount}<span class="new-decision-dot" data-testid="new-decision-dot"></span>{/if}
+					{task.decisionCount} {task.decisionCount === 1 ? "decision" : "decisions"}
+				</span>
 			{/if}
 		</div>
 		{#if canEdit && iterations.length > 0}
@@ -653,6 +687,8 @@
 				{titleFor}
 				colors={typeColors}
 				readonly={!canEdit}
+				{decisions}
+				onackdecisions={canEdit ? () => void ackDecisions(selectedNode.id) : undefined}
 				focused={false}
 				onfocustoggle={() => {}}
 				onnavigate={gotoGraph}
@@ -909,6 +945,17 @@
 		border: 1px solid var(--border);
 		border-radius: var(--radius);
 		padding: 2px 5px;
+	}
+	.decisions-count {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+	}
+	.new-decision-dot {
+		width: 7px;
+		height: 7px;
+		border-radius: 50%;
+		background: var(--accent);
 	}
 	/* The pill itself is brand's global .lane-badge; only the lane state inside it is styled here. */
 	.lane-badge .who,

@@ -54,7 +54,8 @@ export type DecisionEditField = (typeof DECISION_EDIT_FIELDS)[number];
 /**
  * One feed event. Lifecycle kinds carry burndown's {@link TaskEvent} fields;
  * `edited` names the changed `fields`; `decision` names the decision
- * (`concept`), what happened to it (`change`) and, for `edited`, its `fields`;
+ * (`concept`), what happened to it (`change`), for `edited` its `fields` and,
+ * when it reached the task through a scope it is linked to, that scope (`via`);
  * `lane` carries the task's new lane (null = cleared).
  */
 export interface TaskFeedEvent extends Omit<TaskEvent, "kind"> {
@@ -62,6 +63,11 @@ export interface TaskFeedEvent extends Omit<TaskEvent, "kind"> {
   fields?: string[];
   concept?: string;
   change?: DecisionChange;
+  /**
+   * `decision` fanned out to a task in scope (SPEC.md "Decision flow"): the
+   * scope concept (feature, epic, domain…) the decision is linked to.
+   */
+  via?: string;
   lane?: TaskLane | null;
 }
 
@@ -324,6 +330,15 @@ function changedFields(
     if (!same(prev[f], next[f])) out.push(f);
   }
   return out;
+}
+
+/**
+ * The fields an edit changed between two snapshots of the same concept (a
+ * decision/constraint's include `tags`); empty unless both exist.
+ */
+export function feedEditedFields(prev: FeedSnapshot | null, next: FeedSnapshot | null): string[] {
+  if (!prev || !next) return [];
+  return changedFields(prev, next, isDecisionType(next.type) ? DECISION_EDIT_FIELDS : TASK_EDIT_FIELDS);
 }
 
 /**
