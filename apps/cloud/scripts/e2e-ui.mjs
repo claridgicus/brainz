@@ -641,9 +641,8 @@ async function featuresTreeBrowserSteps() {
   agentBrowser(["eval", `(() => { const a = document.createElement('a'); a.href = '/v/switch-vault'; a.textContent = 'switch'; document.body.append(a); a.click(); })()`]);
   const after = await browserUntil(`(() => { if (location.pathname !== '/v/switch-vault') return '';
     const g = document.querySelector('[data-testid="gource-scene"]');
-    return g?.dataset.loaded === 'true' ? JSON.stringify({ ego: !!document.querySelector('[data-testid="ego-view"]'), panel: !!document.querySelector('aside.panel'), mode: g.dataset.mode, concepts: Number(g.dataset.concepts) }) : ''; })()`);
-  const switched = after ? JSON.parse(after) : null;
-  step("browser: switching vaults closes the ego view and the panel and drops the replay window", switched !== null && !switched.ego && !switched.panel && switched.mode === "live" && switched.concepts === 1, after ?? browserDiagnostics());
+    return g?.dataset.loaded === 'true' ? ['ego=' + (document.querySelector('[data-testid="ego-view"]') ? 1 : 0), 'panel=' + (document.querySelector('aside.panel') ? 1 : 0), 'mode=' + g.dataset.mode, 'concepts=' + g.dataset.concepts].join(' ') : ''; })()`);
+  step("browser: switching vaults closes the ego view and the panel and drops the replay window", after === "ego=0 panel=0 mode=live concepts=1", after ?? browserDiagnostics());
   if (otherId) await api("DELETE", `/api/vaults/${otherId}`);
 }
 
