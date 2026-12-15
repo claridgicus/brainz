@@ -60,7 +60,7 @@ export const APPROVE_REDIRECT_TTL_SECONDS = 60;
  * databaseHooks.session.create.before hook, ctx.path is the endpoint path being
  * handled (Better Auth sets it on the internal endpoint context), so comparing
  * against this constant tells a magic-link sign-in apart from an OAuth callback
- * or any other session-creating flow. Verified against better-auth 1.6.23
+ * or any other session-creating flow. Verified against better-auth 1.7.30
  * (dist/plugins/magic-link/index.mjs registers `createAuthEndpoint("/magic-link/
  * verify", …)`, and that endpoint is what mints the session on a successful
  * verify).
@@ -96,9 +96,10 @@ export function isMagicLinkVerify(ctx: { path?: string } | null | undefined): bo
  * no-op (idempotent). Pure + exported for unit testing.
  *
  * NOTE: the installed Better Auth magicLink plugin ALSO flips emailVerified on
- * verify (better-auth 1.6.23 sets `emailVerified: true` on user creation and
- * calls `updateUser(id, { emailVerified: true })` for an existing unverified
- * user inside `/magic-link/verify`), but that is a library internal that has
+ * verify (better-auth 1.7.30 sets `emailVerified: true` on user creation and
+ * flips an existing unverified user inside `/magic-link/verify`, after first
+ * deleting that user's linked accounts and sessions, since access gained before
+ * inbox proof must not be inherited; see SPEC-CLOUD.md), but that is a library internal that has
  * drifted across versions. This hook makes the guarantee explicit in our own
  * code and testable, and is a safe no-op when the library has already done it.
  *
