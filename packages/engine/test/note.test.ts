@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  canonicalNote,
   extractWikiLinks,
   parseNote,
   readFrontmatter,
@@ -255,5 +256,91 @@ describe("serializeNote / readFrontmatter", () => {
     const { frontmatter, content } = readFrontmatter(original);
     expect(content).toBe("\nBody line.\n");
     expect(serializeNote(frontmatter, content)).toBe(original);
+  });
+});
+
+describe("serializeNote: a body that starts with ---", () => {
+  it("keeps the body instead of reading it as a second frontmatter block", () => {
+    const body = "---\nfoo: bar\n---\nreal body\n";
+    const md = serializeNote({ id: "x", title: "X" }, body);
+    const back = readFrontmatter(md);
+    expect(back.frontmatter).toEqual({ id: "x", title: "X" });
+    expect(back.content).toBe(body);
+    expect(parseNote(md, { fallbackId: "x" }).body).toBe(body);
+  });
+
+  it("keeps a horizontal-rule body", () => {
+    const md = serializeNote({ id: "x" }, "---\n\nhello\n");
+    expect(readFrontmatter(md).content).toBe("---\n\nhello\n");
+  });
+});
+
+describe("canonicalNote", () => {
+  it("orders known keys canonically, then the rest alphabetically, nested keys sorted", () => {
+    const md = canonicalNote(
+      {
+        zeta: 1,
+        relations: { references: ["b"], depends_on: ["a"] },
+        alpha: "x",
+        type: "task",
+        id: "t",
+        title: "T",
+        createdAt: new Date("2026-12-15T00:00:00Z"),
+        start_date: new Date("2026-12-01T00:00:00Z"),
+        dropped: undefined,
+        lane: { state: "running", branch: "feat/x" },
+      },
+      "Body.",
+    );
+    expect(md).toBe(
+      [
+        "---",
+        "id: t",
+        "title: T",
+        "type: task",
+        "start_date: '2026-12-01'",
+        "createdAt: '2026-12-15T00:00:00.000Z'",
+        "relations:",
+        "  depends_on:",
+        "    - a",
+        "  references:",
+        "    - b",
+        "lane:",
+        "  branch: feat/x",
+        "  state: running",
+        "alpha: x",
+        "zeta: 1",
+        "---",
+        "",
+        "Body.",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("gives the same bytes regardless of key order and whitespace", () => {
+    const a = canonicalNote({ title: "A", id: "a", tags: ["x"] }, "\n\nLine one\r\nLine two\n\n\n");
+    const b = canonicalNote({ tags: ["x"], id: "a", title: "A" }, "Line one\nLine two");
+    expect(a).toBe(b);
+    expect(a.endsWith("Line two\n")).toBe(true);
+    expect(a.endsWith("\n\n")).toBe(false);
+  });
+
+  it("is a fixed point: parse then canonicalize gives the same bytes", () => {
+    const cases: [Record<string, unknown>, string][] = [
+      [{ id: "a", title: "A", type: "decision", tags: ["p", "q"], code_areas: ["src/**"] }, "Body with [[link]].\n"],
+      [{ id: "b", title: "B" }, "---\nnot: frontmatter\n---\n\nmore"],
+      [{ id: "c", title: "C", createdAt: "2026-01-02T03:04:05.000Z", estimate: 3 }, ""],
+      [{ id: "d", title: "D: colon", relations: { part_of: ["e"] } }, "# Heading\n\n- list\n"],
+    ];
+    for (const [fm, body] of cases) {
+      const once = canonicalNote(fm, body);
+      const { frontmatter, content } = readFrontmatter(once);
+      const twice = canonicalNote(frontmatter, content);
+      expect(twice).toBe(once);
+      const parsed = parseNote(once, { fallbackId: "x" });
+      expect(parsed.meta.id).toBe(fm.id);
+      expect(parsed.body.trim()).toBe(body.replace(/\r\n?/g, "\n").trim());
+    }
   });
 });

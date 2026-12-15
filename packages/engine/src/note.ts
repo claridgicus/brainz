@@ -166,7 +166,93 @@ export function readFrontmatter(markdown: string): {
  * through untouched) followed by the body.
  */
 export function serializeNote(frontmatter: Record<string, unknown>, body: string): string {
-  return matter.stringify(body, frontmatter);
+  // Pass the body as a file object, never as a string: `matter.stringify`
+  // re-parses a string argument as a whole note, so a body that itself starts
+  // with `---` used to be eaten as a second frontmatter block.
+  return matter.stringify({ content: body, data: {} } as unknown as string, frontmatter);
+}
+
+/**
+ * Frontmatter keys in their canonical order. Keys not listed here follow,
+ * sorted alphabetically.
+ */
+export const CANONICAL_KEY_ORDER: readonly string[] = [
+  "id",
+  "title",
+  "type",
+  "status",
+  "product",
+  "tags",
+  "code_areas",
+  "task_status",
+  "taken_by",
+  "taken_at",
+  "done_at",
+  "start_date",
+  "end_date",
+  "estimate",
+  "createdAt",
+  "updatedAt",
+  "relations",
+  "lane",
+];
+
+const DAY_KEYS = new Set(["start_date", "end_date"]);
+
+function canonicalValue(value: unknown): unknown {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  }
+  if (Array.isArray(value)) {
+    return value.filter((v) => v !== undefined).map(canonicalValue);
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value).sort()) {
+      const v = (value as Record<string, unknown>)[key];
+      if (v !== undefined) out[key] = canonicalValue(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+/** Frontmatter with canonical key order and values (see {@link canonicalNote}). */
+export function canonicalFrontmatter(frontmatter: Record<string, unknown>): Record<string, unknown> {
+  const keys = Object.keys(frontmatter).filter((k) => frontmatter[k] !== undefined);
+  const known = CANONICAL_KEY_ORDER.filter((k) => keys.includes(k));
+  const rest = keys.filter((k) => !CANONICAL_KEY_ORDER.includes(k)).sort();
+  const out: Record<string, unknown> = {};
+  for (const key of [...known, ...rest]) {
+    const raw = frontmatter[key];
+    out[key] =
+      DAY_KEYS.has(key) && raw instanceof Date && !Number.isNaN(raw.getTime())
+        ? raw.toISOString().slice(0, 10)
+        : canonicalValue(raw);
+  }
+  return out;
+}
+
+/**
+ * Serialize a note canonically, so the same node gives the same bytes (and
+ * so the same git blob sha) wherever it is written: frontmatter keys in
+ * {@link CANONICAL_KEY_ORDER} then the rest alphabetically, nested map keys
+ * sorted, Dates as ISO strings (`start_date`/`end_date` as `YYYY-MM-DD`),
+ * `undefined` dropped, LF line endings, one blank line between frontmatter
+ * and body, leading blank lines of the body dropped and exactly one trailing
+ * newline. `parseNote` of the output returns the body unchanged apart from
+ * that whitespace normalization.
+ */
+export function canonicalNote(frontmatter: Record<string, unknown>, body: string): string {
+  const text = body
+    .replace(/\r\n?/g, "\n")
+    .replace(/^(?:[ \t]*\n)+/, "")
+    .replace(/\s+$/, "");
+  const data = canonicalFrontmatter(frontmatter);
+  if (Object.keys(data).length === 0) return text ? `${text}\n` : "";
+  // `---\n<yaml>\n---\n` (serializeNote pads an empty body with a newline).
+  const head = serializeNote(data, "").replace(/\n+$/, "\n");
+  return text ? `${head}\n${text}\n` : head;
 }
 
 /**

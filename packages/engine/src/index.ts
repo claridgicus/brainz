@@ -20,6 +20,9 @@ export type {
 export { slugify } from "./slugify.js";
 
 export {
+  CANONICAL_KEY_ORDER,
+  canonicalFrontmatter,
+  canonicalNote,
   extractWikiLinks,
   normalizeDay,
   normalizeEstimate,
@@ -266,3 +269,5 @@ export type { ConceptAccess } from "./access.js";
 
 export { validateGraph } from "./validate.js";
 export type { GraphIssue, GraphValidation } from "./validate.js";
+
+export * from "./git/index.js";
