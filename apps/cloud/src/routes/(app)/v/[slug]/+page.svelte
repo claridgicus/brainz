@@ -51,10 +51,15 @@
 	let graph = $state<GraphPayload>(data.graph);
 	// svelte-ignore state_referenced_locally
 	let stats = $state<VaultStats>(data.stats);
-	$effect(() => {
-		// Re-sync when navigating between vaults.
+	/** The vault `graph` belongs to: the Graph is keyed on it, so it never mounts on another vault's data. */
+	// svelte-ignore state_referenced_locally
+	let graphVaultId = $state<string>(data.vault.id);
+	$effect.pre(() => {
+		// Re-sync when navigating between vaults, before the DOM updates, so a
+		// vault switch never renders the new vault around the old graph.
 		graph = data.graph;
 		stats = data.stats;
+		graphVaultId = data.vault.id;
 	});
 
 	async function refresh() {
@@ -241,14 +246,14 @@
 	});
 	/** Keep the URL in step with the scene so the address bar is always shareable. */
 	function onGourceShare(s: GourceShare) {
-		const url = new URL(page.url);
+		const url = new URL(location.href);
 		for (const k of ["view", "mode", "from", "to", "t", "speed", "follow"]) url.searchParams.delete(k);
 		const q = new URLSearchParams(shareQuery(s));
 		for (const [k, v] of q) url.searchParams.set(k, v);
 		replaceState(url, page.state);
 	}
 	function clearShareParams() {
-		const url = new URL(page.url);
+		const url = new URL(location.href);
 		if (!url.searchParams.has("view")) return;
 		for (const k of ["view", "mode", "from", "to", "t", "speed", "follow"]) url.searchParams.delete(k);
 		replaceState(url, page.state);
@@ -333,8 +338,8 @@
 		const last = egoCenter;
 		egoTrail = [];
 		// A reload shouldn't re-enter the ego view: drop ?focus from the address bar.
-		if (page.url.searchParams.has("focus")) {
-			const url = new URL(page.url);
+		if (new URL(location.href).searchParams.has("focus")) {
+			const url = new URL(location.href);
 			url.searchParams.delete("focus");
 			replaceState(url, page.state);
 		}
@@ -577,7 +582,7 @@
 				{/if}
 			{:else}
 				<!-- Keyed per vault: a same-route vault switch starts a fresh graph (focus, zoom, LOD). -->
-				{#key vault.id}
+				{#key graphVaultId}
 				<Graph
 					bind:this={graphRef}
 					graph={shownGraph}

@@ -623,6 +623,8 @@ async function featuresTreeBrowserSteps() {
   step("browser: Gource loads the vault's history and draws its concepts", gource !== null, gource ?? browserDiagnostics());
   const gourcePref = await prefsUntil((p) => p["graph.layoutKind"] === "gource");
   step("browser: choosing Gource stores graph.layoutKind", gourcePref !== null, JSON.stringify(gourcePref));
+  const stillDropped = await browserUntil(`new URLSearchParams(location.search).has('focus') ? '' : 'dropped'`);
+  step("browser: a later layout switch doesn't write the dropped ?focus back", stillDropped === "dropped", stillDropped ?? `${await browserUntil("location.search")}`);
 
   // The Radial/Force toggle is the account pref graph.layoutKind: Force reaches
   // GET /api/prefs, the next server render already highlights it, and Radial
@@ -651,6 +653,31 @@ async function featuresTreeBrowserSteps() {
     const g = document.querySelector('[data-testid="gource-scene"]');
     return g?.dataset.loaded === 'true' ? ['ego=' + (document.querySelector('[data-testid="ego-view"]') ? 1 : 0), 'panel=' + (document.querySelector('aside.panel') ? 1 : 0), 'mode=' + g.dataset.mode, 'concepts=' + g.dataset.concepts].join(' ') : ''; })()`);
   step("browser: switching vaults closes the ego view and the panel and drops the replay window", after === "ego=0 panel=0 mode=live concepts=1", after ?? browserDiagnostics());
+  // A plain Radial switch draws the new vault as a fresh load does: its own
+  // fit, zoom and type chips, never the old vault's.
+  const radialState = `(() => { const svg = document.querySelector('svg[aria-label="Concept graph"]');
+    if (!svg || document.querySelector('.workspace')?.dataset.hydrated !== 'true' || svg.dataset.layout !== 'radial') return '';
+    const m = /scale\\(([\\d.]+)\\)/.exec(svg.querySelector('g')?.getAttribute('transform') ?? '');
+    return ['nodes=' + svg.querySelectorAll('g.node').length, 'chips=' + document.querySelectorAll('.filters .chip:not(.off):not(.chip-mode):not(.chip-action)').length, 'k=' + (m ? Number(m[1]).toFixed(2) : '?')].join(' '); })()`;
+  /** The state once two reads 400ms apart agree (the fit animates in). */
+  const settled = async (expr) => {
+    let prev = null;
+    for (let i = 0; i < 40; i++) {
+      const v = await browserUntil(expr);
+      if (v && v === prev) return v;
+      prev = v;
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    return null;
+  };
+  agentBrowser(["open", `${BASE}/v/switch-vault`]);
+  const fresh = await settled(radialState);
+  agentBrowser(["open", `${BASE}/v/ui-vault`]);
+  await settled(radialState);
+  agentBrowser(["eval", `(() => { const a = document.createElement('a'); a.href = '/v/switch-vault'; document.body.append(a); a.click(); })()`]);
+  await browserUntil(`location.pathname === '/v/switch-vault' ? 'ok' : ''`);
+  const viaLink = await settled(radialState);
+  step("browser: a Radial vault switch draws the new vault like a fresh load (nodes, chips, zoom)", fresh !== null && viaLink === fresh, `fresh=${fresh} switched=${viaLink}`);
   if (otherId) await api("DELETE", `/api/vaults/${otherId}`);
 }
 
