@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GLIMMER_CAP, GLIMMER_MAX, glimmerOf, inDegrees } from "./glimmer";
+import { GLIMMER_CAP, GLIMMER_MAX, glimmerOf, inDegrees, isSoftwareRenderer } from "./glimmer";
 import { DONE, INTRO_MS, introFrame } from "./intro";
 
 const edge = (from: string, to: string, relation = "related_to") => ({ from, to, relation });
@@ -58,5 +58,18 @@ describe("entry intro", () => {
 		// Ease-out: more than half-way at the half-way mark.
 		const mid = introFrame(INTRO_MS * (0.1 + 0.21));
 		expect(mid.shellAlpha[0]).toBeGreaterThan(0.5);
+	});
+});
+
+describe("isSoftwareRenderer", () => {
+	it("knows the CPU rasterisers CI and GPU-less boxes fall back to", () => {
+		expect(isSoftwareRenderer("ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)")).toBe(true);
+		expect(isSoftwareRenderer("llvmpipe (LLVM 17.0.6, 256 bits)")).toBe(true);
+		expect(isSoftwareRenderer("ANGLE (Microsoft, Microsoft Basic Render Driver Direct3D11)")).toBe(true);
+	});
+	it("leaves real GPUs and an unknown renderer on the full path", () => {
+		expect(isSoftwareRenderer("ANGLE (NVIDIA, Vulkan 1.3.277 (NVIDIA Tesla T4 (0x00001EB8)), NVIDIA)")).toBe(false);
+		expect(isSoftwareRenderer("Apple M2")).toBe(false);
+		expect(isSoftwareRenderer(null)).toBe(false);
 	});
 });

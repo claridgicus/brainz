@@ -9,7 +9,7 @@ import * as THREE from "three";
 import { Line2 } from "three/examples/jsm/lines/Line2.js";
 import { LineGeometry } from "three/examples/jsm/lines/LineGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
-import { glimmerOf } from "./glimmer";
+import { glimmerOf, isSoftwareRenderer } from "./glimmer";
 import { DONE, introFrame, type IntroFrame } from "./intro";
 import { DARK, sceneColor, withAlpha } from "./palette";
 import { SHELL_NAMES, SHELL_RADII, type Shell, type SpherePoint } from "./sphere-layout";
@@ -53,7 +53,9 @@ const OUTER = SHELL_RADII[2];
 // lift whose strength (`glim`) and pace (`gfreq`) follow the in-degree, each
 // on its own phase (`gphase`). `motion` 0 (reduced motion) holds the glimmer
 // at a static brightness. During the entry each shell's points scale out from
-// the centre (`shellScale`).
+// the centre (`shellScale`). `halo` 0 (a software renderer) draws every disc at
+// its own size, no halo. A point too faint to show (alpha < 1/255: unborn, or
+// on a shell the camera is inside) is clipped before it reaches a pixel.
 const POINT_VS = `
 #define DISC 0.34
 attribute float size;
@@ -73,9 +75,15 @@ uniform float dpr;
 uniform float time;
 uniform float motion;
 uniform vec3 shellScale;
+uniform float halo;
 void main() {
 	vTint = tint;
 	vAlpha = alpha;
+	if (alpha < 0.004) {
+		gl_PointSize = 0.0;
+		gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+		return;
+	}
 	float k = shell < 0.5 ? shellScale.x : shell < 1.5 ? shellScale.y : shellScale.z;
 	vec4 mv = modelViewMatrix * vec4(position * k, 1.0);
 	// The twinkle: a slow swell with a sharper crest, never in step with a neighbour.
@@ -85,7 +93,7 @@ void main() {
 	// The disc is the old glow's visible core (a third of its sprite), so sizes read as before.
 	float disc = max(1.6 * dpr, DISC * size * scale / -mv.z);
 	// Room for the halo around a glimmering disc; a plain disc is drawn at its own size.
-	float room = 1.0 + 1.6 * glim;
+	float room = 1.0 + 1.6 * glim * halo;
 	gl_PointSize = disc * room;
 	vSize = gl_PointSize;
 	vDisc = 1.0 / room;
@@ -112,6 +120,10 @@ void main() {
 	float a = max(disc, halo);
 	gl_FragColor = vec4(mix(vTint, col, disc), a * vAlpha);
 }`;
+// CULL_FAINT (the tree edges, whose two ends always share an alpha): an edge too
+// faint to show (alpha < 1/255) is clipped whole. Flown inside a shell, its
+// thousands of faded edges would otherwise still be rasterised across the
+// screen. Beams fade along their length, so they keep both ends.
 const LINE_VS = `
 attribute float alpha;
 attribute vec3 tint;
@@ -120,6 +132,12 @@ varying float vAlpha;
 void main() {
 	vTint = tint;
 	vAlpha = alpha;
+#ifdef CULL_FAINT
+	if (alpha < 0.004) {
+		gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+		return;
+	}
+#endif
 	gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
 }`;
 const LINE_FS = `
@@ -127,6 +145,20 @@ varying vec3 vTint;
 varying float vAlpha;
 void main() { gl_FragColor = vec4(vTint, vAlpha); }`;
 
+
+/** The WebGL renderer's name (UNMASKED_RENDERER_WEBGL), from a throwaway context; null if hidden. */
+function glRendererName(): string | null {
+	try {
+		const gl = document.createElement("canvas").getContext("webgl2");
+		if (!gl) return null;
+		const info = gl.getExtension("WEBGL_debug_renderer_info");
+		const name = info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : null;
+		gl.getExtension("WEBGL_lose_context")?.loseContext();
+		return name;
+	} catch {
+		return null;
+	}
+}
 
 /** Is WebGL available here? (The page falls back to Radial when not.) */
 export function hasWebGL(): boolean {
@@ -191,6 +223,11 @@ export class SphereRenderer {
 	private focusShell: Shell | null = null;
 	/** Frames drawn (the bench reads it). */
 	frames = 0;
+	/**
+	 * A CPU rasteriser (SwiftShader, llvmpipe: CI and GPU-less boxes): no MSAA
+	 * and no glimmer halo, so a frame costs a fraction of the pixels.
+	 */
+	readonly softwareGL: boolean;
 	/** Reduced motion: no entry intro, and the glimmer holds still. */
 	reducedMotion = false;
 	/** When the entry intro started (performance.now), or null once done or skipped. */
@@ -201,7 +238,8 @@ export class SphereRenderer {
 		readonly canvas: HTMLCanvasElement,
 		readonly overlayCanvas: HTMLCanvasElement,
 	) {
-		this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, preserveDrawingBuffer: false });
+		this.softwareGL = isSoftwareRenderer(glRendererName());
+		this.renderer = new THREE.WebGLRenderer({ canvas, antialias: !this.softwareGL, alpha: false, preserveDrawingBuffer: false });
 		this.renderer.setClearColor(0x070707, 1);
 		this.overlay = overlayCanvas.getContext("2d")!;
 		this.scene.add(this.world);
@@ -212,6 +250,7 @@ export class SphereRenderer {
 				time: { value: 0 },
 				motion: { value: 1 },
 				shellScale: { value: new THREE.Vector3(1, 1, 1) },
+				halo: { value: this.softwareGL ? 0 : 1 },
 			},
 			vertexShader: POINT_VS,
 			fragmentShader: POINT_FS,
@@ -404,7 +443,7 @@ export class SphereRenderer {
 		if (this.lineObj) this.world.remove(this.lineObj);
 		this.lineObj = new THREE.LineSegments(
 			this.lineGeo,
-			new THREE.ShaderMaterial({ vertexShader: LINE_VS, fragmentShader: LINE_FS, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }),
+			new THREE.ShaderMaterial({ vertexShader: LINE_VS, fragmentShader: LINE_FS, defines: { CULL_FAINT: "" }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }),
 		);
 		// Under the discs: the edges draw first, so no line streaks across a point.
 		this.lineObj.renderOrder = -1;
