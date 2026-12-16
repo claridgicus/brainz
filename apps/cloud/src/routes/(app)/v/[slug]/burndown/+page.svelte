@@ -167,7 +167,7 @@
 				});
 			}
 			draft = null;
-			concepts = (await api.listConcepts(vault.id)).concepts;
+			concepts = (await api.listConcepts(vault.id, { includeDone: true })).concepts;
 			if (!scope) setQuery({ scope: saved.id });
 		} catch (err) {
 			formError = err instanceof ApiError ? err.message : "Save failed.";

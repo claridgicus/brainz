@@ -11,7 +11,8 @@ export const load: PageServerLoad = async ({ fetch, parent, url }) => {
   const api = createApi(fetch);
   const scope = url.searchParams.get("scope") ?? "";
   const unit = url.searchParams.get("unit") === "points" ? "points" : "tasks";
-  const concepts = await api.listConcepts(vault.id);
+  // The burndown counts done tasks (its tag scopes too), so it lists them.
+  const concepts = await api.listConcepts(vault.id, { includeDone: true });
   let burndown = null;
   let error: string | null = null;
   try {

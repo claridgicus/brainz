@@ -213,8 +213,10 @@ export function createApi(fetchFn: Fetch) {
     },
 
     // ----------------------------------------------------------- concepts
-    async listConcepts(vaultId: string) {
-      return request(conceptListResponseSchema, `/api/vaults/${enc(vaultId)}/concepts`);
+    /** Done tasks are left out unless `includeDone` (the burndown needs them). */
+    async listConcepts(vaultId: string, opts: { includeDone?: boolean } = {}) {
+      const qs = opts.includeDone ? "?includeDone=true" : "";
+      return request(conceptListResponseSchema, `/api/vaults/${enc(vaultId)}/concepts${qs}`);
     },
     getConcept(vaultId: string, id: string): Promise<ApiConcept> {
       return request(apiConceptSchema, `/api/vaults/${enc(vaultId)}/concepts/${enc(id)}`);

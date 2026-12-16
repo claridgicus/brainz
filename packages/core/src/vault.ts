@@ -1453,8 +1453,9 @@ export class Vault {
         try {
           await this.link(l.from, l.to, l.relation);
           linked.push(l);
-        } catch {
-          // Gone since the plan (deleted mid-run): skip it, report the rest.
+        } catch (err) {
+          // Gone since the plan (deleted mid-run): skip it, report the rest. Logged, never silent.
+          console.warn(`brainz: orphan backfill could not link ${l.from} → ${l.to}: ${err instanceof Error ? err.message : String(err)}`);
         }
       }
       plan.links = linked;
