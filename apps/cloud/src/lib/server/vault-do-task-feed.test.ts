@@ -237,6 +237,8 @@ describe("VaultDO embedding guard", () => {
       .prepare("SELECT e.hash AS eh, c.hash AS ch FROM embedding e JOIN concept c ON c.id = e.concept_id WHERE e.concept_id = 'a'")
       .get() as { eh: string; ch: string };
     expect(row.eh).toBe(row.ch);
+    // "a" gets a second link, so deleting "b" below leaves it linked (orphan guard).
+    await vault.upsertConcept({ id: "anchor", title: "Anchor", body: "x", relations: { related_to: ["a"] } });
     // And a held embed for a concept deleted meanwhile doesn't recreate its row.
     let releaseGone!: () => void;
     const goneHeld = new Promise<void>((r) => (releaseGone = r));
@@ -244,7 +246,9 @@ describe("VaultDO embedding guard", () => {
       await goneHeld;
       return { data: [[input.text[0]!.length, 1, 0, 0]] };
     };
-    const gone = vault.upsertConcept({ id: "b", title: "B", body: "soon gone" });
+    // Linked to "a" so it isn't an orphan, and "a" keeps another link once
+    // "b" is deleted (SPEC.md "Orphan guard").
+    const gone = vault.upsertConcept({ id: "b", title: "B", body: "soon gone", relations: { related_to: ["a"] } });
     await new Promise((r) => setTimeout(r, 20));
     vault.deleteConcept("b");
     releaseGone();
