@@ -113,8 +113,12 @@ describe("Vault.dream (local)", () => {
     expect(vault.getConcept("session-refreshing")).not.toBeNull();
     // login-flow was not redirected either: it still links the duplicate.
     expect(vault.edges()).toContainEqual({ from: "login-flow", to: "session-refreshing", relation: "depends_on" });
-    expect(run.entry?.rejected).toMatchObject({ orphans: 1 });
-    expect(run.entry?.rejected.changed).toBeGreaterThanOrEqual(2);
+    // Reported as nothing applied, not "applied".
+    expect(run.entry?.status).toBe("nothing-applied");
+    expect(run.entry?.applied).toEqual([]);
+    expect(run.entry?.rejected).toMatchObject({ changed: 1 });
+    // The baseline didn't move: the next sweep plans again.
+    expect(vault.lastDreamAt).toBeNull();
   });
 
   it("merges duplicates, redirects edges, promotes outcomes, and reverts exactly", async () => {

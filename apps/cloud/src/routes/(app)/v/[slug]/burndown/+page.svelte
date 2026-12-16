@@ -99,11 +99,16 @@
 	 * burndown scope).
 	 */
 	const LINK_TYPES = ["domain", "epic", "feature", "milestone", "iteration"];
-	const linkTargets = $derived(
-		concepts
+	const linkTargets = $derived.by(() => {
+		const preferred = concepts
 			.filter((c) => LINK_TYPES.includes(c.type))
-			.sort((a, b) => LINK_TYPES.indexOf(a.type) - LINK_TYPES.indexOf(b.type) || a.title.localeCompare(b.title)),
-	);
+			.sort((a, b) => LINK_TYPES.indexOf(a.type) - LINK_TYPES.indexOf(b.type) || a.title.localeCompare(b.title));
+		if (preferred.length > 0) return preferred;
+		// None of those yet: any concept but a task or the onboarding summary (bookkeeping).
+		return concepts
+			.filter((c) => c.type !== "task" && c.id !== "product-onboarding-summary")
+			.sort((a, b) => a.title.localeCompare(b.title));
+	});
 
 	interface Draft {
 		id?: string;
@@ -161,7 +166,8 @@
 			return void (formError = "An iteration needs a start and an end date.");
 		if (draft.startDate && draft.endDate && draft.endDate < draft.startDate)
 			return void (formError = "The end date is before the start date.");
-		if (!draft.id && !draft.parent && !draft.link && concepts.length > 0)
+		// Only when the picker has something to offer (else it's the vault's first linkable concept).
+		if (!draft.id && !draft.parent && !draft.link && linkTargets.length > 0)
 			return void (formError = "Pick what it relates to: every concept links to the graph.");
 		saving = true;
 		try {

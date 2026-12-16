@@ -1677,7 +1677,10 @@ export class Vault {
 
     const result = plan?.status === "apply" && !proposing ? await this.#applyDreamPlan(plan, live.files) : null;
     const ops = result?.ops ?? [];
-    const entry = diaryEntry(state, plan && result ? markSkippedDeletes(plan, result.skipped, result.skippedWrites) : plan, new Date().toISOString(), {
+    // An aborted apply (a file changed since the plan) wrote nothing: the
+    // diary says so, and the baseline stays put so the next sweep retries.
+    const appliedPlan = plan && result ? (result.aborted ? abortedPlan(plan, result.skippedWrites) : markSkippedDeletes(plan, result.skipped, result.skippedWrites)) : plan;
+    const entry = diaryEntry(state, appliedPlan, new Date().toISOString(), {
       mode: settings.mode,
     });
     const record: LocalDreamRecord = {
@@ -1692,13 +1695,15 @@ export class Vault {
       `${JSON.stringify(record, null, 2)}\n`,
     );
     // The sweep's START is the next baseline, so edits made during it are seen next time.
-    this.#config.lastDreamAt = now;
-    await this.#writeConfig();
+    if (!result?.aborted) {
+      this.#config.lastDreamAt = now;
+      await this.#writeConfig();
+    }
     return { status: "done", id, entry };
   }
 
-  /** Write a plan's ops as markdown and return them with their preimages. */
   /** Test seam: awaited right before a dream's plan is applied (after it was planned). */
+  // (Write a plan's ops as markdown and return them with their preimages: #applyDreamPlan below.)
   beforeDreamApply?: () => Promise<void>;
 
   /**
@@ -1712,7 +1717,7 @@ export class Vault {
   async #applyDreamPlan(
     plan: DreamPlan,
     files: Map<string, { filePath: string; raw: string }>,
-  ): Promise<{ ops: LocalDreamOp[]; skipped: string[]; skippedWrites: string[] }> {
+  ): Promise<{ ops: LocalDreamOp[]; skipped: string[]; skippedWrites: string[]; aborted: boolean }> {
     await this.beforeDreamApply?.();
     return this.#serialized(async () => {
       const all: LocalDreamOp[] = [];
@@ -1730,7 +1735,8 @@ export class Vault {
       // survivor not) could orphan the merged-away concept.
       const writesPlanned = all.filter((x) => x.afterRaw !== null);
       const skippedWrites: string[] = [];
-      for (const o of writesPlanned) {
+      // Every file the plan touches (writes and deletes) must be as it read it.
+      for (const o of all) {
         let current: string | null = null;
         try {
           current = await fsp.readFile(o.filePath, "utf8");
@@ -1742,7 +1748,7 @@ export class Vault {
       const deletes = all.filter((x) => x.afterRaw === null);
       if (skippedWrites.length > 0) {
         console.warn(`brainz: dream left the vault alone: ${skippedWrites.join(", ")} changed since it planned`);
-        return { ops: [], skipped: deletes.map((o) => o.id), skippedWrites: writesPlanned.map((o) => o.id) };
+        return { ops: [], skipped: [], skippedWrites, aborted: true };
       }
       await this.#writeDreamFiles(writesPlanned.map((o) => ({ filePath: o.filePath, raw: o.afterRaw })));
       const applied = [...writesPlanned];
@@ -1757,7 +1763,7 @@ export class Vault {
         await this.#writeDreamFiles([{ filePath: o.filePath, raw: null }]);
         applied.push(o);
       }
-      return { ops: applied, skipped, skippedWrites };
+      return { ops: applied, skipped, skippedWrites, aborted: false };
     });
   }
 
@@ -1793,6 +1799,13 @@ export class Vault {
       plan = planDeep(state, snapshot, { now, options: dreamOptionsFromSettings(this.dreamSettings()) });
       if (plan.status === "apply") {
         const result = await this.#applyDreamPlan(plan, files);
+        // The vault changed under the approved proposals: nothing was written,
+        // and the proposals stay pending (decide again on the current vault).
+        if (result.aborted) {
+          throw new Error(
+            `dream "${id}": ${result.skippedWrites.join(", ")} changed since it was planned; nothing was applied, decide again`,
+          );
+        }
         ops = result.ops;
         plan = markSkippedDeletes(plan, result.skipped, result.skippedWrites);
       }
@@ -1911,4 +1924,15 @@ export interface DecisionNudge {
   suggestedScopes?: ScopeSuggestion[];
   /** upsert_concept on an orphan that isn't a decision: links to add. */
   suggestedLinks?: LinkSuggestion[];
+}
+
+/** A plan whose apply wrote nothing (a file it touches changed since): nothing applied, `rejected.changed`. */
+function abortedPlan(plan: DreamPlan, changed: readonly string[]): DreamPlan {
+  return {
+    ...plan,
+    status: "nothing",
+    ops: [],
+    applied: [],
+    rejected: { ...plan.rejected, changed: (plan.rejected.changed ?? 0) + changed.length },
+  };
 }
