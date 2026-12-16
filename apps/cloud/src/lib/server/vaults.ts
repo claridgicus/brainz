@@ -107,6 +107,7 @@ export async function createVault(
     createdAt: now,
     onboardedAt: null,
     lastSyncedAt: null,
+    website: null,
     // New vaults start private; public access is opt-in via settings.
     publicEnabled: false,
     publicTokenHash: null,

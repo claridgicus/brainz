@@ -13,6 +13,7 @@ import { createDb, schema } from "$lib/server/db";
 import { prepareGrantsForVaultDelete } from "$lib/server/oauth";
 import { deleteVaultPrefs, type PrefsDb } from "$lib/server/prefs";
 import { requireVaultAccess } from "$lib/server/vault-access";
+import { normalizeWebsite } from "$lib/server/vault-icon";
 import { vaultClient } from "$lib/server/vault-client";
 
 async function memberCountOf(db: ReturnType<typeof createDb>, vaultId: string): Promise<number> {
@@ -33,6 +34,7 @@ export const GET = guarded(async (event) => {
     createdAt: vault.createdAt.toISOString(),
     role,
     memberCount: await memberCountOf(db, vault.id),
+    website: vault.website ?? null,
   });
 });
 
@@ -63,7 +65,14 @@ export const PATCH = guarded(async (event) => {
     if (clash.length > 0) throw new HttpError(409, `a vault with slug "${slug}" already exists`);
   }
 
-  await db.update(schema.vault).set({ name, slug }).where(eq(schema.vault.id, vault.id));
+  let website = vault.website ?? null;
+  if (body.website !== undefined) {
+    const w = normalizeWebsite(body.website);
+    if ("error" in w) throw new HttpError(400, w.error);
+    website = w.website;
+  }
+
+  await db.update(schema.vault).set({ name, slug, website }).where(eq(schema.vault.id, vault.id));
   return json({
     id: vault.id,
     slug,
@@ -71,6 +80,7 @@ export const PATCH = guarded(async (event) => {
     createdAt: vault.createdAt.toISOString(),
     role,
     memberCount: await memberCountOf(db, vault.id),
+    website,
   });
 });
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ActorState } from "./timeline";
-import { actorAlpha, actorHome3, axisLabels, isBeaming, isPerson, windows } from "./scene";
+import { actorAlpha, actorHome3, axisLabels, discBottomY, isBeaming, isPerson, windows } from "./scene";
 
 const actor = (over: Partial<ActorState> = {}): ActorState => ({ name: "herdr:x", target: "t", lastAt: 0, lastKind: "edited", holding: new Set(), ...over });
 
@@ -48,5 +48,26 @@ describe("gource scene helpers", () => {
 		expect(Math.hypot(...idle)).toBeGreaterThan(Math.hypot(...busy));
 		expect(actorHome3(t, "herdr:a", false)).toEqual(busy);
 		expect(actorHome3(t, "herdr:b", false)).not.toEqual(busy);
+	});
+});
+
+describe("the vault name under its disc", () => {
+	const fov = 42;
+	const h = 900;
+	const t = Math.tan(((fov / 2) * Math.PI) / 180);
+	const centreY = (c: { y: number; z: number }) => ((1 - c.y / -c.z / t) / 2) * h;
+
+	it("puts the disc's bottom edge one projected radius below its centre, on axis", () => {
+		const c = { y: 0, z: -10 };
+		expect(discBottomY(c, 1, fov, h) - centreY(c)).toBeCloseTo(h / (2 * t * 10));
+	});
+
+	it("off axis, uses the view depth, not the straight-line distance (zoomed toward a corner)", () => {
+		// The core near the top of the screen after a zoom toward the pointer: 3 units up, 4 deep.
+		const c = { y: 3, z: -4 };
+		const radiusPx = discBottomY(c, 0.28, fov, h) - centreY(c);
+		const byDistance = (0.28 * h) / (2 * t * Math.hypot(3, 4));
+		expect(radiusPx).toBeCloseTo((0.28 * h) / (2 * t * 4));
+		expect(radiusPx).toBeGreaterThan(byDistance * 1.2);
 	});
 });

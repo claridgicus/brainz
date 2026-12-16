@@ -24,6 +24,7 @@ function vaultRow(over: Partial<VaultRow> = {}): VaultRow {
     createdAt: new Date("2026-07-10T00:00:00.000Z"),
     onboardedAt: null,
     lastSyncedAt: null,
+    website: null,
     publicEnabled: false,
     publicTokenHash: null,
     publicCreatedAt: null,

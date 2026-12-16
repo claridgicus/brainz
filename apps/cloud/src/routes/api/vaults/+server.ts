@@ -24,6 +24,7 @@ function toWire(
     createdAt: v.createdAt.toISOString(),
     role,
     memberCount,
+    website: v.website ?? null,
   };
 }
 

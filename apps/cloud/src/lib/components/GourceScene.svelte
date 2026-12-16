@@ -12,7 +12,6 @@
 	import { onMount } from "svelte";
 	import { radialLayout } from "$lib/graph-radial";
 	import { conceptEvents, LivePoller, type GourceEvent, type HistorySource } from "$lib/gource/history";
-	import { MARK_DATA_URL } from "$lib/gource/mark";
 	import { gourcePalette } from "$lib/gource/palette";
 	import * as THREE from "three";
 	import { actorAlpha, actorHome3, clockLines, filterToEpic, isBeaming, isPerson, parentMap, VERB, windows } from "$lib/gource/scene";
@@ -21,6 +20,8 @@
 	import { SPEEDS, rateLabel, replayRate, shareQuery, windowOf, type GourceMode, type GourceShare, type Speed } from "$lib/gource/share";
 	import { buildTimeline, density, initialTaskStates, Playhead, standingClaims } from "$lib/gource/timeline";
 	import { axisLabels } from "$lib/gource/scene";
+	import { inDegrees } from "$lib/gource/glimmer";
+	import { quietGaps, quietLabel, skipTarget, trackAxis } from "$lib/gource/quiet";
 
 	let {
 		graph,
@@ -37,6 +38,7 @@
 		focusId = null,
 		onunfocus,
 		knownIds = null,
+		iconUrl = null,
 	}: {
 		graph: GraphPayload;
 		registry?: readonly ConceptTypeEntry[];
@@ -60,6 +62,8 @@
 		onunfocus?: () => void;
 		/** Every concept the vault has (unfiltered), for spotting events about new ones; defaults to `graph`'s. */
 		knownIds?: ReadonlyMap<string, unknown> | ReadonlySet<string> | null;
+		/** The project's favicon for the centre node; null (or a failed load) shows the vault name. */
+		iconUrl?: string | null;
 	} = $props();
 
 	// ------------------------------------------------------------ state
@@ -117,20 +121,27 @@
 	);
 	const win = $derived(windowOf({ mode, from: range.from, to: range.to, t: null, speed, follow }, timeline.start, timeline.end));
 	let playhead = $derived(new Playhead(timeline, initialTaskStates(nodesForScene, timeline), standingClaims(nodesForScene, timeline)));
-	const hist = $derived(density(timeline, 180));
+	/** Replay's quiet stretches: jumped while playing, collapsed on the scrubber. */
+	const gaps = $derived(quietGaps(timeline));
+	const axis = $derived(trackAxis(win.from, win.to, gaps));
+	const hist = $derived(density(timeline, 180, axis));
 	const actorNames = $derived(timeline.actors);
 
 	const sphere = $derived(sphereLayout(nodesForScene, layout));
+	/** How many concepts reference each one: its glimmer. */
+	const inDegree = $derived(inDegrees(scoped.edges));
 	let renderer: SphereRenderer | null = null;
 	$effect(() => {
 		// Read every dependency before the renderer check, so a new layout,
 		// filter or palette reloads the scene (the first run has no renderer yet).
+		// A reload never replays the entry intro: that plays once, on mount.
 		const points = sphere.points;
 		const pal = palette;
+		const deg = inDegree;
 		const name = vaultName;
 		if (!renderer) return;
 		renderer.rootLabel = name;
-		renderer.setScene(points, pal);
+		renderer.setScene(points, pal, deg);
 	});
 
 	// The click view: face the concept, light its links (tree links pink).
@@ -149,7 +160,17 @@
 		if (id) renderer.face(id);
 		else renderer.unfocus();
 	});
+	/** The entry intro is playing (any input skips it). */
+	let introOn = $state(false);
+	/** Skip the entry intro; true when there was one to skip (the input is spent on it). */
+	function skipIntro(): boolean {
+		if (!renderer?.introPlaying) return false;
+		renderer.skipIntro();
+		introOn = false;
+		return true;
+	}
 	function onKey(e: KeyboardEvent) {
+		if (skipIntro() && e.key === "Escape") return void e.preventDefault();
 		if (e.key !== "Escape" || !focusId || e.defaultPrevented) return;
 		// An open modal owns Escape.
 		if (document.querySelector('[aria-modal="true"]')) return;
@@ -248,7 +269,7 @@
 	}
 	function seekFraction(f: number) {
 		if (mode === "live") mode = "replay";
-		t = win.from + Math.max(0, Math.min(1, f)) * (win.to - win.from);
+		t = axis.toTime(f);
 		emitShare();
 	}
 	let scrubbing = false;
@@ -354,9 +375,12 @@
 
 	// ------------------------------------------------------------ navigation
 	// Drag rotates the sphere, right-drag (or shift-drag) pans, scroll flies in
-	// through the shells; a click (no drag) selects and faces a concept.
+	// through the shells toward the pointer; a click (no drag) selects and faces a concept.
 	let drag: { x: number; y: number; lx: number; ly: number; pan: boolean; moved: boolean } | null = null;
+	/** The press that skipped the intro: its release doesn't select. */
+	let swallowUp = false;
 	function onPointerDown(e: PointerEvent) {
+		if (skipIntro()) swallowUp = true;
 		drag = { x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, pan: e.button === 2 || e.shiftKey, moved: false };
 		capture(e);
 	}
@@ -378,6 +402,7 @@
 	function onPointerUp(e: PointerEvent) {
 		const wasDrag = drag?.moved;
 		drag = null;
+		if (swallowUp) return void (swallowUp = false);
 		if (wasDrag) return;
 		const r = canvas!.getBoundingClientRect();
 		const id = renderer?.pick(e.clientX - r.left, e.clientY - r.top, playhead);
@@ -385,7 +410,12 @@
 	}
 	function onWheel(e: WheelEvent) {
 		e.preventDefault();
-		renderer?.zoomBy(e.deltaY);
+		skipIntro();
+		if (!renderer || !canvas) return;
+		// Fly toward the pointer: the point under it (the hovered concept, else the shell
+		// it's over) holds its place on screen. Only the depth buttons, Esc and a click recentre.
+		const r = canvas.getBoundingClientRect();
+		renderer.zoomBy(e.deltaY, renderer.anchorAt(e.clientX - r.left, e.clientY - r.top, hoverId));
 	}
 
 	// ------------------------------------------------------------ frame loop
@@ -395,6 +425,9 @@
 	let counts = $state({ concepts: 0, openTasks: 0, liveLanes: 0 });
 	/** Frames drawn so far (perf checks read it off the element). */
 	let framesDrawn = $state(0);
+	/** The "… 3 quiet days …" note after a replay jumps a quiet stretch, and until when it shows. */
+	let quietNote = $state<string | null>(null);
+	let quietUntil = 0;
 
 	onMount(() => {
 		if (!canvas || !wrap || !overlay) return;
@@ -402,10 +435,22 @@
 		// For the bench and perf checks: the renderer, reachable from the scene element.
 		Object.defineProperty(wrap, "gourceRenderer", { value: renderer, configurable: true });
 		renderer.rootLabel = vaultName;
-		renderer.setScene(sphere.points, palette);
-		const img = new Image();
-		img.src = MARK_DATA_URL;
-		renderer.setMark(img);
+		renderer.setScene(sphere.points, palette, inDegree);
+		// The centre is the vault's project: its favicon, else the vault name (decision-vault-core-favicon-or-name).
+		if (iconUrl) {
+			const img = new Image();
+			img.decoding = "async";
+			img.onload = () => renderer?.setCore(img);
+			img.src = iconUrl;
+		}
+		// The entry intro (core, then the shells outward, then the links): once per
+		// mount, so switching to Gource or loading into it plays it and a poll's
+		// refresh doesn't. Reduced motion has none (and a still glimmer).
+		const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+		renderer.reducedMotion = reduce?.matches ?? false;
+		renderer.startIntro(performance.now());
+		introOn = renderer.introPlaying;
+		// A ?focus= entry ends facing the concept: the turn runs under the intro.
 		if (focusId) renderer.face(focusId);
 
 		const ro = new ResizeObserver(() => {
@@ -431,6 +476,13 @@
 			else if (t < win.from || t > win.to) t = Math.max(win.from, Math.min(win.to, t));
 			else if (playing) {
 				t = Math.min(win.to, t + dt * replayRate(speed));
+				// Quiet stretches aren't played as empty time: linger, then jump to just before the next event.
+				const jump = skipTarget(gaps, t, replayRate(speed));
+				if (jump) {
+					t = Math.min(win.to, jump.to);
+					quietNote = `… ${quietLabel(jump.quiet)} …`;
+					quietUntil = now + 1400;
+				}
 				if (t >= win.to) {
 					playing = false;
 					if (recording) finishRecording();
@@ -438,6 +490,7 @@
 				}
 			}
 			const ph = playhead.seek(mode === "live" ? Date.now() : t);
+			if (quietNote && (now > quietUntil || mode === "live")) quietNote = null;
 			const w = windows(mode === "live" ? 1 : replayRate(speed));
 
 			// Actors: fly from the vault to what they touch, then hover there.
@@ -483,7 +536,8 @@
 						? {
 								title: clockLines(ph.t).day,
 								subtitle: `${clockLines(ph.t).stamp} · ${vaultName}`,
-								counters: [
+								note: quietNote,
+						counters: [
 									[String(ph.counts().concepts), "concepts"],
 									[String(ph.counts().openTasks), "open tasks"],
 									[String(ph.counts().liveLanes), "live lanes"],
@@ -516,6 +570,7 @@
 					});
 				}
 				shellInView = renderer.shellInView();
+				if (introOn && !renderer.introPlaying) introOn = false;
 				const latest = [...ph.actors.values()].sort((x, y) => y.lastAt - x.lastAt)[0];
 				const title = latest ? renderer.point(latest.target)?.title : null;
 				liveSentence = latest && title ? `${latest.name} ${VERB[latest.lastKind] ?? "touched"} ${title}` : "";
@@ -552,12 +607,28 @@
 		g.clearRect(0, 0, w, h);
 		const max = Math.max(1, ...bins);
 		const bw = w / bins.length;
-		const played = timeline.end > timeline.start ? (frameT - timeline.start) / (timeline.end - timeline.start) : 1;
+		const played = axis.toFrac(frameT);
 		bins.forEach((v, i) => {
 			const bh = Math.max(v > 0 ? 2 : 0, (v / max) * (h - 10));
 			g.fillStyle = i / bins.length <= played ? "#6a6863" : "#2b2a28";
 			g.fillRect(i * bw + 0.5, h - bh, Math.max(1, bw - 1), bh);
 		});
+		// Collapsed quiet stretches: a narrow band with a broken-axis mark (//).
+		g.strokeStyle = "#6a6863";
+		g.lineWidth = 1;
+		for (const c of axis.collapsed) {
+			const x0 = c.f0 * w;
+			const x1 = Math.max(x0 + 3, c.f1 * w);
+			g.fillStyle = "rgba(43,42,40,0.55)";
+			g.fillRect(x0, h - 12, x1 - x0, 12);
+			const mid = (x0 + x1) / 2;
+			g.beginPath();
+			for (const dx of [-1.5, 1.5]) {
+				g.moveTo(mid + dx - 2, h - 2);
+				g.lineTo(mid + dx + 2, h - 10);
+			}
+			g.stroke();
+		}
 		// Decision ticks: one per pixel column at most, so a busy vault reads as ticks, not a band.
 		g.fillStyle = "rgba(242,193,78,0.8)";
 		const ticked = new Set<number>();
@@ -570,8 +641,8 @@
 	});
 
 	const clock = $derived(clockLines(frameT || Date.now()));
-	const playFrac = $derived(win.to > win.from ? (Math.min(win.to, Math.max(win.from, frameT)) - win.from) / (win.to - win.from) : 1);
-	const trackLabels = $derived(axisLabels(win.from, win.to));
+	const playFrac = $derived(win.to > win.from ? axis.toFrac(Math.min(win.to, Math.max(win.from, frameT))) : 1);
+	const trackLabels = $derived(axisLabels(win.from, win.to, axis.toTime));
 </script>
 
 <svelte:window onkeydowncapture={onKey} />
@@ -590,6 +661,7 @@
 	data-frames={framesDrawn}
 	data-focus={focusId ?? ""}
 	data-shell={shellInView}
+	data-intro={introOn ? "true" : "false"}
 	role="region"
 	aria-label="Gource view of {vaultName}: {counts.concepts} concepts, {counts.openTasks} open tasks, {counts.liveLanes} live lanes"
 >
@@ -616,6 +688,7 @@
 	<div class="clock" data-hud>
 		<b>{mode === "live" ? "Live" : clock.day}</b>
 		<span>{clock.stamp}{mode === "replay" ? ` · replay ${speed}× (${rateLabel(speed)})` : ""}</span>
+		{#if quietNote}<em class="quiet" data-testid="gource-quiet">{quietNote}</em>{/if}
 		<div class="hud-row">
 			<div class="seg" role="group" aria-label="Gource mode">
 				<button type="button" class:on={mode === "live"} aria-pressed={mode === "live"} onclick={() => setMode("live")} data-testid="gource-live"
@@ -823,6 +896,25 @@
 		display: block;
 		margin-top: 8px;
 		font-size: 13px;
+	}
+	/* The quiet-stretch jump ("… 3 quiet days …"): brief, in the accent, fading out. */
+	.clock .quiet {
+		display: block;
+		margin-top: 4px;
+		font: italic 500 12px/1.3 var(--font-mono);
+		font-stretch: 85%;
+		color: var(--g-accent);
+		text-shadow: 0 0 6px #070707;
+		animation: quiet-fade 1.4s ease-out forwards;
+	}
+	@keyframes quiet-fade {
+		0%,
+		60% {
+			opacity: 1;
+		}
+		100% {
+			opacity: 0;
+		}
 	}
 	.hud-row {
 		display: flex;

@@ -60,6 +60,11 @@ export const vaultSchema = z.object({
   role: vaultRoleSchema,
   /** Total members (cheap D1 count; may be omitted where not computed). */
   memberCount: z.number().int().optional(),
+  /**
+   * The project's website (http/https), or null: the graph's centre shows its
+   * favicon (`GET /api/vaults/:id/icon`), else the vault name (contracts 36).
+   */
+  website: z.string().nullable().optional(),
 });
 export type Vault = z.infer<typeof vaultSchema>;
 
@@ -70,6 +75,8 @@ export const vaultCreateRequestSchema = z.object({
 export const vaultUpdateRequestSchema = z.object({
   name: z.string().min(1).optional(),
   slug: z.string().min(1).optional(),
+  /** The project's website; "" or null clears it. A bare host gets https://. */
+  website: z.string().max(500).nullable().optional(),
 });
 export const vaultListResponseSchema = z.object({ vaults: z.array(vaultSchema) });
 

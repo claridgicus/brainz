@@ -259,6 +259,33 @@
 		}
 	}
 
+	// -------------------------------------------------------- project website
+	// The graph's centre shows the project's favicon, else the vault name
+	// (decision-vault-core-favicon-or-name). An edit buffer, seeded once.
+	// svelte-ignore state_referenced_locally
+	let website = $state(data.vault.website ?? "");
+	// svelte-ignore state_referenced_locally
+	let savedWebsite = $state(data.vault.website ?? "");
+	let savingWebsite = $state(false);
+	let websiteError = $state<string | null>(null);
+	let websiteSaved = $state(false);
+
+	async function saveWebsite(ev: SubmitEvent) {
+		ev.preventDefault();
+		savingWebsite = true;
+		websiteError = null;
+		websiteSaved = false;
+		try {
+			const updated = await api.updateVault(vault.id, { website: website.trim() || null });
+			website = savedWebsite = updated.website ?? "";
+			websiteSaved = true;
+		} catch (err) {
+			websiteError = errMsg(err, "Couldn't save the website.");
+		} finally {
+			savingWebsite = false;
+		}
+	}
+
 	// --------------------------------------------------------------- api keys
 	// svelte-ignore state_referenced_locally
 	let keys = $state<ApiKey[]>(data.keys);
@@ -559,6 +586,30 @@
 			{#if renameError}<p class="error-text" role="alert">{renameError}</p>{/if}
 			{#if renamed}<p class="ok-text" role="status">Renamed.</p>{/if}
 			<p class="muted note">Slug stays <code>{vault.slug}</code> — it's part of your URLs.</p>
+		</section>
+
+		<!-- -------------------------------------------------- project website -->
+		<section class="card">
+			<h2>Project website</h2>
+			<form onsubmit={saveWebsite} class="row">
+				<input
+					class="input grow"
+					type="text"
+					inputmode="url"
+					autocomplete="url"
+					placeholder="example.com"
+					bind:value={website}
+					aria-label="Project website"
+					data-testid="vault-website"
+				/>
+				<button type="submit" class="btn" disabled={savingWebsite || website.trim() === savedWebsite}>
+					{#if savingWebsite}<span class="spinner"></span>{/if}
+					Save
+				</button>
+			</form>
+			{#if websiteError}<p class="error-text" role="alert">{websiteError}</p>{/if}
+			{#if websiteSaved}<p class="ok-text" role="status">{savedWebsite ? "Saved. The graph's centre shows its icon." : "Cleared."}</p>{/if}
+			<p class="muted note">Optional. The graph's centre shows this site's favicon; without one it shows the vault name.</p>
 		</section>
 	{/if}
 

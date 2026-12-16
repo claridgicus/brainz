@@ -140,6 +140,7 @@
 		bundling = true,
 		layout = "force",
 		vaultName = "Vault",
+		vaultIcon = null,
 		onselect,
 		onlodchange,
 		onlayout,
@@ -169,6 +170,8 @@
 		layout?: LayoutKind;
 		/** The radial view's centre label. */
 		vaultName?: string;
+		/** The project's favicon for the radial centre; null (or a failed load) shows the vault name alone. */
+		vaultIcon?: string | null;
 		onselect: (id: string) => void;
 		/** Fired (auto mode only) when the zoom-driven visible-type set changes, so
 		 * the parent can reflect which types the LOD is currently showing. */
@@ -1012,12 +1015,31 @@
 			spokes.append(line);
 			spokeEls.set(id, line);
 		}
-		// The vault: the mark on its ink tile, the vault name beneath.
+		// The vault is its project (decision-vault-core-favicon-or-name): the project's
+		// favicon on a dark disc with the vault name beneath, else the name alone, centred.
 		const vault = mk("g", "vault");
-		vault.innerHTML = `<rect x="-26" y="-26" width="52" height="52" rx="2"></rect><g transform="translate(-17,-17) scale(0.34)"><path fill="#F58EA8" d="M32 20A13 13 0 0 1 54 13A13 13 0 0 1 76 20A12 12 0 0 1 91 33A10.2 10.2 0 0 0 76 46A6.1 6.1 0 0 0 76 58A7.7 7.7 0 0 0 88 67A14 14 0 0 1 68 86A13 13 0 0 1 44 88A13 13 0 0 1 22 80A13 13 0 0 1 10 60A12 12 0 0 1 12 38A15 15 0 0 1 32 20Z"/><g fill="none" stroke="#C24D6F" stroke-width="7" stroke-linecap="round"><path d="M55 14C50 24 57 32 49 44"/><path d="M22 42C33 35 31 52 42 47"/><path d="M33 69C44 62 42 77 55 71"/></g><circle fill="#A4C93F" cx="92" cy="48" r="3.4"/><circle fill="#A4C93F" cx="96" cy="59" r="2.4"/></g>`;
+		const disc = mk("circle", "core");
+		disc.setAttribute("r", "26");
 		const name = mk("text", "vault-name");
 		name.textContent = truncateLabel(vaultName);
-		name.setAttribute("y", "44");
+		const nameOnly = () => {
+			vault.classList.add("name-only");
+			vault.querySelector("image")?.remove();
+			name.setAttribute("y", "0");
+		};
+		vault.append(disc);
+		if (vaultIcon) {
+			const img = mk("image", "core-icon");
+			img.setAttribute("href", vaultIcon);
+			img.setAttribute("x", "-17");
+			img.setAttribute("y", "-17");
+			img.setAttribute("width", "34");
+			img.setAttribute("height", "34");
+			img.setAttribute("preserveAspectRatio", "xMidYMid meet");
+			img.addEventListener("error", nameOnly, { once: true });
+			vault.append(img);
+			name.setAttribute("y", "44");
+		} else nameOnly();
 		vault.append(name);
 		const tip = mk("title", "");
 		tip.textContent = `${vaultName} — the vault`;
@@ -2946,13 +2968,21 @@
 		stroke: var(--bg-deep);
 		stroke-width: calc(var(--sw, 1px) * 4);
 	}
-	svg :global(g.vault rect) {
+	svg :global(g.vault circle.core) {
 		fill: #111111;
 		stroke: var(--accent);
 		stroke-width: 0;
 	}
-	svg :global(g.vault.path rect) {
+	/* No icon: the vault name alone, centred (the disc is only its hit area and path ring). */
+	svg :global(g.vault.name-only circle.core) {
+		fill: transparent;
+	}
+	svg :global(g.vault.path circle.core) {
 		stroke-width: 2.5;
+	}
+	svg :global(g.vault.name-only text.vault-name) {
+		font-size: 15px;
+		dominant-baseline: middle;
 	}
 	svg :global(text.vault-name) {
 		fill: var(--text);

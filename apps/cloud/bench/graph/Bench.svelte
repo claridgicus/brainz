@@ -19,6 +19,7 @@
 		layout: initialLayout = "force",
 		ego: initialEgo = null,
 		hops: initialHops = 1,
+		vaultIcon = null,
 	}: {
 		graph: GraphPayload;
 		mode: "auto" | "all";
@@ -34,6 +35,8 @@
 		/** Open this concept's ego view over the graph (the workspace's click). */
 		ego?: string | null;
 		hops?: Hops;
+		/** The radial centre's project favicon (null: the vault name). */
+		vaultIcon?: string | null;
 	} = $props();
 	// svelte-ignore state_referenced_locally
 	let egoTrail = $state<string[]>(initialEgo ? [initialEgo] : []);
@@ -107,6 +110,7 @@
 		{bundling}
 		{layout}
 		vaultName="Bench vault"
+		{vaultIcon}
 		nodeBudget={budget}
 		flatMaxNodes={flatMax}
 		onselect={(id) => (selectedId = id)}

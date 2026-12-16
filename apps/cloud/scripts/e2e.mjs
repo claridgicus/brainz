@@ -626,6 +626,18 @@ async function main() {
     const riskyNode = graph2.json?.nodes?.find((n) => n.id === "risky-thing");
     step("custom-typed concept appears in graph with its type", riskyNode?.type === "risk-item");
 
+    // Project website → the graph centre's favicon (decision-vault-core-favicon-or-name).
+    const noIcon = await api("GET", `/api/vaults/${vaultId}/icon`);
+    step("no project website → GET icon is 404 (the centre shows the vault name)", noIcon.status === 404, `status ${noIcon.status}`);
+    const badSite = await api("PATCH", `/api/vaults/${vaultId}`, { body: { website: "http://127.0.0.1:8080" } });
+    step("a private project website is refused (400)", badSite.status === 400, `status ${badSite.status}`);
+    const setSite = await api("PATCH", `/api/vaults/${vaultId}`, { body: { website: "brainz-e2e.invalid" } });
+    step("PATCH website normalizes a bare host to https", setSite.status === 200 && setSite.json?.website === "https://brainz-e2e.invalid/", `status ${setSite.status} ${setSite.json?.website}`);
+    const deadIcon = await api("GET", `/api/vaults/${vaultId}/icon`);
+    step("an unreachable website's icon → 404, cached as a miss", deadIcon.status === 404, `status ${deadIcon.status}`);
+    const clearSite = await api("PATCH", `/api/vaults/${vaultId}`, { body: { website: "" } });
+    step("clearing the website → null", clearSite.status === 200 && clearSite.json?.website === null, `status ${clearSite.status}`);
+
     // re-weight a built-in via PATCH
     const patchType = await api("PATCH", `/api/vaults/${vaultId}/types/glossary`, {
       body: { weight: 95 },

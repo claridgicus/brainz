@@ -43,6 +43,8 @@
 	let { data } = $props();
 	const api = createApi(fetch);
 	const vault = $derived(data.vault);
+	/** The graph's centre: the project's favicon when the vault names a website (else the vault name). */
+	const vaultIconUrl = $derived(vault.website ? `/api/vaults/${encodeURIComponent(vault.id)}/icon?v=${encodeURIComponent(vault.website)}` : null);
 	/** Viewers browse read-only: no create/edit/delete affordances (the server
 	 * enforces the role too — this only hides the controls). */
 	const canEdit = $derived(roleOf(data.vault) !== "viewer");
@@ -602,6 +604,7 @@
 					enabledTypes={filterMode === "manual" ? enabledTypes : null}
 					history={gourceHistory}
 					vaultName={vault.name}
+					iconUrl={vaultIconUrl}
 					{selectedId}
 					initial={gourceInitial}
 					onselect={focusSphere}
@@ -629,6 +632,7 @@
 					{selectedId}
 					layout={layoutKind}
 					vaultName={vault.name}
+					vaultIcon={vaultIconUrl}
 					initialFocusId={initialFocus}
 					onselect={openEgo}
 					onlodchange={(types) => (lodVisibleTypes = types)}
