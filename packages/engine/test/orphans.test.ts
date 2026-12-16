@@ -203,11 +203,25 @@ describe("checkOrphanWrite", () => {
     expect(checkOrphanWrite(v, { kind: "delete", id: "missing" })).toEqual({ ok: true });
   });
 
+  it("a delete that leaves at most one concept is allowed (the empty-vault exemption in reverse)", () => {
+    const two = memoryOrphanView(["a", "b"], [{ from: "b", to: "a" }]);
+    expect(checkOrphanWrite(two, { kind: "delete", id: "a" })).toEqual({ ok: true });
+    expect(checkOrphanWrite(two, { kind: "delete", id: "b" })).toEqual({ ok: true });
+    const three = memoryOrphanView(["a", "b", "c"], [{ from: "b", to: "a" }, { from: "c", to: "a" }]);
+    expect(checkOrphanWrite(three, { kind: "delete", id: "a" })).toMatchObject({ conflict: "orphans" });
+  });
+
+  it("linkTargetsOf reads a single-string relation value like parseNote does", () => {
+    expect(linkTargetsOf({ part_of: "auth" as unknown as string[], related_to: ["x", ""] }, "").sort()).toEqual(["auth", "x"]);
+  });
+
   it("done tasks count as linked nodes (an edge to one keeps its neighbour linked)", () => {
     const ids = ["t-done", "feature"];
     expect(findOrphansFromEdges([{ id: "t-done", type: "task", taskStatus: "done" }, { id: "feature", type: "feature" }], [{ from: "t-done", to: "feature" }])).toEqual([]);
     expect(findOrphansFromEdges([{ id: "t-done", type: "task", taskStatus: "done" }], [])).toEqual(["t-done"]);
-    expect(checkOrphanWrite(memoryOrphanView(ids, [{ from: "t-done", to: "feature" }]), { kind: "delete", id: "t-done" })).toMatchObject({
+    // A third, separately linked pair, so the delete doesn't leave the vault at one concept.
+    const edges = [{ from: "t-done", to: "feature" }, { from: "x", to: "y" }];
+    expect(checkOrphanWrite(memoryOrphanView([...ids, "x", "y"], edges), { kind: "delete", id: "t-done" })).toMatchObject({
       orphaned: ["feature"],
     });
   });

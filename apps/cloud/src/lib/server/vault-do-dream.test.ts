@@ -247,6 +247,43 @@ describe("VaultDO dreaming", () => {
     expect(vault.getConcept("session-refreshing").concept).not.toBeNull();
   });
 
+  it("a concept written during REM, linked only to the merged-away duplicate, is redirected, never orphaned", async () => {
+    // The model call is where the sweep awaits; another writer lands there.
+    let vaultRef: VaultDO | null = null;
+    let wrote = false;
+    const ai = fakeAi();
+    const env = billed({
+      AI: {
+        calls: ai.calls,
+        async run(model: string) {
+          if (!model.includes("bge") && !wrote && vaultRef) {
+            wrote = true;
+            await vaultRef.upsertConcept({
+              id: "late-flow",
+              title: "Late flow",
+              type: "workflow",
+              body: "Written while the dream was thinking.",
+              relations: { depends_on: ["session-refreshing"] },
+            });
+          }
+          return ai.run(model);
+        },
+      },
+    }).env;
+    const { vault } = await seededVault(env);
+    vaultRef = vault;
+    // Room under the loss rail for the extra touched concept.
+    for (const w of ["amber", "basalt", "cobalt", "dune", "ember", "fjord", "garnet", "harbor", "indigo", "jasper", "kelp", "lagoon", "mesa", "nectar", "onyx", "prism"]) {
+      await vault.upsertConcept({ id: `term-${w}`, title: `Term ${w}`, type: "glossary", body: `About ${w} things.`, relations: { part_of: ["auth"] } });
+    }
+    const run = await vault.dreamRun();
+    expect(wrote).toBe(true);
+    expect(run.entry?.deep).toMatchObject({ merged: 1 });
+    expect(vault.getConcept("session-refreshing").concept).toBeNull();
+    expect(vault.graph().edges).toContainEqual({ from: "late-flow", to: "session-refresh", relation: "depends_on" });
+    expect(vault.stats().orphans).toBe(0);
+  });
+
   it("refuses to revert over later edits", async () => {
     const { vault } = await seededVault(billed({ AI: fakeAi() }).env);
     const run = await vault.dreamRun();

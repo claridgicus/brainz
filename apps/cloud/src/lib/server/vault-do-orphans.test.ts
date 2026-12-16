@@ -225,9 +225,9 @@ describe("create_task re-checks the invariant at commit (VaultDO)", () => {
     vault.beforeTaskCommit = async (op) => {
       if (op === "create") vault.deleteConcept("billing");
     };
-    await expect(vault.createTask({ title: "Invoice totals wrong", body: "x", domain: "billing" })).rejects.toThrow(
-      /linked to nothing/,
-    );
+    const out = await vault.createTask({ title: "Invoice totals wrong", body: "x", domain: "billing" });
+    // The usual refusal shape (as at step 4), with fresh suggestions.
+    expect(out).toMatchObject({ ok: false, conflict: { conflict: "unlinked", suggestions: expect.any(Array) } });
     expect(vault.getConcept("invoice-totals-wrong").concept).toBeNull();
     expect(vault.stats().orphans).toBe(0);
   });

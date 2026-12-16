@@ -77,6 +77,7 @@ export {
   linkTokens,
   checkOrphanWrite,
   linkTargetsOf,
+  normalizeRelations,
   orphanConflict,
   orphanConflictMessage,
   memoryOrphanView,

@@ -2127,21 +2127,23 @@ export class VaultDO {
           const body = fields.body.endsWith("\n") ? fields.body : `${fields.body}\n`;
           const hash = await sha256Hex(`${title}\n\n${body}`);
           await this.beforeTaskCommit?.("create", base);
-          const committed = this.#atomic((): { id: string } | { existing: TaskGuardRecord } => {
+          const committed = this.#atomic((): { id: string } | { existing: TaskGuardRecord } | { unlinked: true } => {
             const id = unique ? firstFreeTaskId(base, (x) => this.#getRow(x) !== null) : base;
             // The orphan invariant, re-checked in the same synchronous section
             // as the insert: a link target deleted since the guard checked
             // (during the hash / beforeTaskCommit awaits) must not leave the
-            // new task an orphan. A refusal is a 409 (ConflictError).
+            // new task an orphan. The engine turns this into the usual
+            // `unlinked` refusal, with fresh suggestions.
             if (!this.#getRow(id)) {
-              this.#assertOrphanWrite({ kind: "upsert", id, targets: linkTargetsOf(fields.relations, body) });
+              const verdict = checkOrphanWrite(this.#orphanView(), { kind: "upsert", id, targets: linkTargetsOf(fields.relations, body) });
+              if (!verdict.ok) return { unlinked: true as const };
             }
             if (!this.#writeConceptNow(id, title, body, hash, { ...fields, id }, { insertOnly: true })) {
               return { existing: this.#guardRecord(id)! };
             }
             return { id };
           });
-          if ("existing" in committed) return committed;
+          if ("existing" in committed || "unlinked" in committed) return committed;
           await this.#embedIfChanged(committed.id);
           const row = this.#getRow(committed.id);
           if (!row) throw new Error(`failed to store task: ${committed.id}`);
@@ -2891,20 +2893,33 @@ export class VaultDO {
       this.#metaSet("dream_checkpoint", JSON.stringify(state));
       return { status: "in-progress", id: state.id, phase: state.phase };
     }
-    return { status: "done", id: state.id, entry: await this.#finishDream(state, snapshot, settings) };
+    return { status: "done", id: state.id, entry: await this.#finishDream(state, settings) };
   }
 
   /** Apply a plan's ops, returning the preimage of each touched concept. */
   async #applyDreamPlan(plan: DreamPlan): Promise<DreamPreimage[]> {
     const preimages: DreamPreimage[] = [];
-    for (const op of plan.ops) {
+    // Writes first (a merge's survivor and its redirected referrers), then the
+    // deletes, each re-checked against the LIVE store in the same synchronous
+    // section: planDeep judged a snapshot taken before awaits (REM, hashing),
+    // so a concept written since, linked only to the dropped one, must not be
+    // orphaned. Such a delete is skipped (the merged survivor stays; logged).
+    const ordered = [...plan.ops.filter((op) => op.after), ...plan.ops.filter((op) => !op.after)];
+    for (const op of ordered) {
       let before: ConceptRow | null;
       if (op.after) before = await this.#writeDreamConcept(op.before, op.after);
       else {
         before = this.#getRow(op.id);
-        // The plan was checked as a whole (planDeep); its ops are applied one
-        // at a time, so a merge's delete may precede its redirects: unguarded.
-        this.#atomic(() => this.#deleteConceptNow(op.id));
+        const deleted = this.#atomic(() => {
+          const verdict = checkOrphanWrite(this.#orphanView(), { kind: "delete", id: op.id });
+          if (!verdict.ok) return false;
+          this.#deleteConceptNow(op.id);
+          return true;
+        });
+        if (!deleted) {
+          console.warn(`brainz: dream kept "${op.id}": deleting it now would orphan a concept written during the sweep`);
+          continue;
+        }
       }
       const after = this.#getRow(op.id);
       preimages.push({
@@ -2919,7 +2934,6 @@ export class VaultDO {
 
   async #finishDream(
     state: DreamSweepState,
-    snapshot: DreamSnapshot,
     settings: DreamSettings,
   ): Promise<DreamDiaryEntry> {
     const now = new Date().toISOString();
@@ -2927,7 +2941,8 @@ export class VaultDO {
     // no LLM); light-only mode only reports them.
     const plan =
       state.rem.status === "ok" || (settings.mode !== "light-only" && hasAttachProposals(state))
-        ? planDeep(state, snapshot, { now, options: this.#dreamEngineOptions(settings) })
+        ? // Planned on the store as it is NOW (REM awaited a model): a fresh snapshot.
+          planDeep(state, this.#dreamSnapshot(), { now, options: this.#dreamEngineOptions(settings) })
         : null;
     // Propose mode writes nothing: it keeps the staged material + accepted proposals.
     const proposing = settings.mode === "propose" && plan?.status === "apply";

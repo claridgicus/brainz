@@ -18,7 +18,7 @@
  *
  * Pure TypeScript: no fs/sqlite/node-only APIs (Workers-compatible).
  */
-import { extractWikiLinks } from "./note.js";
+import { asStringArray, extractWikiLinks } from "./note.js";
 import type { TaskStatus } from "./types.js";
 
 // ----------------------------------------------------------------- settings
@@ -494,7 +494,8 @@ export function checkOrphanWrite(view: OrphanGuardView, write: OrphanGuardWrite)
   const orphaned = [...neighbours]
     .filter((n) => !keepsEdge(n, (e) => e.from === x || e.to === x))
     .sort();
-  if (orphaned.length === 0) return { ok: true };
+  // Deleting down to one concept (or none) is the empty-vault exemption in reverse.
+  if (orphaned.length === 0 || view.conceptCount() - 1 <= 1) return { ok: true };
   if (write.reparentTo === undefined) return orphansConflict(orphaned, `deleting "${x}"`, true);
   const to = write.reparentTo;
   if (to === x || !view.exists(to)) {
@@ -529,11 +530,24 @@ function orphansConflict(
 }
 
 /** The outgoing link targets of a concept as stored: its relation targets plus body wiki-links. */
-export function linkTargetsOf(relations: Record<string, readonly string[]> | undefined, body: string): string[] {
+export function linkTargetsOf(relations: Record<string, unknown> | undefined, body: string): string[] {
   const out = new Set<string>();
-  for (const list of Object.values(relations ?? {})) for (const t of list) out.add(t);
+  for (const list of Object.values(normalizeRelations(relations))) for (const t of list) out.add(t);
   for (const t of extractWikiLinks(body)) out.add(t);
   return [...out];
+}
+
+/**
+ * Relations as stored notes may hold them: each value a list, or a single
+ * string (`part_of: auth`), the way parseNote reads frontmatter. Always lists.
+ */
+export function normalizeRelations(relations: Record<string, unknown> | undefined | null): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const [rel, value] of Object.entries(relations ?? {})) {
+    const list = asStringArray(value);
+    if (list.length > 0) out[rel] = list;
+  }
+  return out;
 }
 
 /** An in-memory {@link OrphanGuardView} over a concept list and edge list (tests, dream plans, small hosts). */

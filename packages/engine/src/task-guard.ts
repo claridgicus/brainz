@@ -218,7 +218,7 @@ export interface TaskGuardHost<T> {
     base: string,
     fields: TaskCreateFields,
     opts: { unique: boolean },
-  ): Promise<{ task: T } | { existing: TaskGuardRecord }>;
+  ): Promise<{ task: T } | { existing: TaskGuardRecord } | { unlinked: true }>;
   /**
    * Re-read task `id`, apply `plan` to that current revision and write the
    * result atomically (retrying if the revision changed while it waited).
@@ -445,6 +445,19 @@ async function linksExisting<T>(
 const LINK_HINT =
   "Pass domain, epic, realizes or governedBy naming an existing concept (or wiki-link one in the body).";
 
+/** The `unlinked` refusal with its suggestions (step 4, or the host's re-check at commit). */
+function unlinkedConflict(suggestions: LinkSuggestion[]): CreateTaskConflict {
+  const list = suggestions.map((s) => `${quoted(s.id)} (${s.type}, ${s.relation}, score ${s.score})`).join(", ");
+  return {
+    conflict: "unlinked",
+    error:
+      `a task must link to the graph, and this one links to no existing concept. ` +
+      (suggestions.length > 0 ? `Suggested: ${list}. ` : "Nothing in the vault matched it. ") +
+      LINK_HINT,
+    suggestions,
+  };
+}
+
 const RESOLVE_HINT =
   'Pass duplicateOf: "<id>" to add this report to an existing task, or force: true if it is distinct work.';
 
@@ -597,18 +610,7 @@ export async function runCreateTask<T>(
     } else if (opts.allowOrphan) {
       unlinked = true;
     } else {
-      const list = suggestions.map((s) => `${quoted(s.id)} (${s.type}, ${s.relation}, score ${s.score})`).join(", ");
-      return {
-        ok: false,
-        conflict: {
-          conflict: "unlinked",
-          error:
-            `a task must link to the graph, and this one links to no existing concept. ` +
-            (suggestions.length > 0 ? `Suggested: ${list}. ` : "Nothing in the vault matched it. ") +
-            LINK_HINT,
-          suggestions,
-        },
-      };
+      return { ok: false, conflict: unlinkedConflict(suggestions) };
     }
   }
 
@@ -627,6 +629,11 @@ export async function runCreateTask<T>(
     { unique: req.force === true },
   );
   if ("existing" in committed) return { ok: false, conflict: existsConflict(committed.existing) };
+  // The host re-checked the orphan invariant at commit and a link target is
+  // gone since step 4 (a concurrent delete): the same refusal, re-suggested.
+  if ("unlinked" in committed) {
+    return { ok: false, conflict: unlinkedConflict(await suggestTaskLinks({ title, body }, host)) };
+  }
   const extra = { ...(autoLinked ? { autoLinked } : {}), ...(unlinked ? { unlinked: true as const } : {}) };
   return relatedTo.length > 0
     ? { ok: true, resolution: "forced", task: committed.task, relatedTo, ...extra }

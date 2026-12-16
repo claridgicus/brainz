@@ -61,6 +61,7 @@ import {
   checkOrphanWrite,
   linkTargetsOf,
   memoryOrphanView,
+  normalizeRelations,
   orphanConflictMessage,
   pickAutoLink,
   orphanAttachReport,
@@ -829,10 +830,13 @@ export class Vault {
     this.#applyUpsertFields(data, input, id, title);
 
     const body = input.body.endsWith("\n") ? input.body : `${input.body}\n`;
+    // Frontmatter may hold a single string per relation (`part_of: auth`): normalised like parseNote.
     const relationsOf = () =>
-      (data.relations && typeof data.relations === "object" && !Array.isArray(data.relations)
-        ? (data.relations as Record<string, string[]>)
-        : {});
+      normalizeRelations(
+        data.relations && typeof data.relations === "object" && !Array.isArray(data.relations)
+          ? (data.relations as Record<string, unknown>)
+          : {},
+      );
     let autoLinked: { id: string; relation: string } | undefined;
     if (opts.allowOrphan) {
       console.warn(`brainz: upsert_concept wrote "${id}" past the orphan guard (allowOrphan)`);
@@ -1339,7 +1343,7 @@ export class Vault {
     fields: TaskCreateFields,
     unique: boolean,
     allowOrphan = false,
-  ): Promise<{ task: Concept } | { existing: TaskGuardRecord }> {
+  ): Promise<{ task: Concept } | { existing: TaskGuardRecord } | { unlinked: true }> {
     const title = fields.title.trim();
     const body = fields.body.endsWith("\n") ? fields.body : `${fields.body}\n`;
     await fsp.mkdir(path.join(this.dir, "concepts"), { recursive: true });
@@ -1359,7 +1363,7 @@ export class Vault {
       // leave the new task an orphan.
       if (!allowOrphan) {
         const verdict = checkOrphanWrite(this.orphanView(), { kind: "upsert", id, targets: linkTargetsOf(fields.relations, body) });
-        if (!verdict.ok) throw new Error(orphanConflictMessage(verdict));
+        if (!verdict.ok) return { unlinked: true };
       }
       try {
         await fsp.writeFile(filePath, serializeNote(data, body), { flag: "wx" });
@@ -1596,7 +1600,7 @@ export class Vault {
     opts: { llm?: DreamLlm | null; trigger?: DreamTrigger; options?: Partial<DreamOptions> } = {},
   ): Promise<{ status: "done" | "idle"; id: string | null; entry?: DreamDiaryEntry }> {
     const now = new Date().toISOString();
-    const { snapshot, files } = await this.#dreamSnapshot();
+    const { snapshot } = await this.#dreamSnapshot();
     let id = dreamId(now);
     for (let n = 2; fs.existsSync(path.join(this.#dreamsDir(), `${id}.json`)); n++) {
       id = `${dreamId(now)}-${n}`;
@@ -1619,14 +1623,17 @@ export class Vault {
       state = await advanceSweep(state, snapshot, { llm, options, skipReason });
     }
     // Deep runs after REM, or on light's staged orphan links alone (no LLM
-    // needed); light-only mode only reports them.
+    // needed); light-only mode only reports them. Planned on the vault as it
+    // is NOW (REM awaited a model, another writer may have written since), so
+    // the orphan check in planDeep sees every concept the plan could orphan.
+    const live = await this.#dreamSnapshot();
     const plan =
       state.rem.status === "ok" || (!lightOnly && hasAttachProposals(state))
-        ? planDeep(state, snapshot, { now, options })
+        ? planDeep(state, live.snapshot, { now, options })
         : null;
     const proposing = settings.mode === "propose" && plan?.status === "apply";
 
-    const ops = plan?.status === "apply" && !proposing ? await this.#applyDreamPlan(plan, files) : [];
+    const ops = plan?.status === "apply" && !proposing ? await this.#applyDreamPlan(plan, live.files) : [];
     const entry = diaryEntry(state, plan, new Date().toISOString(), { mode: settings.mode });
     const record: LocalDreamRecord = {
       entry,

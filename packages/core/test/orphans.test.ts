@@ -121,3 +121,16 @@ describe("local done tasks are hidden on request", () => {
     expect(named.included.map((c) => c.id)).toContain("ship-invoice-pdfs");
   });
 });
+
+describe("local relations written as a single string", () => {
+  it("a body-only edit of a note whose frontmatter says `part_of: auth` is not refused", async () => {
+    const vault = await seeded();
+    const file = path.join(vault.dir, "concepts", "legacy-note.md");
+    await writeFile(file, "---\nid: legacy-note\ntitle: Legacy note\ntype: feature\nrelations:\n  part_of: billing\n---\nOld body.\n");
+    await vault.reindex();
+    expect(vault.edges()).toContainEqual({ from: "legacy-note", to: "billing", relation: "part_of" });
+    const saved = await vault.upsertConcept({ id: "legacy-note", title: "Legacy note", body: "New body." });
+    expect(saved.body).toContain("New body.");
+    expect(vault.edges()).toContainEqual({ from: "legacy-note", to: "billing", relation: "part_of" });
+  });
+});
