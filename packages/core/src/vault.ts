@@ -34,6 +34,7 @@ import {
   dreamId,
   dreamOptionsFromSettings,
   isEmptySweep,
+  hasAttachProposals,
   normalizeDreamSettings,
   patchDreamSettings,
   ONBOARDING_SUMMARY_ID,
@@ -52,12 +53,23 @@ import {
   taskIdCandidate,
   slugify,
   unpackVector,
+  ORPHAN_LIST_LIMIT,
+  findOrphansFromEdges,
+  isDoneTask,
+  isOrphanExempt,
+  orphanAttachReport,
+  orphanWarning,
+  planOrphanAttach,
+  rankLinkSuggestions,
 } from "@brainz/engine";
 import type {
   BurndownOptions,
   BurndownResult,
   Concept,
   CreateTaskOutcome,
+  LinkSuggestion,
+  OrphanAttachReport,
+  TaskStatus,
   CreateTaskRequest,
   DuplicateMergeWrite,
   TaskCreateFields,
@@ -432,6 +444,7 @@ export class Vault {
   #matchesFilters(meta: ConceptMeta, opts: SearchOptions): boolean {
     if (opts.product && meta.product !== opts.product) return false;
     if (opts.type && meta.type !== opts.type) return false;
+    if (opts.hideDone && isDoneTask(meta)) return false;
     if (opts.tags && opts.tags.length > 0) {
       const have = new Set(meta.tags);
       if (!opts.tags.every((t) => have.has(t))) return false;
@@ -596,6 +609,10 @@ export class Vault {
     tag?: string;
     /** ISO day/date-time or "30d" (engine parseNotAccessedSince). */
     notAccessedSince?: string;
+    /** Only tasks in this state (`open` includes tasks with no status). */
+    taskStatus?: TaskStatus;
+    /** Leave done tasks out (read surfaces set it unless asked; SPEC.md "Done tasks are hidden"). */
+    hideDone?: boolean;
   }): ConceptMeta[] {
     const cutoff =
       filter?.notAccessedSince !== undefined
@@ -612,6 +629,8 @@ export class Vault {
         if (filter?.type && m.type !== filter.type) return false;
         if (filter?.tag && !m.tags.includes(filter.tag)) return false;
         if (cutoff !== undefined && !isNotAccessedSince(m, cutoff)) return false;
+        if (filter?.hideDone && isDoneTask(m)) return false;
+        if (filter?.taskStatus && (m.type !== "task" || (m.taskStatus ?? "open") !== filter.taskStatus)) return false;
         return true;
       });
   }
@@ -632,7 +651,7 @@ export class Vault {
     // Seeds: explicit ids first (given order), then search hits ranked by score.
     const seedIds = [...(opts.ids ?? [])];
     if (opts.query) {
-      const hits = await this.search({ query: opts.query, product: opts.product, limit: 10 });
+      const hits = await this.search({ query: opts.query, product: opts.product, limit: 10, hideDone: opts.hideDone });
       seedIds.push(...hits.map((hit) => hit.concept.id));
     }
 
@@ -643,7 +662,7 @@ export class Vault {
         getMeta: (id) => this.#getMeta(id),
         getConcept: (id) => this.getConcept(id),
       },
-      { depth: opts.depth, tokenBudget: opts.tokenBudget, product: opts.product },
+      { depth: opts.depth, tokenBudget: opts.tokenBudget, product: opts.product, hideDone: opts.hideDone },
     );
   }
 
@@ -722,21 +741,36 @@ export class Vault {
     return { task: taskId, ackedAt, acked: current.decisionsSince };
   }
 
-  /** The upsert_concept nudge: a decision/constraint linked to no existing concept. */
+  /**
+   * The upsert_concept nudge: a decision/constraint linked to no existing
+   * concept (suggestedScopes), or any other concept linked to nothing in the
+   * graph (suggestedLinks; done tasks exempt, SPEC.md "Orphan guard").
+   */
   async unlinkedDecisionNudge(concept: ConceptMeta & { body?: string }): Promise<DecisionNudge> {
-    if (!isDecisionType(concept.type)) return {};
     const linked = this.edges().some((e) => {
       const other = e.from === concept.id ? e.to : e.to === concept.id ? e.from : undefined;
       return other !== undefined && other !== concept.id && this.#getMeta(other) !== null;
     });
     if (linked) return {};
+    const query = `${concept.title}\n\n${(concept.body ?? "").slice(0, 400)}`;
+    if (!isDecisionType(concept.type)) {
+      if (isOrphanExempt(concept)) return {};
+      let suggestedLinks: LinkSuggestion[] = [];
+      try {
+        // Keyword only: a nudge never spends the embedding budget.
+        const hits = await this.search({ query, mode: "keyword", limit: 30 });
+        const pool = (await Promise.all(hits.map((h) => this.#guardRecord(h.concept.id)))).filter(
+          (r): r is TaskGuardRecord => r !== null,
+        );
+        suggestedLinks = rankLinkSuggestions({ id: concept.id, title: concept.title, type: concept.type, body: concept.body ?? "" }, pool);
+      } catch {
+        /* suggestions are best-effort */
+      }
+      return { warning: orphanWarning(concept.id, concept.type, suggestedLinks), suggestedLinks };
+    }
     let suggestedScopes: ScopeSuggestion[] = [];
     try {
-      const hits = await this.search({
-        query: `${concept.title}\n\n${(concept.body ?? "").slice(0, 400)}`,
-        mode: "keyword",
-        limit: 20,
-      });
+      const hits = await this.search({ query, mode: "keyword", limit: 20 });
       suggestedScopes = hits
         .filter((h) => h.concept.id !== concept.id && SCOPE_SUGGESTION_TYPES.includes(h.concept.type))
         .slice(0, 3)
@@ -1036,6 +1070,7 @@ export class Vault {
         )
         .get() as { n: number }
     ).n;
+    const orphanIds = this.orphans();
     return {
       concepts,
       edges: edgeCount,
@@ -1044,7 +1079,22 @@ export class Vault {
       byType,
       onboarded: this.onboardedAt !== null,
       openTasks,
+      orphans: orphanIds.length,
+      orphanIds: orphanIds.slice(0, ORPHAN_LIST_LIMIT),
     };
+  }
+
+  /** Ids of concepts with no edge to or from another existing concept (done tasks exempt), sorted. */
+  orphans(): string[] {
+    const metas = this.#db.prepare("SELECT id, type, task_status FROM concepts").all() as {
+      id: string;
+      type: string;
+      task_status: string | null;
+    }[];
+    return findOrphansFromEdges(
+      metas.map((m) => ({ id: m.id, type: m.type, taskStatus: (m.task_status ?? undefined) as TaskStatus | undefined })),
+      this.edges(),
+    );
   }
 
   // -------------------------------------------------------------- onboarding
@@ -1173,7 +1223,7 @@ export class Vault {
    * with `duplicateOf` / `force`. Used by the stdio MCP server and the CLI.
    */
   async createTask(req: CreateTaskRequest): Promise<CreateTaskOutcome<Concept>> {
-    return runCreateTask<Concept>(
+    const outcome = await runCreateTask<Concept>(
       req,
       {
         get: (id) => this.#guardRecord(id),
@@ -1185,6 +1235,9 @@ export class Vault {
       },
       { settings: this.taskGuardSettings() },
     );
+    // The orphan guard's escape hatch is logged (SPEC.md "Orphan guard").
+    if (outcome.ok && outcome.unlinked) console.warn(`brainz: create_task forced an unlinked task: ${outcome.task.id}`);
+    return outcome;
   }
 
   /** Per-id promise chain: merges of one task in this process run one at a time. */
@@ -1374,6 +1427,30 @@ export class Vault {
   }
 
   /** Every note as dreaming sees it, plus the raw file behind each id. */
+  /**
+   * The one-off orphan backfill (SPEC.md "Orphan guard"; `brainz orphans
+   * --attach`): link each orphan to its one clear match (the create_task
+   * auto-link thresholds), list the ambiguous and unmatched ones. `dryRun`
+   * writes nothing.
+   */
+  async attachOrphans(opts: { dryRun?: boolean } = {}): Promise<OrphanAttachReport> {
+    const { snapshot } = await this.#dreamSnapshot();
+    const vector = snapshot.vector;
+    const plan = planOrphanAttach(snapshot.concepts, {
+      settings: this.taskGuardSettings(),
+      cosine: vector
+        ? (a, b) => {
+            const va = vector(a);
+            const vb = vector(b);
+            return va && vb && va.length === vb.length ? cosineSim(va, vb) : null;
+          }
+        : undefined,
+    });
+    const dryRun = opts.dryRun === true;
+    if (!dryRun) for (const l of plan.links) await this.link(l.from, l.to, l.relation);
+    return orphanAttachReport(plan, snapshot.concepts, dryRun);
+  }
+
   async #dreamSnapshot(): Promise<{
     snapshot: DreamSnapshot;
     files: Map<string, { filePath: string; raw: string }>;
@@ -1433,21 +1510,26 @@ export class Vault {
     for (let n = 2; fs.existsSync(path.join(this.#dreamsDir(), `${id}.json`)); n++) {
       id = `${dreamId(now)}-${n}`;
     }
-    let state = startSweep({ id, trigger: opts.trigger ?? "manual", now, since: this.lastDreamAt, snapshot });
+    const settings = this.dreamSettings();
+    const options = { ...dreamOptionsFromSettings(settings), ...(opts.options ?? {}) };
+    let state = startSweep({ id, trigger: opts.trigger ?? "manual", now, since: this.lastDreamAt, snapshot, options });
     if (isEmptySweep(state)) {
       this.#config.lastDreamAt = now;
       await this.#writeConfig();
       return { status: "idle", id: null };
     }
-    const settings = this.dreamSettings();
-    const options = { ...dreamOptionsFromSettings(settings), ...(opts.options ?? {}) };
     const lightOnly = settings.mode === "light-only";
     const llm = lightOnly ? null : (opts.llm ?? null);
     const skipReason = lightOnly ? "light-only mode" : undefined;
     while (state.phase !== "deep") {
       state = await advanceSweep(state, snapshot, { llm, options, skipReason });
     }
-    const plan = state.rem.status === "ok" ? planDeep(state, snapshot, { now, options }) : null;
+    // Deep runs after REM, or on light's staged orphan links alone (no LLM
+    // needed); light-only mode only reports them.
+    const plan =
+      state.rem.status === "ok" || (!lightOnly && hasAttachProposals(state))
+        ? planDeep(state, snapshot, { now, options })
+        : null;
     const proposing = settings.mode === "propose" && plan?.status === "apply";
 
     const ops = plan?.status === "apply" && !proposing ? await this.#applyDreamPlan(plan, files) : [];
@@ -1630,4 +1712,6 @@ export interface TaskDecisionFields {
 export interface DecisionNudge {
   warning?: string;
   suggestedScopes?: ScopeSuggestion[];
+  /** upsert_concept on an orphan that isn't a decision: links to add. */
+  suggestedLinks?: LinkSuggestion[];
 }

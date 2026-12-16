@@ -129,6 +129,9 @@ export interface VaultStats {
   byType: Record<string, number>;
   onboarded: boolean;
   openTasks: number;
+  /** Concepts with no edge to or from another existing concept (done tasks exempt). */
+  orphans: number;
+  orphanIds: string[];
   embeddings: "ready" | "unavailable" | "rate-limited";
   /** From the x-brainz-keyword-index response header. */
   keywordIndex: "fts5" | "like";
@@ -246,8 +249,10 @@ export function createApi(fetchFn: Fetch) {
     },
 
     // -------------------------------------------------- graph/search/stats
-    graph(vaultId: string): Promise<GraphPayload> {
-      return request(graphResponseSchema, `/api/vaults/${enc(vaultId)}/graph`);
+    /** Done tasks (and their edges) are left out unless `includeDone`. */
+    graph(vaultId: string, opts: { includeDone?: boolean } = {}): Promise<GraphPayload> {
+      const qs = opts.includeDone ? "?includeDone=true" : "";
+      return request(graphResponseSchema, `/api/vaults/${enc(vaultId)}/graph${qs}`);
     },
     async search(vaultId: string, q: string, limit = 8): Promise<SearchHit[]> {
       const path = `/api/vaults/${enc(vaultId)}/search?q=${enc(q)}&limit=${limit}`;
@@ -311,11 +316,13 @@ export function createApi(fetchFn: Fetch) {
     // --------------------------------------------------------------- tasks
     async listTasks(
       vaultId: string,
-      filter: { taskStatus?: "open" | "taken" | "done"; domain?: string } = {},
+      filter: { taskStatus?: "open" | "taken" | "done"; domain?: string; includeDone?: boolean } = {},
     ): Promise<Task[]> {
       const params = new URLSearchParams();
       if (filter.taskStatus) params.set("taskStatus", filter.taskStatus);
       if (filter.domain) params.set("domain", filter.domain);
+      // No taskStatus: open and taken only, unless includeDone.
+      if (filter.includeDone) params.set("includeDone", "true");
       const qs = params.toString();
       const path = `/api/vaults/${enc(vaultId)}/tasks${qs ? `?${qs}` : ""}`;
       return (await request(taskListResponseSchema, path)).tasks;

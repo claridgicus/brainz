@@ -12,6 +12,14 @@
  * reads, the hybrid search and the write through {@link TaskGuardHost}.
  * Pure TypeScript: no fs/sqlite/node-only APIs (Workers-compatible).
  */
+import { extractWikiLinks } from "./note.js";
+import {
+  DEFAULT_LINK_SUGGEST_SETTINGS,
+  pickAutoLink,
+  rankLinkSuggestions,
+  type LinkCandidate,
+  type LinkSuggestion,
+} from "./orphans.js";
 import { slugify } from "./slugify.js";
 import { createTaskRelations, type CreateTaskLinks } from "./tasks.js";
 import type { TaskStatus, UpsertInput } from "./types.js";
@@ -26,18 +34,26 @@ export interface TaskGuardSettings {
   lexicalThreshold: number;
   /** Embedding cosine at/above which a task is "similar" (used when embeddings are available). */
   semanticThreshold: number;
+  /** An unlinked task is auto-linked to its top suggestion when it scores at/above this… */
+  autoLinkThreshold: number;
+  /** …and leads the runner-up by at least this much (SPEC.md "Orphan guard"). */
+  autoLinkMargin: number;
 }
 
 export const DEFAULT_TASK_GUARD_SETTINGS: TaskGuardSettings = {
   similarity: true,
   lexicalThreshold: 0.7,
   semanticThreshold: 0.9,
+  autoLinkThreshold: DEFAULT_LINK_SUGGEST_SETTINGS.autoLinkThreshold,
+  autoLinkMargin: DEFAULT_LINK_SUGGEST_SETTINGS.autoLinkMargin,
 };
 
 /** Bounds a configured threshold is clamped to. */
 export const TASK_GUARD_BOUNDS = {
   lexicalThreshold: { min: 0.3, max: 1 },
   semanticThreshold: { min: 0.5, max: 1 },
+  autoLinkThreshold: { min: 0.5, max: 1 },
+  autoLinkMargin: { min: 0, max: 0.5 },
 } as const;
 
 function clamp(n: unknown, min: number, max: number, fallback: number): number {
@@ -59,6 +75,13 @@ export function normalizeTaskGuardSettings(input?: unknown): TaskGuardSettings {
       b.semanticThreshold.max,
       d.semanticThreshold,
     ),
+    autoLinkThreshold: clamp(
+      raw.autoLinkThreshold,
+      b.autoLinkThreshold.min,
+      b.autoLinkThreshold.max,
+      d.autoLinkThreshold,
+    ),
+    autoLinkMargin: clamp(raw.autoLinkMargin, b.autoLinkMargin.min, b.autoLinkMargin.max, d.autoLinkMargin),
   };
 }
 
@@ -137,7 +160,7 @@ export interface CreateTaskRequest extends CreateTaskLinks {
   duplicateOf?: string;
   /** With duplicateOf: reopen the existing task if it is done. */
   reopen?: boolean;
-  /** Create anyway (unique id, `related_to` the conflicting concepts). */
+  /** Create anyway (unique id, `related_to` the conflicting concepts; an unlinked task is created unlinked). */
   force?: boolean;
 }
 
@@ -230,6 +253,12 @@ export type CreateTaskConflict =
       candidates: TaskGuardCandidate[];
       /** Similar features/stories, for context only (they never cause a refusal). */
       context: TaskGuardCandidate[];
+    }
+  | {
+      conflict: "unlinked";
+      error: string;
+      /** Concepts the task could link to, best first, each with the relation it would use. */
+      suggestions: LinkSuggestion[];
     };
 
 export type CreateTaskOutcome<T> =
@@ -242,9 +271,34 @@ export type CreateTaskOutcome<T> =
       reopened?: boolean;
       /** forced only: the conflicting concepts the new task is `related_to`. */
       relatedTo?: string[];
+      /** The task had no relation and its one clear suggestion was linked for it. */
+      autoLinked?: { id: string; relation: LinkSuggestion["relation"] };
+      /** forced only: created with no relation at all (hosts log it). */
+      unlinked?: true;
     }
   | { ok: false; conflict: CreateTaskConflict }
   | { ok: false; invalid: string; status: 400 | 404 };
+
+/**
+ * The fields every surface (MCP, REST, CLI) puts next to a created/merged
+ * task: how the call resolved, plus reopened / relatedTo / autoLinked /
+ * unlinked when present (contracts `createTaskResolutionFields`).
+ */
+export function createTaskResultFields(outcome: Extract<CreateTaskOutcome<unknown>, { ok: true }>): {
+  resolution: "created" | "merged" | "forced";
+  reopened?: boolean;
+  relatedTo?: string[];
+  autoLinked?: { id: string; relation: LinkSuggestion["relation"] };
+  unlinked?: true;
+} {
+  return {
+    resolution: outcome.resolution,
+    ...(outcome.reopened !== undefined ? { reopened: outcome.reopened } : {}),
+    ...(outcome.relatedTo !== undefined ? { relatedTo: outcome.relatedTo } : {}),
+    ...(outcome.autoLinked !== undefined ? { autoLinked: outcome.autoLinked } : {}),
+    ...(outcome.unlinked ? { unlinked: true as const } : {}),
+  };
+}
 
 /** How many search hits are rescored, and how many candidates are reported. */
 const SEARCH_LIMIT = 20;
@@ -343,6 +397,44 @@ export async function findSimilarTasks<T>(
   };
 }
 
+/** How many search hits are considered as link targets for an unlinked task. */
+const LINK_SEARCH_LIMIT = 50;
+
+/**
+ * Link suggestions for a new task with no relation: the vault's hybrid search
+ * on the task's text, kept to domains, epics, features, stories and specs,
+ * rescored by {@link rankLinkSuggestions} (lexical fit, plus embedding cosine
+ * when the host has it).
+ */
+export async function suggestTaskLinks<T>(
+  req: { title: string; body: string },
+  host: TaskGuardHost<T>,
+): Promise<LinkSuggestion[]> {
+  const query = taskGuardQuery(req.title, req.body);
+  const hits = await host.search(query, LINK_SEARCH_LIMIT);
+  const pool: LinkCandidate[] = [];
+  const seen = new Set<string>();
+  for (const { id } of hits) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const rec = await host.get(id);
+    if (rec && rec.type !== "task") pool.push({ id: rec.id, title: rec.title, type: rec.type, body: rec.body });
+  }
+  if (pool.length === 0) return [];
+  const subject = { title: req.title, type: "task", body: req.body };
+  const cosines = host.cosine ? await host.cosine(query, pool.map((c) => c.id)) : null;
+  return rankLinkSuggestions(subject, pool, { cosines });
+}
+
+/** Whether a new task's body wiki-links a concept that exists (that edge counts as a link). */
+async function linksExisting<T>(body: string, host: TaskGuardHost<T>): Promise<boolean> {
+  for (const id of extractWikiLinks(body)) if (await host.get(id)) return true;
+  return false;
+}
+
+const LINK_HINT =
+  "Pass domain, epic, realizes or governedBy (or wiki-link a concept in the body); force: true creates it unlinked.";
+
 const RESOLVE_HINT =
   'Pass duplicateOf: "<id>" to add this report to an existing task, or force: true if it is distinct work.';
 
@@ -405,7 +497,9 @@ export function planDuplicateReport(
  * 1. `duplicateOf` → merge into that task (no other check runs).
  * 2. The derived id exists → refuse `exists` (unless `force`).
  * 3. Similar tasks (settings.similarity) → refuse `similar` (unless `force`).
- * 4. Commit insert-only; with `force` under a unique id and `related_to` the
+ * 4. No relation at all → auto-link one clear suggestion, else refuse
+ *    `unlinked` with suggestions (`force` creates it unlinked, flagged).
+ * 5. Commit insert-only; with `force` under a unique id and `related_to` the
  *    conflicts. Losing a race at commit is the same `exists` refusal.
  */
 export async function runCreateTask<T>(
@@ -474,9 +568,38 @@ export async function runCreateTask<T>(
     }
   }
 
-  // 4. Commit, insert-only.
+  // 4. A task must link to the graph (SPEC.md "Orphan guard"): no relation
+  // and no wiki-link to an existing concept ⇒ auto-link one clear match, or
+  // refuse with suggestions (force creates it unlinked).
   const relatedTo = union(existing ? [existing.id] : [], similar.map((c) => c.id));
-  const relations = relatedTo.length > 0 ? mergeRelations(links, { related_to: relatedTo }) : links;
+  let relations = relatedTo.length > 0 ? mergeRelations(links, { related_to: relatedTo }) : links;
+  let autoLinked: { id: string; relation: LinkSuggestion["relation"] } | undefined;
+  let unlinked = false;
+  if (Object.keys(relations).length === 0 && !(await linksExisting(body, host))) {
+    const suggestions = await suggestTaskLinks({ title, body }, host);
+    const pick = pickAutoLink(suggestions, settings);
+    if (pick) {
+      autoLinked = { id: pick.id, relation: pick.relation };
+      relations = { [pick.relation]: [pick.id] };
+    } else if (req.force) {
+      unlinked = true;
+    } else {
+      const list = suggestions.map((s) => `${quoted(s.id)} (${s.type}, ${s.relation}, score ${s.score})`).join(", ");
+      return {
+        ok: false,
+        conflict: {
+          conflict: "unlinked",
+          error:
+            `a task must link to the graph, and this one has no relation. ` +
+            (suggestions.length > 0 ? `Suggested: ${list}. ` : "Nothing in the vault matched it. ") +
+            LINK_HINT,
+          suggestions,
+        },
+      };
+    }
+  }
+
+  // 5. Commit, insert-only.
   const committed = await host.commitCreate(
     baseId,
     {
@@ -491,7 +614,8 @@ export async function runCreateTask<T>(
     { unique: req.force === true },
   );
   if ("existing" in committed) return { ok: false, conflict: existsConflict(committed.existing) };
-  return relatedTo.length > 0
-    ? { ok: true, resolution: "forced", task: committed.task, relatedTo }
-    : { ok: true, resolution: "created", task: committed.task };
+  const extra = { ...(autoLinked ? { autoLinked } : {}), ...(unlinked ? { unlinked: true as const } : {}) };
+  return relatedTo.length > 0 || unlinked
+    ? { ok: true, resolution: "forced", task: committed.task, ...(relatedTo.length > 0 ? { relatedTo } : {}), ...extra }
+    : { ok: true, resolution: "created", task: committed.task, ...extra };
 }

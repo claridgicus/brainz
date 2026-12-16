@@ -21,6 +21,12 @@ export interface AssembleContextOptions {
   tokenBudget?: number;
   /** When set, expanded (non-seed) concepts of another product are excluded. */
   product?: string;
+  /**
+   * Leave done tasks out of the expansion (traversed, never included), as
+   * get_context does unless `includeDone` (SPEC.md "Done tasks are hidden").
+   * Seeds are kept: a done task named in `ids` was asked for.
+   */
+  hideDone?: boolean;
 }
 
 /**
@@ -75,6 +81,7 @@ export function assembleContext(
       const meta = source.getMeta(nodeId);
       if (!meta) continue; // pending concept
       if (opts.product && meta.product !== opts.product) continue;
+      if (opts.hideDone && meta.type === "task" && meta.taskStatus === "done") continue;
       push(nodeId);
     }
   }

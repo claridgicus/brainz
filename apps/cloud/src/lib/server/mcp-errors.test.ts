@@ -7,7 +7,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { getMcpTool, linkConceptsOutputSchema } from "@brainz/contracts";
-import { normalizeDreamSettings } from "@brainz/engine";
+import { DEFAULT_TASK_GUARD_SETTINGS, normalizeDreamSettings } from "@brainz/engine";
 import { describe, expect, it } from "vitest";
 import { buildMcpServer } from "./mcp";
 import { VaultDoError, type VaultClient } from "./vault-client";
@@ -53,6 +53,8 @@ function vaultWith(overrides: Partial<VaultClient>): VaultClient {
       byType: {},
       onboarded: true,
       openTasks: 0,
+      orphans: 0,
+      orphanIds: [],
       embeddings: "unavailable",
       keywordIndex: "like",
     }),
@@ -65,8 +67,9 @@ function vaultWith(overrides: Partial<VaultClient>): VaultClient {
     createTask: async () => {
       throw new VaultDoError("VaultDO createTask failed", 500);
     },
-    taskGuard: async () => ({ similarity: true, lexicalThreshold: 0.7, semanticThreshold: 0.9 }),
-    configureTaskGuard: async () => ({ similarity: true, lexicalThreshold: 0.7, semanticThreshold: 0.9 }),
+    taskGuard: async () => DEFAULT_TASK_GUARD_SETTINGS,
+    configureTaskGuard: async () => DEFAULT_TASK_GUARD_SETTINGS,
+    attachOrphans: async () => ({ dryRun: true, orphans: 0, linked: [], ambiguous: [], unmatched: [] }),
     onboarding: async () => ({ onboardedAt: "2026-07-10T00:00:00.000Z" }),
     setOnboardedAt: async (at) => ({ ok: true, onboardedAt: at }),
     syncState: async () => ({ lastSyncedAt: "2026-07-10T00:00:00.000Z" }),

@@ -203,6 +203,7 @@ function fakeVault(): FakeVault {
     },
     taskGuard: async () => normalizeTaskGuardSettings({}),
     configureTaskGuard: async (patch) => normalizeTaskGuardSettings(patch),
+    attachOrphans: async ({ dryRun }) => ({ dryRun: dryRun === true, orphans: 0, linked: [], ambiguous: [], unmatched: [] }),
     deleteConcept: async (id) => {
       state.deletes.push(id);
       // Idempotent, exactly like VaultDO.deleteConcept: removing the concept and
@@ -284,6 +285,8 @@ function fakeVault(): FakeVault {
       byType: { feature: 1 },
       onboarded: state.onboardedAt !== null,
       openTasks: state.tasks.filter((t) => t.taskStatus === "open").length,
+      orphans: 0,
+      orphanIds: [],
       embeddings: "unavailable",
       keywordIndex: "like",
     }),
@@ -758,6 +761,23 @@ describe("task tools", () => {
     await client.callTool({ name: "create_task", arguments: { title: "Epic only", body: "x", epic: "checkout-v2" } });
     expect((vault.state.upserts.at(-1) as { relations?: unknown }).relations).toEqual({ part_of: ["checkout-v2"] });
   });
+
+  it("create_task refuses a task with no relation (unlinked), and force creates it flagged unlinked", async () => {
+    const vault = fakeVault();
+    const client = await connect(vault);
+    const refused = await client.callTool({ name: "create_task", arguments: { title: "Lonely chore", body: "x" } });
+    expect(refused.isError).toBe(true);
+    const text = textBlocks(refused)[0];
+    expect(text).toMatch(/^Error: a task must link to the graph/);
+    const conflict = createTaskConflictSchema.parse(JSON.parse(text.slice(text.indexOf("\n") + 1)));
+    expect(conflict).toMatchObject({ conflict: "unlinked", suggestions: [] });
+    expect(vault.state.upserts).toHaveLength(0);
+
+    const forced = await client.callTool({ name: "create_task", arguments: { title: "Lonely chore", body: "x", force: true } });
+    const payload = JSON.parse(textBlocks(forced)[0]);
+    expect(payload).toMatchObject({ id: "lonely-chore", resolution: "forced", unlinked: true });
+    expect(getMcpTool("create_task").outputSchema.safeParse(payload).success).toBe(true);
+  });
 });
 
 describe("delete_concept tool", () => {
@@ -898,6 +918,8 @@ describe("onboard tool + nudge", () => {
       byType: {},
       onboarded: false,
       openTasks: 0,
+      orphans: 0,
+      orphanIds: [],
       embeddings: "unavailable",
       keywordIndex: "like",
     });
@@ -975,6 +997,8 @@ describe("onboard tool + nudge", () => {
       byType: {},
       onboarded: false,
       openTasks: 0,
+      orphans: 0,
+      orphanIds: [],
       embeddings: "unavailable",
       keywordIndex: "like",
     });
@@ -1174,7 +1198,7 @@ describe("sync tool", () => {
   it("complete over an empty vault is rejected", async () => {
     vault.stats = async () => ({
       concepts: 0, edges: 0, products: [], tags: [], byType: {},
-      onboarded: true, openTasks: 0, embeddings: "unavailable", keywordIndex: "like",
+      onboarded: true, openTasks: 0, orphans: 0, orphanIds: [], embeddings: "unavailable", keywordIndex: "like",
     });
     vault.list = async () => ({ count: 0, concepts: [] });
     const result = await client.callTool({

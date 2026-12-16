@@ -12,6 +12,7 @@ import {
   dreamStatusOutputSchema,
   cliContextJsonSchema,
   cliCreateTaskJsonSchema,
+  cliOrphansJsonSchema,
   createTaskConflictSchema,
   cliRelatedJsonSchema,
   cliSearchJsonSchema,
@@ -687,6 +688,8 @@ describe("brainz create-task", () => {
       "Importing a CSV with unicode contact names drops those rows.",
       "--tags",
       "bug",
+      "--domain",
+      "ops",
       "--vault",
       dir,
       "--json",
@@ -701,7 +704,14 @@ describe("brainz create-task", () => {
     expectContract(createTaskConflictSchema, JSON.parse(again.out));
     expect(JSON.parse(again.out)).toMatchObject({ conflict: "exists", existing: { id: task.id } });
 
-    const near = ["create-task", "Contact import drops unicode names rows", "--body", "Unicode contact names are dropped by the CSV import."];
+    const near = [
+      "create-task",
+      "Contact import drops unicode names rows",
+      "--body",
+      "Unicode contact names are dropped by the CSV import.",
+      "--domain",
+      "ops",
+    ];
     const similar = await run([...near, "--vault", dir]);
     expect(similar.code).toBe(1);
     expect(similar.err).toContain("similar task");
@@ -718,6 +728,46 @@ describe("brainz create-task", () => {
     const forced = await run([...near, "--force", "--vault", dir]);
     expect(forced.code).toBe(0);
     expect(forced.out).toContain("created (forced");
+  });
+
+  it("refuses an unlinked task with suggestions; --force creates it unlinked", async () => {
+    const dir = await copyDemoVault();
+    const refused = await run(["create-task", "Zebra stripes quokka", "--vault", dir, "--json"]);
+    expect(refused.code).toBe(1);
+    expectContract(createTaskConflictSchema, JSON.parse(refused.out));
+    expect(JSON.parse(refused.out)).toMatchObject({ conflict: "unlinked" });
+    const human = await run(["create-task", "Zebra stripes quokka", "--vault", dir]);
+    expect(human.err).toContain("must link to the graph");
+    expect(human.err).toContain("--domain");
+    const forced = await run(["create-task", "Zebra stripes quokka", "--force", "--vault", dir]);
+    expect(forced.code).toBe(0);
+    expect(forced.out).toContain("created (forced, unlinked)");
+  });
+});
+
+describe("brainz orphans", () => {
+  it("lists orphans as a preview, then --attach links the clear matches", async () => {
+    const dir = await copyDemoVault();
+    await run(["add", "Zebra glossary", "--type", "glossary", "--body", "Stripes.", "--vault", dir]);
+    const preview = await run(["orphans", "--vault", dir, "--json"]);
+    expect(preview.code).toBe(0);
+    const report = JSON.parse(preview.out);
+    expectContract(cliOrphansJsonSchema, report);
+    expect(report.dryRun).toBe(true);
+    expect(report.orphans).toBeGreaterThanOrEqual(1);
+    expect(report.unmatched.map((u: { id: string }) => u.id)).toContain("zebra-glossary");
+
+    const dry = await run(["orphans", "--attach", "--dry-run", "--vault", dir, "--json"]);
+    expect(JSON.parse(dry.out).dryRun).toBe(true);
+    expect((await run(["orphans", "--dry-run", "--vault", dir])).code).not.toBe(0);
+
+    const attached = await run(["orphans", "--attach", "--vault", dir]);
+    expect(attached.code).toBe(0);
+    expect(attached.out).toMatch(/orphan\(s\); linked \d+/);
+    const validate = await run(["validate", "--vault", dir, "--json"]);
+    const v = JSON.parse(validate.out);
+    expect(v.orphanIds).toContain("zebra-glossary");
+    expect(v.orphans).toBe(v.orphanIds.length);
   });
 });
 

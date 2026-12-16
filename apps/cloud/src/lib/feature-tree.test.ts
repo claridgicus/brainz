@@ -11,6 +11,7 @@ import {
 	cullLayout,
 	defaultExpanded,
 	expandableIds,
+	hideDoneTasks,
 	layoutTree,
 	linkPath,
 	stateOf,
@@ -166,6 +167,40 @@ function expectClosureRollups(graph: GraphPayload, tasks: TaskMeta[]) {
 		expect(n.rollup.total, n.id).toBe(expected);
 	}
 }
+
+describe("hideDoneTasks", () => {
+	it("drops done task leaves but keeps every roll-up", () => {
+		const { graph, tasks } = sample();
+		const full = buildFeatureTree(graph, tasks);
+		const tree = hideDoneTasks(full);
+		expect(tree.nodes.has("t1")).toBe(false);
+		expect(tree.nodes.get("pay")!.children).toEqual(["t2"]);
+		expect(tree.nodes.get("pay")!.rollup).toEqual(full.nodes.get("pay")!.rollup);
+		expect(tree.nodes.get("pay")!.rollup.done).toBe(1);
+		expect(tree.roots).toEqual(["auth"]);
+		// The input tree is untouched.
+		expect(full.nodes.get("pay")!.children).toEqual(["t1", "t2"]);
+	});
+
+	it("keeps a done task that still has an unfinished subtask", () => {
+		const graph: GraphPayload = {
+			nodes: [node("auth", "domain"), node("parent", "task"), node("child", "task")],
+			edges: [edge("parent", "auth"), edge("child", "parent")],
+		};
+		const tree = hideDoneTasks(buildFeatureTree(graph, [task("parent", "done"), task("child")]));
+		expect(tree.nodes.get("parent")!.children).toEqual(["child"]);
+		expect(tree.nodes.get("auth")!.children).toEqual(["parent"]);
+	});
+
+	it("drops Unplaced once only done tasks were under it", () => {
+		const graph: GraphPayload = { nodes: [node("auth", "domain"), node("loose", "task")], edges: [] };
+		const full = buildFeatureTree(graph, [task("loose", "done")]);
+		expect(full.roots).toContain(UNPLACED);
+		const tree = hideDoneTasks(full);
+		expect(tree.roots).toEqual(["auth"]);
+		expect(tree.nodes.has(UNPLACED)).toBe(false);
+	});
+});
 
 describe("roll-ups match engine scopeClosure", () => {
 	it("on the sample, multi-parent and cyclic graphs", () => {

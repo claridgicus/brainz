@@ -11,6 +11,7 @@ import { BURNDOWN_METRIC_NAMES, burndownInputSchema, dreamSettingsPatchSchema } 
 import type { BurndownResult, Concept, ConceptType, SessionHookClient } from "@brainz/core";
 import {
   claudeCodeSessionHook,
+  createTaskResultFields,
   isSyncStale,
   onboardingPlaybook,
   SESSION_HOOK_CLIENTS,
@@ -104,17 +105,19 @@ interface DreamCliOptions {
   minPromote?: number;
   minLink?: number;
   minContradiction?: number;
+  minAttach?: number;
   maxMerges?: number;
   maxPromotions?: number;
   maxLinks?: number;
   maxContradictions?: number;
+  maxAttach?: number;
   maxTouchFraction?: number;
   minTouchAllowance?: number;
   llmProvider?: string;
   llmModel?: string;
 }
 
-const DREAM_PHASES = ["merges", "promotions", "links", "contradictions"] as const;
+const DREAM_PHASES = ["merges", "promotions", "links", "contradictions", "attach"] as const;
 
 /** `--proposals 0,2` → [0, 2]; `none` → []; omitted → undefined (all). */
 function parseProposalList(value: string | undefined): number[] | undefined {
@@ -152,12 +155,14 @@ function dreamPatchFromOptions(o: DreamCliOptions): DreamSettingsPatchWire {
       promote: o.minPromote,
       link: o.minLink,
       contradiction: o.minContradiction,
+      attach: o.minAttach,
     }),
     caps: pick({
       maxMerges: o.maxMerges,
       maxPromotions: o.maxPromotions,
       maxLinks: o.maxLinks,
       maxContradictions: o.maxContradictions,
+      maxAttach: o.maxAttach,
     }),
     lossRail: pick({ maxTouchFraction: o.maxTouchFraction, minTouchAllowance: o.minTouchAllowance }),
     llm: pick({
@@ -607,16 +612,22 @@ export function buildProgram(ctx: Ctx): Command {
             const rows =
               c.conflict === "exists"
                 ? [`${c.existing.id}  ${c.existing.title}  (${c.existing.taskStatus ?? c.existing.type})`]
-                : c.candidates.map((x) => `${x.id}  ${x.title}  (${x.taskStatus ?? "open"}, ${x.score})`);
+                : c.conflict === "similar"
+                  ? c.candidates.map((x) => `${x.id}  ${x.title}  (${x.taskStatus ?? "open"}, ${x.score})`)
+                  : c.suggestions.map((x) => `${x.id}  ${x.title}  (${x.type} → ${x.relation}, ${x.score})`);
             for (const r of rows) ctx.err(`  ${pc.cyan(r)}\n`);
-            ctx.err(pc.dim("resolve with --duplicate-of <id> [--reopen] or --force\n"));
+            ctx.err(
+              pc.dim(
+                c.conflict === "unlinked"
+                  ? "link it with --domain/--epic/--realizes/--governed-by (or a [[wiki-link]] in the body), or --force\n"
+                  : "resolve with --duplicate-of <id> [--reopen] or --force\n",
+              ),
+            );
             return;
           }
           const result = {
             ...outcome.task,
-            resolution: outcome.resolution,
-            ...(outcome.reopened !== undefined ? { reopened: outcome.reopened } : {}),
-            ...(outcome.relatedTo !== undefined ? { relatedTo: outcome.relatedTo } : {}),
+            ...createTaskResultFields(outcome),
           };
           if (g.json) {
             printJson(ctx, result);
@@ -626,9 +637,12 @@ export function buildProgram(ctx: Ctx): Command {
             outcome.resolution === "merged"
               ? `merged into${outcome.reopened ? " (reopened)" : ""}`
               : outcome.resolution === "forced"
-                ? `created (forced, related_to ${outcome.relatedTo?.join(", ")})`
+                ? outcome.relatedTo
+                  ? `created (forced, related_to ${outcome.relatedTo.join(", ")})`
+                  : "created (forced, unlinked)"
                 : "created";
-          ctx.out(`${pc.green("✓")} ${verb} ${pc.cyan(outcome.task.id)}\n`);
+          const linked = outcome.autoLinked ? ` (auto-linked ${outcome.autoLinked.relation} ${outcome.autoLinked.id})` : "";
+          ctx.out(`${pc.green("✓")} ${verb} ${pc.cyan(outcome.task.id)}${linked}\n`);
         });
       },
     );
@@ -640,10 +654,11 @@ export function buildProgram(ctx: Ctx): Command {
     )
     .option("--product <product>", "filter by product")
     .option("--limit <n>", "max results", parsePositiveInt, 10)
+    .option("--include-done", "include done tasks (hidden by default)")
     .action(
       async (
         query: string,
-        opts: { mode?: "hybrid" | "keyword" | "semantic"; product?: string; limit: number },
+        opts: { mode?: "hybrid" | "keyword" | "semantic"; product?: string; limit: number; includeDone?: boolean },
         cmd: Command,
       ) => {
         const g = getGlobals(cmd);
@@ -653,6 +668,7 @@ export function buildProgram(ctx: Ctx): Command {
             mode: opts.mode,
             product: opts.product,
             limit: opts.limit,
+            hideDone: opts.includeDone !== true,
           });
           if (g.json) {
             printJson(ctx, hits satisfies CliSearchJson);
@@ -859,9 +875,10 @@ export function buildProgram(ctx: Ctx): Command {
     .option("--budget <tokens>", "approximate token budget", parsePositiveInt, 4000)
     .option("--product <product>", "restrict to a product")
     .option("--depth <n>", "graph expansion depth", parsePositiveInt, 1)
+    .option("--include-done", "include done tasks (hidden by default; --ids always kept)")
     .action(
       async (
-        opts: { query?: string; ids?: string[]; budget: number; product?: string; depth: number },
+        opts: { query?: string; ids?: string[]; budget: number; product?: string; depth: number; includeDone?: boolean },
         cmd: Command,
       ) => {
         const g = getGlobals(cmd);
@@ -875,6 +892,7 @@ export function buildProgram(ctx: Ctx): Command {
             tokenBudget: opts.budget,
             product: opts.product,
             depth: opts.depth,
+            hideDone: opts.includeDone !== true,
           });
           if (g.json) {
             printJson(ctx, bundle satisfies CliContextJson);
@@ -924,6 +942,41 @@ export function buildProgram(ctx: Ctx): Command {
     });
   });
 
+  // ---- orphans ---------------------------------------------------------------
+  withGlobals(
+    program
+      .command("orphans")
+      .description(
+        "list concepts linked to nothing; --attach links each to its one clear match (--dry-run previews)",
+      )
+      .option("--attach", "link every orphan that has one clear match")
+      .option("--dry-run", "with --attach: report what would be linked, write nothing"),
+  ).action(async (opts: { attach?: boolean; dryRun?: boolean }, cmd: Command) => {
+    const g = getGlobals(cmd);
+    if (opts.dryRun && !opts.attach) throw new CliError("--dry-run only applies with --attach");
+    await withVault(g.vaultDir, async (vault) => {
+      const report = await vault.attachOrphans({ dryRun: !opts.attach || opts.dryRun === true });
+      if (g.json) {
+        printJson(ctx, report);
+        return;
+      }
+      const verb = report.dryRun ? "would link" : "linked";
+      ctx.out(`${report.orphans} orphan(s); ${verb} ${report.linked.length}\n`);
+      for (const l of report.linked) ctx.out(`  ${pc.green("+")} ${l.from} ${pc.dim(l.relation)} ${l.to} ${pc.dim(`(${l.score})`)}\n`);
+      if (report.ambiguous.length > 0) {
+        ctx.out(`${pc.yellow("ambiguous")} (${report.ambiguous.length}) — link by hand:\n`);
+        for (const a of report.ambiguous) {
+          const s = a.suggestions.slice(0, 3).map((x) => `${x.relation} ${x.id} (${x.score})`).join(" / ");
+          ctx.out(`  ${a.id}  ${pc.dim(s)}\n`);
+        }
+      }
+      if (report.unmatched.length > 0) {
+        ctx.out(`${pc.dim("no match")} (${report.unmatched.length}): ${report.unmatched.map((u) => u.id).join(", ")}\n`);
+      }
+      if (!opts.attach && report.linked.length > 0) ctx.out(pc.dim("run with --attach to write these links\n"));
+    });
+  });
+
   // ---- validate --------------------------------------------------------------
   withGlobals(
     program
@@ -942,8 +995,15 @@ export function buildProgram(ctx: Ctx): Command {
       for (const issue of result.warnings) {
         ctx.out(`${pc.yellow("warning")}  ${issue.file ? `${issue.file}: ` : ""}${issue.message}\n`);
       }
+      if (result.orphans > 0) {
+        const more = result.orphans - result.orphanIds.length;
+        ctx.out(
+          `${pc.dim("orphans")}  ${result.orphanIds.join(", ")}${more > 0 ? ` (+${more} more)` : ""}` +
+            pc.dim(" — linked to nothing; `brainz orphans --attach --dry-run` suggests links\n"),
+        );
+      }
       const summary = `${result.errors.length} error(s), ${result.warnings.length} warning(s) — ` +
-        `${result.concepts} concepts, ${result.edges} edges`;
+        `${result.concepts} concepts, ${result.edges} edges, ${result.orphans} orphans`;
       ctx.out(result.ok ? `${pc.green("✓")} ${summary}\n` : `${pc.red("✖")} ${summary}\n`);
     }
     if (!result.ok) ctx.exitCode = 1;
@@ -1179,15 +1239,17 @@ export function buildProgram(ctx: Ctx): Command {
     .option("--cadence <hours>", "with configure: hours between dreams (1-168)", num)
     .option("--run-hour <hour>", "with configure: preferred UTC hour 0-23, or `none`")
     .option("--mode <mode>", "with configure: apply | propose | light-only")
-    .option("--phases <list>", "with configure: the phases to keep on (merges,promotions,links,contradictions; `none` for all off)")
+    .option("--phases <list>", "with configure: the phases to keep on (merges,promotions,links,contradictions,attach; `none` for all off)")
     .option("--min-merge <c>", "with configure: merge confidence gate (0.5-1)", num)
     .option("--min-promote <c>", "with configure: promotion confidence gate (0.5-1)", num)
     .option("--min-link <c>", "with configure: link confidence gate (0.5-1)", num)
     .option("--min-contradiction <c>", "with configure: contradiction confidence gate (0.5-1)", num)
+    .option("--min-attach <c>", "with configure: attach-orphans score gate (0.5-1)", num)
     .option("--max-merges <n>", "with configure: merges per dream (1-20)", num)
     .option("--max-promotions <n>", "with configure: promotions per dream (1-20)", num)
     .option("--max-links <n>", "with configure: links per dream (1-50)", num)
     .option("--max-contradictions <n>", "with configure: contradiction tasks per dream (1-10)", num)
+    .option("--max-attach <n>", "with configure: orphans attached per dream (1-50)", num)
     .option("--max-touch-fraction <f>", "with configure: loss rail fraction (0.01-0.2; stricter only)", num)
     .option("--min-touch-allowance <n>", "with configure: loss rail allowance (0-3; stricter only)", num)
     .option("--llm-provider <p>", "with configure: auto | workers-ai | byok (cloud only)")

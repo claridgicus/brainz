@@ -5,15 +5,17 @@
  */
 import { json } from "@sveltejs/kit";
 import { taskCreateRequestSchema, tasksQuerySchema } from "@brainz/contracts";
+import { createTaskResultFields } from "@brainz/engine";
 import { guarded, HttpError, parseBody, parseQuery, requirePlatform } from "$lib/server/api-util";
 import { requireVaultAccess } from "$lib/server/vault-access";
 import { vaultClient } from "$lib/server/vault-client";
 
 export const GET = guarded(async (event) => {
   const { vault } = await requireVaultAccess(event, event.params.vaultId!);
-  const { taskStatus, domain } = parseQuery(event, tasksQuerySchema);
+  const { taskStatus, domain, includeDone } = parseQuery(event, tasksQuerySchema);
   const client = vaultClient(requirePlatform(event).env.VAULT_DO, vault.id);
-  return json(await client.listTasks({ taskStatus, domain }));
+  // No taskStatus: open and taken, plus done only with includeDone (SPEC.md "Done tasks are hidden").
+  return json(await client.listTasks({ taskStatus, domain, includeDone: includeDone === true }));
 });
 
 export const POST = guarded(async (event) => {
@@ -33,9 +35,7 @@ export const POST = guarded(async (event) => {
   return json(
     {
       ...outcome.task,
-      resolution: outcome.resolution,
-      ...(outcome.reopened !== undefined ? { reopened: outcome.reopened } : {}),
-      ...(outcome.relatedTo !== undefined ? { relatedTo: outcome.relatedTo } : {}),
+      ...createTaskResultFields(outcome),
     },
     { status: outcome.resolution === "merged" ? 200 : 201 },
   );

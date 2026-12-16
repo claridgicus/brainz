@@ -279,6 +279,33 @@ export function buildFeatureTree(graph: GraphPayload, tasks: readonly TaskMeta[]
 	return { roots, nodes };
 }
 
+/**
+ * The tree without its done task leaves (the feature tree's default; "Show
+ * done" shows them). Roll-ups are untouched, so a feature still reads
+ * "3/5 done" with only its two unfinished tasks under it. A done task that
+ * still has a visible child stays (nothing is orphaned), and Unplaced goes
+ * when nothing is left under it. Returns a new tree; the input is not changed.
+ */
+export function hideDoneTasks(tree: FeatureTree): FeatureTree {
+	// Pre-order from the roots, then walk it backwards: children before parents
+	// (iterative, like the depth pass, so a long chain can't overflow).
+	const order: string[] = [];
+	const stack = [...tree.roots];
+	while (stack.length > 0) {
+		const id = stack.pop()!;
+		order.push(id);
+		stack.push(...tree.nodes.get(id)!.children);
+	}
+	const nodes = new Map<string, TreeNode>();
+	for (let i = order.length - 1; i >= 0; i--) {
+		const node = tree.nodes.get(order[i]!)!;
+		const children = node.children.filter((c) => nodes.has(c));
+		if (children.length === 0 && (node.task?.status === "done" || node.id === UNPLACED)) continue;
+		nodes.set(node.id, children.length === node.children.length ? node : { ...node, children });
+	}
+	return { roots: tree.roots.filter((id) => nodes.has(id)), nodes };
+}
+
 // ------------------------------------------------------------ expansion
 
 /** Ids of every node with children (what "Expand all" opens). */

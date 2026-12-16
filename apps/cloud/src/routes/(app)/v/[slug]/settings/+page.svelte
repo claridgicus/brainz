@@ -460,18 +460,21 @@
 		["promotions", "Promote task outcomes"],
 		["links", "Add missing links"],
 		["contradictions", "File contradiction tasks"],
+		["attach", "Attach orphans"],
 	] as const;
 	const THRESHOLDS = [
 		["merge", "Merge"],
 		["promote", "Promote"],
 		["link", "Link"],
 		["contradiction", "Contradiction"],
+		["attach", "Attach orphans"],
 	] as const;
 	const CAPS = [
 		["maxMerges", "Merges", 20],
 		["maxPromotions", "Promotions", 20],
 		["maxLinks", "Links", 50],
 		["maxContradictions", "Contradictions", 10],
+		["maxAttach", "Attached orphans", 50],
 	] as const;
 	const HOURS = Array.from({ length: 24 }, (_, h) => h);
 

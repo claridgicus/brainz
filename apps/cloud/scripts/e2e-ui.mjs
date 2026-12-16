@@ -293,8 +293,11 @@ async function epicJourney(vaultId) {
     h.includes('aria-label="Epic: Checkout v2"') && h.includes('aria-label="Epic: Platform"') && h.includes('aria-label="Epic: No epic"'),
   );
   step(
-    "epic board SSR: each lane keeps its open/taken/done columns",
-    h.includes('aria-label="Checkout v2 · open"') && h.includes('aria-label="Checkout v2 · taken"') && h.includes('aria-label="Checkout v2 · done"'),
+    "epic board SSR: each lane keeps its open/taken columns; done is hidden until Show done",
+    h.includes('aria-label="Checkout v2 · open"') &&
+      h.includes('aria-label="Checkout v2 · taken"') &&
+      !h.includes('aria-label="Checkout v2 · done"') &&
+      h.includes('data-testid="show-done-toggle"'),
   );
   // Both the direct task and the one under the epic's feature count (closure).
   step("epic board SSR: the lane roll-up counts inherited tasks (0/2 done)", /0\/2<\/strong>/.test(h));
@@ -723,7 +726,7 @@ async function featuresEmptyStartSteps() {
     );
     step("browser: an empty vault's features tab hydrates with the empty state", ready !== null, ready === null ? browserDiagnostics() : "");
     if (ready === null) return;
-    const task = await api("POST", `/api/vaults/${vaultId}/tasks`, { body: { title: "First task", body: "x" } });
+    const task = await api("POST", `/api/vaults/${vaultId}/tasks`, { body: { title: "First task", body: "x", force: true } });
     step("create the first task → 201", task.status === 201, `status ${task.status}`);
     const appeared = await browserUntil(`!!document.querySelector('svg.tree [data-id]')`);
     step("browser: polling renders the tree once the first task exists", appeared !== null, appeared === null ? browserDiagnostics() : "");
@@ -1303,6 +1306,7 @@ async function main() {
         title: "Ship the board",
         body: "Build the Kanban view.",
         tags: ["high"],
+        domain: "auth-system",
         codeAreas: ["apps/cloud/src/routes/(app)/v/[slug]/board/**"],
       },
     });
@@ -1310,8 +1314,11 @@ async function main() {
     const board = await page("/v/ui-vault/board");
     step("/v/ui-vault/board → 200", board.status === 200, `status ${board.status}`);
     step(
-      "board SSR renders the Open · Taken · Done columns",
-      board.html.includes(">open<") && board.html.includes(">taken<") && board.html.includes(">done<"),
+      "board SSR renders the Open · Taken columns (Done hidden until Show done) and the orphan/done toggles",
+      board.html.includes(">open<") &&
+        board.html.includes(">taken<") &&
+        board.html.includes('data-testid="show-done-toggle"') &&
+        board.html.includes('data-testid="orphans-toggle"'),
     );
     step("board SSR renders the task card", board.html.includes("Ship the board"));
     step("board SSR carries the group-by control", board.html.includes("Group by"));

@@ -19,7 +19,6 @@
 		type Lane,
 		type Status,
 		NO_EPIC,
-		STATUSES,
 		computeEpicLanes,
 		cardTags,
 		isLiveClaim,
@@ -31,11 +30,13 @@
 		hasLaneMiss,
 		hasTaskMiss,
 		nearestEpicOf,
+		orphanTasks,
 		planEpicReparent,
 		scopeTasks,
 		statusOf as laneStatusOf,
 		titleForIn,
 		toggleCollapsed,
+		visibleStatuses,
 		withEpicReparent,
 	} from "./board-lanes";
 
@@ -86,10 +87,32 @@
 	// "Not accessed in N days" (SPEC.md "Last accessed"): null = every task.
 	// Never-accessed tasks count as not accessed.
 	let notAccessedDays = $state<number | null>(null);
+	// "Show done": done tasks (and the Done column) are hidden by default; the
+	// choice is an account view preference, per vault. The epic lanes' progress
+	// counts done tasks, so they are fetched there too, just not shown.
+	// svelte-ignore state_referenced_locally
+	let showDone = $state(prefs.get("board.showDone", vault.id) === true);
+	$effect.pre(() => {
+		showDone = prefs.get("board.showDone", vault.id) === true;
+	});
+	function toggleDone() {
+		showDone = !showDone;
+		if (showDone) prefs.set("board.showDone", true, vault.id);
+		else prefs.remove("board.showDone", vault.id);
+	}
+	/** Whether the pile (and graph) must include done tasks right now. */
+	const needDone = $derived(showDone || groupBy === "epic");
+	const columns = $derived(visibleStatuses(showDone));
+	// "Show orphans" (SPEC.md "Orphan guard"): only tasks linked to nothing.
+	let showOrphans = $state(false);
 	const shown = $derived.by((): TaskMeta[] =>
-		scopeTasks(tasks, graph, scope).filter(notAccessedFilter(notAccessedDays, Date.now())),
+		orphanTasks(scopeTasks(tasks, graph, scope), graph, showOrphans).filter(
+			notAccessedFilter(notAccessedDays, Date.now()),
+		),
 	);
-	const lanes = $derived.by((): Lane[] => computeLanes(shown, graph, groupBy));
+	/** The cards on screen (the count): done ones only with "Show done". */
+	const shownCards = $derived(showDone ? shown : shown.filter((t) => statusOf(t) !== "done"));
+	const lanes = $derived.by((): Lane[] => computeLanes(shown, graph, groupBy, { showDone }));
 	// Scoped, empty epic lanes outside the subtree are noise: keep the lanes
 	// with tasks (and the scope's own lane, if it is an epic).
 	const epicLanes = $derived.by((): EpicLane[] =>
@@ -124,11 +147,13 @@
 	async function refreshGraph() {
 		if (graphInFlight) return;
 		graphInFlight = true;
+		const includeDone = needDone;
 		try {
-			const next = await api.graph(vault.id);
+			const next = await api.graph(vault.id, { includeDone });
 			// Only reassign on an actual change so the lanes/cards don't re-render
 			// needlessly (labels/titles read straight off this reactive state).
-			if (JSON.stringify(next) !== JSON.stringify(graph)) graph = next;
+			// A payload fetched before a "Show done" flip is stale: dropped.
+			if (includeDone === needDone && JSON.stringify(next) !== JSON.stringify(graph)) graph = next;
 		} catch {
 			/* keep the last good graph */
 		} finally {
@@ -138,10 +163,12 @@
 
 	async function poll() {
 		if (!polling) return;
+		const includeDone = needDone;
 		try {
-			const next = await api.listTasks(vault.id);
-			// Only replace when something actually changed (avoids re-anim churn).
-			if (JSON.stringify(next) !== JSON.stringify(tasks)) tasks = next;
+			const next = await api.listTasks(vault.id, { includeDone });
+			// Only replace when something actually changed (avoids re-anim churn),
+			// and not with a pile fetched before a "Show done" flip.
+			if (includeDone === needDone && JSON.stringify(next) !== JSON.stringify(tasks)) tasks = next;
 		} catch {
 			/* keep the last good pile */
 		}
@@ -162,6 +189,15 @@
 	// The iteration and epic pickers need JS: disabled until hydrated so an
 	// early change is never silently dropped.
 	let hydrated = $state(false);
+	// Done tasks switched in or out: fetch the pile and graph now, not next tick.
+	// svelte-ignore state_referenced_locally
+	let fetchedDone = needDone;
+	$effect(() => {
+		if (needDone === fetchedDone) return;
+		fetchedDone = needDone;
+		void poll();
+		void refreshGraph();
+	});
 	onMount(() => {
 		hydrated = true;
 		const timer = setInterval(poll, POLL_MS);
@@ -560,8 +596,32 @@
 				</button>
 			{/each}
 		</div>
+		<div class="group-control" role="group" aria-label="Show">
+			<button
+				type="button"
+				class="chip"
+				class:on={showDone}
+				aria-pressed={showDone}
+				onclick={toggleDone}
+				title="Show done tasks and the Done column (hidden by default)"
+				data-testid="show-done-toggle"
+			>
+				Show done
+			</button>
+			<button
+				type="button"
+				class="chip"
+				class:on={showOrphans}
+				aria-pressed={showOrphans}
+				onclick={() => (showOrphans = !showOrphans)}
+				title="Show only orphan tasks: linked to nothing else"
+				data-testid="orphans-toggle"
+			>
+				Show orphans
+			</button>
+		</div>
 		<div class="right">
-			<span class="count">{shown.length} {shown.length === 1 ? "task" : "tasks"}</span>
+			<span class="count">{shownCards.length} {shownCards.length === 1 ? "task" : "tasks"}</span>
 			<span class="live" class:on={polling} title="Live — polling every 4s"><span class="live-dot" class:idle={!polling}></span>live</span>
 		</div>
 	</div>
@@ -614,8 +674,8 @@
 						</span>
 					</header>
 					{#if open}
-						<div class="columns epic-columns" id="epic-body-{lane.id}">
-							{#each STATUSES as st (st)}
+						<div class="columns epic-columns" id="epic-body-{lane.id}" style:--cols={columns.length}>
+							{#each columns as st (st)}
 								<div
 									class="column epic-cell"
 									role="group"
@@ -646,7 +706,7 @@
 			{/each}
 		</div>
 	{:else}
-		<div class="columns" class:swimlanes={groupBy !== "status"}>
+		<div class="columns" class:swimlanes={groupBy !== "status"} style:--cols={columns.length}>
 			{#each lanes as lane (lane.id)}
 				<section
 					class="column"
@@ -815,7 +875,8 @@
 	}
 	.columns {
 		display: grid;
-		grid-template-columns: repeat(3, 1fr);
+		/* Three status columns, two while Done is hidden. */
+		grid-template-columns: repeat(var(--cols, 3), 1fr);
 		gap: 0;
 		border: 1px solid var(--border);
 		background: var(--bg-raised);

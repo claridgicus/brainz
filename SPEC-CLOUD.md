@@ -227,6 +227,17 @@ The rules are SPEC.md "create_task guard"; this is the cloud side.
 - **Settings** live in VaultDO meta `task_guard` (JSON, normalized on read); `GET/PATCH /api/vaults/:vaultId/task-guard` (`taskGuardSettingsSchema` / `taskGuardPatchSchema`). The route is not under `…/tasks/` so a task id can't shadow it.
 - Without the AI binding (local dev, tests) the check is lexical only.
 
+### Orphan guard (cloud)
+
+The rules are SPEC.md "Orphan guard" and "Done tasks are hidden"; this is the cloud side.
+
+- **create_task.** VaultDO `createTask` runs the guard's link step with the same host reads (hybrid search, stored-vector cosine through the request-local memo). A forced unlinked create is logged (`console.warn`). The task-guard settings (`GET/PATCH …/task-guard`) carry `autoLinkThreshold` and `autoLinkMargin`.
+- **Nudge and counts.** `upsertConcept` returns `suggestedLinks` for an orphan that isn't a decision (keyword search only). `stats()` (REST `GET …/stats`, MCP `vault_stats`) adds `orphans` and `orphanIds`, computed from the `concept` and `edge` tables.
+- **Dreaming.** `#dreamStep` passes the vault's dream options to `startSweep` (so the attach phase toggle and gate apply in light), and `#finishDream` runs deep when REM was skipped but attach proposals exist (not in light-only mode). The dreaming settings page lists "Attach orphans" among the phases, thresholds and caps.
+- **Backfill.** `POST /api/vaults/:vaultId/orphans/attach {dryRun?}` (`orphanAttachRequestSchema` → `orphanAttachReportSchema`; editor+ session or any bearer key, like `link_concepts`): VaultDO `attachOrphans` plans over the dream snapshot with the vault's auto-link settings and writes each link through `link()`. The orchestrator runs it on the brainz vault after landing: dry run first.
+- **Graph payload.** `GET …/graph?includeDone=true` (`graphQuerySchema`); `graphPayloadFor` (do-helpers) flags orphans from the full graph, then drops done tasks and their edges unless asked. The public graph and public search hide done tasks too.
+- **UI.** The graph toolbar has "Show orphans" (the graph narrows to `orphan: true` nodes; `$lib/orphan-filter`) and "Show done" (refetches with `includeDone`), both saved per vault in the account prefs (`graph.showOrphans`, `graph.showDone`); the stats bar adds "· N orphans". The board hides done cards and the Done column unless "Show done" is on (`board.showDone`; the poll then asks for `includeDone`, and the epic grouping always fetches done tasks so its roll-up bars count them) and has a session-only "Show orphans" (cards whose graph node is an orphan). The features tree always loads tasks with `includeDone` (its roll-up needs them) and hides done task leaves (`hideDoneTasks`, keeping one that still has unfinished subtasks) unless its own "Show done" is on (`features.showDone`). The server loads read the prefs, so the first paint matches.
+
 ### Last accessed (cloud)
 
 The rules are SPEC.md "Last accessed"; this is the cloud side.

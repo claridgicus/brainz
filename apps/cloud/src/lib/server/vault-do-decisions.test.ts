@@ -273,8 +273,11 @@ describe("VaultDO decision flow: write-path nudges", () => {
     expect(Array.isArray(lone.suggestedScopes)).toBe(true);
     const linked = await vault.upsertConcept({ id: "d-lone", title: "Retry invoices nightly", body: "See [[feat]].", type: "decision" });
     expect(linked.warning).toBeUndefined();
+    // A plain concept linked to nothing gets the orphan nudge instead (SPEC.md "Orphan guard").
     const note = await vault.upsertConcept({ id: "n", title: "Note", body: "x" });
-    expect(note.warning).toBeUndefined();
+    expect(note.warning).toMatch(/n is a concept linked to nothing in the graph/);
+    expect(note.suggestedScopes).toBeUndefined();
+    expect(Array.isArray(note.suggestedLinks)).toBe(true);
   });
 
   it("complete_task with a decision-like outcome suggests the task's ancestors", async () => {

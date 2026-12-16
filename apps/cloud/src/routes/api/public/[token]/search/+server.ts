@@ -16,6 +16,7 @@ export const GET = guarded(async (event) => {
       type: q.type,
       product: q.product,
       limit: q.limit,
+      hideDone: q.includeDone !== true,
     }),
   );
 });

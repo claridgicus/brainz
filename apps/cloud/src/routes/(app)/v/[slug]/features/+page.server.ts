@@ -9,6 +9,11 @@ import type { PageServerLoad } from "./$types";
 export const load: PageServerLoad = async ({ fetch, parent }) => {
   const { vault } = await parent();
   const api = createApi(fetch);
-  const [tasks, graph] = await Promise.all([api.listTasks(vault.id), api.graph(vault.id)]);
+  // Done tasks included: the roll-ups count them (the page hides done leaves
+  // unless "Show done" is on).
+  const [tasks, graph] = await Promise.all([
+    api.listTasks(vault.id, { includeDone: true }),
+    api.graph(vault.id, { includeDone: true }),
+  ]);
   return { tasks, graph };
 };

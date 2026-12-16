@@ -32,6 +32,12 @@ export {
   TASK_COMPLETE_NOTICE,
   TASK_COMPLETE_REMINDER,
   createTaskRelations,
+  createTaskResultFields,
+  isDoneTask,
+  showsDone,
+  findOrphans,
+  findOrphansFromEdges,
+  planOrphanAttach,
   DEFAULT_MCP_SERVER_NAME,
   SESSION_BLOCK_END,
   SESSION_BLOCK_START,
@@ -56,6 +62,7 @@ export {
   withDecisionsSection,
 } from "@brainz/engine";
 export type { InheritedDecision, ScopeSuggestion } from "@brainz/engine";
+export type { LinkSuggestion, OrphanAttachPlan } from "@brainz/engine";
 export type { BurndownOptions, BurndownResult, TaskEvent } from "@brainz/engine";
 export type {
   SessionHookClient,

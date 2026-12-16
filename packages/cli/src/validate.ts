@@ -40,6 +40,9 @@ function scanMarkdownFiles(dir: string): string[] {
  *
  * Warnings (exit 0): edges pointing at ids with no concept ("pending" concepts
  * per SPEC — wiki-links to unknown ids are allowed).
+ *
+ * Orphans (exit 0, not warnings): concepts linked to nothing in the graph
+ * (SPEC.md "Orphan guard"), counted and listed.
  */
 export async function validateVault(dir: string): Promise<ValidationResult> {
   const errors: ValidationIssue[] = [];
@@ -93,6 +96,8 @@ export async function validateVault(dir: string): Promise<ValidationResult> {
       warnings,
       concepts: stats.concepts,
       edges: stats.edges,
+      orphans: stats.orphans,
+      orphanIds: stats.orphanIds,
     };
   } finally {
     vault.close();

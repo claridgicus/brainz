@@ -102,6 +102,7 @@ import {
   dreamOptionsFromSettings,
   extractWikiLinks,
   isEmptySweep,
+  hasAttachProposals,
   nextDreamDue,
   firstFreeTaskId,
   normalizeDreamSettings,
@@ -118,11 +119,21 @@ import {
   startSweep,
   TASK_COMPLETE_REMINDER,
   unpackVector,
+  ORPHAN_LIST_LIMIT,
+  findOrphansFromEdges,
+  isDoneTask,
+  isOrphanExempt,
+  orphanAttachReport,
+  orphanWarning,
+  planOrphanAttach,
+  rankLinkSuggestions,
 } from "@brainz/engine";
 import type {
   AnyConceptType,
   CreateTaskOutcome,
   CreateTaskRequest,
+  LinkSuggestion,
+  OrphanAttachReport,
   TaskGuardRecord,
   TaskGuardSettings,
   Concept,
@@ -148,6 +159,7 @@ import { BUILTIN_CONCEPT_TYPES, slugifyTypeKey } from "@brainz/contracts";
 import {
   buildGraphPayload,
   compactMeta,
+  graphPayloadFor,
   isClaimStale,
   isEmbedRateLimited,
   keywordScore,
@@ -324,6 +336,8 @@ export interface TaskDecisionFields {
 export interface DecisionNudge {
   warning?: string;
   suggestedScopes?: ScopeSuggestion[];
+  /** upsert_concept on an orphan that isn't a decision: links to add. */
+  suggestedLinks?: LinkSuggestion[];
 }
 
 async function sha256Hex(text: string): Promise<string> {
@@ -853,7 +867,7 @@ export class VaultDO {
         case "list":
           return json(this.list(args as ListArgs));
         case "listTasks":
-          return json(this.listTasks(args as { taskStatus?: TaskStatus; domain?: string }));
+          return json(this.listTasks(args as { taskStatus?: TaskStatus; domain?: string; includeDone?: boolean }));
         case "takeTask":
           return json(await this.takeTask(args as { id?: string; takenBy?: string }));
         case "completeTask":
@@ -866,6 +880,8 @@ export class VaultDO {
           return json(this.taskGuardSettings());
         case "configureTaskGuard":
           return json(this.configureTaskGuard(args as Partial<TaskGuardSettings>));
+        case "attachOrphans":
+          return json(await this.attachOrphans({ dryRun: args.dryRun === true }));
         case "setMembership":
           return json(
             this.setMembership(
@@ -877,7 +893,7 @@ export class VaultDO {
         case "related":
           return json(this.related(args as unknown as RelatedArgs));
         case "graph":
-          return json(this.graph());
+          return json(this.graph({ includeDone: args.includeDone === true }));
         case "context":
           return json(await this.context(args as ContextArgs));
         case "stats":
@@ -1421,6 +1437,8 @@ export class VaultDO {
         if (filter.type && m.type !== filter.type) return false;
         if (filter.tag && !m.tags.includes(filter.tag)) return false;
         if (cutoff !== undefined && !isNotAccessedSince(m, cutoff)) return false;
+        if (filter.hideDone && isDoneTask(m)) return false;
+        if (filter.taskStatus && (m.type !== "task" || (m.taskStatus ?? "open") !== filter.taskStatus)) return false;
         return true;
       })
       .map(compactMeta);
@@ -1432,7 +1450,7 @@ export class VaultDO {
   /** Task-type concepts, oldest-first (createdAt then id). A task with no
    * task_status is treated as "open". Optionally filtered by status / part_of domain.
    * Each `taken` task carries a computed `staleClaim` flag (claim past the TTL). */
-  listTasks(filter: { taskStatus?: TaskStatus; domain?: string } = {}): {
+  listTasks(filter: { taskStatus?: TaskStatus; domain?: string; includeDone?: boolean } = {}): {
     count: number;
     tasks: (ReturnType<typeof compactMeta> & { staleClaim?: boolean; decisionCount?: number; newDecisionCount?: number })[];
   } {
@@ -1440,9 +1458,12 @@ export class VaultDO {
     // Only the metadata columns (never body, relations or hash), and only the
     // rows of the asked status: the dashboard asks every vault for its taken
     // tasks, which must not read every done task's body to find them.
+    // No status asked: open and taken only, unless includeDone (SPEC.md "Done tasks are hidden").
     const status =
       filter.taskStatus === undefined
-        ? { sql: "", args: [] as string[] }
+        ? filter.includeDone === true
+          ? { sql: "", args: [] as string[] }
+          : { sql: " AND (task_status IS NULL OR task_status <> 'done')", args: [] as string[] }
         : filter.taskStatus === "open"
           ? { sql: " AND (task_status IS NULL OR task_status = 'open')", args: [] as string[] }
           : { sql: " AND task_status = ?", args: [filter.taskStatus] };
@@ -1807,9 +1828,15 @@ export class VaultDO {
     return out;
   }
 
-  /** The upsert_concept nudge: a decision/constraint linked to no existing concept. */
+  /**
+   * The upsert_concept nudge: a decision/constraint linked to no existing
+   * concept (suggestedScopes), or any other concept linked to nothing in the
+   * graph (suggestedLinks; done tasks exempt, SPEC.md "Orphan guard").
+   */
   async #unlinkedDecisionNudge(row: ConceptRow): Promise<DecisionNudge> {
-    if (!isDecisionType(row.type)) return {};
+    if (!isDecisionType(row.type) && isOrphanExempt({ id: row.id, type: row.type, taskStatus: (row.task_status ?? undefined) as TaskStatus | undefined })) {
+      return {};
+    }
     const linked = this.#sql
       .exec<{ n: number }>(
         `SELECT COUNT(*) AS n FROM edge e JOIN concept c
@@ -1822,6 +1849,18 @@ export class VaultDO {
       )
       .toArray()[0]?.n;
     if (Number(linked ?? 0) > 0) return {};
+    if (!isDecisionType(row.type)) {
+      let suggestedLinks: LinkSuggestion[] = [];
+      try {
+        // Keyword only: a nudge never spends the embedding budget.
+        const { hits } = await this.search({ query: `${row.title}\n\n${row.body.slice(0, 400)}`, mode: "keyword", limit: 30 });
+        const pool = hits.map((h) => this.#guardRecord(h.id)).filter((r): r is TaskGuardRecord => r !== null);
+        suggestedLinks = rankLinkSuggestions({ id: row.id, title: row.title, type: row.type, body: row.body }, pool);
+      } catch {
+        /* suggestions are best-effort */
+      }
+      return { warning: orphanWarning(row.id, row.type, suggestedLinks), suggestedLinks };
+    }
     let suggestedScopes: ScopeSuggestion[] = [];
     try {
       // Keyword only: a nudge never spends the embedding budget.
@@ -1970,7 +2009,7 @@ export class VaultDO {
   async createTask(req: CreateTaskRequest): Promise<CreateTaskOutcome<WireConcept>> {
     // Request-local: search and the cosine rescoring share one query embed.
     const memo = new Map<string, Float32Array | null>();
-    return runCreateTask<WireConcept>(
+    const outcome = await runCreateTask<WireConcept>(
       req,
       {
         get: (id) => this.#guardRecord(id),
@@ -2033,6 +2072,9 @@ export class VaultDO {
       },
       { settings: this.taskGuardSettings() },
     );
+    // The orphan guard's escape hatch is logged (SPEC.md "Orphan guard").
+    if (outcome.ok && outcome.unlinked) console.warn(`brainz: create_task forced an unlinked task: ${outcome.task.id}`);
+    return outcome;
   }
 
   /** Re-embed a stored concept when its content changed; failures never fail the write. */
@@ -2183,6 +2225,7 @@ export class VaultDO {
         if (cutoff !== undefined && !isNotAccessedSince(h.meta, cutoff)) return false;
         if (opts.product && h.meta.product !== opts.product) return false;
         if (opts.type && h.meta.type !== opts.type) return false;
+        if (opts.hideDone && isDoneTask(h.meta)) return false;
         if (opts.tags && opts.tags.length > 0) {
           const have = new Set(h.meta.tags);
           if (!opts.tags.every((t) => have.has(t))) return false;
@@ -2300,15 +2343,21 @@ export class VaultDO {
     };
   }
 
-  graph(): ReturnType<typeof buildGraphPayload> & { types: ConceptTypeEntry[] } {
+  /**
+   * The graph payload. Done tasks and their edges are left out unless
+   * `includeDone` (SPEC.md "Done tasks are hidden"); orphans are flagged from
+   * the full graph, so a concept linked only to a done task isn't one.
+   */
+  graph(opts: { includeDone?: boolean } = {}): ReturnType<typeof buildGraphPayload> & { types: ConceptTypeEntry[] } {
     const access = this.#accessMap();
     const metas = this.#sql
       .exec<ConceptRow>(`SELECT * FROM concept ORDER BY id`)
       .toArray()
       .map((r) => this.#rowToMeta(r, access));
+    const edges = this.#edges();
     // Carry the vault's type registry so the client renders custom types' chips/
     // colors and drives the semantic-zoom LOD + node sizing from vault weights.
-    return { ...buildGraphPayload(metas, this.#edges()), types: this.#typeEntries() };
+    return { ...graphPayloadFor(metas, edges, opts.includeDone === true), types: this.#typeEntries() };
   }
 
   async context(args: ContextArgs): Promise<{
@@ -2322,7 +2371,7 @@ export class VaultDO {
     }
     const seedIds = [...(args.ids ?? [])];
     if (args.query) {
-      const { hits } = await this.search({ query: args.query, product: args.product, limit: 10 });
+      const { hits } = await this.search({ query: args.query, product: args.product, limit: 10, hideDone: args.hideDone });
       seedIds.push(...hits.map((h) => h.id));
     }
 
@@ -2362,7 +2411,7 @@ export class VaultDO {
         },
         getConcept: (id) => concepts.get(id) ?? null,
       },
-      { depth: args.depth, tokenBudget: fit.remaining, product: args.product },
+      { depth: args.depth, tokenBudget: fit.remaining, product: args.product, hideDone: args.hideDone },
     );
     // Every concept the briefing returned counts as accessed (after the read).
     if (args.accessedBy !== undefined) {
@@ -2419,6 +2468,8 @@ export class VaultDO {
     byType: Record<string, number>;
     onboarded: boolean;
     openTasks: number;
+    orphans: number;
+    orphanIds: string[];
     embeddings: EmbeddingsMeta;
     keywordIndex: "fts5" | "like";
     lastDreamAt: string | null;
@@ -2452,6 +2503,7 @@ export class VaultDO {
         )
         .one().n,
     );
+    const orphanIds = this.orphans();
     return {
       concepts,
       edges,
@@ -2460,10 +2512,49 @@ export class VaultDO {
       byType,
       onboarded: this.#metaGet("onboarded_at") !== null,
       openTasks,
+      orphans: orphanIds.length,
+      orphanIds: orphanIds.slice(0, ORPHAN_LIST_LIMIT),
       embeddings: this.#embeddingsMeta(),
       keywordIndex: this.#fts ? "fts5" : "like",
       lastDreamAt: this.#metaGet("last_dream_at"),
     };
+  }
+
+  /**
+   * The one-off orphan backfill (SPEC.md "Orphan guard"; REST `POST
+   * …/orphans/attach`): link each orphan to its one clear match (the
+   * create_task auto-link thresholds), list the ambiguous and unmatched ones.
+   * `dryRun` writes nothing. Each link is `link()` (re-reads the row).
+   */
+  async attachOrphans(opts: { dryRun?: boolean } = {}): Promise<OrphanAttachReport> {
+    const snapshot = this.#dreamSnapshot();
+    const vector = snapshot.vector;
+    const plan = planOrphanAttach(snapshot.concepts, {
+      settings: this.taskGuardSettings(),
+      cosine: vector
+        ? (a, b) => {
+            const va = vector(a);
+            const vb = vector(b);
+            return va && vb && va.length === vb.length ? cosineSim(va, vb) : null;
+          }
+        : undefined,
+    });
+    const dryRun = opts.dryRun === true;
+    if (!dryRun) for (const l of plan.links) await this.link({ from: l.from, to: l.to, relation: l.relation });
+    return orphanAttachReport(plan, snapshot.concepts, dryRun);
+  }
+
+  /** Ids of concepts with no edge to or from another existing concept (done tasks exempt), sorted. */
+  orphans(): string[] {
+    const metas = this.#sql
+      .exec<{ id: string; type: string; task_status: string | null }>(`SELECT id, type, task_status FROM concept`)
+      .toArray()
+      .map((m) => ({ id: m.id, type: m.type, taskStatus: (m.task_status ?? undefined) as TaskStatus | undefined }));
+    const edges = this.#sql
+      .exec<{ from_id: string; to_id: string }>(`SELECT from_id, to_id FROM edge`)
+      .toArray()
+      .map((e) => ({ from: e.from_id, to: e.to_id }));
+    return findOrphansFromEdges(metas, edges);
   }
 
   // ----------------------------------------------------------------- dreaming
@@ -2631,7 +2722,7 @@ export class VaultDO {
       // REM owed from a budget/disabled skip: re-stage the same material.
       const backlog = this.#metaGet("dream_backlog_since");
       const since = backlog === null ? this.#metaGet("last_dream_at") : backlog === "*" ? null : backlog;
-      state = startSweep({ id, trigger, now, since, snapshot });
+      state = startSweep({ id, trigger, now, since, snapshot, options: this.#dreamEngineOptions(this.#dreamSettings()) });
       if (isEmptySweep(state)) {
         this.#metaSet("last_dream_at", now);
         return { status: "idle", id: null };
@@ -2688,8 +2779,10 @@ export class VaultDO {
     settings: DreamSettings,
   ): Promise<DreamDiaryEntry> {
     const now = new Date().toISOString();
+    // Deep runs after REM, or on light's staged orphan links alone (they need
+    // no LLM); light-only mode only reports them.
     const plan =
-      state.rem.status === "ok"
+      state.rem.status === "ok" || (settings.mode !== "light-only" && hasAttachProposals(state))
         ? planDeep(state, snapshot, { now, options: this.#dreamEngineOptions(settings) })
         : null;
     // Propose mode writes nothing: it keeps the staged material + accepted proposals.
@@ -3492,6 +3585,8 @@ export interface SearchArgs {
   limit?: number;
   /** ISO day/date-time or "30d" (engine parseNotAccessedSince). */
   notAccessedSince?: string;
+  /** Leave done tasks out (read surfaces set it unless asked; SPEC.md "Done tasks are hidden"). */
+  hideDone?: boolean;
 }
 
 export interface ListArgs {
@@ -3500,6 +3595,10 @@ export interface ListArgs {
   tag?: string;
   /** ISO day/date-time or "30d" (engine parseNotAccessedSince). */
   notAccessedSince?: string;
+  /** Only tasks in this state (`open` includes tasks with no status). */
+  taskStatus?: TaskStatus;
+  /** Leave done tasks out. */
+  hideDone?: boolean;
 }
 
 export interface RelatedArgs {
@@ -3517,6 +3616,8 @@ export interface ContextArgs {
   tokenBudget?: number;
   /** Record the returned concepts as accessed by this label (omit: no record, e.g. public reads). */
   accessedBy?: string;
+  /** Leave done tasks out of the search seeds and the expansion (explicit `ids` are kept). */
+  hideDone?: boolean;
 }
 
 /** The decision fields of a stored `decision` event's data column. */

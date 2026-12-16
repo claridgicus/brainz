@@ -38,6 +38,7 @@
 		filterGraphNotAccessed,
 		parseNotAccessedDays,
 	} from "$lib/last-accessed";
+	import { filterGraphOrphans } from "$lib/orphan-filter";
 	import { onMount } from "svelte";
 
 	let { data } = $props();
@@ -70,7 +71,10 @@
 		const id = vault.id;
 		try {
 			// Dropped if the user moved to another vault while it loaded.
-			const loaded = await forCurrent(id, () => vault.id, () => Promise.all([api.graph(id), api.stats(id)]));
+			const includeDone = showDone;
+			const loaded = await forCurrent(id, () => vault.id, () => Promise.all([api.graph(id, { includeDone }), api.stats(id)]));
+			// A "Show done" flip while this loaded refetches: drop the stale payload.
+			if (includeDone !== showDone) return;
 			if (loaded) [graph, stats] = loaded;
 		} catch {
 			/* keep showing the last good data */
@@ -91,9 +95,38 @@
 		const tick = setInterval(() => (clockNow = Date.now()), 60_000);
 		return () => clearInterval(tick);
 	});
+	// "Show orphans" (SPEC.md "Orphan guard"): only the concepts linked to
+	// nothing (the server flags them `orphan: true`), so they stand out.
+	// "Show done": done tasks are left out of the graph payload unless asked
+	// for. Both are account view preferences, per vault.
+	const prefs = usePrefs();
+	// svelte-ignore state_referenced_locally
+	let showOrphans = $state(prefs.get("graph.showOrphans", vault.id) === true);
+	// svelte-ignore state_referenced_locally
+	let showDone = $state(prefs.get("graph.showDone", vault.id) === true);
+	$effect.pre(() => {
+		// Re-read on a vault switch (the stored value is per vault).
+		showOrphans = prefs.get("graph.showOrphans", vault.id) === true;
+		showDone = prefs.get("graph.showDone", vault.id) === true;
+	});
+	function toggleOrphans() {
+		showOrphans = !showOrphans;
+		if (showOrphans) prefs.set("graph.showOrphans", true, vault.id);
+		else prefs.remove("graph.showOrphans", vault.id);
+	}
+	function toggleDone() {
+		showDone = !showDone;
+		if (showDone) prefs.set("graph.showDone", true, vault.id);
+		else prefs.remove("graph.showDone", vault.id);
+		void refresh();
+	}
+
 	let lastShown: GraphPayload | null = null;
 	const shownGraph = $derived.by(() => {
-		const next = filterGraphNotAccessed(graph, notAccessedDays, notAccessedDays === null ? 0 : clockNow);
+		const next = filterGraphOrphans(
+			filterGraphNotAccessed(graph, notAccessedDays, notAccessedDays === null ? 0 : clockNow),
+			showOrphans,
+		);
 		// The minute tick only matters when it changes which concepts pass:
 		// otherwise keep the same object so the graph doesn't re-lay out.
 		const prev = lastShown;
@@ -124,7 +157,6 @@
 	// are toggled on demand. Off types are NOT rendered into the DOM at all
 	// (the Graph sim only includes enabled-type nodes) — this is a perf win, not
 	// a CSS hide. State is an account view preference, per vault (see $lib/prefs).
-	const prefs = usePrefs();
 	function loadEnabledTypes(vaultId: string): string[] {
 		const fallback = defaultVisibleTypes(registry);
 		const stored = prefs.get("graph.typeFilters", vaultId);
@@ -532,6 +564,28 @@
 					<span class="dot" style="background:{colorForType(t, typeColors)}; color:{colorForType(t, typeColors)}"></span>{labelFor(t)}
 				</button>
 			{/each}
+			<button
+				type="button"
+				class="chip chip-action"
+				class:active={showOrphans}
+				aria-pressed={showOrphans}
+				onclick={toggleOrphans}
+				title="Show only orphans: concepts linked to nothing else"
+				data-testid="orphans-toggle"
+			>
+				Show orphans
+			</button>
+			<button
+				type="button"
+				class="chip chip-action"
+				class:active={showDone}
+				aria-pressed={showDone}
+				onclick={toggleDone}
+				title="Include done tasks (hidden by default)"
+				data-testid="show-done-toggle"
+			>
+				Show done
+			</button>
 			<label class="chip chip-action not-accessed" title="Show only concepts not accessed in this many days">
 				<span>Not accessed in</span>
 				<select
@@ -668,7 +722,9 @@
 			<div class="statsbar" class:hidden={showGource}>
 				<span>{stats.concepts} concepts · {stats.edges} edges{pendingCount > 0 ? ` · ${pendingCount} pending` : ""}{radialLayout
 						? ` · ${radialLayout.sectors.length} domain${radialLayout.sectors.length === 1 ? "" : "s"} · ${placedRingCount(radialLayout)} rings`
-						: ""}</span>
+						: ""}{#if stats.orphans > 0}<span data-testid="orphan-count"
+						> · {stats.orphans} {stats.orphans === 1 ? "orphan" : "orphans"}</span
+					>{/if}</span>
 				{#if stats.embeddings === "unavailable"}
 					<span class="badge" title="Embeddings are unavailable — search runs on the keyword index only.">keyword-only</span>
 				{:else}
@@ -843,6 +899,12 @@
 		text-transform: uppercase;
 		letter-spacing: 0.06em;
 		background: transparent;
+	}
+	/* An on/off filter (Show orphans / Show done) while on: solid ink, like the layout switch. */
+	.chip-action.active {
+		border-color: var(--accent-strong);
+		color: var(--on-accent);
+		background: var(--accent-strong);
 	}
 
 	/* Radial / Force: a two-way switch; the current layout in solid ink. */

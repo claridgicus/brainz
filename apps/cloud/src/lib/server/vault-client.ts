@@ -9,6 +9,7 @@ import type {
   BurndownResult,
   CreateTaskOutcome,
   CreateTaskRequest,
+  OrphanAttachReport,
   TaskGuardSettings,
   DreamDiaryEntry,
   DreamSettingsPatch,
@@ -60,6 +61,9 @@ export interface VaultStatsResult {
   byType: Record<string, number>;
   onboarded: boolean;
   openTasks: number;
+  /** Concepts linked to nothing (done tasks exempt) and their ids (capped). */
+  orphans: number;
+  orphanIds: string[];
   embeddings: "ready" | "unavailable" | "rate-limited";
   keywordIndex: "fts5" | "like";
   /** Start of the last completed dream sweep (null if never). */
@@ -97,7 +101,7 @@ export interface VaultClient {
     count: number;
     concepts: ToolConceptMeta[];
   }>;
-  listTasks(filter?: { taskStatus?: TaskStatus; domain?: string }): Promise<{
+  listTasks(filter?: { taskStatus?: TaskStatus; domain?: string; includeDone?: boolean }): Promise<{
     count: number;
     tasks: (ToolConceptMeta & {
       createdAt?: string;
@@ -116,6 +120,8 @@ export interface VaultClient {
   createTask(req: CreateTaskRequest): Promise<CreateTaskOutcome<WireConcept>>;
   taskGuard(): Promise<TaskGuardSettings>;
   configureTaskGuard(patch: Partial<TaskGuardSettings>): Promise<TaskGuardSettings>;
+  /** The one-off orphan backfill (dryRun writes nothing). */
+  attachOrphans(args: { dryRun?: boolean }): Promise<OrphanAttachReport>;
   setMembership(args: {
     id: string;
     relation?: "part_of" | "realizes" | "any";
@@ -124,7 +130,8 @@ export interface VaultClient {
   }): Promise<{ concept: WireConcept }>;
   search(args: SearchArgs): Promise<{ hits: WireHit[] }>;
   related(args: RelatedArgs): Promise<{ id: string; related: WireRelated[] }>;
-  graph(): Promise<GraphPayload>;
+  /** Done tasks are left out unless includeDone. */
+  graph(opts?: { includeDone?: boolean }): Promise<GraphPayload>;
   listTypes(): Promise<{ types: ConceptTypeEntry[] }>;
   createType(input: ConceptTypeCreateRequest): Promise<{ type: ConceptTypeEntry }>;
   updateType(key: string, patch: ConceptTypeUpdateRequest): Promise<{ type: ConceptTypeEntry }>;
@@ -193,10 +200,11 @@ export function vaultClient(ns: DurableObjectNamespace, vaultId: string): VaultC
     createTask: (req) => call("createTask", req),
     taskGuard: () => call("taskGuard"),
     configureTaskGuard: (patch) => call("configureTaskGuard", patch),
+    attachOrphans: (args) => call("attachOrphans", args),
     setMembership: (args) => call("setMembership", args),
     search: (args) => call("search", args),
     related: (args) => call("related", args),
-    graph: () => call("graph"),
+    graph: (opts = {}) => call("graph", opts),
     listTypes: () => call("listTypes"),
     createType: (input) => call("createType", input),
     updateType: (key, patch) => call("updateType", { ...patch, key }),

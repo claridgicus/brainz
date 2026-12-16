@@ -593,6 +593,7 @@ describe("resolveVaultDir", () => {
 describe("task tools", () => {
   it("create_task → list_tasks → take_task → complete_task round-trips", async () => {
     const created = await callJson("create_task", {
+      domain: "ops",
       title: "Wire up billing webhooks",
       body: "Handle Stripe events.",
       tags: ["high"],
@@ -683,10 +684,10 @@ describe("task tools", () => {
   });
 
   it("create_task never overwrites: an existing id is refused with the conflict", async () => {
-    const first = await callJson("create_task", { title: "Guard exists probe", body: "Original body." });
+    const first = await callJson("create_task", { domain: "ops", title: "Guard exists probe", body: "Original body." });
     expect(first.resolution).toBe("created");
     await callJson("complete_task", { id: first.id, outcome: "Shipped." });
-    const again = await callTool("create_task", { title: "Guard exists probe", body: "Replacement." });
+    const again = await callTool("create_task", { domain: "ops", title: "Guard exists probe", body: "Replacement." });
     expect(again.isError).toBe(true);
     const text = again.content[0].text;
     expect(text).toMatch(/^Error: .*guard-exists-probe.*never overwrites/);
@@ -701,10 +702,12 @@ describe("task tools", () => {
 
   it("create_task refuses a similar task with candidates; force creates it related_to them", async () => {
     const first = await callJson("create_task", {
+      domain: "ops",
       title: "Stripe webhook retries drop duplicate invoice events",
       body: "Retries of the Stripe invoice webhook create duplicate invoices.",
     });
     const near = {
+      domain: "ops",
       title: "Stripe webhook retries drop duplicate invoice events on replay",
       body: "Replayed Stripe invoice webhook retries create duplicate invoices.",
     };
@@ -725,6 +728,7 @@ describe("task tools", () => {
 
   it("create_task duplicateOf appends an Also reported section, merges, and reopens only on request", async () => {
     const first = await callJson("create_task", {
+      domain: "ops",
       title: "Guard merge target",
       body: "First report.",
       tags: ["area-a"],

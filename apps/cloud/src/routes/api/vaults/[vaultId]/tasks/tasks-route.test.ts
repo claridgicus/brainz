@@ -318,10 +318,18 @@ describe("POST /api/vaults/:vaultId/tasks (create_task guard)", () => {
   afterEach(() => vi.clearAllMocks());
 
   it("creates a new task → 201 with resolution created (parses with the contract)", async () => {
-    const res = await POST(postEvent({ vaultId: "vault-1", body: { title: "Rework auth flow", body: "x" }, user }));
+    const res = await POST(
+      postEvent({ vaultId: "vault-1", body: { title: "Rework auth flow", body: "x", domain: "auth" }, user }),
+    );
     expect(res.status).toBe(201);
     const body = taskCreateResponseSchema.parse(await res.json());
     expect(body).toMatchObject({ id: "rework-auth-flow", resolution: "created", taskStatus: "open" });
+  });
+
+  it("a task with no relation → 409 with the unlinked conflict (orphan guard)", async () => {
+    const res = await POST(postEvent({ vaultId: "vault-1", body: { title: "Zebra quokka chore", body: "x" }, user }));
+    expect(res.status).toBe(409);
+    expect(createTaskConflictSchema.parse(await res.json())).toMatchObject({ conflict: "unlinked" });
   });
 
   it("an existing id → 409 with the exists conflict; the done task is untouched", async () => {

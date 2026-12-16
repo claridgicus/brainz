@@ -118,10 +118,21 @@ describe("taskSimilarity", () => {
 describe("settings", () => {
   it("fills defaults, clamps thresholds, ignores junk", () => {
     expect(normalizeTaskGuardSettings(undefined)).toEqual(DEFAULT_TASK_GUARD_SETTINGS);
-    expect(normalizeTaskGuardSettings({ lexicalThreshold: 0, semanticThreshold: 2, similarity: "no", extra: 1 })).toEqual({
+    expect(
+      normalizeTaskGuardSettings({
+        lexicalThreshold: 0,
+        semanticThreshold: 2,
+        similarity: "no",
+        extra: 1,
+        autoLinkThreshold: 0.1,
+        autoLinkMargin: 9,
+      }),
+    ).toEqual({
       similarity: true,
       lexicalThreshold: 0.3,
       semanticThreshold: 1,
+      autoLinkThreshold: 0.5,
+      autoLinkMargin: 0.5,
     });
     expect(patchTaskGuardSettings(DEFAULT_TASK_GUARD_SETTINGS, { similarity: false, lexicalThreshold: undefined })).toEqual({
       ...DEFAULT_TASK_GUARD_SETTINGS,
@@ -221,7 +232,7 @@ describe("runCreateTask", () => {
     expect(out.conflict.candidates[0]).toMatchObject({ id: "sso-breaks", basis: "semantic", score: 0.95 });
 
     const below = memHost([task("sso-breaks", "SSO handshake fails for Okta tenants")], { cosine: { "sso-breaks": 0.85 } });
-    expect((await runCreateTask({ title: "Okta sign-in broken", body: "" }, below.host)).ok).toBe(true);
+    expect((await runCreateTask({ title: "Okta sign-in broken", body: "", domain: "auth" }, below.host)).ok).toBe(true);
   });
 
   it("ignores the task's own link targets and honours similarity: false", async () => {
@@ -230,14 +241,14 @@ describe("runCreateTask", () => {
     expect((await runCreateTask({ title: "Checkout retry on card decline", body: "", realizes: ["checkout-retry"] }, linked.host)).ok).toBe(true);
     const off = memHost(recs);
     const out = await runCreateTask(
-      { title: "Checkout retry on card decline", body: "" },
+      { title: "Checkout retry on card decline", body: "", domain: "checkout" },
       off.host,
       { settings: { ...DEFAULT_TASK_GUARD_SETTINGS, similarity: false } },
     );
     expect(out.ok).toBe(true);
     const strict = memHost(recs);
     expect(
-      (await runCreateTask({ title: "Checkout retry on card decline", body: "" }, strict.host, {
+      (await runCreateTask({ title: "Checkout retry on card decline", body: "", domain: "checkout" }, strict.host, {
         settings: { ...DEFAULT_TASK_GUARD_SETTINGS, lexicalThreshold: 0.99 },
       })).ok,
     ).toBe(true);
@@ -260,7 +271,10 @@ describe("runCreateTask", () => {
 
   it("force with no conflict is a plain create", async () => {
     const { host } = memHost([]);
-    expect(await runCreateTask({ title: "Fresh", body: "", force: true }, host)).toMatchObject({ ok: true, resolution: "created" });
+    expect(await runCreateTask({ title: "Fresh", body: "", domain: "d", force: true }, host)).toMatchObject({
+      ok: true,
+      resolution: "created",
+    });
   });
 
   it("duplicateOf: appends a dated Also reported section, merges tags/codeAreas/relations, keeps status", async () => {
@@ -332,7 +346,7 @@ describe("runCreateTask", () => {
         return host.commitCreate(base, fields, opts);
       },
     };
-    const out = await runCreateTask({ title: "Wire billing", body: "mine" }, raced);
+    const out = await runCreateTask({ title: "Wire billing", body: "mine", domain: "billing" }, raced);
     expect(out).toMatchObject({ ok: false, conflict: { conflict: "exists", existing: { id: "wire-billing" } } });
     expect(store.get("wire-billing")!.body).toBe("theirs");
   });
@@ -381,5 +395,125 @@ describe("runCreateTask", () => {
     expect(out.conflict).toMatchObject({ conflict: "exists", existing: { id: "billing", type: "domain" } });
     expect("taskStatus" in (out.conflict as { existing: object }).existing).toBe(false);
     expect(out.conflict.error).toContain("different title");
+  });
+
+  // ------------------------------------------------------------ orphan guard
+
+  const concept = (id: string, title: string, type: string, body = ""): TaskGuardRecord => ({
+    id,
+    title,
+    type,
+    body,
+    tags: [],
+    codeAreas: [],
+    relations: {},
+  });
+
+  it("unlinked: refuses a task with no relation, with ranked suggestions and their relations", async () => {
+    const { host, writes } = memHost([
+      concept("billing", "Billing", "domain", "Invoices, payments and the Stripe integration."),
+      concept("stripe-webhooks", "Stripe webhooks", "feature", "Billing events from Stripe."),
+      concept("billing-spec", "Invoice rounding spec", "spec", "How invoices round totals."),
+      concept("onboarding", "Onboarding", "domain", "Sign-up flow."),
+    ]);
+    const out = await runCreateTask(
+      { title: "Invoice totals ignore Stripe credits", body: "Billing totals are off; the Stripe webhooks feed them." },
+      host,
+    );
+    if (out.ok || !("conflict" in out) || out.conflict.conflict !== "unlinked") throw new Error("expected unlinked");
+    const ids = out.conflict.suggestions.map((s) => s.id);
+    expect(ids).toEqual(expect.arrayContaining(["billing", "stripe-webhooks", "billing-spec"]));
+    expect(ids).not.toContain("onboarding");
+    const rel = Object.fromEntries(out.conflict.suggestions.map((s) => [s.id, s.relation]));
+    expect(rel).toMatchObject({ billing: "part_of", "stripe-webhooks": "realizes", "billing-spec": "governed_by" });
+    expect(out.conflict.error).toContain("must link to the graph");
+    expect(out.conflict.error).not.toContain("\n");
+    expect(writes).toHaveLength(0);
+  });
+
+  it("unlinked: never suggests tasks, and says so when nothing matches", async () => {
+    const { host } = memHost([task("other", "Invoice totals ignore Stripe credits later")]);
+    const out = await runCreateTask(
+      { title: "Invoice totals ignore Stripe credits", body: "" },
+      host,
+      { settings: { ...DEFAULT_TASK_GUARD_SETTINGS, similarity: false } },
+    );
+    if (out.ok || !("conflict" in out) || out.conflict.conflict !== "unlinked") throw new Error("expected unlinked");
+    expect(out.conflict.suggestions).toEqual([]);
+    expect(out.conflict.error).toContain("Nothing in the vault matched");
+  });
+
+  it("auto-links one clear match and reports autoLinked", async () => {
+    const { host, writes } = memHost([
+      concept("burndown-chart", "Burndown chart", "feature", "Velocity and scope lines."),
+      concept("onboarding", "Onboarding", "domain"),
+    ]);
+    const out = await runCreateTask({ title: "Burndown chart misses reopened tasks", body: "" }, host);
+    expect(out).toMatchObject({
+      ok: true,
+      resolution: "created",
+      autoLinked: { id: "burndown-chart", relation: "realizes" },
+    });
+    expect(writes[0].input.relations).toEqual({ realizes: ["burndown-chart"] });
+  });
+
+  it("does not auto-link when the runner-up is close, or the top score is below the threshold", async () => {
+    const close = memHost([
+      concept("burndown-chart", "Burndown chart", "feature"),
+      concept("burndown-panel", "Burndown chart panel", "feature"),
+    ]);
+    const a = await runCreateTask({ title: "Burndown chart panel misses reopened tasks", body: "burndown chart" }, close.host);
+    expect(a).toMatchObject({ ok: false, conflict: { conflict: "unlinked" } });
+
+    const low = memHost([concept("burndown-chart", "Burndown chart", "feature")]);
+    const b = await runCreateTask({ title: "Burndown chart misses reopened tasks", body: "" }, low.host, {
+      settings: { ...DEFAULT_TASK_GUARD_SETTINGS, autoLinkThreshold: 1 },
+    });
+    expect(b).toMatchObject({ ok: false, conflict: { conflict: "unlinked", suggestions: [{ id: "burndown-chart" }] } });
+  });
+
+  it("embedding cosine lifts a suggestion into an auto-link", async () => {
+    const { host } = memHost([concept("auth", "Authentication", "domain"), concept("misc", "Misc", "domain")], {
+      cosine: { auth: 0.93, misc: 0.2 },
+    });
+    expect(await runCreateTask({ title: "Okta sign-in broken", body: "" }, host)).toMatchObject({
+      ok: true,
+      autoLinked: { id: "auth", relation: "part_of" },
+    });
+  });
+
+  it("a body wiki-link to an existing concept counts as a link; a pending one does not", async () => {
+    const recs = [concept("billing", "Billing", "domain"), concept("x", "Unrelated words", "domain")];
+    const linked = memHost(recs);
+    expect(await runCreateTask({ title: "Totals wrong", body: "See [[billing]]." }, linked.host)).toMatchObject({
+      ok: true,
+      resolution: "created",
+    });
+    const pending = memHost(recs);
+    expect(await runCreateTask({ title: "Totals wrong", body: "See [[not-yet]]." }, pending.host)).toMatchObject({
+      ok: false,
+      conflict: { conflict: "unlinked" },
+    });
+  });
+
+  it("force creates an unlinked task, flagged unlinked so hosts log it", async () => {
+    const { host, writes } = memHost([]);
+    const out = await runCreateTask({ title: "Lonely", body: "", force: true }, host);
+    expect(out).toMatchObject({ ok: true, resolution: "forced", unlinked: true, task: { id: "lonely" } });
+    expect(writes[0].input.relations).toBeUndefined();
+  });
+
+  it("a forced create related_to similar tasks is linked through them (no unlinked refusal)", async () => {
+    const { host } = memHost([task("wire-billing", "Wire billing")]);
+    const out = await runCreateTask({ title: "Wire billing", body: "", force: true }, host);
+    expect(out).toMatchObject({ ok: true, resolution: "forced", relatedTo: ["wire-billing"] });
+    if (!out.ok || !("resolution" in out)) throw new Error("unreachable");
+    expect(out.unlinked).toBeUndefined();
+  });
+
+  it("the similar refusal comes before the unlinked one", async () => {
+    const { host } = memHost([task("login-loops", "Login redirect loops on Safari")]);
+    const out = await runCreateTask({ title: "Safari login redirect loops", body: "" }, host);
+    expect(out).toMatchObject({ ok: false, conflict: { conflict: "similar" } });
   });
 });

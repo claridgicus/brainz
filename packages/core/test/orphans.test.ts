@@ -1,0 +1,111 @@
+/**
+ * The orphan guard and "done tasks are hidden" on the local store (core
+ * Vault): the create_task link requirement, the upsert nudge, orphan counts,
+ * the backfill (attachOrphans), the attach-orphans dream phase without an
+ * LLM, and list/search/context hiding done tasks.
+ */
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Vault } from "../src/index.js";
+
+const cleanups: (() => Promise<void>)[] = [];
+
+beforeEach(() => {
+  vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "");
+  vi.stubEnv("CLOUDFLARE_API_TOKEN", "");
+});
+
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  while (cleanups.length > 0) await cleanups.pop()!();
+});
+
+async function seeded(): Promise<Vault> {
+  const dir = await mkdtemp(path.join(tmpdir(), "brainz-orphans-test-"));
+  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "t", embedding: { provider: "none" } }));
+  await mkdir(path.join(dir, "concepts"), { recursive: true });
+  const vault = await Vault.open(dir);
+  cleanups.push(async () => vault.close());
+  await vault.upsertConcept({ id: "billing", title: "Billing", type: "domain", body: "Invoices and payments." });
+  await vault.upsertConcept({
+    id: "invoice-pdf",
+    title: "Invoice PDF export",
+    type: "feature",
+    body: "PDF invoices.",
+    relations: { part_of: ["billing"] },
+  });
+  const done = await vault.createTask({ title: "Ship invoice PDFs", body: "x", realizes: ["invoice-pdf"] });
+  if (!done.ok || !("task" in done)) throw new Error("seed task");
+  await vault.upsertConcept({
+    id: done.task.id,
+    title: done.task.title,
+    body: "x\n\n## Outcome\n\nShipped.\n",
+    type: "task",
+    taskStatus: "done",
+    doneAt: "2026-12-01T00:00:00.000Z",
+    relations: { realizes: ["invoice-pdf"] },
+  });
+  return vault;
+}
+
+describe("local orphan guard", () => {
+  it("create_task: refuses an unlinked task, auto-links a clear match, force creates it unlinked", async () => {
+    const vault = await seeded();
+    const refused = await vault.createTask({ title: "Zebra stripes", body: "" });
+    expect(refused).toMatchObject({ ok: false, conflict: { conflict: "unlinked", suggestions: [] } });
+    expect(await vault.createTask({ title: "Invoice PDF export misses the logo", body: "" })).toMatchObject({
+      ok: true,
+      autoLinked: { id: "invoice-pdf", relation: "realizes" },
+    });
+    expect(await vault.createTask({ title: "Zebra stripes", body: "", force: true })).toMatchObject({
+      ok: true,
+      resolution: "forced",
+      unlinked: true,
+    });
+  });
+
+  it("upsert nudge, stats and the backfill", async () => {
+    const vault = await seeded();
+    const saved = await vault.upsertConcept({ id: "billing-retries", title: "Billing retries", type: "feature", body: "Retry failed charges." });
+    const nudge = await vault.unlinkedDecisionNudge(saved);
+    expect(nudge.warning).toContain("linked to nothing");
+    expect(nudge.suggestedLinks?.[0]).toMatchObject({ id: "billing", relation: "part_of" });
+    await vault.upsertConcept({ id: "zebra", title: "Zebra", type: "glossary", body: "Stripes." });
+    expect(vault.stats()).toMatchObject({ orphans: 2, orphanIds: ["billing-retries", "zebra"] });
+
+    const preview = await vault.attachOrphans({ dryRun: true });
+    expect(preview).toMatchObject({ dryRun: true, orphans: 2, linked: [{ from: "billing-retries", to: "billing" }] });
+    expect(vault.stats().orphans).toBe(2);
+    const run = await vault.attachOrphans();
+    expect(run.unmatched.map((u) => u.id)).toEqual(["zebra"]);
+    expect(vault.edges()).toContainEqual({ from: "billing-retries", to: "billing", relation: "part_of" });
+    expect(vault.stats().orphanIds).toEqual(["zebra"]);
+  });
+
+  it("dreaming attaches a clear orphan without an LLM", async () => {
+    const vault = await seeded();
+    await vault.upsertConcept({ id: "billing-retries", title: "Billing retries", type: "feature", body: "Retry failed charges." });
+    const out = await vault.dream({ llm: null });
+    expect(out.status).toBe("done");
+    expect(out.entry?.deep.attached).toBe(1);
+    expect(vault.edges()).toContainEqual({ from: "billing-retries", to: "billing", relation: "part_of" });
+  });
+});
+
+describe("local done tasks are hidden on request", () => {
+  it("listConcepts / search / assembleContext honour hideDone; explicit ids are kept", async () => {
+    const vault = await seeded();
+    expect(vault.listConcepts({ hideDone: true }).map((c) => c.id)).not.toContain("ship-invoice-pdfs");
+    expect(vault.listConcepts({ taskStatus: "done" }).map((c) => c.id)).toEqual(["ship-invoice-pdfs"]);
+    expect(vault.listConcepts().map((c) => c.id)).toContain("ship-invoice-pdfs");
+    const hits = await vault.search({ query: "invoice", mode: "keyword", hideDone: true });
+    expect(hits.map((h) => h.concept.id)).not.toContain("ship-invoice-pdfs");
+    const ctx = await vault.assembleContext({ ids: ["invoice-pdf"], hideDone: true });
+    expect(ctx.included.map((c) => c.id)).not.toContain("ship-invoice-pdfs");
+    const named = await vault.assembleContext({ ids: ["ship-invoice-pdfs"], hideDone: true });
+    expect(named.included.map((c) => c.id)).toContain("ship-invoice-pdfs");
+  });
+});

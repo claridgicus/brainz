@@ -27,6 +27,16 @@ export const priorityOf = (t: TaskMeta): string =>
 export const titleForIn = (graph: GraphPayload, id: string): string =>
 	graph.nodes.find((n) => n.id === id)?.title ?? id;
 
+/**
+ * The tasks whose graph node is flagged `orphan: true` (linked to nothing;
+ * the board's "Show orphans" filter). `on` false returns the list unchanged.
+ */
+export function orphanTasks(tasks: readonly TaskMeta[], graph: GraphPayload, on: boolean): TaskMeta[] {
+	if (!on) return [...tasks];
+	const orphans = new Set(graph.nodes.filter((n) => n.orphan === true).map((n) => n.id));
+	return tasks.filter((t) => orphans.has(t.id));
+}
+
 /** Ids a node points at via a given relation. */
 export const edgesFromIn = (graph: GraphPayload, id: string, rel: string): string[] =>
 	graph.edges.filter((e) => e.from === id && e.relation === rel).map((e) => e.to);
@@ -37,17 +47,27 @@ export const conceptOf = (graph: GraphPayload, t: TaskMeta): string | undefined 
 	edgesFromIn(graph, t.id, "part_of")[0] ?? edgesFromIn(graph, t.id, "realizes")[0];
 
 /**
- * Group tasks into lanes for the given grouping. Status mode returns the three
- * fixed columns (open/taken/done) with a `status` that drives move-targets;
- * every other mode returns alphabetically-sorted swimlanes.
+ * The status columns the board shows: Done only when "Show done" is on
+ * (done tasks are hidden by default, SPEC.md "Orphan guard").
+ */
+export const visibleStatuses = (showDone: boolean): Status[] =>
+	showDone ? [...STATUSES] : STATUSES.filter((s) => s !== "done");
+
+/**
+ * Group tasks into lanes for the given grouping. Status mode returns the fixed
+ * columns (open/taken, and done unless `showDone` is false) with a `status`
+ * that drives move-targets; every other mode returns alphabetically-sorted
+ * swimlanes (without done tasks when `showDone` is false).
  */
 export function computeLanes(
 	tasks: TaskMeta[],
 	graph: GraphPayload,
 	groupBy: GroupBy,
+	opts: { showDone?: boolean } = {},
 ): Lane[] {
+	const showDone = opts.showDone ?? true;
 	if (groupBy === "status") {
-		return STATUSES.map((s) => ({
+		return visibleStatuses(showDone).map((s) => ({
 			id: s,
 			label: s,
 			status: s,
@@ -71,6 +91,7 @@ export function computeLanes(
 	};
 	const map = new Map<string, Lane>();
 	for (const t of tasks) {
+		if (!showDone && statusOf(t) === "done") continue;
 		const { id, label } = key(t);
 		let lane = map.get(id);
 		if (!lane) map.set(id, (lane = { id, label, tasks: [] }));

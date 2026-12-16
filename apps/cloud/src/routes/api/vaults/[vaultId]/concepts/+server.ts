@@ -5,6 +5,7 @@
  */
 import { json } from "@sveltejs/kit";
 import { conceptUpsertRequestSchema } from "@brainz/contracts";
+import { showsDone } from "@brainz/engine";
 import { guarded, parseBody, parseQuery, requirePlatform } from "$lib/server/api-util";
 import { listQuerySchema } from "$lib/server/concept-list-query";
 import { requireVaultAccess } from "$lib/server/vault-access";
@@ -12,9 +13,10 @@ import { vaultClient } from "$lib/server/vault-client";
 
 export const GET = guarded(async (event) => {
   const { vault } = await requireVaultAccess(event, event.params.vaultId!);
-  const filter = parseQuery(event, listQuerySchema);
+  const { includeDone, ...filter } = parseQuery(event, listQuerySchema);
   const client = vaultClient(requirePlatform(event).env.VAULT_DO, vault.id);
-  return json(await client.list(filter));
+  // Done tasks are hidden unless asked for (includeDone, or taskStatus "done").
+  return json(await client.list({ ...filter, hideDone: !showsDone({ includeDone, taskStatus: filter.taskStatus }) }));
 });
 
 export const POST = guarded(async (event) => {

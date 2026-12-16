@@ -45,6 +45,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import {
   createTaskConflictSchema,
+  orphanAttachReportSchema,
   BUILTIN_CONCEPT_TYPES,
   apiKeyCreateResponseSchema,
   oauthAuthorizationServerMetadataSchema,
@@ -1025,6 +1026,7 @@ async function main() {
       arguments: {
         title: "E2E task: wire billing",
         body: "Handle Stripe events. Relates to [[lead-scoring]].",
+        domain: "billing",
         tags: ["high"],
         codeAreas: ["apps/billing/src/**"],
       },
@@ -1093,7 +1095,7 @@ async function main() {
       `status ${feedHead.status}`,
     );
     const laneTask = JSON.parse(
-      (await mcp.callTool({ name: "create_task", arguments: { title: "E2E lane task", body: "x", tags: ["ready"] } })).content[0].text,
+      (await mcp.callTool({ name: "create_task", arguments: { title: "E2E lane task", body: "x", tags: ["ready"], domain: "billing" } })).content[0].text,
     );
     await mcp.callTool({ name: "take_task", arguments: { id: laneTask.id, takenBy: "e2e:lane" } });
     const lanePut = await api("PUT", `/api/vaults/${vaultId}/tasks/${laneTask.id}/lane`, {
@@ -1214,14 +1216,41 @@ async function main() {
       `status ${guard.status}`,
     );
 
-    // task REST surface: GET /tasks lists task metas (session cookie)
-    const tasksRest = await api("GET", `/api/vaults/${vaultId}/tasks`);
+    // Orphan guard (SPEC.md "Orphan guard"): an unlinked task is refused with suggestions.
+    const restUnlinked = await api("POST", `/api/vaults/${vaultId}/tasks`, {
+      body: { title: "E2E zebra quokka chore", body: "Nothing links this." },
+    });
     step(
-      "REST GET /tasks lists the task (now done) with its task fields",
+      "REST POST /tasks with no relation → 409 with the unlinked conflict",
+      restUnlinked.status === 409 &&
+        createTaskConflictSchema.safeParse(restUnlinked.json).success &&
+        restUnlinked.json.conflict === "unlinked",
+      `status ${restUnlinked.status} ${restUnlinked.text?.slice(0, 200)}`,
+    );
+    const orphanPreview = await api("POST", `/api/vaults/${vaultId}/orphans/attach`, { body: { dryRun: true } });
+    step(
+      "REST POST /orphans/attach {dryRun} previews the backfill (parses w/ contract schema)",
+      orphanPreview.status === 200 &&
+        orphanAttachReportSchema.safeParse(orphanPreview.json).success &&
+        orphanPreview.json.dryRun === true,
+      `status ${orphanPreview.status} ${orphanPreview.text?.slice(0, 200)}`,
+    );
+
+    // task REST surface: GET /tasks lists task metas (session cookie); done
+    // tasks only with includeDone (SPEC.md "Done tasks are hidden").
+    const tasksRest = await api("GET", `/api/vaults/${vaultId}/tasks?includeDone=true`);
+    step(
+      "REST GET /tasks?includeDone=true lists the task (now done) with its task fields",
       tasksRest.status === 200 &&
         Array.isArray(tasksRest.json?.tasks) &&
         tasksRest.json.tasks.some((t) => t.id === taskId && t.taskStatus === "done"),
       `status ${tasksRest.status}`,
+    );
+    const tasksDefault = await api("GET", `/api/vaults/${vaultId}/tasks`);
+    step(
+      "REST GET /tasks hides done tasks by default",
+      tasksDefault.status === 200 && !tasksDefault.json.tasks.some((t) => t.taskStatus === "done"),
+      `status ${tasksDefault.status}`,
     );
     const openTasksRest = await api("GET", `/api/vaults/${vaultId}/tasks?taskStatus=open`);
     step(
