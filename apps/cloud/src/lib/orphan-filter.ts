@@ -1,6 +1,6 @@
 /**
  * The "Show orphans" filter (SPEC.md "Orphan guard"). The server marks each
- * graph node linked to nothing (in the full graph, done tasks exempt) with
+ * graph node linked to nothing (in the full graph; done tasks count) with
  * `orphan: true`; these helpers only narrow what a view shows to them.
  */
 

@@ -2129,6 +2129,13 @@ export class VaultDO {
           await this.beforeTaskCommit?.("create", base);
           const committed = this.#atomic((): { id: string } | { existing: TaskGuardRecord } => {
             const id = unique ? firstFreeTaskId(base, (x) => this.#getRow(x) !== null) : base;
+            // The orphan invariant, re-checked in the same synchronous section
+            // as the insert: a link target deleted since the guard checked
+            // (during the hash / beforeTaskCommit awaits) must not leave the
+            // new task an orphan. A refusal is a 409 (ConflictError).
+            if (!this.#getRow(id)) {
+              this.#assertOrphanWrite({ kind: "upsert", id, targets: linkTargetsOf(fields.relations, body) });
+            }
             if (!this.#writeConceptNow(id, title, body, hash, { ...fields, id }, { insertOnly: true })) {
               return { existing: this.#guardRecord(id)! };
             }

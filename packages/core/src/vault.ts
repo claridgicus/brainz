@@ -1301,7 +1301,7 @@ export class Vault {
         search: async (query, limit) =>
           (await this.search({ query, limit })).map((h) => ({ id: h.concept.id })),
         cosine: (text, ids) => this.#cosineTo(text, ids),
-        commitCreate: (base, fields, { unique }) => this.#commitTaskCreate(base, fields, unique),
+        commitCreate: (base, fields, { unique }) => this.#commitTaskCreate(base, fields, unique, opts.allowOrphan === true),
         commitMerge: (id, plan) => this.#withTaskLock(id, () => this.#commitTaskMerge(id, plan)),
       },
       { settings: this.taskGuardSettings(), allowOrphan: opts.allowOrphan === true },
@@ -1338,6 +1338,7 @@ export class Vault {
     base: string,
     fields: TaskCreateFields,
     unique: boolean,
+    allowOrphan = false,
   ): Promise<{ task: Concept } | { existing: TaskGuardRecord }> {
     const title = fields.title.trim();
     const body = fields.body.endsWith("\n") ? fields.body : `${fields.body}\n`;
@@ -1353,6 +1354,13 @@ export class Vault {
       const data: Record<string, unknown> = {};
       this.#applyUpsertFields(data, { ...fields, id }, id, title);
       const before = this.#taskState(id);
+      // The orphan invariant, re-checked right before the write (no await in
+      // between): a link target deleted since the guard's check must not
+      // leave the new task an orphan.
+      if (!allowOrphan) {
+        const verdict = checkOrphanWrite(this.orphanView(), { kind: "upsert", id, targets: linkTargetsOf(fields.relations, body) });
+        if (!verdict.ok) throw new Error(orphanConflictMessage(verdict));
+      }
       try {
         await fsp.writeFile(filePath, serializeNote(data, body), { flag: "wx" });
       } catch (err) {

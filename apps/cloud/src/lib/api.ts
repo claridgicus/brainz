@@ -140,7 +140,7 @@ export interface VaultStats {
   byType: Record<string, number>;
   onboarded: boolean;
   openTasks: number;
-  /** Concepts with no edge to or from another existing concept (done tasks exempt). */
+  /** Concepts with no edge to or from another existing concept (done tasks count like any concept). */
   orphans: number;
   orphanIds: string[];
   embeddings: "ready" | "unavailable" | "rate-limited";

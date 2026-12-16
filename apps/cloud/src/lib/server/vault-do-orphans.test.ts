@@ -214,3 +214,21 @@ describe("server-side writers (VaultDO)", () => {
     expect(vault.stats().orphans).toBe(0);
   });
 });
+
+describe("create_task re-checks the invariant at commit (VaultDO)", () => {
+  it("a link target deleted between the guard's check and the insert refuses the create, writing nothing", async () => {
+    const vault = await freshVault();
+    await vault.upsertConcept({ id: "auth", title: "Auth", type: "domain", body: "Sign-in." });
+    await vault.upsertConcept({ id: "billing", title: "Billing", type: "domain", body: "Money.", relations: { related_to: ["auth"] } });
+    // auth keeps a link once billing is gone, so the delete itself is allowed.
+    await vault.upsertConcept({ id: "login", title: "Login", type: "feature", body: "x", relations: { part_of: ["auth"] } });
+    vault.beforeTaskCommit = async (op) => {
+      if (op === "create") vault.deleteConcept("billing");
+    };
+    await expect(vault.createTask({ title: "Invoice totals wrong", body: "x", domain: "billing" })).rejects.toThrow(
+      /linked to nothing/,
+    );
+    expect(vault.getConcept("invoice-totals-wrong").concept).toBeNull();
+    expect(vault.stats().orphans).toBe(0);
+  });
+});
