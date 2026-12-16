@@ -508,20 +508,35 @@ describe("attach orphans", () => {
   }
 
   it("light stages each orphan's one clear match and lists the ambiguous ones; done tasks are exempt", () => {
-    const state = startSweep({ id: "d", trigger: "manual", now: NOW, since: NOW, snapshot: orphaned() });
+    const state = startSweep({ id: "d", trigger: "manual", now: NOW, since: null, snapshot: orphaned() });
     expect(state.light.orphans).toBe(3);
     expect(state.rem.proposals.attach).toEqual([
       { from: "billing-retries", to: "billing", relation: "part_of", confidence: expect.any(Number) },
     ]);
     expect(state.light.orphanSuggestions?.map((x) => x.id)).toEqual(["checkout-auth"]);
-    // Nothing changed since `since`, but there is an orphan to attach: the sweep is not empty.
-    expect(isEmptySweep(state)).toBe(false);
     expect(hasAttachProposals(state)).toBe(true);
+  });
+
+  it("only orphans changed since the last sweep are staged: an unchanged vault goes idle", () => {
+    const snap = orphaned();
+    const idle = startSweep({ id: "d", trigger: "manual", now: NOW, since: NOW, snapshot: snap });
+    expect(idle.light.orphans).toBe(3);
+    expect(idle.rem.proposals.attach).toEqual([]);
+    expect(idle.light.orphanSuggestions).toEqual([]);
+    expect(isEmptySweep(idle)).toBe(true);
+    // An orphan written after the last sweep is staged (and makes the sweep non-empty).
+    const later = "2026-10-28T00:00:00.000Z";
+    const touched = {
+      concepts: snap.concepts.map((c) => (c.id === "billing-retries" ? { ...c, updatedAt: later } : c)),
+    };
+    const next = startSweep({ id: "d", trigger: "manual", now: later, since: NOW, snapshot: touched });
+    expect(next.rem.proposals.attach?.map((l) => l.from)).toEqual(["billing-retries"]);
+    expect(isEmptySweep(next)).toBe(false);
   });
 
   it("deep applies attach links with REM skipped, counted in the diary", async () => {
     const snap = orphaned();
-    const state = await runToDeep(snap, null, NOW);
+    const state = await runToDeep(snap, null, null);
     expect(state.rem.status).toBe("skipped");
     const plan = planDeep(state, snap, { now: NOW });
     expect(plan.status).toBe("apply");
@@ -536,11 +551,11 @@ describe("attach orphans", () => {
 
   it("respects the phase toggle, the threshold, the cap and an orphan linked since", async () => {
     const snap = orphaned();
-    const off = startSweep({ id: "d", trigger: "manual", now: NOW, since: NOW, snapshot: snap, options: { phases: { ...DREAM_DEFAULTS.phases, attach: false } } });
+    const off = startSweep({ id: "d", trigger: "manual", now: NOW, since: null, snapshot: snap, options: { phases: { ...DREAM_DEFAULTS.phases, attach: false } } });
     expect(off.rem.proposals.attach).toEqual([]);
     expect(off.light.orphanSuggestions).toEqual([]);
 
-    const state = startSweep({ id: "d", trigger: "manual", now: NOW, since: NOW, snapshot: snap });
+    const state = startSweep({ id: "d", trigger: "manual", now: NOW, since: null, snapshot: snap });
     expect(planDeep(state, snap, { now: NOW, options: { minAttachConfidence: 1 } }).rejected).toEqual({ "below-threshold": 1 });
     expect(planDeep(state, snap, { now: NOW, options: { maxAttach: 1 } }).applied).toHaveLength(1);
     expect(
@@ -555,7 +570,7 @@ describe("attach orphans", () => {
 
   it("propose mode holds attach links as proposals; apply re-plans the chosen ones", async () => {
     const snap = orphaned();
-    const state = await runToDeep(snap, null, NOW);
+    const state = await runToDeep(snap, null, null);
     const plan = planDeep(state, snap, { now: NOW });
     const entry = diaryEntry(state, plan, NOW, { mode: "propose" });
     expect(entry.status).toBe("proposed");
@@ -578,7 +593,7 @@ describe("attach orphans", () => {
       ),
     ];
     const snap = { concepts };
-    const state = startSweep({ id: "d", trigger: "manual", now: NOW, since: NOW, snapshot: snap });
+    const state = startSweep({ id: "d", trigger: "manual", now: NOW, since: null, snapshot: snap });
     expect(state.rem.proposals.attach).toHaveLength(12);
     const plan = planDeep(state, snap, { now: NOW });
     expect(plan.status).toBe("apply");

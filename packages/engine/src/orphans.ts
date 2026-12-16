@@ -307,6 +307,8 @@ export function planOrphanAttach(
   opts: {
     settings?: LinkSuggestSettings;
     cosine?: (a: string, b: string) => number | null;
+    /** Only plan these orphans (the rest are still counted in `orphans`, never scored). */
+    only?: (id: string) => boolean;
   } = {},
 ): OrphanAttachPlan {
   const orphans = findOrphans(concepts);
@@ -317,6 +319,7 @@ export function planOrphanAttach(
   const ambiguous: OrphanAttachPlan["ambiguous"] = [];
   const unmatched: string[] = [];
   for (const id of orphans) {
+    if (opts.only && !opts.only(id)) continue;
     const subject = byId.get(id)!;
     let cosines: Map<string, number> | null = null;
     if (opts.cosine) {

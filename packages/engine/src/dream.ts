@@ -505,10 +505,16 @@ export function startSweep(args: {
   for (const c of concepts) {
     for (const t of linkTargets(c)) if (!ids.has(t)) pending.add(t);
   }
-  // Attach orphans (SPEC.md "Orphan guard"): each orphan's one clear match
-  // is staged as a proposal; the rest are listed for a human/agent.
+  // Attach orphans (SPEC.md "Orphan guard"): each orphan that changed since
+  // the last sweep gets its one clear match staged as a proposal; the rest
+  // are listed for a human/agent. Like the rest of light, only what changed
+  // is staged, so an unchanged vault goes idle, a declined proposal isn't
+  // re-proposed, and a revert (which restores updatedAt) holds. The backlog
+  // of older orphans is the one-off backfill's job.
+  const changedAt = new Map(concepts.map((c) => [c.id, c.updatedAt ?? c.createdAt]));
   const vector = args.snapshot.vector;
   const attachPlan = planOrphanAttach(concepts, {
+    only: (id) => isAfter(changedAt.get(id), args.since),
     settings: { autoLinkThreshold: o.minAttachConfidence, autoLinkMargin: o.attachMargin },
     cosine: vector
       ? (a, b) => {
