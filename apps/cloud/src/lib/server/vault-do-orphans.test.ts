@@ -6,7 +6,7 @@
  * reads hiding done tasks, the attach-orphans dream phase and the backfill.
  */
 import Database from "better-sqlite3";
-import { createTaskConflictSchema, graphResponseSchema, orphanAttachReportSchema } from "@brainz/contracts";
+import { createTaskConflictSchema, graphResponseSchema, orphanAttachReportSchema, orphanConflictSchema } from "@brainz/contracts";
 import { describe, expect, it } from "vitest";
 import { VaultDO } from "./vault-do";
 
@@ -86,36 +86,63 @@ describe("create_task requires a link (VaultDO)", () => {
     expect(vault.graph().edges).toContainEqual({ from: "invoice-pdf-export-misses-the-logo", to: "invoice-pdf", relation: "realizes" });
   });
 
-  it("force creates it unlinked; a wiki-link to an existing concept counts as a link", async () => {
+  it("force does not lift it, nor a link to a pending id; a wiki-link to an existing concept counts", async () => {
     const vault = await seeded();
     expect(await vault.createTask({ title: "Zebra stripes", body: "", force: true })).toMatchObject({
-      ok: true,
-      resolution: "forced",
-      unlinked: true,
+      ok: false,
+      conflict: { conflict: "unlinked" },
+    });
+    expect(await vault.createTask({ title: "Zebra stripes", body: "", domain: "nowhere" })).toMatchObject({
+      ok: false,
+      conflict: { conflict: "unlinked" },
     });
     expect(await vault.createTask({ title: "Quokka", body: "See [[auth]]." })).toMatchObject({ ok: true, resolution: "created" });
   });
 });
 
 describe("orphans: nudge, stats, graph, backfill (VaultDO)", () => {
-  it("upsert of an unlinked concept warns with suggestedLinks; a linked one doesn't", async () => {
+  it("a new unlinked concept is refused with suggestions, or auto-linked to one clear match", async () => {
     const vault = await seeded();
-    const lone = await vault.upsertConcept({ id: "billing-retries", title: "Billing retries", type: "feature", body: "Retry failed charges." });
-    expect(lone.warning).toContain("linked to nothing");
-    expect(lone.suggestedLinks?.[0]).toMatchObject({ id: "billing", relation: "part_of" });
-    const linked = await vault.upsertConcept({
-      id: "billing-dunning",
-      title: "Billing dunning",
-      type: "feature",
-      body: "x",
-      relations: { part_of: ["billing"] },
-    });
-    expect(linked.warning).toBeUndefined();
+    const auto = await vault.upsertConcept({ id: "billing-retries", title: "Billing retries", type: "feature", body: "Retry failed charges." });
+    expect(auto.autoLinked).toEqual({ id: "billing", relation: "part_of" });
+    expect(vault.graph().edges).toContainEqual({ from: "billing-retries", to: "billing", relation: "part_of" });
+    const refused = vault.upsertConcept({ id: "zebra", title: "Zebra", type: "glossary", body: "Stripes." });
+    await expect(refused).rejects.toThrow(/"zebra" would be linked to nothing/);
+    const err = await vault.upsertConcept({ id: "zebra", title: "Zebra", type: "glossary", body: "Stripes." }).catch((e: Error) => e.message);
+    expect(orphanConflictSchema.parse(JSON.parse(String(err).slice(String(err).indexOf("\n") + 1)))).toMatchObject({ conflict: "unlinked" });
+    expect(vault.getConcept("zebra").concept).toBeNull();
   });
 
-  it("stats count orphans (done tasks exempt)", async () => {
+  it("an edit or delete may not leave a concept linked to nothing; reparentTo re-links the neighbours", async () => {
     const vault = await seeded();
-    await vault.upsertConcept({ id: "zebra", title: "Zebra", type: "glossary", body: "Stripes." });
+    await vault.upsertConcept({ id: "dunning", title: "Dunning", type: "feature", body: "x", relations: { part_of: ["invoice-pdf"] } });
+    // Dropping dunning's only link would orphan it.
+    await expect(vault.upsertConcept({ id: "dunning", title: "Dunning", type: "feature", body: "x", relations: {} })).rejects.toThrow(
+      /"dunning" linked to nothing/,
+    );
+    // Deleting invoice-pdf would orphan dunning and the done task that realizes it (done tasks count)…
+    expect(() => vault.deleteConcept("invoice-pdf")).toThrow(/would leave "dunning", "ship-invoice-pdfs" linked to nothing/);
+    // …unless they are re-parented in the same write.
+    expect(vault.deleteConcept("invoice-pdf", { reparentTo: "billing" })).toMatchObject({
+      deleted: true,
+      reparented: ["dunning", "ship-invoice-pdfs"],
+    });
+    expect(vault.graph().edges).toContainEqual({ from: "dunning", to: "billing", relation: "related_to" });
+    expect(vault.stats().orphans).toBe(0);
+  });
+
+  it("an existing (legacy) orphan can be edited, and warns while it stays unlinked", async () => {
+    const vault = await seeded();
+    await vault.upsertConcept({ id: "zebra", title: "Zebra", type: "glossary", body: "Stripes." }, { allowOrphan: true });
+    const edited = await vault.upsertConcept({ id: "zebra", title: "Zebra", type: "glossary", body: "Black and white stripes." });
+    expect(edited.warning).toContain("linked to nothing");
+    const fixed = await vault.upsertConcept({ id: "zebra", title: "Zebra", type: "glossary", body: "x", relations: { related_to: ["auth"] } });
+    expect(fixed.warning).toBeUndefined();
+  });
+
+  it("stats count orphans (a done task linked to the graph is not one)", async () => {
+    const vault = await seeded();
+    await vault.upsertConcept({ id: "zebra", title: "Zebra", type: "glossary", body: "Stripes." }, { allowOrphan: true });
     const stats = vault.stats();
     expect(stats.orphans).toBe(1);
     expect(stats.orphanIds).toEqual(["zebra"]);
@@ -123,7 +150,7 @@ describe("orphans: nudge, stats, graph, backfill (VaultDO)", () => {
 
   it("the graph hides done tasks and their edges unless includeDone, and flags orphans", async () => {
     const vault = await seeded();
-    await vault.upsertConcept({ id: "zebra", title: "Zebra", type: "glossary", body: "Stripes." });
+    await vault.upsertConcept({ id: "zebra", title: "Zebra", type: "glossary", body: "Stripes." }, { allowOrphan: true });
     const hidden = vault.graph();
     expect(graphResponseSchema.safeParse(hidden).success).toBe(true);
     expect(hidden.nodes.some((n) => n.taskStatus === "done")).toBe(false);
@@ -156,8 +183,9 @@ describe("orphans: nudge, stats, graph, backfill (VaultDO)", () => {
 
   it("the backfill previews with dryRun, then links clear matches and lists the rest", async () => {
     const vault = await seeded();
-    await vault.upsertConcept({ id: "billing-retries", title: "Billing retries", type: "feature", body: "Retry failed charges." });
-    await vault.upsertConcept({ id: "zebra", title: "Zebra", type: "glossary", body: "Stripes." });
+    // Legacy orphans from before the guard.
+    await vault.upsertConcept({ id: "billing-retries", title: "Billing retries", type: "feature", body: "Retry failed charges." }, { allowOrphan: true });
+    await vault.upsertConcept({ id: "zebra", title: "Zebra", type: "glossary", body: "Stripes." }, { allowOrphan: true });
     const preview = await vault.attachOrphans({ dryRun: true });
     expect(orphanAttachReportSchema.safeParse(preview).success).toBe(true);
     expect(preview).toMatchObject({ dryRun: true, orphans: 2, linked: [{ from: "billing-retries", to: "billing", relation: "part_of" }] });

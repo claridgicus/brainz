@@ -34,7 +34,9 @@ export const PUT = guarded(async (event) => {
 export const DELETE = guarded(async (event) => {
   const { vault } = await requireVaultAccess(event, event.params.vaultId!, { role: "editor" });
   const client = vaultClient(requirePlatform(event).env.VAULT_DO, vault.id);
-  const { deleted } = await client.deleteConcept(event.params.id!);
+  // ?reparentTo=<id>: link the neighbours this delete would orphan to that concept (SPEC.md "Orphan guard").
+  const reparentTo = event.url.searchParams.get("reparentTo") ?? undefined;
+  const { deleted } = await client.deleteConcept(event.params.id!, reparentTo ? { reparentTo } : {});
   if (!deleted) throw new HttpError(404, `no concept with id "${event.params.id}"`);
   return new Response(null, { status: 204 });
 });

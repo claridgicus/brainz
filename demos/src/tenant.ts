@@ -117,17 +117,25 @@ export const signUp = async (origin: string, persona: Persona): Promise<SessionC
 /** A concept as the REST upsert takes it. */
 type ConceptInput = Record<string, unknown> & { readonly id: string };
 
+/** What the seed uses of `@brainz/engine`. */
+interface SeedEngine {
+  parseNote: (
+    text: string,
+    options: { fallbackId: string },
+  ) => { meta: Record<string, unknown> & { id: string }; body: string; relations: Record<string, unknown> };
+  extractWikiLinks: (body: string) => string[];
+}
+
+// Loaded by name, not by a static import: engine's types come from its build,
+// and the demos typecheck should not need one.
+const seedEngine = async (): Promise<SeedEngine> => {
+  const engine = "@brainz/engine";
+  return (await import(engine)) as SeedEngine;
+};
+
 /** The examples/demo-vault concepts, parsed the way reviewer-account.mjs `--seed` does. */
 const demoVaultConcepts = async (): Promise<ConceptInput[]> => {
-  // Loaded by name, not by a static import: engine's types come from its build,
-  // and the demos typecheck should not need one.
-  const engine = "@brainz/engine";
-  const { parseNote } = (await import(engine)) as {
-    parseNote: (
-      text: string,
-      options: { fallbackId: string },
-    ) => { meta: Record<string, unknown> & { id: string }; body: string; relations: Record<string, unknown> };
-  };
+  const { parseNote } = await seedEngine();
   const dir = join(root, "examples/demo-vault/concepts");
   return readdirSync(dir)
     .filter((file) => file.endsWith(".md"))
@@ -162,6 +170,42 @@ export const upsertConcepts = async (api: Client, vaultId: string, concepts: Rea
 };
 
 /**
+ * The seed in an order the orphan guard (SPEC.md "Orphan guard") accepts:
+ * every concept after the first must link to one already written, or be
+ * linked from one (relations and [[wiki-links]], either direction; a link to
+ * a concept not written yet doesn't count). Each concept keeps its place
+ * unless it has to wait for a neighbour; a concept that can never link
+ * fails the seed here, naming it, rather than as a 409 halfway through.
+ */
+export const linkedOrder = (
+  concepts: ReadonlyArray<ConceptInput>,
+  extractWikiLinks: (body: string) => string[],
+): ConceptInput[] => {
+  const targetsOf = (concept: ConceptInput): Set<string> => {
+    const relations = (concept.relations ?? {}) as Record<string, ReadonlyArray<string>>;
+    const body = typeof concept.body === "string" ? concept.body : "";
+    return new Set([...Object.values(relations).flat(), ...extractWikiLinks(body)]);
+  };
+  const pending = concepts.map((concept) => ({ concept, targets: targetsOf(concept) }));
+  const written: { id: string; targets: Set<string> }[] = [];
+  const ordered: ConceptInput[] = [];
+  while (pending.length > 0) {
+    const next = pending.findIndex(
+      ({ concept, targets }) =>
+        written.length === 0 ||
+        written.some((w) => w.id !== concept.id && (targets.has(w.id) || w.targets.has(concept.id))),
+    );
+    if (next < 0) {
+      throw new Error(`seed concepts linked to nothing in the seed: ${pending.map(({ concept }) => concept.id).join(", ")}`);
+    }
+    const [{ concept, targets }] = pending.splice(next, 1) as [{ concept: ConceptInput; targets: Set<string> }];
+    written.push({ id: concept.id, targets });
+    ordered.push(concept);
+  }
+  return ordered;
+};
+
+/**
  * A freshly signed-up demo account with the seeded "Brainz demo" vault and,
  * should the demo want them, more vaults (empty) beside it.
  */
@@ -177,7 +221,11 @@ export const demoTenant = async (
     vaults.push(await api.post<Vault>("/api/vaults", wanted));
   }
   const demo = vaults[0]!;
-  await upsertConcepts(api, demo.id, await demoVaultConcepts());
-  await upsertConcepts(api, demo.id, await reviewerConcepts());
+  // One linked order over both: the orphan guard refuses a concept that links
+  // to nothing written yet (examples/demo-vault's contact-import comes before
+  // the contact-model it depends on, alphabetically).
+  const { extractWikiLinks } = await seedEngine();
+  const seed = linkedOrder([...(await demoVaultConcepts()), ...(await reviewerConcepts())], extractWikiLinks);
+  await upsertConcepts(api, demo.id, seed);
   return { persona, cookies, vaults };
 };

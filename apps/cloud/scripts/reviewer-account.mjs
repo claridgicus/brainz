@@ -112,10 +112,32 @@ async function seedDemoVault(origin, email, password) {
     vault = await res.json();
   }
   let n = 0;
-  for (const file of readdirSync(DEMO_VAULT).filter((f) => f.endsWith(".md")).sort()) {
-    const { meta, body, relations } = parseNote(readFileSync(path.join(DEMO_VAULT, file), "utf8"), {
-      fallbackId: file.replace(/\.md$/, ""),
-    });
+  const notes = readdirSync(DEMO_VAULT)
+    .filter((f) => f.endsWith(".md"))
+    .sort()
+    .map((file) =>
+      parseNote(readFileSync(path.join(DEMO_VAULT, file), "utf8"), { fallbackId: file.replace(/\.md$/, "") }),
+    );
+  // The orphan guard refuses a concept linked to no existing one (SPEC.md
+  // "Orphan guard"): write each note once something it links to, or that
+  // links to it, is already written (the first may stand alone).
+  const targets = (note) => new Set([...Object.values(note.relations).flat(), ...note.wikiLinks]);
+  const ordered = [];
+  const written = new Set();
+  const pending = [...notes];
+  while (pending.length > 0) {
+    const i = pending.findIndex(
+      (note) =>
+        written.size === 0 ||
+        [...targets(note)].some((t) => written.has(t)) ||
+        [...written].some((w) => targets(notes.find((x) => x.meta.id === w)).has(note.meta.id)),
+    );
+    if (i < 0) throw new Error(`seed: ${pending.map((x) => x.meta.id).join(", ")} link to nothing in the vault`);
+    const [note] = pending.splice(i, 1);
+    ordered.push(note);
+    written.add(note.meta.id);
+  }
+  for (const { meta, body, relations } of ordered) {
     const res = await fetch(`${origin}/api/vaults/${vault.id}/concepts`, {
       method: "POST",
       headers: authed,

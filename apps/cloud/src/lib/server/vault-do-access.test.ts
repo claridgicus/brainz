@@ -57,7 +57,14 @@ async function seeded() {
   const { vault, db } = await freshVault();
   await vault.upsertConcept({ id: "auth", title: "Auth", body: "Sessions and keys.", type: "domain" });
   await vault.upsertConcept({ id: "login", title: "Login", body: "Part of [[auth]].", type: "feature" });
-  await vault.upsertConcept({ id: "billing", title: "Billing", body: "Invoices.", type: "feature" });
+  // Orphan guard: billing must link to an existing concept.
+  await vault.upsertConcept({
+    id: "billing",
+    title: "Billing",
+    body: "Invoices.",
+    type: "feature",
+    relations: { part_of: ["auth"] },
+  });
   return { vault, db };
 }
 

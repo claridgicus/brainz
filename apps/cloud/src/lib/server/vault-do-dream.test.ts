@@ -100,6 +100,9 @@ async function seededVault(env: unknown) {
     type: "feature",
     body: "Tokens rotate on a 15 minute schedule.",
     codeAreas: ["src/session.ts"],
+    // Orphan guard: the duplicate links to a third concept too, so merging it
+    // away never leaves anything edgeless (and it isn't an orphan before).
+    relations: { part_of: ["auth"] },
   });
   await vault.upsertConcept({
     id: "login-flow",
@@ -113,6 +116,8 @@ async function seededVault(env: unknown) {
     title: "Rate limit signups",
     type: "task",
     body: "Add a rate limit.",
+    // Orphan guard: a done task counts like any concept, so it needs an edge.
+    relations: { part_of: ["auth"] },
   });
   await vault.completeTask({ id: "task-rate-limit", outcome: "Signups are capped at 5 per IP per hour." });
   return { vault, ...fake };
@@ -218,7 +223,12 @@ describe("VaultDO dreaming", () => {
     const { vault } = await seededVault(billed({ AI: fakeAi() }).env);
     const run = await vault.dreamRun();
     await new Promise((r) => setTimeout(r, 2));
-    await vault.upsertConcept({ id: "login-flow", title: "Login flow", body: "Rewritten by an agent." });
+    await vault.upsertConcept({
+      id: "login-flow",
+      title: "Login flow",
+      // Keeps its link: dropping login-flow's only edge would be refused by the orphan guard.
+      body: "Rewritten by an agent. Uses [[session-refresh]].",
+    });
     const res = await vault.dreamRevert(run.id!);
     expect(res).toMatchObject({ reverted: false, conflicts: ["login-flow"] });
   });

@@ -58,6 +58,11 @@ import {
   findOrphansFromEdges,
   isDoneTask,
   isOrphanExempt,
+  checkOrphanWrite,
+  linkTargetsOf,
+  memoryOrphanView,
+  orphanConflictMessage,
+  pickAutoLink,
   orphanAttachReport,
   orphanWarning,
   planOrphanAttach,
@@ -70,6 +75,7 @@ import type {
   CreateTaskOutcome,
   LinkSuggestion,
   OrphanAttachReport,
+  OrphanGuardView,
   TaskStatus,
   CreateTaskRequest,
   DuplicateMergeWrite,
@@ -745,7 +751,7 @@ export class Vault {
   /**
    * The upsert_concept nudge: a decision/constraint linked to no existing
    * concept (suggestedScopes), or any other concept linked to nothing in the
-   * graph (suggestedLinks; done tasks exempt, SPEC.md "Orphan guard").
+   * graph (suggestedLinks; SPEC.md "Orphan guard").
    */
   async unlinkedDecisionNudge(concept: ConceptMeta & { body?: string }): Promise<DecisionNudge> {
     const linked = this.edges().some((e) => {
@@ -791,7 +797,18 @@ export class Vault {
 
   // ----------------------------------------------------------------- writes
 
-  async upsertConcept(input: UpsertInput): Promise<Concept> {
+  /**
+   * Create or replace a concept note. The orphan invariant (SPEC.md "Orphan
+   * guard") applies: a new concept must link to an existing one (one clear
+   * suggestion is linked for it, reported as `autoLinked`), and no edit may
+   * take the last edge from any concept. A refusal throws an Error whose
+   * message is the error line plus the conflict JSON. `allowOrphan` (admin /
+   * migration only, logged) skips the check.
+   */
+  async upsertConcept(
+    input: UpsertInput,
+    opts: { allowOrphan?: boolean } = {},
+  ): Promise<Concept & { autoLinked?: { id: string; relation: string } }> {
     const title = input.title?.trim();
     if (!title) throw new Error("upsertConcept requires a non-empty title");
     const id = input.id?.trim() || slugify(title);
@@ -812,6 +829,26 @@ export class Vault {
     this.#applyUpsertFields(data, input, id, title);
 
     const body = input.body.endsWith("\n") ? input.body : `${input.body}\n`;
+    const relationsOf = () =>
+      (data.relations && typeof data.relations === "object" && !Array.isArray(data.relations)
+        ? (data.relations as Record<string, string[]>)
+        : {});
+    let autoLinked: { id: string; relation: string } | undefined;
+    if (opts.allowOrphan) {
+      console.warn(`brainz: upsert_concept wrote "${id}" past the orphan guard (allowOrphan)`);
+    } else {
+      const verdict = checkOrphanWrite(this.orphanView(), { kind: "upsert", id, targets: linkTargetsOf(relationsOf(), body) });
+      if (!verdict.ok && verdict.conflict === "unlinked") {
+        const suggestions = await this.#linkSuggestions({ id, title, type: String(data.type ?? "concept"), body });
+        const pick = pickAutoLink(suggestions, this.taskGuardSettings());
+        if (!pick) throw new Error(orphanConflictMessage(verdict, suggestions));
+        const rel = relationsOf();
+        data.relations = { ...rel, [pick.relation]: [...(rel[pick.relation] ?? []), pick.id] };
+        autoLinked = { id: pick.id, relation: pick.relation };
+      } else if (!verdict.ok) {
+        throw new Error(orphanConflictMessage(verdict));
+      }
+    }
     const before = this.#taskState(id);
     await fsp.mkdir(path.dirname(filePath), { recursive: true });
     await fsp.writeFile(filePath, serializeNote(data, body));
@@ -820,7 +857,27 @@ export class Vault {
 
     const saved = this.getConcept(id);
     if (!saved) throw new Error(`failed to index upserted concept: ${id}`);
-    return saved;
+    return autoLinked ? { ...saved, autoLinked } : saved;
+  }
+
+  /** The store as the orphan invariant reads it (engine checkOrphanWrite). */
+  orphanView(): OrphanGuardView {
+    const edges = this.edges();
+    const ids = (this.#db.prepare("SELECT id FROM concepts").all() as { id: string }[]).map((r) => r.id);
+    return memoryOrphanView(ids, edges);
+  }
+
+  /** Link suggestions for a concept about to be written (keyword search only). */
+  async #linkSuggestions(subject: { id: string; title: string; type: string; body: string }): Promise<LinkSuggestion[]> {
+    try {
+      const hits = await this.search({ query: `${subject.title}\n\n${subject.body.slice(0, 400)}`, mode: "keyword", limit: 30 });
+      const pool = (await Promise.all(hits.map((h) => this.#guardRecord(h.concept.id)))).filter(
+        (r): r is TaskGuardRecord => r !== null,
+      );
+      return rankLinkSuggestions(subject, pool);
+    } catch {
+      return [];
+    }
   }
 
   /** Write an upsert's fields into frontmatter `data` (undefined keeps, null clears dates/estimate). */
@@ -854,16 +911,28 @@ export class Vault {
    * FTS, edges, embedding). Idempotent — deleting an id that doesn't exist is a
    * no-op that returns `{ deleted: false }`.
    */
-  async deleteConcept(id: string): Promise<{ deleted: boolean }> {
+  async deleteConcept(
+    id: string,
+    opts: { reparentTo?: string } = {},
+  ): Promise<{ deleted: boolean; reparented?: string[] }> {
     const existing = this.getConcept(id);
     if (!existing) return { deleted: false };
+    // The orphan invariant: no neighbour may be left linked to nothing,
+    // unless reparentTo links them elsewhere first (SPEC.md "Orphan guard").
+    const verdict = checkOrphanWrite(this.orphanView(), {
+      kind: "delete",
+      id,
+      ...(opts.reparentTo !== undefined ? { reparentTo: opts.reparentTo } : {}),
+    });
+    if (!verdict.ok) throw new Error(orphanConflictMessage(verdict));
+    for (const n of verdict.reparent ?? []) await this.link(n, opts.reparentTo!, "related_to");
     const before = this.#taskState(id);
     await fsp.rm(existing.filePath, { force: true });
     // File is gone → #reindexFile drops the concept's rows (and its edges/FTS/
     // embedding via #removeConcept).
     await this.#reindexFile(existing.filePath);
     this.#recordTaskDiff(before, null);
-    return { deleted: true };
+    return verdict.reparent && verdict.reparent.length > 0 ? { deleted: true, reparented: verdict.reparent } : { deleted: true };
   }
 
   async link(from: string, to: string, relation = "related_to"): Promise<void> {
@@ -1085,7 +1154,7 @@ export class Vault {
     };
   }
 
-  /** Ids of concepts with no edge to or from another existing concept (done tasks exempt), sorted. */
+  /** Ids of concepts with no edge to or from another existing concept, sorted. */
   orphans(): string[] {
     const metas = this.#db.prepare("SELECT id, type, task_status FROM concepts").all() as {
       id: string;
@@ -1223,21 +1292,22 @@ export class Vault {
    * never overwrites, refuses similar tasks with candidates, and resolves
    * with `duplicateOf` / `force`. Used by the stdio MCP server and the CLI.
    */
-  async createTask(req: CreateTaskRequest): Promise<CreateTaskOutcome<Concept>> {
+  async createTask(req: CreateTaskRequest, opts: { allowOrphan?: boolean } = {}): Promise<CreateTaskOutcome<Concept>> {
     const outcome = await runCreateTask<Concept>(
       req,
       {
         get: (id) => this.#guardRecord(id),
+        isEmpty: () => this.orphanView().conceptCount() === 0,
         search: async (query, limit) =>
           (await this.search({ query, limit })).map((h) => ({ id: h.concept.id })),
         cosine: (text, ids) => this.#cosineTo(text, ids),
         commitCreate: (base, fields, { unique }) => this.#commitTaskCreate(base, fields, unique),
         commitMerge: (id, plan) => this.#withTaskLock(id, () => this.#commitTaskMerge(id, plan)),
       },
-      { settings: this.taskGuardSettings() },
+      { settings: this.taskGuardSettings(), allowOrphan: opts.allowOrphan === true },
     );
     // The orphan guard's escape hatch is logged (SPEC.md "Orphan guard").
-    if (outcome.ok && outcome.unlinked) console.warn(`brainz: create_task forced an unlinked task: ${outcome.task.id}`);
+    if (outcome.ok && outcome.unlinked) console.warn(`brainz: create_task wrote an unlinked task (allowOrphan): ${outcome.task.id}`);
     return outcome;
   }
 

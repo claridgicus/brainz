@@ -94,8 +94,8 @@ describe("VaultDO epic re-parent (board drag to another epic lane)", () => {
   async function seeded() {
     const { vault } = await freshVault();
     await vault.upsertConcept({ id: "auth", title: "Auth", body: "", type: "domain" });
-    await vault.upsertConcept({ id: "e1", title: "Epic 1", body: "", type: "epic" });
-    await vault.upsertConcept({ id: "e2", title: "Epic 2", body: "", type: "epic" });
+    await vault.upsertConcept({ id: "e1", title: "Epic 1", body: "", type: "epic", relations: { part_of: ["auth"] } });
+    await vault.upsertConcept({ id: "e2", title: "Epic 2", body: "", type: "epic", relations: { part_of: ["auth"] } });
     await vault.upsertConcept({
       id: "t",
       title: "T",
@@ -138,12 +138,16 @@ describe("VaultDO epic re-parent (board drag to another epic lane)", () => {
     vault.setMembership({ id: "t", type: "epic", target: null });
     expect(await edgesOf(vault, "t")).toEqual(["part_of:auth"]);
     expect(() => vault.setMembership({ id: "t", type: "epic", target: "auth" })).toThrow(/not a epic/);
+    // Orphan guard: clearing the epic of a task whose only edge it is would orphan it.
+    await vault.upsertConcept({ id: "t2", title: "T2", body: "", type: "task", relations: { part_of: ["e1"] } });
+    expect(() => vault.setMembership({ id: "t2", type: "epic", target: null })).toThrow(/"t2".*linked to nothing/);
+    expect(await edgesOf(vault, "t2")).toEqual(["part_of:e1"]);
   });
 
   it('relation "any" clears a realizes epic the board never saw (stale graph) when moving', async () => {
     const vault = await seeded();
     // An agent adds `realizes: e3` after the board loaded the task in e1.
-    await vault.upsertConcept({ id: "e3", title: "Epic 3", body: "", type: "epic" });
+    await vault.upsertConcept({ id: "e3", title: "Epic 3", body: "", type: "epic", relations: { part_of: ["auth"] } });
     await vault.link({ from: "t", to: "e3", relation: "realizes" });
     vault.setMembership({ id: "t", relation: "any", type: "epic", target: "e2" });
     expect(await edgesOf(vault, "t")).toEqual(["part_of:auth", "part_of:e2"]);

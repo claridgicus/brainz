@@ -19,7 +19,7 @@
  * per step).
  */
 import { extractWikiLinks } from "./note.js";
-import { planOrphanAttach } from "./orphans.js";
+import { findOrphans, planOrphanAttach } from "./orphans.js";
 import { cosineSim } from "./search.js";
 import { slugify } from "./slugify.js";
 import type { TaskStatus } from "./types.js";
@@ -260,6 +260,7 @@ export type DreamRejectReason =
   | "cap"
   | "protected"
   | "phase-off"
+  | "orphans"
   | "unparseable";
 
 export interface DreamPlan {
@@ -934,6 +935,11 @@ export function planDeep(
       reject("cap");
       continue;
     }
+    // The orphan invariant (SPEC.md "Orphan guard"): a merge may not leave
+    // any concept with no edge. Applied to a copy first; undone if it would.
+    const savedWork = new Map([...work].map(([k, v]) => [k, clone(v)]));
+    const savedTouched = new Set(touched);
+    const orphansBefore = new Set(findOrphans([...work.values()]));
     merges++;
     accepted.merges.push(m);
     keep.tags = union(keep.tags, drop.tags);
@@ -958,6 +964,17 @@ export function planDeep(
         redirected++;
         markTouched(c.id);
       }
+    }
+    const newOrphans = findOrphans([...work.values()]).filter((id) => !orphansBefore.has(id));
+    if (newOrphans.length > 0) {
+      work.clear();
+      for (const [k, v] of savedWork) work.set(k, v);
+      touched.clear();
+      for (const id of savedTouched) touched.add(id);
+      merges--;
+      accepted.merges.pop();
+      reject("orphans");
+      continue;
     }
     applied.push({
       kind: "merge",

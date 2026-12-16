@@ -61,7 +61,7 @@ export interface VaultStatsResult {
   byType: Record<string, number>;
   onboarded: boolean;
   openTasks: number;
-  /** Concepts linked to nothing (done tasks exempt) and their ids (capped). */
+  /** Concepts linked to nothing and their ids (capped). */
   orphans: number;
   orphanIds: string[];
   embeddings: "ready" | "unavailable" | "rate-limited";
@@ -90,8 +90,10 @@ export interface CompleteTaskResult extends DecisionNudge {
 }
 
 export interface VaultClient {
-  upsertConcept(input: UpsertInput): Promise<{ concept: WireConcept } & DecisionNudge>;
-  deleteConcept(id: string): Promise<{ ok: true; deleted: boolean }>;
+  /** Refused (VaultDoError 409, conflict JSON in the message) when it would raise the orphan count. */
+  upsertConcept(input: UpsertInput): Promise<{ concept: WireConcept; autoLinked?: { id: string; relation: string } } & DecisionNudge>;
+  /** Refused (VaultDoError 409) when it would orphan a neighbour, unless `reparentTo`. */
+  deleteConcept(id: string, opts?: { reparentTo?: string }): Promise<{ ok: true; deleted: boolean; reparented?: string[] }>;
   /** With `accessedBy` the read is recorded as an access (SPEC.md "Last accessed"). */
   getConcept(
     id: string,
@@ -190,7 +192,7 @@ export function vaultClient(ns: DurableObjectNamespace, vaultId: string): VaultC
 
   return {
     upsertConcept: (input) => call("upsertConcept", input),
-    deleteConcept: (id) => call("deleteConcept", { id }),
+    deleteConcept: (id, opts = {}) => call("deleteConcept", { id, ...opts }),
     getConcept: (id, opts = {}) => call("getConcept", { id, ...opts }),
     list: (filter = {}) => call("list", filter),
     listTasks: (filter = {}) => call("listTasks", filter),

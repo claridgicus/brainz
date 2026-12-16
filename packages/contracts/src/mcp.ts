@@ -208,6 +208,12 @@ export const linkConceptsInputSchema = z.object({
 
 export const deleteConceptInputSchema = z.object({
   id: z.string().describe("Exact concept id (slug) to delete, e.g. \"lead-scoring\"."),
+  reparentTo: z
+    .string()
+    .optional()
+    .describe(
+      "When the delete would leave neighbours linked to nothing: an existing concept to link them to (related_to) in the same write.",
+    ),
 });
 
 export const listConceptsInputSchema = z.object({
@@ -610,13 +616,27 @@ export const getContextOutputSchema = z
 export const upsertConceptOutputSchema = toolConceptMetaSchema.extend({
   filePath: z.string(),
   ...decisionNudgeFields,
+  /** A new concept with no link: its one clear link suggestion was added for it (SPEC.md "Orphan guard"). */
+  autoLinked: z.object({ id: z.string(), relation: z.string() }).strict().optional(),
 });
+
+/**
+ * A write refused by the orphan invariant (upsert_concept, delete_concept,
+ * REST): the MCP `isError` text / 409 error is `<error>` then this as JSON.
+ */
+export const orphanConflictSchema = z.discriminatedUnion("conflict", [
+  z.object({ conflict: z.literal("unlinked"), error: z.string(), suggestions: z.array(suggestedLinkSchema) }).strict(),
+  z.object({ conflict: z.literal("orphans"), error: z.string(), orphaned: z.array(z.string()).min(1) }).strict(),
+]);
+export type OrphanConflictWire = z.infer<typeof orphanConflictSchema>;
 
 export const deleteConceptOutputSchema = z
   .object({
     /** True if a concept was removed; false if the id didn't exist (idempotent no-op). */
     deleted: z.boolean(),
     id: z.string(),
+    /** With reparentTo: the neighbours linked to it so they don't become orphans. */
+    reparented: z.array(z.string()).optional(),
   })
   .strict();
 
@@ -1189,8 +1209,11 @@ export const MCP_TOOLS = [
       "an existing id to update that note. Body is markdown; [[wiki-links]] to other concept ids create " +
       "graph edges. Returns the saved concept's metadata. A decision or constraint linked to nothing " +
       "comes back with a `warning` and `suggestedScopes`: tasks inherit decisions only through links to " +
-      "themselves or their feature, epic or domain. Any other concept linked to nothing in the graph " +
-      "comes back with a `warning` and `suggestedLinks` (id, title, type, score, relation).",
+      "themselves or their feature, epic or domain. Orphans are not allowed: a NEW concept must relate to " +
+      "(or wiki-link) an existing concept, else the call is refused with `unlinked` and suggested links (one " +
+      "clear match is linked for it and reported as `autoLinked`); an edit that would leave any concept " +
+      "linked to nothing is refused with `orphans`, naming it. An existing orphan can still be edited, " +
+      "and comes back with a `warning` and `suggestedLinks` while it stays unlinked.",
     inputSchema: upsertConceptInputSchema,
     outputSchema: upsertConceptOutputSchema,
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
@@ -1202,7 +1225,9 @@ export const MCP_TOOLS = [
       "Remove a concept from the vault and all of its outgoing edges. Use to clear a note that is wrong, " +
       "obsolete, or junk (e.g. a probe or test node that shouldn't be in the graph). Idempotent: deleting " +
       "an id that doesn't exist is a no-op success (deleted:false), not an error. Deletion is permanent — " +
-      "prefer upsert_concept to correct a note you want to keep. Returns { deleted, id }.",
+      "prefer upsert_concept to correct a note you want to keep. A delete that would leave a neighbour " +
+      "linked to nothing is refused with `orphans`, naming them; pass `reparentTo: <id>` to link them to " +
+      "that concept in the same write. Returns { deleted, id, reparented? }.",
     inputSchema: deleteConceptInputSchema,
     outputSchema: deleteConceptOutputSchema,
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
@@ -1238,7 +1263,7 @@ export const MCP_TOOLS = [
       "Summarize the vault: counts of concepts and edges, the products and tags in use, a breakdown by " +
       "concept type, and whether semantic search is available. Useful for gauging how much knowledge " +
       "is here and which product/tag filters exist. `orphans` counts the concepts linked to nothing " +
-      "(no relation or wiki-link to another concept; done tasks exempt) and `orphanIds` lists them.",
+      "(no relation or wiki-link to another concept) and `orphanIds` lists them.",
     inputSchema: vaultStatsInputSchema,
     outputSchema: vaultStatsOutputSchema,
     annotations: READ_ONLY_TOOL,
@@ -1414,9 +1439,9 @@ export const MCP_TOOLS = [
       "a similar task, the call is refused with an error listing the existing task or the candidates (id, " +
       "title, taskStatus, score). `duplicateOf: <id>` instead appends the report to that task (`reopen: true` " +
       "also reopens it if done); `force: true` creates a separate task, linked related_to the candidates. " +
-      "A task must link to the graph: with no relation (and no wiki-link to an existing concept) it is " +
-      "refused with suggested concepts and the relation each would use, unless one suggestion is a clear " +
-      "match, which is linked and reported as `autoLinked`; `force: true` creates it unlinked.",
+      "A task must link to an existing concept (a relation or a wiki-link): otherwise it is refused with " +
+      "suggested concepts and the relation each would use, unless one suggestion is a clear match, which " +
+      "is linked and reported as `autoLinked`. `force` does not lift this.",
     inputSchema: createTaskInputSchema,
     outputSchema: createTaskOutputSchema,
     annotations: ADDITIVE_WRITE_TOOL,

@@ -66,7 +66,16 @@ describe("VaultDO burndown", () => {
       startDate: "2026-11-02",
       endDate: "2026-11-13",
     });
-    await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task", taskStatus: "open", estimate: 2 });
+    // Orphan guard: t1 needs an edge before the link below puts it in the sprint.
+    await vault.upsertConcept({
+      id: "t1",
+      title: "T1",
+      body: "",
+      type: "task",
+      taskStatus: "open",
+      estimate: 2,
+      relations: { related_to: ["m1"] },
+    });
     await vault.link({ from: "t1", to: "s1", relation: "part_of" });
     await vault.takeTask({ id: "t1", takenBy: "agent-a" });
     vault.reopenTask({ id: "t1" });
@@ -336,7 +345,9 @@ describe("review regressions (VaultDO)", () => {
       ["m1", "milestone"],
       ["dep", "feature"],
     ] as const) {
-      await vault.upsertConcept({ id, title: id, body: "", type });
+      // Orphan guard: everything after the domain hangs off it.
+      const relations = id === "auth" ? undefined : { part_of: ["auth"] };
+      await vault.upsertConcept({ id, title: id, body: "", type, relations });
     }
     await vault.upsertConcept({
       id: "t",
@@ -365,6 +376,9 @@ describe("review regressions (VaultDO)", () => {
     // null clears just the iteration; a wrong type or unknown target is refused.
     await vault.setMembership({ id: "t", type: "iteration", target: null });
     expect((await storedEdges(vault, "t")).filter((e) => e.startsWith("part_of:"))).toEqual(["part_of:auth", "part_of:m1"]);
+    // Orphan guard: clearing the iteration of a task whose only edge it is is refused.
+    await vault.upsertConcept({ id: "lone", title: "Lone", body: "", type: "task", relations: { part_of: ["s1"] } });
+    expect(() => vault.setMembership({ id: "lone", type: "iteration", target: null })).toThrow(/"lone".*linked to nothing/);
     expect(() => vault.setMembership({ id: "t", type: "iteration", target: "auth" })).toThrow(/not a iteration/);
     const res = await vault.fetch(
       new Request("https://vault-do/setMembership", {
@@ -385,7 +399,9 @@ describe("review regressions (VaultDO)", () => {
       ["s1", "iteration"],
       ["s2", "iteration"],
     ] as const) {
-      await vault.upsertConcept({ id, title: id, body: "", type });
+      // Orphan guard: the sprints hang off the domain.
+      const relations = id === "auth" ? undefined : { part_of: ["auth"] };
+      await vault.upsertConcept({ id, title: id, body: "", type, relations });
     }
     await vault.upsertConcept({ id: "t", title: "T", body: "", type: "task", relations: { part_of: ["s1"] } });
 
@@ -413,6 +429,8 @@ describe("review regressions (VaultDO)", () => {
   it("deleting a task from before the history table keeps its rebuilt history", async () => {
     const { vault, fake } = await freshVault();
     await vault.upsertConcept({ id: "auth", title: "Auth", body: "", type: "domain" });
+    // Orphan guard: a second member keeps auth linked once t is deleted.
+    await vault.upsertConcept({ id: "login", title: "Login", body: "", type: "feature", relations: { part_of: ["auth"] } });
     await vault.upsertConcept({ id: "t", title: "T", body: "", type: "task", relations: { part_of: ["auth"] } });
     // Make it look pre-upgrade: an October task done in October, with no recorded history.
     fake.db
@@ -437,7 +455,7 @@ describe("review regressions (VaultDO)", () => {
   it("editing a task from before the history table keeps its rebuilt history", async () => {
     const { vault, fake } = await freshVault();
     await vault.upsertConcept({ id: "m", title: "M", body: "", type: "milestone" });
-    await vault.upsertConcept({ id: "s", title: "S", body: "", type: "iteration" });
+    await vault.upsertConcept({ id: "s", title: "S", body: "", type: "iteration", relations: { part_of: ["m"] } });
     for (const id of ["done-t", "open-t"]) {
       await vault.upsertConcept({ id, title: id, body: "", type: "task", relations: { part_of: ["m", "s"] } });
     }

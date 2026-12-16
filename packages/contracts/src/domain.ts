@@ -310,7 +310,7 @@ export const vaultStatsSchema = z
     byType: z.record(z.string(), z.number()),
     onboarded: z.boolean(),
     openTasks: z.number().int(),
-    /** Concepts with no edge to or from another existing concept (done tasks exempt). */
+    /** Concepts with no edge to or from another existing concept. */
     orphans: z.number().int(),
     /** Their ids, sorted (capped at 200; `orphans` is the exact count). */
     orphanIds: z.array(z.string()),

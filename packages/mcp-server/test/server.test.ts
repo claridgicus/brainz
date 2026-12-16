@@ -361,6 +361,7 @@ describe("code areas", () => {
       title: "Session Refresh",
       body: "Rotates session tokens.",
       type: "feature",
+      relations: { part_of: ["auth-system"] },
       codeAreas: ["src/auth/session.ts", "src/routes/api/**"],
     });
     expect(saved.codeAreas).toEqual(["src/auth/session.ts", "src/routes/api/**"]);
@@ -592,7 +593,7 @@ describe("resolveVaultDir", () => {
 
 describe("task tools", () => {
   it("done tasks are hidden from list_tasks / list_concepts / search_concepts unless asked", async () => {
-    const t = await callJson("create_task", { domain: "ops", title: "Hidden when done probe", body: "Zebrafish probe." });
+    const t = await callJson("create_task", { domain: "auth-system", title: "Hidden when done probe", body: "Zebrafish probe." });
     await callJson("complete_task", { id: t.id, outcome: "Shipped." });
     const ids = (r: { tasks?: { id: string }[]; concepts?: { id: string }[]; hits?: { id: string }[] }) =>
       (r.tasks ?? r.concepts ?? r.hits ?? []).map((x) => x.id);
@@ -607,7 +608,7 @@ describe("task tools", () => {
 
   it("create_task → list_tasks → take_task → complete_task round-trips", async () => {
     const created = await callJson("create_task", {
-      domain: "ops",
+      domain: "auth-system",
       title: "Wire up billing webhooks",
       body: "Handle Stripe events.",
       tags: ["high"],
@@ -641,6 +642,7 @@ describe("task tools", () => {
       type: "iteration",
       startDate: "2026-11-02",
       endDate: "2026-11-13",
+      relations: { related_to: ["lead-scoring"] },
     });
     const t = await callJson("create_task", { title: "Burn me down", body: "x", domain: "sprint-x" });
     await callJson("upsert_concept", { id: t.id, title: t.title, body: "x", estimate: 3 });
@@ -659,7 +661,13 @@ describe("task tools", () => {
   });
 
   it("create_task's epic links the task part_of the epic, and the epic is a burndown scope", async () => {
-    await callJson("upsert_concept", { id: "checkout-v2", title: "Checkout v2", body: "An epic.", type: "epic" });
+    await callJson("upsert_concept", {
+      id: "checkout-v2",
+      title: "Checkout v2",
+      body: "An epic.",
+      type: "epic",
+      relations: { related_to: ["contact-import"] },
+    });
     await callJson("upsert_concept", {
       id: "pay-button",
       title: "Pay button",
@@ -698,10 +706,10 @@ describe("task tools", () => {
   });
 
   it("create_task never overwrites: an existing id is refused with the conflict", async () => {
-    const first = await callJson("create_task", { domain: "ops", title: "Guard exists probe", body: "Original body." });
+    const first = await callJson("create_task", { domain: "auth-system", title: "Guard exists probe", body: "Original body." });
     expect(first.resolution).toBe("created");
     await callJson("complete_task", { id: first.id, outcome: "Shipped." });
-    const again = await callTool("create_task", { domain: "ops", title: "Guard exists probe", body: "Replacement." });
+    const again = await callTool("create_task", { domain: "auth-system", title: "Guard exists probe", body: "Replacement." });
     expect(again.isError).toBe(true);
     const text = again.content[0].text;
     expect(text).toMatch(/^Error: .*guard-exists-probe.*never overwrites/);
@@ -716,12 +724,12 @@ describe("task tools", () => {
 
   it("create_task refuses a similar task with candidates; force creates it related_to them", async () => {
     const first = await callJson("create_task", {
-      domain: "ops",
+      domain: "auth-system",
       title: "Stripe webhook retries drop duplicate invoice events",
       body: "Retries of the Stripe invoice webhook create duplicate invoices.",
     });
     const near = {
-      domain: "ops",
+      domain: "auth-system",
       title: "Stripe webhook retries drop duplicate invoice events on replay",
       body: "Replayed Stripe invoice webhook retries create duplicate invoices.",
     };
@@ -742,7 +750,7 @@ describe("task tools", () => {
 
   it("create_task duplicateOf appends an Also reported section, merges, and reopens only on request", async () => {
     const first = await callJson("create_task", {
-      domain: "ops",
+      domain: "auth-system",
       title: "Guard merge target",
       body: "First report.",
       tags: ["area-a"],
@@ -835,7 +843,7 @@ describe("dream tool (local)", () => {
 
 describe("last accessed (SPEC.md \"Last accessed\")", () => {
   it("get_concept records the client and returns the access before it, never in the note", async () => {
-    await callJson("upsert_concept", { id: "access-probe", title: "Access probe", body: "Probe." });
+    await callJson("upsert_concept", { id: "access-probe", title: "Access probe", body: "Probe.", relations: { related_to: ["mrr"] } });
     const first = await callJson("get_concept", { id: "access-probe" });
     expect(first.lastAccessedAt).toBeUndefined();
     const second = await callJson("get_concept", { id: "access-probe" });
@@ -857,7 +865,12 @@ describe("last accessed (SPEC.md \"Last accessed\")", () => {
   });
 
   it("list_concepts and search_concepts filter by notAccessedSince", async () => {
-    await callJson("upsert_concept", { id: "access-never", title: "Access never", body: "Nobody reads this probe." });
+    await callJson("upsert_concept", {
+      id: "access-never",
+      title: "Access never",
+      body: "Nobody reads this probe.",
+      relations: { related_to: ["mrr"] },
+    });
     const { concepts } = await callJson("list_concepts", { notAccessedSince: "1d" });
     const ids = concepts.map((c: any) => c.id);
     expect(ids).toContain("access-never");
@@ -875,6 +888,7 @@ describe("last accessed (SPEC.md \"Last accessed\")", () => {
       title: "Access task",
       body: "Do it.",
       type: "task",
+      relations: { part_of: ["auth-system"] },
     });
     const taken = await callJson("take_task", { id: "access-task", takenBy: "herdr:t" });
     expect(taken.task.lastAccessedAt).toBeUndefined();

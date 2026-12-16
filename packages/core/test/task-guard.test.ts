@@ -46,14 +46,14 @@ describe("local create_task: exclusive creates", () => {
   it("never truncates a file whose name matches but whose frontmatter id differs", async () => {
     const original = note({ id: "payments", title: "Payments", type: "domain" }, "The payments domain.\n");
     const { vault, dir } = await makeVault({ "billing.md": original });
-    const out = await vault.createTask({ domain: "ops", title: "Billing", body: "x" });
+    const out = await vault.createTask({ domain: "payments", title: "Billing", body: "x" });
     if (out.ok || !("conflict" in out)) throw new Error(`expected exists, got ${JSON.stringify(out)}`);
     expect(out.conflict).toMatchObject({ conflict: "exists", existing: { id: "payments", type: "domain" } });
     expect(await readFile(path.join(dir, "concepts", "billing.md"), "utf8")).toBe(original);
     expect(vault.getConcept("payments")).not.toBeNull();
 
     // force moves on to a free filename instead.
-    expect(await createdId(vault, { domain: "ops", title: "Billing", body: "x", force: true })).toBe("billing-2");
+    expect(await createdId(vault, { domain: "payments", title: "Billing", body: "x", force: true })).toBe("billing-2");
     expect(await readFile(path.join(dir, "concepts", "billing.md"), "utf8")).toBe(original);
   });
 

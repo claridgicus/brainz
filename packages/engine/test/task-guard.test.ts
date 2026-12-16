@@ -76,6 +76,9 @@ const task = (id: string, title: string, body = "", extra: Partial<TaskGuardReco
   ...extra,
 });
 
+/** A domain record, so a task's `domain` link names an existing concept. */
+const dom = (id: string): TaskGuardRecord => ({ id, title: id, type: "domain", body: "", tags: [], codeAreas: [], relations: {} });
+
 describe("taskSimilarity", () => {
   const sim = (a: string, b: string, ab = "", bb = "") => taskSimilarity({ title: a, body: ab }, { title: b, body: bb });
 
@@ -181,7 +184,7 @@ describe("helpers", () => {
 
 describe("runCreateTask", () => {
   it("creates a new task with its links (mode create)", async () => {
-    const { host, writes } = memHost([]);
+    const { host, writes } = memHost([dom("billing")]);
     const out = await runCreateTask({ title: "Wire billing", body: "x", domain: "billing", tags: ["high"] }, host);
     expect(out).toMatchObject({ ok: true, resolution: "created", task: { id: "wire-billing", taskStatus: "open" } });
     expect(writes).toEqual([
@@ -231,12 +234,12 @@ describe("runCreateTask", () => {
     if (out.ok || !("conflict" in out) || out.conflict.conflict !== "similar") throw new Error("expected similar");
     expect(out.conflict.candidates[0]).toMatchObject({ id: "sso-breaks", basis: "semantic", score: 0.95 });
 
-    const below = memHost([task("sso-breaks", "SSO handshake fails for Okta tenants")], { cosine: { "sso-breaks": 0.85 } });
+    const below = memHost([task("sso-breaks", "SSO handshake fails for Okta tenants"), dom("auth")], { cosine: { "sso-breaks": 0.85 } });
     expect((await runCreateTask({ title: "Okta sign-in broken", body: "", domain: "auth" }, below.host)).ok).toBe(true);
   });
 
   it("ignores the task's own link targets and honours similarity: false", async () => {
-    const recs = [task("checkout-retry", "Checkout retry on decline")];
+    const recs = [task("checkout-retry", "Checkout retry on decline"), dom("checkout")];
     const linked = memHost(recs);
     expect((await runCreateTask({ title: "Checkout retry on card decline", body: "", realizes: ["checkout-retry"] }, linked.host)).ok).toBe(true);
     const off = memHost(recs);
@@ -270,7 +273,7 @@ describe("runCreateTask", () => {
   });
 
   it("force with no conflict is a plain create", async () => {
-    const { host } = memHost([]);
+    const { host } = memHost([dom("d")]);
     expect(await runCreateTask({ title: "Fresh", body: "", domain: "d", force: true }, host)).toMatchObject({
       ok: true,
       resolution: "created",
@@ -337,7 +340,7 @@ describe("runCreateTask", () => {
   });
 
   it("a create that loses the race at commit returns the structured exists refusal", async () => {
-    const { host, store } = memHost([]);
+    const { host, store } = memHost([dom("billing")]);
     const raced: TaskGuardHost<TaskGuardRecord> = {
       ...host,
       commitCreate: async (base, fields, opts) => {
@@ -496,11 +499,26 @@ describe("runCreateTask", () => {
     });
   });
 
-  it("force creates an unlinked task, flagged unlinked so hosts log it", async () => {
-    const { host, writes } = memHost([]);
-    const out = await runCreateTask({ title: "Lonely", body: "", force: true }, host);
-    expect(out).toMatchObject({ ok: true, resolution: "forced", unlinked: true, task: { id: "lonely" } });
+  it("force does not create an unlinked task; only the host's allowOrphan (admin / migration) does, flagged", async () => {
+    const { host, writes } = memHost([dom("other")]);
+    expect(await runCreateTask({ title: "Lonely", body: "", force: true }, host)).toMatchObject({
+      ok: false,
+      conflict: { conflict: "unlinked" },
+    });
+    const out = await runCreateTask({ title: "Lonely", body: "" }, host, { allowOrphan: true });
+    expect(out).toMatchObject({ ok: true, resolution: "created", unlinked: true, task: { id: "lonely" } });
     expect(writes[0].input.relations).toBeUndefined();
+  });
+
+  it("a relation to a pending id does not count as a link; the vault's first concept may stand alone", async () => {
+    const pending = memHost([dom("other")]);
+    expect(await runCreateTask({ title: "Ghost link", body: "", domain: "nowhere" }, pending.host)).toMatchObject({
+      ok: false,
+      conflict: { conflict: "unlinked" },
+    });
+    const empty = memHost([]);
+    const first = await runCreateTask({ title: "First", body: "" }, { ...empty.host, isEmpty: () => true });
+    expect(first).toMatchObject({ ok: true, resolution: "created" });
   });
 
   it("a forced create related_to similar tasks is linked through them (no unlinked refusal)", async () => {

@@ -23,6 +23,7 @@ import {
   type DreamSweepState,
   hasAttachProposals,
 } from "../src/dream.js";
+import { findOrphans } from "../src/orphans.js";
 
 const T0 = "2026-10-01T00:00:00.000Z";
 const NOW = "2026-10-27T03:00:00.000Z";
@@ -122,7 +123,7 @@ describe("light phase", () => {
     ]);
     expect(state.light.outcomes.map((o) => o.task)).toEqual(["task-rate-limit"]);
     expect(state.light.outcomes[0].outcome).toBe("Signups are capped at 5 per IP per hour.");
-    expect(state.light.orphans).toBe(0); // the only unlinked concept is a done task (exempt)
+    expect(state.light.orphans).toBe(1); // the done task: done tasks count like any concept
     expect(state.light.missingCodeAreas).toBe(3);
   });
 
@@ -502,12 +503,12 @@ describe("attach orphans", () => {
         concept("billing-retries", { title: "Billing retries", body: "Retry failed billing charges.\n" }),
         concept("checkout-auth", { title: "Checkout auth", body: "Billing authentication at checkout.\n" }),
         concept("zebra", { type: "glossary", title: "Zebra", body: "Stripes.\n" }),
-        concept("old-task", { type: "task", taskStatus: "done", title: "Billing retries", body: "Done.\n" }),
+        concept("old-task", { type: "task", taskStatus: "done", title: "Billing retries", body: "Done.\n", relations: { part_of: ["billing"] } }),
       ],
     };
   }
 
-  it("light stages each orphan's one clear match and lists the ambiguous ones; done tasks are exempt", () => {
+  it("light stages each orphan's one clear match and lists the ambiguous ones", () => {
     const state = startSweep({ id: "d", trigger: "manual", now: NOW, since: null, snapshot: orphaned() });
     expect(state.light.orphans).toBe(3);
     expect(state.rem.proposals.attach).toEqual([
@@ -609,5 +610,53 @@ describe("attach orphans", () => {
     expect(s.thresholds.attach).toBe(0.5);
     expect(s.caps.maxAttach).toBe(50);
     expect(dreamOptionsFromSettings(s)).toMatchObject({ minAttachConfidence: 0.5, maxAttach: 50, phases: { attach: false } });
+  });
+});
+
+describe("dream merges obey the orphan invariant", () => {
+  it("a merge that would orphan a concept is rejected and undone; the rest of the plan stands", () => {
+    // a ↔ b only link each other; merging b into a would leave a with only a self-link.
+    const snap = {
+      concepts: [
+        concept("a", { title: "Session refresh", relations: { related_to: ["b"] } }),
+        concept("b", { title: "Session refresh" }),
+        concept("c", { type: "domain", relations: { related_to: ["d"] } }),
+        concept("d", { type: "domain" }),
+      ],
+    };
+    let state = startSweep({ id: "d1", trigger: "manual", now: NOW, since: null, snapshot: snap });
+    state = { ...state, phase: "deep", rem: { ...state.rem, status: "ok", proposals: { ...state.rem.proposals, merges: [{ keep: "a", drop: "b", confidence: 0.99 }] } } };
+    state.light.duplicates = [{ a: "a", b: "b", score: 1, basis: "lexical" }];
+    const plan = planDeep(state, snap, { now: NOW });
+    expect(plan.rejected).toMatchObject({ orphans: 1 });
+    expect(plan.applied.filter((x) => x.kind === "merge")).toEqual([]);
+    expect(plan.ops.find((o) => o.id === "b")).toBeUndefined();
+  });
+
+  it("property: random merge proposals never raise the orphan count of the plan's after-state", () => {
+    let seed = 11;
+    const rnd = (n: number) => {
+      seed = (seed * 1103515245 + 12345) % 2 ** 31;
+      return seed % n;
+    };
+    for (let run = 0; run < 150; run++) {
+      const ids = Array.from({ length: 6 }, (_, i) => `c${i}`);
+      const concepts = ids.map((id) =>
+        concept(id, { title: "Same title", relations: rnd(3) ? { related_to: [ids[rnd(ids.length)]] } : {} }),
+      );
+      const snap = { concepts };
+      const before = findOrphans(concepts).length;
+      let state = startSweep({ id: "d", trigger: "manual", now: NOW, since: null, snapshot: snap, options: { phases: { ...DREAM_DEFAULTS.phases, attach: false } } });
+      const merges = Array.from({ length: 3 }, () => ({ keep: ids[rnd(6)], drop: ids[rnd(6)], confidence: 0.99 }));
+      state = { ...state, rem: { ...state.rem, status: "ok", proposals: { ...state.rem.proposals, merges } } };
+      state.light.duplicates = merges.map((m) => ({ a: m.keep < m.drop ? m.keep : m.drop, b: m.keep < m.drop ? m.drop : m.keep, score: 1, basis: "lexical" as const }));
+      const plan = planDeep(state, snap, { now: NOW, options: { maxTouchFraction: 0.2, minTouchAllowance: 3 } });
+      const after = new Map(concepts.map((c) => [c.id, c]));
+      for (const op of plan.ops) {
+        if (op.after) after.set(op.id, op.after);
+        else after.delete(op.id);
+      }
+      expect(findOrphans([...after.values()]).length).toBeLessThanOrEqual(before);
+    }
   });
 });

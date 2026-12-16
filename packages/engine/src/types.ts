@@ -201,7 +201,7 @@ export interface VaultStats {
   onboarded: boolean;
   /** Count of open (untaken) `task`-type concepts. */
   openTasks: number;
-  /** Concepts with no edge to or from another existing concept (done tasks exempt; SPEC.md "Orphan guard"). */
+  /** Concepts with no edge to or from another existing concept (SPEC.md "Orphan guard"). */
   orphans: number;
   /** Their ids, sorted (at most ORPHAN_LIST_LIMIT). */
   orphanIds: string[];

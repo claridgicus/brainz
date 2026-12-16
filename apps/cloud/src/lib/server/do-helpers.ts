@@ -233,7 +233,7 @@ export const VAULT_ID_HEADER = "x-brainz-vault-id";
  * The graph payload as GET …/graph serves it: done tasks and every edge
  * touching one are left out unless `includeDone` (SPEC.md "Done tasks are
  * hidden"), and each orphan (no edge to another existing concept in the FULL
- * graph, done tasks exempt) carries `orphan: true` for the "Show orphans"
+ * graph) carries `orphan: true` for the "Show orphans"
  * filter (SPEC.md "Orphan guard").
  */
 export function graphPayloadFor(concepts: ConceptMeta[], edges: Edge[], includeDone: boolean): GraphPayload {

@@ -15,7 +15,10 @@ function fakeState() {
   const sql = {
     exec(query: string, ...binds: unknown[]) {
       const stmt = db.prepare(query);
-      const rows = stmt.reader ? (stmt.all(...binds) as Record<string, unknown>[]) : (stmt.run(...binds), []);
+      // Embedding blobs arrive as ArrayBuffers (DO SqlStorage takes them; better-sqlite3 wants a Buffer).
+      // Needed now that freshVault seeds a concept, so a vault with AI stores an embedding before its creates.
+      const args = binds.map((b) => (b instanceof ArrayBuffer ? Buffer.from(b) : b));
+      const rows = stmt.reader ? (stmt.all(...args) as Record<string, unknown>[]) : (stmt.run(...args), []);
       return {
         toArray: () => rows,
         one: () => {
@@ -45,6 +48,9 @@ async function freshVault(env: Record<string, unknown> = {}) {
   const fake = fakeState();
   const vault = new VaultDO(fake.state as never, env as never);
   await fake.ready();
+  // Orphan guard: the tasks below file under `domain: "ops"`, which must exist
+  // for create_task to link them (SPEC.md "Orphan guard").
+  await vault.upsertConcept({ id: "ops", title: "Ops", type: "domain", body: "Operations." });
   return vault;
 }
 
@@ -97,7 +103,7 @@ describe("VaultDO.createTask guard", () => {
 
   it("an existing non-task id is refused too (create_task never overwrites any concept)", async () => {
     const vault = await freshVault();
-    await vault.upsertConcept({ id: "billing", title: "Billing", type: "domain", body: "The domain." });
+    await vault.upsertConcept({ id: "billing", title: "Billing", type: "domain", body: "The domain.", relations: { related_to: ["ops"] } });
     const out = await vault.createTask({ domain: "ops", title: "Billing", body: "x" });
     if (out.ok || !("conflict" in out)) throw new Error("expected a conflict");
     expect(out.conflict).toMatchObject({ conflict: "exists", existing: { id: "billing", type: "domain" } });
@@ -111,6 +117,7 @@ describe("VaultDO.createTask guard", () => {
       title: "Stripe invoice webhook retries",
       type: "feature",
       body: "Retries for the Stripe invoice webhook.",
+      relations: { part_of: ["ops"] },
     });
     const first = await created(vault, {
       title: "Stripe invoice webhook retries create duplicate invoices",
@@ -131,7 +138,7 @@ describe("VaultDO.createTask guard", () => {
 
   it("a task's own link targets and similar features never cause a refusal", async () => {
     const vault = await freshVault();
-    await vault.upsertConcept({ id: "pay-button", title: "Pay button checkout", type: "feature", body: "A pay button." });
+    await vault.upsertConcept({ id: "pay-button", title: "Pay button checkout", type: "feature", body: "A pay button.", relations: { part_of: ["ops"] } });
     const out = await created(vault, {
       title: "Build the pay button checkout",
       body: "Build the pay button.",
@@ -157,8 +164,8 @@ describe("VaultDO.createTask guard", () => {
 
   it("duplicateOf appends an Also reported section, merges tags/codeAreas/relations, reopens only on request", async () => {
     const vault = await freshVault();
-    await vault.upsertConcept({ id: "graph", title: "Graph", type: "domain", body: "" });
-    await vault.upsertConcept({ id: "graph-polish", title: "Graph polish", type: "epic", body: "" });
+    await vault.upsertConcept({ id: "graph", title: "Graph", type: "domain", body: "", relations: { related_to: ["ops"] } });
+    await vault.upsertConcept({ id: "graph-polish", title: "Graph polish", type: "epic", body: "", relations: { part_of: ["graph"] } });
     const first = await created(vault, {
       title: "Graph zoom resets",
       body: "Zoom resets on refresh.",
@@ -206,7 +213,7 @@ describe("VaultDO.createTask guard", () => {
 
   it("duplicateOf a missing id or a non-task is invalid", async () => {
     const vault = await freshVault();
-    await vault.upsertConcept({ id: "auth", title: "Auth", type: "domain", body: "" });
+    await vault.upsertConcept({ id: "auth", title: "Auth", type: "domain", body: "", relations: { related_to: ["ops"] } });
     expect(await vault.createTask({ domain: "ops", title: "x", body: "", duplicateOf: "nope" })).toMatchObject({
       ok: false,
       status: 404,

@@ -166,7 +166,11 @@ function fakeVault(): FakeVault {
       return runCreateTask<Awaited<ReturnType<VaultClient["upsertConcept"]>>["concept"]>(req, {
         get: (id) => {
           const t = state.tasks.find((x) => x.id === id);
-          return t ? record(t) : null;
+          if (t) return record(t);
+          // The containers the tests link tasks to exist in the fake vault.
+          return ["auth", "checkout-v2"].includes(id)
+            ? { id, title: id, type: id === "auth" ? "domain" : "epic", body: "", tags: [], codeAreas: [], relations: {} }
+            : null;
         },
         search: async () => state.tasks.map((t) => ({ id: t.id })),
         commitCreate: async (base, fields, { unique }) => {
@@ -762,7 +766,7 @@ describe("task tools", () => {
     expect((vault.state.upserts.at(-1) as { relations?: unknown }).relations).toEqual({ part_of: ["checkout-v2"] });
   });
 
-  it("create_task refuses a task with no relation (unlinked), and force creates it flagged unlinked", async () => {
+  it("create_task refuses a task linked to no existing concept (unlinked), even with force", async () => {
     const vault = fakeVault();
     const client = await connect(vault);
     const refused = await client.callTool({ name: "create_task", arguments: { title: "Lonely chore", body: "x" } });
@@ -774,9 +778,10 @@ describe("task tools", () => {
     expect(vault.state.upserts).toHaveLength(0);
 
     const forced = await client.callTool({ name: "create_task", arguments: { title: "Lonely chore", body: "x", force: true } });
-    const payload = JSON.parse(textBlocks(forced)[0]);
-    expect(payload).toMatchObject({ id: "lonely-chore", resolution: "forced", unlinked: true });
-    expect(getMcpTool("create_task").outputSchema.safeParse(payload).success).toBe(true);
+    expect(forced.isError).toBe(true);
+    const pending = await client.callTool({ name: "create_task", arguments: { title: "Lonely chore", body: "x", domain: "nowhere" } });
+    expect(pending.isError).toBe(true);
+    expect(vault.state.upserts).toHaveLength(0);
   });
 });
 

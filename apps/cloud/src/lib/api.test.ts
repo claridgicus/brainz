@@ -96,3 +96,12 @@ describe("autoSlug", () => {
     expect(autoSlug("  Weird -- Name!! ")).toBe(autoSlug("Weird -- Name!!"));
   });
 });
+
+describe("ApiError", () => {
+  it("shows a refusal's error line and keeps its conflict JSON as detail", async () => {
+    const e = new ApiError('"zebra" would be linked to nothing\n{"conflict":"unlinked","error":"x","suggestions":[]}', 409);
+    expect(e.message).toBe('"zebra" would be linked to nothing');
+    expect(e.detail).toMatchObject({ conflict: "unlinked" });
+    expect(new ApiError("plain", 400).detail).toBeUndefined();
+  });
+});

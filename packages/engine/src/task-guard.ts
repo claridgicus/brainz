@@ -204,6 +204,8 @@ export interface TaskGuardHost<T> {
   get(id: string): TaskGuardRecord | null | Promise<TaskGuardRecord | null>;
   /** The vault's hybrid search, unfiltered: ranked concept ids. */
   search(query: string, limit: number): Promise<{ id: string }[]>;
+  /** Whether the vault holds no concepts yet (its first concept may stand alone). Absent ⇒ never empty. */
+  isEmpty?(): boolean | Promise<boolean>;
   /** Embedding cosine of `text` against each id's stored vector; null/absent when embeddings are unavailable. */
   cosine?(text: string, ids: string[]): Promise<Map<string, number> | null>;
   /**
@@ -273,7 +275,7 @@ export type CreateTaskOutcome<T> =
       relatedTo?: string[];
       /** The task had no relation and its one clear suggestion was linked for it. */
       autoLinked?: { id: string; relation: LinkSuggestion["relation"] };
-      /** forced only: created with no relation at all (hosts log it). */
+      /** allowOrphan (admin / migration) only: created linked to no existing concept (hosts log it). */
       unlinked?: true;
     }
   | { ok: false; conflict: CreateTaskConflict }
@@ -426,14 +428,22 @@ export async function suggestTaskLinks<T>(
   return rankLinkSuggestions(subject, pool, { cosines });
 }
 
-/** Whether a new task's body wiki-links a concept that exists (that edge counts as a link). */
-async function linksExisting<T>(body: string, host: TaskGuardHost<T>): Promise<boolean> {
-  for (const id of extractWikiLinks(body)) if (await host.get(id)) return true;
+/**
+ * Whether a new task links to a concept that EXISTS, through a relation or a
+ * body wiki-link (a link to a pending id leaves it an orphan).
+ */
+async function linksExisting<T>(
+  relations: Record<string, string[]>,
+  body: string,
+  host: TaskGuardHost<T>,
+): Promise<boolean> {
+  const targets = new Set([...Object.values(relations).flat(), ...extractWikiLinks(body)]);
+  for (const id of targets) if (await host.get(id)) return true;
   return false;
 }
 
 const LINK_HINT =
-  "Pass domain, epic, realizes or governedBy (or wiki-link a concept in the body); force: true creates it unlinked.";
+  "Pass domain, epic, realizes or governedBy naming an existing concept (or wiki-link one in the body).";
 
 const RESOLVE_HINT =
   'Pass duplicateOf: "<id>" to add this report to an existing task, or force: true if it is distinct work.';
@@ -505,7 +515,7 @@ export function planDuplicateReport(
 export async function runCreateTask<T>(
   req: CreateTaskRequest,
   host: TaskGuardHost<T>,
-  opts: { settings?: TaskGuardSettings; now?: string } = {},
+  opts: { settings?: TaskGuardSettings; now?: string; allowOrphan?: boolean } = {},
 ): Promise<CreateTaskOutcome<T>> {
   const settings = opts.settings ?? DEFAULT_TASK_GUARD_SETTINGS;
   const title = req.title?.trim() ?? "";
@@ -568,20 +578,22 @@ export async function runCreateTask<T>(
     }
   }
 
-  // 4. A task must link to the graph (SPEC.md "Orphan guard"): no relation
-  // and no wiki-link to an existing concept ⇒ auto-link one clear match, or
-  // refuse with suggestions (force creates it unlinked).
+  // 4. A task must link to the graph (SPEC.md "Orphan guard"): no link to an
+  // existing concept ⇒ auto-link one clear match, or refuse with suggestions.
+  // `force` resolves duplicates only; `allowOrphan` (admin / migration, never
+  // on the wire) is the one escape, and hosts log it.
   const relatedTo = union(existing ? [existing.id] : [], similar.map((c) => c.id));
   let relations = relatedTo.length > 0 ? mergeRelations(links, { related_to: relatedTo }) : links;
   let autoLinked: { id: string; relation: LinkSuggestion["relation"] } | undefined;
   let unlinked = false;
-  if (Object.keys(relations).length === 0 && !(await linksExisting(body, host))) {
+  const emptyVault = host.isEmpty ? await host.isEmpty() : false;
+  if (!emptyVault && !(await linksExisting(relations, body, host))) {
     const suggestions = await suggestTaskLinks({ title, body }, host);
     const pick = pickAutoLink(suggestions, settings);
     if (pick) {
       autoLinked = { id: pick.id, relation: pick.relation };
       relations = { [pick.relation]: [pick.id] };
-    } else if (req.force) {
+    } else if (opts.allowOrphan) {
       unlinked = true;
     } else {
       const list = suggestions.map((s) => `${quoted(s.id)} (${s.type}, ${s.relation}, score ${s.score})`).join(", ");
@@ -590,7 +602,7 @@ export async function runCreateTask<T>(
         conflict: {
           conflict: "unlinked",
           error:
-            `a task must link to the graph, and this one has no relation. ` +
+            `a task must link to the graph, and this one links to no existing concept. ` +
             (suggestions.length > 0 ? `Suggested: ${list}. ` : "Nothing in the vault matched it. ") +
             LINK_HINT,
           suggestions,
@@ -615,7 +627,7 @@ export async function runCreateTask<T>(
   );
   if ("existing" in committed) return { ok: false, conflict: existsConflict(committed.existing) };
   const extra = { ...(autoLinked ? { autoLinked } : {}), ...(unlinked ? { unlinked: true as const } : {}) };
-  return relatedTo.length > 0 || unlinked
-    ? { ok: true, resolution: "forced", task: committed.task, ...(relatedTo.length > 0 ? { relatedTo } : {}), ...extra }
+  return relatedTo.length > 0
+    ? { ok: true, resolution: "forced", task: committed.task, relatedTo, ...extra }
     : { ok: true, resolution: "created", task: committed.task, ...extra };
 }

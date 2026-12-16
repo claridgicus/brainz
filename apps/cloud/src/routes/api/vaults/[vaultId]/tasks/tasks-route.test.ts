@@ -78,9 +78,11 @@ vi.mock("$lib/server/vault-client", async () => {
         runCreateTask(req, {
           get: (id) => {
             const t = fakeTasks[id];
-            return t
-              ? { id, title: t.title ?? id, type: "task", body: t.body ?? "", tags: t.tags ?? [], codeAreas: [], relations: {}, taskStatus: t.taskStatus }
-              : null;
+            if (t) {
+              return { id, title: t.title ?? id, type: "task", body: t.body ?? "", tags: t.tags ?? [], codeAreas: [], relations: {}, taskStatus: t.taskStatus };
+            }
+            // The "auth" domain exists in the fake vault (a task can link to it).
+            return id === "auth" ? { id, title: "Auth", type: "domain", body: "", tags: [], codeAreas: [], relations: {} } : null;
           },
           search: async () => Object.keys(fakeTasks).map((id) => ({ id })),
           commitCreate: async (base, fields, { unique }) => {

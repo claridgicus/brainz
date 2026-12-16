@@ -63,7 +63,17 @@ async function burndownJourney(vaultId, task) {
   const today = new Date().toISOString().slice(0, 10);
   const end = new Date(Date.now() + 9 * 86_400_000).toISOString().slice(0, 10);
   const it = await api("POST", `/api/vaults/${vaultId}/concepts`, {
-    body: { id: "sprint-1", title: "Sprint 1", type: "iteration", startDate: today, endDate: end, body: "First sprint." },
+    // Every new concept links to an existing one (the orphan guard); related_to
+    // is no membership, so burndown scopes and the feature tree ignore it.
+    body: {
+      id: "sprint-1",
+      title: "Sprint 1",
+      type: "iteration",
+      startDate: today,
+      endDate: end,
+      body: "First sprint.",
+      relations: { related_to: ["auth-system"] },
+    },
   });
   step(
     "create an iteration with dates → 201",
@@ -79,7 +89,7 @@ async function burndownJourney(vaultId, task) {
   // other part_of (auth-system) must survive even though the request names
   // only the iteration.
   await api("POST", `/api/vaults/${vaultId}/concepts`, {
-    body: { id: "sprint-0", title: "Sprint 0", type: "iteration", startDate: today, endDate: end, body: "" },
+    body: { id: "sprint-0", title: "Sprint 0", type: "iteration", startDate: today, endDate: end, body: "", relations: { related_to: ["auth-system"] } },
   });
   const swap = await api("POST", `/api/vaults/${vaultId}/concepts/${task.id}/membership`, {
     body: { type: "iteration", target: "sprint-0" },
@@ -118,7 +128,7 @@ async function burndownJourney(vaultId, task) {
   // milestone their velocity rows share a start date, which once crashed the
   // panel with a duplicate {#each} key.
   await api("POST", `/api/vaults/${vaultId}/concepts`, {
-    body: { id: "release-1", title: "Release 1", type: "milestone", endDate: end, body: "" },
+    body: { id: "release-1", title: "Release 1", type: "milestone", endDate: end, body: "", relations: { related_to: ["auth-system"] } },
   });
   const parents = await Promise.all(
     ["sprint-0", "sprint-1"].map((id) =>
@@ -225,6 +235,12 @@ async function burndownJourney(vaultId, task) {
     setValue("#bd-title", "Sprint 2");
     setValue("#bd-start", new Date().toISOString().slice(0, 10));
     setValue("#bd-end", new Date(Date.now() + 13 * 86_400_000).toISOString().slice(0, 10));
+    // A new concept must link to the graph (the orphan guard): file it under
+    // the milestone (the form's only link; a select's bind:value reads change).
+    agentBrowser([
+      "eval",
+      `(() => { const el = document.querySelector('#bd-parent'); if (!el) return 'no milestone picker'; el.value = 'release-1'; el.dispatchEvent(new Event('change', { bubbles: true })); return el.value; })()`,
+    ]);
     agentBrowser(["click", ".draft button[type=submit]"]);
     let created = { status: 0, json: null };
     const savedDeadline = Date.now() + BROWSER_DEADLINE_MS;
@@ -257,8 +273,10 @@ async function burndownJourney(vaultId, task) {
 
 async function epicJourney(vaultId) {
   const mk = (body) => api("POST", `/api/vaults/${vaultId}/concepts`, { body });
-  const e1 = await mk({ id: "checkout-epic", title: "Checkout v2", type: "epic", body: "An epic." });
-  await mk({ id: "platform-epic", title: "Platform", type: "epic", body: "Another epic." });
+  // Each new concept links to an existing one (the orphan guard); related_to
+  // is no membership, so the epics stay roots of the feature tree.
+  const e1 = await mk({ id: "checkout-epic", title: "Checkout v2", type: "epic", body: "An epic.", relations: { related_to: ["auth-system"] } });
+  await mk({ id: "platform-epic", title: "Platform", type: "epic", body: "Another epic.", relations: { related_to: ["auth-system"] } });
   await mk({ id: "pay-button", title: "Pay button", type: "feature", body: "", relations: { part_of: ["checkout-epic"] } });
   step("create an epic → 201 typed epic", e1.status === 201 && e1.json?.type === "epic", `status ${e1.status} ${e1.json?.type}`);
   const direct = await api("POST", `/api/vaults/${vaultId}/tasks`, {

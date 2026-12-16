@@ -355,14 +355,16 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
                   : { suggestedScopes: nudge.suggestedScopes ?? [] }),
               }
             : {}),
+          ...(saved.autoLinked ? { autoLinked: saved.autoLinked } : {}),
         });
       }),
 
-    delete_concept: async ({ id }) =>
+    delete_concept: async ({ id, reparentTo }) =>
       guarded(async () => {
         // Idempotent: deleting a missing id is a no-op success (deleted:false).
-        const { deleted } = await vault.deleteConcept(id);
-        return ok({ deleted, id });
+        // A delete that would orphan a neighbour is refused unless reparentTo.
+        const { deleted, reparented } = await vault.deleteConcept(id, reparentTo ? { reparentTo } : {});
+        return ok({ deleted, id, ...(reparented ? { reparented } : {}) });
       }),
 
     link_concepts: async ({ from, to, relation }) =>

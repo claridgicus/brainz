@@ -497,6 +497,7 @@ export function buildProgram(ctx: Ctx): Command {
     .option("--end <day>", "end / target day YYYY-MM-DD (iterations/milestones)", parseDay)
     .option("--estimate <points>", "story points (tasks)", parseEstimate)
     .option("--part-of <ids>", "comma-separated part_of targets (e.g. an iteration)", parseList)
+    .option("--allow-orphan", "admin / migration only: write even if it leaves a concept linked to nothing (logged)")
     .action(
       async (
         title: string,
@@ -511,6 +512,7 @@ export function buildProgram(ctx: Ctx): Command {
           end?: string;
           estimate?: number;
           partOf?: string[];
+          allowOrphan?: boolean;
         },
         cmd: Command,
       ) => {
@@ -518,7 +520,7 @@ export function buildProgram(ctx: Ctx): Command {
         await withVault(g.vaultDir, async (vault) => {
           const body = opts.stdin ? await ctx.readStdin() : (opts.body ?? "");
           const existed = vault.getConcept(slugify(title)) !== null;
-          const saved: Concept = await vault.upsertConcept({
+          const { autoLinked, ...saved } = await vault.upsertConcept({
             title,
             body,
             type: opts.type,
@@ -536,14 +538,15 @@ export function buildProgram(ctx: Ctx): Command {
                   },
                 }
               : {}),
-          });
+          }, { allowOrphan: opts.allowOrphan === true });
           if (g.json) {
-            printJson(ctx, saved);
+            printJson(ctx, saved as Concept);
             return;
           }
           const relPath = path.relative(process.cwd(), saved.filePath);
+          const linked = autoLinked ? ` (auto-linked ${autoLinked.relation} ${autoLinked.id})` : "";
           ctx.out(
-            `${pc.green("✓")} ${existed ? "updated" : "created"} ${pc.cyan(saved.id)} → ${relPath}\n`,
+            `${pc.green("✓")} ${existed ? "updated" : "created"} ${pc.cyan(saved.id)} → ${relPath}${linked}\n`,
           );
         });
       },
@@ -566,6 +569,7 @@ export function buildProgram(ctx: Ctx): Command {
     .option("--duplicate-of <id>", "fold this report into an existing task instead")
     .option("--reopen", "with --duplicate-of: reopen that task if it is done")
     .option("--force", "create anyway: unique id, related_to the conflicting tasks")
+    .option("--allow-orphan", "admin / migration only: create it even when it links to no existing concept (logged)")
     .action(
       async (
         title: string,
@@ -581,6 +585,7 @@ export function buildProgram(ctx: Ctx): Command {
           duplicateOf?: string;
           reopen?: boolean;
           force?: boolean;
+          allowOrphan?: boolean;
         },
         cmd: Command,
       ) => {
@@ -599,7 +604,7 @@ export function buildProgram(ctx: Ctx): Command {
             duplicateOf: opts.duplicateOf,
             reopen: opts.reopen,
             force: opts.force,
-          });
+          }, { allowOrphan: opts.allowOrphan === true });
           if (!outcome.ok) {
             if (!("conflict" in outcome)) throw new CliError(outcome.invalid);
             const c = outcome.conflict;
@@ -619,7 +624,7 @@ export function buildProgram(ctx: Ctx): Command {
             ctx.err(
               pc.dim(
                 c.conflict === "unlinked"
-                  ? "link it with --domain/--epic/--realizes/--governed-by (or a [[wiki-link]] in the body), or --force\n"
+                  ? "link it with --domain/--epic/--realizes/--governed-by naming an existing concept (or a [[wiki-link]] in the body)\n"
                   : "resolve with --duplicate-of <id> [--reopen] or --force\n",
               ),
             );
@@ -637,10 +642,10 @@ export function buildProgram(ctx: Ctx): Command {
             outcome.resolution === "merged"
               ? `merged into${outcome.reopened ? " (reopened)" : ""}`
               : outcome.resolution === "forced"
-                ? outcome.relatedTo
-                  ? `created (forced, related_to ${outcome.relatedTo.join(", ")})`
-                  : "created (forced, unlinked)"
-                : "created";
+                ? `created (forced, related_to ${outcome.relatedTo?.join(", ")})`
+                : outcome.unlinked
+                  ? "created (unlinked: --allow-orphan)"
+                  : "created";
           const linked = outcome.autoLinked ? ` (auto-linked ${outcome.autoLinked.relation} ${outcome.autoLinked.id})` : "";
           ctx.out(`${pc.green("✓")} ${verb} ${pc.cyan(outcome.task.id)}${linked}\n`);
         });

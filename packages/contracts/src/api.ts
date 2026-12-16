@@ -296,7 +296,7 @@ export const orphanAttachRequestSchema = z
 export const orphanAttachReportSchema = z
   .object({
     dryRun: z.boolean(),
-    /** Orphans found before the run (done tasks exempt). */
+    /** Orphans found before the run. */
     orphans: z.number().int(),
     linked: z.array(
       z
@@ -506,7 +506,7 @@ export const graphNodeSchema = z
     /** Tasks: lifecycle and claimant, so the Gource scene can seed task state and live lanes. */
     taskStatus: taskStatusSchema.optional(),
     takenBy: z.string().optional(),
-    /** Linked to nothing in the full graph (done tasks exempt): the "Show orphans" filter (SPEC.md "Orphan guard"). */
+    /** Linked to nothing in the full graph: the "Show orphans" filter (SPEC.md "Orphan guard"). */
     orphan: z.literal(true).optional(),
   })
   .strict();

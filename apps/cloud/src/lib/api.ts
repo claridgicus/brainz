@@ -65,8 +65,19 @@ export type Fetch = typeof globalThis.fetch;
 
 export class ApiError extends Error {
   status: number;
+  /** The structured refusal some 409s carry after the error line (e.g. the orphan guard's conflict JSON). */
+  detail?: unknown;
   constructor(message: string, status: number) {
-    super(message);
+    // "<error line>\n<conflict JSON>": show the line, keep the JSON as `detail`.
+    const nl = message.indexOf("\n");
+    super(nl >= 0 ? message.slice(0, nl) : message);
+    if (nl >= 0) {
+      try {
+        this.detail = JSON.parse(message.slice(nl + 1));
+      } catch {
+        /* not JSON: the line alone is the message */
+      }
+    }
     this.name = "ApiError";
     this.status = status;
   }

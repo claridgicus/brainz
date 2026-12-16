@@ -68,7 +68,7 @@ export const cliValidateJsonSchema = z
     warnings: z.array(cliValidationIssueSchema),
     concepts: z.number().int(),
     edges: z.number().int(),
-    /** Concepts linked to nothing in the graph (done tasks exempt; never an error or warning). */
+    /** Concepts linked to nothing in the graph (never an error or warning). */
     orphans: z.number().int(),
     /** Their ids, sorted (capped at 200). */
     orphanIds: z.array(z.string()),

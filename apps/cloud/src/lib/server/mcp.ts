@@ -325,7 +325,7 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
       relations,
     }) =>
       guarded(async () => {
-        const { concept, warning, suggestedScopes, suggestedLinks } = await vault.upsertConcept({
+        const { concept, warning, suggestedScopes, suggestedLinks, autoLinked } = await vault.upsertConcept({
           id,
           title,
           body,
@@ -363,15 +363,17 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
           ...(warning !== undefined
             ? { warning, ...(suggestedLinks ? { suggestedLinks } : { suggestedScopes: suggestedScopes ?? [] }) }
             : {}),
+          ...(autoLinked ? { autoLinked } : {}),
         });
       }),
 
-    delete_concept: async ({ id }) =>
+    delete_concept: async ({ id, reparentTo }) =>
       guarded(async () => {
         // Idempotent: the DO returns deleted:false for a missing id (no throw),
-        // so a repeat/typo delete is a clean no-op success, not an error.
-        const { deleted } = await vault.deleteConcept(id);
-        return ok({ deleted, id });
+        // so a repeat/typo delete is a clean no-op success, not an error. A
+        // delete that would orphan a neighbour is refused (orphan invariant).
+        const { deleted, reparented } = await vault.deleteConcept(id, reparentTo ? { reparentTo } : {});
+        return ok({ deleted, id, ...(reparented ? { reparented } : {}) });
       }),
 
     link_concepts: async ({ from, to, relation }) =>

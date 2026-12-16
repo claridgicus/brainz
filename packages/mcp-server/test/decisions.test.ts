@@ -99,6 +99,9 @@ describe("local decision flow", () => {
   });
 
   it("nudges an unlinked decision and a decision-like outcome", async () => {
+    // A legacy unlinked decision (written before the orphan guard; allowOrphan is the admin escape).
+    // Editing it while it stays unlinked is allowed (no new orphan) and nudges.
+    await vault.upsertConcept({ id: "d-lone", title: "Retry nightly", body: "Retry.", type: "decision" }, { allowOrphan: true });
     const lone = await callJson("upsert_concept", { id: "d-lone", title: "Retry nightly", body: "Retry.", type: "decision" });
     expect(lone.warning).toMatch(/linked to nothing/);
     const linked = await callJson("upsert_concept", { id: "d-lone", title: "Retry nightly", body: "See [[feat]].", type: "decision" });

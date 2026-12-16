@@ -52,7 +52,7 @@ async function seeded(): Promise<Vault> {
 }
 
 describe("local orphan guard", () => {
-  it("create_task: refuses an unlinked task, auto-links a clear match, force creates it unlinked", async () => {
+  it("create_task: refuses an unlinked task (even with force), auto-links a clear match, allowOrphan creates it unlinked", async () => {
     const vault = await seeded();
     const refused = await vault.createTask({ title: "Zebra stripes", body: "" });
     expect(refused).toMatchObject({ ok: false, conflict: { conflict: "unlinked", suggestions: [] } });
@@ -61,19 +61,27 @@ describe("local orphan guard", () => {
       autoLinked: { id: "invoice-pdf", relation: "realizes" },
     });
     expect(await vault.createTask({ title: "Zebra stripes", body: "", force: true })).toMatchObject({
+      ok: false,
+      conflict: { conflict: "unlinked" },
+    });
+    expect(await vault.createTask({ title: "Zebra stripes", body: "" }, { allowOrphan: true })).toMatchObject({
       ok: true,
-      resolution: "forced",
+      resolution: "created",
       unlinked: true,
     });
   });
 
   it("upsert nudge, stats and the backfill", async () => {
     const vault = await seeded();
-    const saved = await vault.upsertConcept({ id: "billing-retries", title: "Billing retries", type: "feature", body: "Retry failed charges." });
+    // Legacy orphans (written before the guard): allowOrphan is the admin escape.
+    const saved = await vault.upsertConcept(
+      { id: "billing-retries", title: "Billing retries", type: "feature", body: "Retry failed charges." },
+      { allowOrphan: true },
+    );
     const nudge = await vault.unlinkedDecisionNudge(saved);
     expect(nudge.warning).toContain("linked to nothing");
     expect(nudge.suggestedLinks?.[0]).toMatchObject({ id: "billing", relation: "part_of" });
-    await vault.upsertConcept({ id: "zebra", title: "Zebra", type: "glossary", body: "Stripes." });
+    await vault.upsertConcept({ id: "zebra", title: "Zebra", type: "glossary", body: "Stripes." }, { allowOrphan: true });
     expect(vault.stats()).toMatchObject({ orphans: 2, orphanIds: ["billing-retries", "zebra"] });
 
     const preview = await vault.attachOrphans({ dryRun: true });
@@ -87,7 +95,11 @@ describe("local orphan guard", () => {
 
   it("dreaming attaches a clear orphan without an LLM", async () => {
     const vault = await seeded();
-    await vault.upsertConcept({ id: "billing-retries", title: "Billing retries", type: "feature", body: "Retry failed charges." });
+    // A legacy orphan (written before the guard).
+    await vault.upsertConcept(
+      { id: "billing-retries", title: "Billing retries", type: "feature", body: "Retry failed charges." },
+      { allowOrphan: true },
+    );
     const out = await vault.dream({ llm: null });
     expect(out.status).toBe("done");
     expect(out.entry?.deep.attached).toBe(1);
