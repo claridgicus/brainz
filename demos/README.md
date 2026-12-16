@@ -106,3 +106,20 @@ flow whose screen moves while it should be still.
   lines of every matching source. The check reads the index
   (`git ls-files -s`) or, with `--rev`, a commit's tree; the recorder hashes
   the working tree; they agree whenever what you commit is what you recorded.
+
+## The Twitter film
+
+`src/film/` cuts the ~40s Twitter film (storyboard: the brainz concept
+`spec-twitter-demo-storyboard`; `src/film/storyboard.ts` holds it as data)
+in a 1920×1080 master and a 1080×1080 square, captions burned in
+(`captions.ts`: ink caps on a pink tile, in the centre 1080px column, clear of
+Twitter's controls), encoded to Twitter's spec (`cut.ts`: H.264 High, yuv420p,
+60fps, faststart, no audio) and checked with ffprobe.
+
+```sh
+mheavy npm run demos:film -- animatic [--stills <dir>]   # slates or keyframe stills (<shot>.<wide|square>.png), timed and captioned
+mheavy npm run demos:film -- cut --clips <dir>           # recorded clips (<shot>.<wide|square>.mp4) → the film
+```
+
+Output goes to `~/Videos/brainz-twitter/` (`--out` to change), never into
+git: `brainz-<aspect>[-animatic].mp4` plus a poster JPEG.
