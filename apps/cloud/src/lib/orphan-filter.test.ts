@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { filterGraphOrphans, orphanIdsOf } from "./orphan-filter";
+import { filterGraphOrphans, orphanIdsOf, orphanTypesOf } from "./orphan-filter";
 
 const graph = {
   nodes: [
@@ -51,5 +51,15 @@ describe("filterGraphOrphans", () => {
 describe("orphanIdsOf", () => {
   it("collects the flagged ids", () => {
     expect([...orphanIdsOf(graph)].sort()).toEqual(["alone", "lonely"]);
+  });
+});
+
+describe("orphanTypesOf", () => {
+  it("lists every type the shown nodes have, so Show orphans can reveal them all", () => {
+    expect(orphanTypesOf({ nodes: [{ type: "spec" }, { type: "task" }, { type: "glossary" }, { type: "spec" }] })).toEqual([
+      "glossary",
+      "spec",
+      "task",
+    ]);
   });
 });

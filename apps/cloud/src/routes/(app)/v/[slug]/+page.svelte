@@ -38,7 +38,7 @@
 		filterGraphNotAccessed,
 		parseNotAccessedDays,
 	} from "$lib/last-accessed";
-	import { filterGraphOrphans } from "$lib/orphan-filter";
+	import { filterGraphOrphans, orphanTypesOf } from "$lib/orphan-filter";
 	import { onMount } from "svelte";
 
 	let { data } = $props();
@@ -211,6 +211,11 @@
 	// svelte-ignore state_referenced_locally
 	let lodVisibleTypes = $state<string[]>([...enabledTypes]);
 	const activeTypes = $derived(filterMode === "auto" ? lodVisibleTypes : enabledTypes);
+	// "Show orphans" reveals every orphan whatever its type or the zoom level:
+	// while it is on, the Graph gets every type the orphans have, in manual mode
+	// (auto-LOD would hide all but domains at the default zoom).
+	const graphEnabledTypes = $derived(showOrphans ? orphanTypesOf(shownGraph) : enabledTypes);
+	const graphFilterMode = $derived<FilterMode>(showOrphans ? "manual" : filterMode);
 	const isTypeShown = (t: string): boolean => activeTypes.includes(t);
 
 	const allEnabled = $derived(filterMode === "manual" && enabledTypes.length === chipTypes.length);
@@ -655,7 +660,7 @@
 				<GourceScene
 					graph={shownGraph}
 					{registry}
-					enabledTypes={filterMode === "manual" ? enabledTypes : null}
+					enabledTypes={showOrphans ? graphEnabledTypes : filterMode === "manual" ? enabledTypes : null}
 					history={gourceHistory}
 					vaultName={vault.name}
 					iconUrl={vaultIconUrl}
@@ -678,10 +683,10 @@
 				<Graph
 					bind:this={graphRef}
 					graph={shownGraph}
-					{enabledTypes}
+					enabledTypes={graphEnabledTypes}
 					{registry}
 					vaultId={vault.id}
-					{filterMode}
+					filterMode={graphFilterMode}
 					{focusId}
 					{selectedId}
 					layout={layoutKind}
@@ -722,9 +727,7 @@
 			<div class="statsbar" class:hidden={showGource}>
 				<span>{stats.concepts} concepts · {stats.edges} edges{pendingCount > 0 ? ` · ${pendingCount} pending` : ""}{radialLayout
 						? ` · ${radialLayout.sectors.length} domain${radialLayout.sectors.length === 1 ? "" : "s"} · ${placedRingCount(radialLayout)} rings`
-						: ""}{#if stats.orphans > 0}<span data-testid="orphan-count"
-						> · {stats.orphans} {stats.orphans === 1 ? "orphan" : "orphans"}</span
-					>{/if}</span>
+						: ""}{#if stats.orphans > 0}<span data-testid="orphan-count">{` · ${stats.orphans} ${stats.orphans === 1 ? "orphan" : "orphans"}`}</span>{/if}</span>
 				{#if stats.embeddings === "unavailable"}
 					<span class="badge" title="Embeddings are unavailable — search runs on the keyword index only.">keyword-only</span>
 				{:else}

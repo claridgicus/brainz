@@ -24,3 +24,8 @@ export function filterGraphOrphans<
   const edges = graph.edges.filter((e) => ids.has(e.from) && ids.has(e.to));
   return { ...graph, nodes, edges };
 }
+
+/** The distinct node types of a graph, sorted (the types "Show orphans" must keep visible). */
+export function orphanTypesOf(graph: { nodes: { type: string }[] }): string[] {
+  return [...new Set(graph.nodes.map((n) => n.type))].sort();
+}

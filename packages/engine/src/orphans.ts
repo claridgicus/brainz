@@ -124,12 +124,27 @@ export interface LinkCandidate {
  * Lexical fit of `candidate` as a link target for `subject`, in 0..1:
  * 0.7 × how much of the candidate's title the subject's title and body head
  * contain + 0.3 × token Dice of both titles plus body heads. A subject that names the candidate's
- * id (a slug of 2+ words) or wiki-links it scores 1.
+ * id (a slug of 2+ words, as a whole slug: {@link namesId}) or wiki-links it scores 1.
  */
+/**
+ * Whether `text` names `id` as a whole slug: the characters on either side
+ * may not be slug characters, so `user-auth` is not found in "user-authored"
+ * or "super-user-auth".
+ */
+export function namesId(text: string, id: string): boolean {
+  const slugChar = /[a-z0-9-]/;
+  for (let at = text.indexOf(id); at >= 0; at = text.indexOf(id, at + 1)) {
+    const before = at > 0 ? text[at - 1] : "";
+    const after = text[at + id.length] ?? "";
+    if (!slugChar.test(before) && !slugChar.test(after)) return true;
+  }
+  return false;
+}
+
 export function scoreLink(subject: LinkSubject, candidate: LinkCandidate): number {
   const head = subject.body.slice(0, LINK_BODY_HEAD);
   const lower = `${subject.title}\n${head}`.toLowerCase();
-  if (candidate.id.includes("-") && lower.includes(candidate.id)) return 1;
+  if (candidate.id.includes("-") && namesId(lower, candidate.id)) return 1;
   if (extractWikiLinks(subject.body).includes(candidate.id)) return 1;
   const subjectTokens = linkTokens(`${subject.title} ${head}`);
   const titleTokens = linkTokens(candidate.title);

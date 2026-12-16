@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   findOrphans,
   findOrphansFromEdges,
+  namesId,
   pickAutoLink,
   planOrphanAttach,
   proposedRelation,
@@ -67,6 +68,27 @@ describe("suggestions", () => {
     expect(scoreLink({ title: "x", type: "task", body: "touches burndown-chart" }, cand)).toBe(1);
     expect(scoreLink({ title: "x", type: "task", body: "see [[burndown-chart]]" }, cand)).toBe(1);
     expect(scoreLink({ title: "Invoice rounding", type: "task", body: "" }, cand)).toBe(0);
+  });
+
+  it("a named id only counts as a whole slug: user-auth is not in user-authored / user-authorization", () => {
+    expect(namesId("touches user-auth today", "user-auth")).toBe(true);
+    expect(namesId("(user-auth)", "user-auth")).toBe(true);
+    expect(namesId("user-auth", "user-auth")).toBe(true);
+    expect(namesId("moderate user-authored comments", "user-auth")).toBe(false);
+    expect(namesId("user-authorization flow", "user-auth")).toBe(false);
+    expect(namesId("super-user-auth", "user-auth")).toBe(false);
+    expect(namesId("user-authored then user-auth", "user-auth")).toBe(true);
+    const cand = { id: "user-auth", title: "User auth", type: "feature", body: "Sign-in." };
+    const comments = { title: "Moderate user-authored comments", type: "task", body: "" };
+    expect(scoreLink(comments, cand)).toBeLessThan(1);
+    // The reported case: no auto-link, nor in the batch planner dreaming and the backfill use.
+    expect(pickAutoLink(rankLinkSuggestions(comments, [cand]))).toBeNull();
+    const plan = planOrphanAttach([
+      { id: "user-auth", type: "feature", title: "User auth", relations: { part_of: ["auth"] }, body: "" },
+      { id: "auth", type: "domain", title: "Auth", relations: {}, body: "" },
+      { id: "moderate-comments", type: "feature", title: "Moderate user-authored comments", relations: {}, body: "" },
+    ]);
+    expect(plan.links).toEqual([]);
   });
 
   it("rank: tasks only link to domain/epic/feature/story/spec; others to anything but tasks", () => {

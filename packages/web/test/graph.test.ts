@@ -15,6 +15,20 @@ const meta = (id: string, type: ConceptMeta["type"] = "concept"): ConceptMeta =>
 const edge = (from: string, to: string, relation = "references"): Edge => ({ from, to, relation });
 
 describe("buildGraph (server)", () => {
+  it("drops done tasks and their edges unless includeDone, and flags orphans from the full graph", () => {
+    const done = { ...meta("t-done", "task"), taskStatus: "done" as const };
+    const concepts = [meta("a"), meta("b", "feature"), meta("only-done"), meta("lone", "glossary"), done];
+    const edges = [edge("a", "b"), edge("t-done", "only-done", "realizes")];
+    const hidden = buildGraph(concepts, edges);
+    expect(hidden.nodes.map((n) => n.id).sort()).toEqual(["a", "b", "lone", "only-done"]);
+    expect(hidden.edges).toEqual([edge("a", "b")]);
+    // Linked only to a done task: not an orphan (flags come from the full graph).
+    expect(hidden.nodes.filter((n) => n.orphan).map((n) => n.id)).toEqual(["lone"]);
+    const all = buildGraph(concepts, edges, { includeDone: true });
+    expect(all.nodes.map((n) => n.id)).toContain("t-done");
+    expect(all.edges).toHaveLength(2);
+  });
+
   it("computes degree and synthesizes pending nodes", () => {
     const concepts = [meta("a"), meta("b", "feature")];
     const edges = [edge("a", "b"), edge("a", "ghost", "depends_on"), edge("b", "ghost")];

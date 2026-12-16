@@ -75,6 +75,7 @@ export {
   isLinkTargetType,
   isOrphanExempt,
   linkTokens,
+  namesId,
   orphanAttachReport,
   orphanWarning,
   pickAutoLink,

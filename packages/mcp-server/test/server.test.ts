@@ -591,6 +591,20 @@ describe("resolveVaultDir", () => {
 });
 
 describe("task tools", () => {
+  it("done tasks are hidden from list_tasks / list_concepts / search_concepts unless asked", async () => {
+    const t = await callJson("create_task", { domain: "ops", title: "Hidden when done probe", body: "Zebrafish probe." });
+    await callJson("complete_task", { id: t.id, outcome: "Shipped." });
+    const ids = (r: { tasks?: { id: string }[]; concepts?: { id: string }[]; hits?: { id: string }[] }) =>
+      (r.tasks ?? r.concepts ?? r.hits ?? []).map((x) => x.id);
+    expect(ids(await callJson("list_tasks", {}))).not.toContain(t.id);
+    expect(ids(await callJson("list_tasks", { includeDone: true }))).toContain(t.id);
+    expect(ids(await callJson("list_tasks", { taskStatus: "done" }))).toContain(t.id);
+    expect(ids(await callJson("list_concepts", { type: "task" }))).not.toContain(t.id);
+    expect(ids(await callJson("list_concepts", { taskStatus: "done" }))).toContain(t.id);
+    expect(ids(await callJson("search_concepts", { query: "zebrafish probe", mode: "keyword" }))).not.toContain(t.id);
+    expect(ids(await callJson("search_concepts", { query: "zebrafish probe", mode: "keyword", includeDone: true }))).toContain(t.id);
+  });
+
   it("create_task → list_tasks → take_task → complete_task round-trips", async () => {
     const created = await callJson("create_task", {
       domain: "ops",
