@@ -891,6 +891,8 @@ export class VaultDO {
           return json(this.taskGuardSettings());
         case "configureTaskGuard":
           return json(this.configureTaskGuard(args as Partial<TaskGuardSettings>));
+        case "ensureSystemConcept":
+          return json(await this.ensureSystemConcept(args as { id: string; title: string; type: string; body: string }));
         case "attachOrphans":
           return json(await this.attachOrphans({ dryRun: args.dryRun === true }));
         case "setMembership":
@@ -2658,6 +2660,17 @@ export class VaultDO {
       plan.links = linked;
     }
     return orphanAttachReport(plan, snapshot.concepts, dryRun);
+  }
+
+  /**
+   * Create a server-side system concept (e.g. the support inbox's domain) if
+   * it is missing. It may have no link yet (its first child links to it), so
+   * it goes past the orphan guard, logged. Never reachable from REST or MCP.
+   */
+  async ensureSystemConcept(input: { id: string; title: string; type: string; body: string }): Promise<{ created: boolean }> {
+    if (this.#getRow(input.id)) return { created: false };
+    await this.upsertConcept({ id: input.id, title: input.title, type: input.type, body: input.body }, { allowOrphan: true });
+    return { created: true };
   }
 
   /** Ids of concepts with no edge to or from another existing concept, sorted. */

@@ -61,6 +61,8 @@ export function rawEmail(opts: {
 /** In-memory stand-in for the support vault's DO. */
 export function fakeVault(): SupportVault & {
   concepts: Map<string, { id: string; title: string; body: string; tags: string[]; taskStatus?: string }>;
+  /** System concepts ensured (e.g. the support-inbox domain). */
+  system: Set<string>;
   fail?: boolean;
 } {
   const concepts = new Map<string, { id: string; title: string; body: string; tags: string[]; taskStatus?: string }>();
@@ -74,6 +76,13 @@ export function fakeVault(): SupportVault & {
       if (v.fail) throw new Error("DO unavailable");
       const prev = concepts.get(input.id);
       concepts.set(input.id, { ...prev, ...input, taskStatus: input.taskStatus ?? prev?.taskStatus });
+      return {};
+    },
+    /** System concepts (the support-inbox domain), kept apart from the task map the tests count. */
+    system: new Set<string>(),
+    async ensureSystemConcept(input: { id: string; title: string; type: string; body: string }) {
+      if (v.fail) throw new Error("DO unavailable");
+      v.system.add(input.id);
       return {};
     },
     async reopenTask({ id }: { id: string }) {

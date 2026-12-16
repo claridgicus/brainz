@@ -70,6 +70,7 @@ function vaultWith(overrides: Partial<VaultClient>): VaultClient {
     taskGuard: async () => DEFAULT_TASK_GUARD_SETTINGS,
     configureTaskGuard: async () => DEFAULT_TASK_GUARD_SETTINGS,
     attachOrphans: async () => ({ dryRun: true, orphans: 0, linked: [], ambiguous: [], unmatched: [] }),
+    ensureSystemConcept: async () => ({ created: false }),
     onboarding: async () => ({ onboardedAt: "2026-07-10T00:00:00.000Z" }),
     setOnboardedAt: async (at) => ({ ok: true, onboardedAt: at }),
     syncState: async () => ({ lastSyncedAt: "2026-07-10T00:00:00.000Z" }),

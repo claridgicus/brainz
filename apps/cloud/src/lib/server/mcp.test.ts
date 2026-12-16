@@ -208,6 +208,7 @@ function fakeVault(): FakeVault {
     taskGuard: async () => normalizeTaskGuardSettings({}),
     configureTaskGuard: async (patch) => normalizeTaskGuardSettings(patch),
     attachOrphans: async ({ dryRun }) => ({ dryRun: dryRun === true, orphans: 0, linked: [], ambiguous: [], unmatched: [] }),
+    ensureSystemConcept: async () => ({ created: false }),
     deleteConcept: async (id) => {
       state.deletes.push(id);
       // Idempotent, exactly like VaultDO.deleteConcept: removing the concept and

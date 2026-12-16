@@ -198,3 +198,19 @@ describe("orphans: nudge, stats, graph, backfill (VaultDO)", () => {
     expect(vault.stats().orphanIds).toEqual(["zebra"]);
   });
 });
+
+describe("server-side writers (VaultDO)", () => {
+  it("the support inbox: its domain is bootstrapped once past the guard, and every thread's task links to it", async () => {
+    const vault = await seeded(); // a non-empty vault with no support domain yet
+    expect(await vault.ensureSystemConcept({ id: "support-inbox", title: "Support inbox", type: "domain", body: "x" })).toEqual({
+      created: true,
+    });
+    expect(await vault.ensureSystemConcept({ id: "support-inbox", title: "Support inbox", type: "domain", body: "x" })).toEqual({
+      created: false,
+    });
+    for (const id of ["thread-one", "thread-two", "thread-three"]) {
+      await vault.upsertConcept({ id, title: id, type: "task", taskStatus: "open", body: "mail", relations: { part_of: ["support-inbox"] } });
+    }
+    expect(vault.stats().orphans).toBe(0);
+  });
+});

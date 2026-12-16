@@ -122,6 +122,8 @@ export interface VaultClient {
   createTask(req: CreateTaskRequest): Promise<CreateTaskOutcome<WireConcept>>;
   taskGuard(): Promise<TaskGuardSettings>;
   configureTaskGuard(patch: Partial<TaskGuardSettings>): Promise<TaskGuardSettings>;
+  /** Server-side only: create a system concept if missing, past the orphan guard (logged). */
+  ensureSystemConcept(input: { id: string; title: string; type: string; body: string }): Promise<{ created: boolean }>;
   /** The one-off orphan backfill (dryRun writes nothing). */
   attachOrphans(args: { dryRun?: boolean }): Promise<OrphanAttachReport>;
   setMembership(args: {
@@ -203,6 +205,7 @@ export function vaultClient(ns: DurableObjectNamespace, vaultId: string): VaultC
     taskGuard: () => call("taskGuard"),
     configureTaskGuard: (patch) => call("configureTaskGuard", patch),
     attachOrphans: (args) => call("attachOrphans", args),
+    ensureSystemConcept: (input) => call("ensureSystemConcept", input),
     setMembership: (args) => call("setMembership", args),
     search: (args) => call("search", args),
     related: (args) => call("related", args),
