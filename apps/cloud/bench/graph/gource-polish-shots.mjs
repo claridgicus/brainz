@@ -78,6 +78,13 @@ try {
 	for (let i = 0; i < 5; i++) await page.wheel(720, 450, -260);
 	await sleep(1600);
 	await shot("centre-gource-icon");
+	// Off axis: zoomed toward a point away from the centre, the name still sits under the disc.
+	await page.navigate(`${server.url}/?n=600&view=gource&icon=${encodeURIComponent(ICON)}`);
+	await ready();
+	await sleep(2200);
+	for (let i = 0; i < 5; i++) await page.wheel(830, 370, -260);
+	await sleep(1600);
+	await shot("centre-gource-icon-offaxis");
 	await page.navigate(`${server.url}/?n=600&view=gource`);
 	await ready();
 	await sleep(2200);

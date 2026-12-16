@@ -135,3 +135,18 @@ export function axisLabels(from: number, to: number, timeAt?: (f: number) => num
 		return f === 0 ? `${d.toLocaleDateString("en-AU", { day: "numeric", month: "short" })} ${hm}` : hm;
 	});
 }
+
+/**
+ * Screen y (CSS px, top = 0) of the bottom edge of a camera-facing disc (a
+ * sprite) of radius `r` whose centre sits at `centre` in view space (camera
+ * at the origin looking down -z). A sprite lies in a plane parallel to the
+ * screen, so its edge projects at the centre's depth: off-axis it is bigger
+ * on screen than its straight-line distance suggests. The vault name goes
+ * below this (SPEC-CLOUD "Project website").
+ */
+export function discBottomY(centre: { y: number; z: number }, r: number, fovDeg: number, height: number): number {
+	const depth = Math.max(1e-6, -centre.z);
+	const t = Math.tan(((fovDeg / 2) * Math.PI) / 180);
+	const ndc = (centre.y - r) / depth / t;
+	return ((1 - ndc) / 2) * height;
+}

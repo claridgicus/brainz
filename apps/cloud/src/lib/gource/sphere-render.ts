@@ -14,6 +14,7 @@ import { DONE, introFrame, type IntroFrame } from "./intro";
 import { DARK, sceneColor, withAlpha } from "./palette";
 import { SHELL_NAMES, SHELL_RADII, type Shell, type SpherePoint } from "./sphere-layout";
 import type { Playhead, SceneEvent } from "./timeline";
+import { discBottomY } from "./scene";
 
 /** An actor ready to draw: its world position is animated by the caller. */
 export interface SphereActor {
@@ -284,14 +285,18 @@ export class SphereRenderer {
 	}
 
 	/**
-	 * The centre disc's radius on screen (CSS px): the sprite is `vault.scale` world
-	 * units wide and its disc fills 84/128 of that half-width (see setCore).
+	 * Screen y (CSS px) of the centre disc's bottom edge, or null without an
+	 * icon. The sprite is `vault.scale` world units wide and its disc fills
+	 * 84/128 of that half-width (see setCore); it faces the camera, so the edge
+	 * is projected at the vault's view-space depth (`discBottomY`), which holds
+	 * off-axis too (after a zoom toward the pointer).
 	 */
-	coreRadiusPx(height = this.height): number {
-		if (!this.vault) return 0;
+	coreBottomY(height = this.height): number | null {
+		if (!this.vault) return null;
 		const r = (this.vault.scale.x / 2) * (84 / 128);
-		const dist = Math.max(1e-3, this.camera.position.length());
-		return (r * height) / (2 * Math.tan(((FOV / 2) * Math.PI) / 180) * dist);
+		this.camera.updateMatrixWorld();
+		const c = new THREE.Vector3(0, 0, 0).applyMatrix4(this.world.matrixWorld).applyMatrix4(this.camera.matrixWorldInverse);
+		return discBottomY(c, r, FOV, height);
 	}
 
 	/** Does the centre show an icon (else the vault name alone)? */
@@ -732,8 +737,9 @@ export class SphereRenderer {
 		// Beneath the icon, or alone at the centre (condensed caps) when there is none.
 		const rootX = ((this.projected.x + 1) / 2) * w;
 		const rootY = ((1 - this.projected.y) / 2) * h;
-		// Beneath the disc at any zoom: offset by the disc's projected radius (it grows as you fly in).
-		if (this.vault) label(this.rootLabel.toUpperCase(), rootX, rootY + this.coreRadiusPx(h) + 16, "800 13px Archivo, sans-serif", DARK.text);
+		// Beneath the disc at any zoom and anywhere on screen: below its projected bottom edge.
+		const discBottom = this.coreBottomY(h);
+		if (discBottom !== null) label(this.rootLabel.toUpperCase(), rootX, discBottom + 14, "800 13px Archivo, sans-serif", DARK.text);
 		else {
 			g.fontStretch = "condensed";
 			label(this.rootLabel.toUpperCase(), rootX, rootY, "850 17px Archivo, sans-serif", withAlpha(DARK.text, Math.max(0.05, this.intro.vault)));
