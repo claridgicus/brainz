@@ -63,6 +63,15 @@ describe("createApi", () => {
     expect(calls[1]).toEqual({ url: "/api/vaults/v-1/concepts/lead-scoring", method: "PUT" });
   });
 
+  it("reads the task event feed with since/limit and parses it", async () => {
+    const urls: string[] = [];
+    const page = { events: [{ at: "2026-12-01T00:00:00.000Z", task: "t", kind: "taken", by: "herdr:x" }], cursor: "tf1.do.1", hasMore: false };
+    const api = createApi(fetchStub((url) => (urls.push(url), jsonResponse(200, page))));
+    expect(await api.taskEvents("v-1", { since: "tf1.do.0", limit: 500 })).toEqual(page);
+    await api.taskEvents("v-1");
+    expect(urls).toEqual(["/api/vaults/v-1/task-events?since=tf1.do.0&limit=500", "/api/vaults/v-1/task-events"]);
+  });
+
   it("reads the keyword-index mode from the stats response header", async () => {
     const stats = { concepts: 2, edges: 1, products: [], tags: [], byType: {}, onboarded: false, openTasks: 0, embeddings: "unavailable" };
     const api = createApi(

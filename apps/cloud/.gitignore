@@ -6,3 +6,4 @@ build/
 dist/
 vite.config.ts.timestamp-*
 worker-configuration.d.ts
+bench/graph/shots/

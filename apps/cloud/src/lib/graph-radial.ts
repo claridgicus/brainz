@@ -55,6 +55,15 @@ export const RADIAL_MIN_AUTO_K = 0.11;
  */
 export const RADIAL_EXPAND_PX = 24;
 export const RADIAL_COLLAPSE_PX = 17;
+/**
+ * The zoom "jump to a concept" uses in the radial layout so the concept's
+ * wedge (footprint radius `R`) opens: past RADIAL_EXPAND_PX with room for the
+ * hysteresis, and never under the radial auto-open floor. (The force layout's
+ * `expandScaleFor` aims at OPEN_PX, far too deep for a thin radial wedge.)
+ */
+export function radialCentreScale(R: number, current: number, maxK = 8): number {
+	return Math.min(maxK, Math.max(current, RADIAL_MIN_AUTO_K, (RADIAL_EXPAND_PX * 1.25) / Math.max(1, R)));
+}
 /** Ring-1 (domain) marks grow to at least this screen radius (px) when zoomed far out, room allowing. */
 export const RING1_MIN_PX = 3.5;
 /** Theme tokens the domain sectors cycle through (tint + label colour). */
@@ -74,6 +83,12 @@ export type LayoutKind = "radial" | "force";
 /** Parse a stored layout choice; anything unknown → `radial` (the default). */
 export function parseLayoutKind(raw: string | null | undefined): LayoutKind {
 	return raw === "force" ? "force" : "radial";
+}
+/** The workspace's view: a Graph layout, or the Gource scene (SPEC-CLOUD "Gource mode"). */
+export type ViewKind = LayoutKind | "gource";
+/** Parse the stored `graph.layoutKind`; anything unknown → `radial`. */
+export function parseViewKind(raw: string | null | undefined): ViewKind {
+	return raw === "gource" ? "gource" : parseLayoutKind(raw);
 }
 
 type P = { x: number; y: number };

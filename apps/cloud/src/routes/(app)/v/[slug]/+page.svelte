@@ -11,15 +11,24 @@
 		type FilterMode,
 	} from "$lib/graph-view";
 	import {
-		parseLayoutKind,
+		parseViewKind,
 		placedRingCount,
 		vaultPathRows,
-		type LayoutKind,
 		type RadialLayout,
+		type ViewKind,
 	} from "$lib/graph-radial";
 	import ConceptEditor from "$lib/components/ConceptEditor.svelte";
 	import ConceptPanel from "$lib/components/ConceptPanel.svelte";
+	import EgoView from "$lib/components/EgoView.svelte";
+	import GourceScene from "$lib/components/GourceScene.svelte";
 	import Graph from "$lib/components/Graph.svelte";
+	import { egoIndex, nextTrail, type Hops } from "$lib/ego";
+	import { taskFeedSource } from "$lib/gource/history";
+	import { forCurrent } from "$lib/for-current";
+	import { hasWebGL } from "$lib/gource/sphere-render";
+	import { parseShare, shareQuery, wantsGource, type GourceShare } from "$lib/gource/share";
+	import { replaceState } from "$app/navigation";
+	import { page } from "$app/state";
 	import Mark from "$lib/components/Mark.svelte";
 	import Modal from "$lib/components/Modal.svelte";
 	import SearchBox from "$lib/components/SearchBox.svelte";
@@ -44,15 +53,23 @@
 	let graph = $state<GraphPayload>(data.graph);
 	// svelte-ignore state_referenced_locally
 	let stats = $state<VaultStats>(data.stats);
-	$effect(() => {
-		// Re-sync when navigating between vaults.
+	/** The vault `graph` belongs to: the Graph is keyed on it, so it never mounts on another vault's data. */
+	// svelte-ignore state_referenced_locally
+	let graphVaultId = $state<string>(data.vault.id);
+	$effect.pre(() => {
+		// Re-sync when navigating between vaults, before the DOM updates, so a
+		// vault switch never renders the new vault around the old graph.
 		graph = data.graph;
 		stats = data.stats;
+		graphVaultId = data.vault.id;
 	});
 
 	async function refresh() {
+		const id = vault.id;
 		try {
-			[graph, stats] = await Promise.all([api.graph(vault.id), api.stats(vault.id)]);
+			// Dropped if the user moved to another vault while it loaded.
+			const loaded = await forCurrent(id, () => vault.id, () => Promise.all([api.graph(id), api.stats(id)]));
+			if (loaded) [graph, stats] = loaded;
 		} catch {
 			/* keep showing the last good data */
 		}
@@ -66,7 +83,23 @@
 	// "Not accessed in N days" (SPEC.md "Last accessed"): the graph view shows
 	// only concepts nobody has read since then (never-accessed included).
 	let notAccessedDays = $state<number | null>(null);
-	const shownGraph = $derived(filterGraphNotAccessed(graph, notAccessedDays, Date.now()));
+	/** The filter's "now", re-read every minute so the cutoff doesn't go stale (Date.now() alone isn't reactive). */
+	let clockNow = $state(Date.now());
+	onMount(() => {
+		const tick = setInterval(() => (clockNow = Date.now()), 60_000);
+		return () => clearInterval(tick);
+	});
+	let lastShown: GraphPayload | null = null;
+	const shownGraph = $derived.by(() => {
+		const next = filterGraphNotAccessed(graph, notAccessedDays, notAccessedDays === null ? 0 : clockNow);
+		// The minute tick only matters when it changes which concepts pass:
+		// otherwise keep the same object so the graph doesn't re-lay out.
+		const prev = lastShown;
+		if (prev && next !== graph && prev.nodes.length === next.nodes.length && prev.nodes.every((n, i) => n === next.nodes[i])) return prev;
+		lastShown = next;
+		return next;
+	});
+	const shownIndex = $derived(new Map(shownGraph.nodes.map((n) => [n.id, n])));
 	const titleFor = (id: string): string => nodeById(id)?.title ?? id;
 
 	// -------------------------------------------------- concept-type registry
@@ -184,16 +217,63 @@
 	}
 
 	// ------------------------------------------------------------ layout
-	// Radial (vault-centred, domain sectors) is the default; Force stays a
-	// toggle. The choice is the account's view preference `graph.layoutKind`
-	// (account-wide: one choice across vaults), read synchronously from the
-	// prefs store so the server render already highlights the right layout.
-	// Radial is stored as no row.
-	let layoutKind = $state<LayoutKind>(parseLayoutKind(prefs.get("graph.layoutKind")));
-	function setLayoutKind(next: LayoutKind) {
-		layoutKind = next;
+	// Radial (vault-centred, domain sectors) is the default; Force and Gource
+	// are toggles. The choice is the account's view preference
+	// `graph.layoutKind` (account-wide: one choice across vaults), read
+	// synchronously from the prefs store so the server render already
+	// highlights the right layout. Radial is stored as no row. A shared
+	// Gource link (`?view=gource…`) opens Gource without changing the pref.
+	// svelte-ignore state_referenced_locally
+	let viewKind = $state<ViewKind>(wantsGource(page.url.searchParams) ? "gource" : parseViewKind(prefs.get("graph.layoutKind")));
+	function setViewKind(next: ViewKind) {
+		viewKind = next;
+		// The sphere has its own click view; the flat ego view never sits over it (decision-gource-sphere).
+		if (next === "gource") egoTrail = [];
 		if (next === "radial") prefs.remove("graph.layoutKind");
 		else prefs.set("graph.layoutKind", next);
+		if (next !== "gource") clearShareParams();
+	}
+	/** The Graph component's layout (Gource draws its own scene on the radial layout). */
+	const layoutKind = $derived(viewKind === "force" ? "force" : "radial");
+	/** Reduced motion: Gource falls back to the static radial view. */
+	let reducedMotion = $state(false);
+	onMount(() => {
+		const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+		reducedMotion = mq.matches;
+		const on = () => (reducedMotion = mq.matches);
+		mq.addEventListener("change", on);
+		return () => mq.removeEventListener("change", on);
+	});
+	/** The sphere needs WebGL; without it (or with reduced motion) Gource shows the static radial view. */
+	let webgl = $state(true);
+	onMount(() => (webgl = hasWebGL()));
+	const showGource = $derived(viewKind === "gource" && !reducedMotion && webgl);
+	/** The sphere's click view (decision-gource-sphere): it turns to face this concept and lights its links as arcs. */
+	let sphereFocus = $state<string | null>(null);
+	function focusSphere(id: string) {
+		if (!shownIndex.has(id)) return;
+		sphereFocus = id;
+		void select(id);
+	}
+	// svelte-ignore state_referenced_locally
+	let gourceInitial = $state<GourceShare>(parseShare(page.url.searchParams));
+	const gourceHistory = $derived.by(() => {
+		const id = vault.id;
+		return taskFeedSource((since, signal) => api.taskEvents(id, { since, limit: 500 }));
+	});
+	/** Keep the URL in step with the scene so the address bar is always shareable. */
+	function onGourceShare(s: GourceShare) {
+		const url = new URL(location.href);
+		for (const k of ["view", "mode", "from", "to", "t", "speed", "follow"]) url.searchParams.delete(k);
+		const q = new URLSearchParams(shareQuery(s));
+		for (const [k, v] of q) url.searchParams.set(k, v);
+		replaceState(url, page.state);
+	}
+	function clearShareParams() {
+		const url = new URL(location.href);
+		if (!url.searchParams.has("view")) return;
+		for (const k of ["view", "mode", "from", "to", "t", "speed", "follow"]) url.searchParams.delete(k);
+		replaceState(url, page.state);
 	}
 	/** The Graph's radial layout (null in Force), for the panel's path to the vault. */
 	let graphLayout = $state.raw<RadialLayout | null>(null);
@@ -210,12 +290,14 @@
 	let conceptLoading = $state(false);
 	let conceptError = $state<string | null>(null);
 
-	const selectedNode = $derived(selectedId ? (nodeById(selectedId) ?? null) : null);
+	// The panel reads the graph the view shows: a concept (or an edge to one)
+	// hidden by the "not accessed" filter isn't listed.
+	const selectedNode = $derived(selectedId ? (shownIndex.get(selectedId) ?? null) : null);
 	/** Radial: the selection's path to the vault, domain first (null in Force / unplaced → []). */
 	const vaultPath = $derived(vaultPathRows(radialLayout, graphLayoutFor, shownGraph, selectedId, nodeIndex));
 	const selectedEdges = $derived({
-		outgoing: selectedId ? graph.edges.filter((e) => e.from === selectedId) : [],
-		incoming: selectedId ? graph.edges.filter((e) => e.to === selectedId) : [],
+		outgoing: selectedId ? shownGraph.edges.filter((e) => e.from === selectedId && shownIndex.has(e.to)) : [],
+		incoming: selectedId ? shownGraph.edges.filter((e) => e.to === selectedId && shownIndex.has(e.from)) : [],
 	});
 
 	// The selected task's inherited decisions (SPEC.md "Decision flow"); best-effort.
@@ -235,6 +317,64 @@
 			/* reloading shows the truth */
 		}
 		await loadDecisions(id);
+	}
+
+	// ------------------------------------------------------------- ego view
+	// Clicking a concept in any layout re-centres on it (SPEC-CLOUD "Ego
+	// view"): neighbours on ring 1 by relation, the second hop on ring 2.
+	// Clicking a neighbour walks on; the breadcrumb or Esc returns.
+	let egoTrail = $state<string[]>([]);
+	let egoHops = $state<Hops>(1);
+	const egoCenter = $derived(egoTrail.length > 0 && shownIndex.has(egoTrail[egoTrail.length - 1]!) ? egoTrail[egoTrail.length - 1]! : null);
+	const egoIdx = $derived(egoIndex(shownGraph.nodes, shownGraph.edges));
+	function openEgo(id: string) {
+		if (!shownIndex.has(id)) return;
+		egoTrail = nextTrail(egoTrail, id);
+		void select(id);
+	}
+	// Moving to another vault on the same route (a client-side link) keeps
+	// this page component: everything that belongs to the old vault goes —
+	// the ego walk, the selection and panel, and a shared replay's window
+	// (Gource re-reads the new URL; it is keyed per vault, so it remounts).
+	// svelte-ignore state_referenced_locally
+	let shownVaultId = vault.id;
+	$effect.pre(() => {
+		const id = vault.id;
+		if (id === shownVaultId) return;
+		shownVaultId = id;
+		egoTrail = [];
+		sphereFocus = null;
+		selectedId = null;
+		concept = null;
+		conceptError = null;
+		gourceInitial = parseShare(page.url.searchParams);
+		// The old vault's ?focus is not this vault's (the Graph is keyed per vault and remounts).
+		initialFocus = null;
+	});
+
+	/** Leaving the sphere's click view: back out to the whole sphere, and drop ?focus like the ego view does. */
+	function exitSphereFocus() {
+		sphereFocus = null;
+		if (new URL(location.href).searchParams.has("focus")) {
+			const url = new URL(location.href);
+			url.searchParams.delete("focus");
+			replaceState(url, page.state);
+		}
+	}
+
+	function exitEgo() {
+		const last = egoCenter;
+		egoTrail = [];
+		// A reload shouldn't re-enter the ego view: drop ?focus from the address bar.
+		if (new URL(location.href).searchParams.has("focus")) {
+			const url = new URL(location.href);
+			url.searchParams.delete("focus");
+			replaceState(url, page.state);
+		}
+		// Back on the graph, focused and centred on the concept the walk ended
+		// on. Next frame, once the key or click that closed the view has run its
+		// course (the graph's own Escape clears focus).
+		if (last) requestAnimationFrame(() => graphRef?.focusOn(last));
 	}
 
 	async function select(id: string) {
@@ -260,6 +400,9 @@
 
 	function navigate(id: string) {
 		if (!nodeById(id)) return;
+		// On the sphere a link turns it to face the concept; in the 2D ego view it keeps walking.
+		if (showGource) return focusSphere(id);
+		if (egoCenter) return openEgo(id);
 		graphRef?.panTo(id);
 		void select(id);
 	}
@@ -270,15 +413,20 @@
 		decisions = null;
 	}
 
-	// `?focus=<id>` (the feature tree's "Open in graph"): open with that concept
-	// selected. The Graph focuses and centres it itself (`initialFocusId`).
+	// `?focus=<id>` (the feature tree's "Open in graph"): open straight into
+	// that concept's ego view, selected. The Graph underneath also focuses and
+	// centres it (`initialFocusId`), for when the ego view is closed.
 	// svelte-ignore state_referenced_locally
-	const initialFocus = data.focus && nodeById(data.focus) ? data.focus : null;
+	let initialFocus = $state<string | null>(data.focus && nodeById(data.focus) ? data.focus : null);
 	/** The e2e journey's "clicks are live" marker. */
 	let mounted = $state(false);
 	onMount(() => {
 		mounted = true;
-		if (initialFocus) void select(initialFocus);
+		if (initialFocus) {
+			// The sphere opens on its own click view; the 2D layouts on the ego view.
+			if (viewKind === "gource" && !reducedMotion && hasWebGL()) focusSphere(initialFocus);
+			else openEgo(initialFocus);
+		}
 	});
 
 	// --------------------------------------------------------------- editor
@@ -331,17 +479,26 @@
 			<button
 				type="button"
 				class="chip chip-layout"
-				class:active={layoutKind === "radial"}
-				aria-pressed={layoutKind === "radial"}
-				onclick={() => setLayoutKind("radial")}
+				class:active={viewKind === "gource"}
+				aria-pressed={viewKind === "gource"}
+				onclick={() => setViewKind("gource")}
+				title="Gource: the vault as a glowing tree that grows as concepts are created, with agents flying to what they touch. Live, or replay the history."
+				data-testid="layout-gource"
+			>Gource</button>
+			<button
+				type="button"
+				class="chip chip-layout"
+				class:active={viewKind === "radial"}
+				aria-pressed={viewKind === "radial"}
+				onclick={() => setViewKind("radial")}
 				title="Radial: the vault at the centre, domains on ring 1, every concept on the ring for its distance from a domain"
 			>Radial</button>
 			<button
 				type="button"
 				class="chip chip-layout"
-				class:active={layoutKind === "force"}
-				aria-pressed={layoutKind === "force"}
-				onclick={() => setLayoutKind("force")}
+				class:active={viewKind === "force"}
+				aria-pressed={viewKind === "force"}
+				onclick={() => setViewKind("force")}
 				title="Force: a force-directed layout clustered by link community"
 			>Force</button>
 		</div>
@@ -433,7 +590,34 @@
 						</button>
 					{/if}
 				</div>
+			{:else if showGource}
+				<!-- Client-only: the scene lays out and replays the whole vault, which
+				     the Worker's server render shouldn't spend CPU on. Keyed per vault
+				     so moving between vaults reloads the history. -->
+				{#if mounted}
+				{#key vault.id}
+				<GourceScene
+					graph={shownGraph}
+					{registry}
+					enabledTypes={filterMode === "manual" ? enabledTypes : null}
+					history={gourceHistory}
+					vaultName={vault.name}
+					{selectedId}
+					initial={gourceInitial}
+					onselect={focusSphere}
+					onsharechange={onGourceShare}
+					onstale={() => void refresh()}
+					knownIds={nodeIndex}
+					focusId={sphereFocus}
+					onunfocus={exitSphereFocus}
+				/>
+				{/key}
+				{:else}
+					<div class="gource-boot" data-testid="gource-scene" data-loaded="false"></div>
+				{/if}
 			{:else}
+				<!-- Keyed per vault: a same-route vault switch starts a fresh graph (focus, zoom, LOD). -->
+				{#key graphVaultId}
 				<Graph
 					bind:this={graphRef}
 					graph={shownGraph}
@@ -446,7 +630,7 @@
 					layout={layoutKind}
 					vaultName={vault.name}
 					initialFocusId={initialFocus}
-					onselect={(id) => void select(id)}
+					onselect={openEgo}
 					onlodchange={(types) => (lodVisibleTypes = types)}
 					onlayout={(l) => {
 						graphLayout = l;
@@ -454,9 +638,30 @@
 						graphLayoutFor = shownGraph;
 					}}
 				/>
+				{/key}
 			{/if}
 
-			<div class="statsbar">
+			{#if egoCenter && !showGource}
+				<EgoView
+					index={egoIdx}
+					center={egoCenter}
+					trail={egoTrail}
+					hops={egoHops}
+					{typeColors}
+					vaultName={vault.name}
+					onrecentre={openEgo}
+					onexit={exitEgo}
+					onhops={(h) => (egoHops = h)}
+				/>
+			{/if}
+
+			{#if viewKind === "gource" && (reducedMotion || !webgl)}
+				<p class="motion-note" role="status">
+					{reducedMotion ? "Reduced motion is on, so Gource shows the static radial view." : "This browser has no WebGL, so Gource shows the static radial view."}
+				</p>
+			{/if}
+
+			<div class="statsbar" class:hidden={showGource}>
 				<span>{stats.concepts} concepts · {stats.edges} edges{pendingCount > 0 ? ` · ${pendingCount} pending` : ""}{radialLayout
 						? ` · ${radialLayout.sectors.length} domain${radialLayout.sectors.length === 1 ? "" : "s"} · ${placedRingCount(radialLayout)} rings`
 						: ""}</span>
@@ -572,17 +777,14 @@
 		flex: none;
 	}
 
-	/* One row of type chips; it scrolls sideways rather than wrapping. */
+	/* Type chips wrap onto a second row on desktop, so none is clipped under
+	   "+ New concept" (with the Gource toggle the row no longer fits at 1440). */
 	.filters {
 		flex: 1 1 0;
 		min-width: 0;
 		display: flex;
 		gap: 4px;
-		flex-wrap: nowrap;
-		overflow-x: auto;
-		scrollbar-width: none;
-		mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
-		padding-right: 24px;
+		flex-wrap: wrap;
 	}
 	.chip {
 		flex: none;
@@ -739,8 +941,29 @@
 		padding: 6px 10px;
 		pointer-events: auto;
 	}
+	.gource-boot {
+		position: absolute;
+		inset: 0;
+		background: #070707;
+	}
+	.statsbar.hidden {
+		display: none;
+	}
 	.focus-chip {
 		cursor: pointer;
+	}
+	.motion-note {
+		position: absolute;
+		left: 14px;
+		top: 12px;
+		margin: 0;
+		font: 500 11px/1.3 var(--font-mono);
+		font-stretch: 85%;
+		color: var(--text-dim);
+		background: var(--bg-raised);
+		border: 1px solid var(--border);
+		border-radius: var(--radius);
+		padding: 6px 10px;
 	}
 
 	.modal-buttons {
@@ -756,9 +979,15 @@
 			flex: 1 1 auto;
 			max-width: none;
 		}
+		/* Phone: one row that scrolls sideways (wrapping would stack four rows). */
 		.filters {
 			order: 3;
 			flex: 1 0 100%;
+			flex-wrap: nowrap;
+			overflow-x: auto;
+			scrollbar-width: none;
+			mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
+			padding-right: 24px;
 		}
 	}
 	@media (max-width: 860px) {

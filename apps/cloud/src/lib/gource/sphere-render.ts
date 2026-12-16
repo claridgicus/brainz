@@ -1,0 +1,673 @@
+// The Gource sphere's renderer (SPEC-CLOUD "Gource mode"; decision-gource-
+// sphere): WebGL through three.js. Every concept is one vertex of a single
+// point cloud (per-vertex colour, size and alpha, updated in place), the tree
+// edges one line set, the shells faint wire spheres; the click view draws
+// arcs from the focused concept to each direct link. Labels, actor tags and
+// the exported video's HUD draw on a 2D overlay canvas above the WebGL one.
+
+import * as THREE from "three";
+import { Line2 } from "three/examples/jsm/lines/Line2.js";
+import { LineGeometry } from "three/examples/jsm/lines/LineGeometry.js";
+import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
+import { DARK, sceneColor, withAlpha } from "./palette";
+import { SHELL_NAMES, SHELL_RADII, type Shell, type SpherePoint } from "./sphere-layout";
+import type { Playhead, SceneEvent } from "./timeline";
+
+/** An actor ready to draw: its world position is animated by the caller. */
+export interface SphereActor {
+	name: string;
+	pos: THREE.Vector3;
+	beamTo: string | null;
+	verb: string | null;
+	alpha: number;
+	person: boolean;
+	followed: boolean;
+}
+
+export interface SphereFrame {
+	playhead: Playhead;
+	actors: readonly SphereActor[];
+	pulseWindow: number;
+	hoverId: string | null;
+	selectedId: string | null;
+	/** The click view's centre: its links light up as arcs, the rest dims. */
+	focusId: string | null;
+	now: number;
+	burnIn?: { title: string; subtitle: string; counters: Array<[string, string]> } | null;
+}
+
+// The scene's colours are Autopsy Plate's sRGB tokens, written straight to
+// the framebuffer by our own shaders: no linear conversion (it would darken them).
+THREE.ColorManagement.enabled = false;
+
+/** Most pulses drawn per frame (the newest win). */
+export const MAX_PULSES = 160;
+const FOV = 42;
+const OUTER = SHELL_RADII[2];
+
+const POINT_VS = `
+attribute float size;
+attribute float alpha;
+attribute vec3 tint;
+varying vec3 vTint;
+varying float vAlpha;
+uniform float scale;
+void main() {
+	vTint = tint;
+	vAlpha = alpha;
+	vec4 mv = modelViewMatrix * vec4(position, 1.0);
+	gl_PointSize = max(1.5, size * scale / -mv.z);
+	gl_Position = projectionMatrix * mv;
+}`;
+// The glow is computed, not sampled: a texture sampled across a point sprite
+// picks a mip level from gl_PointCoord's derivatives and can come out empty.
+const POINT_FS = `
+varying vec3 vTint;
+varying float vAlpha;
+void main() {
+	float d = length(gl_PointCoord - 0.5) * 2.0;
+	if (d > 1.0) discard;
+	float core = smoothstep(0.34, 0.18, d);
+	float halo = pow(1.0 - d, 2.4) * 0.5;
+	float a = max(core, halo);
+	gl_FragColor = vec4(vTint * (0.55 + 0.45 * core) + core * 0.25, a * vAlpha);
+}`;
+const LINE_VS = `
+attribute float alpha;
+attribute vec3 tint;
+varying vec3 vTint;
+varying float vAlpha;
+void main() {
+	vTint = tint;
+	vAlpha = alpha;
+	gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}`;
+const LINE_FS = `
+varying vec3 vTint;
+varying float vAlpha;
+void main() { gl_FragColor = vec4(vTint, vAlpha); }`;
+
+
+/** Is WebGL available here? (The page falls back to Radial when not.) */
+export function hasWebGL(): boolean {
+	if (typeof document === "undefined") return false;
+	try {
+		const c = document.createElement("canvas");
+		return !!(c.getContext("webgl2") ?? c.getContext("webgl"));
+	} catch {
+		return false;
+	}
+}
+
+/** Label boxes, first come first served. */
+class Boxes {
+	private b: Array<[number, number, number, number]> = [];
+	claim(x: number, y: number, w: number, h: number): boolean {
+		for (const [bx, by, bw, bh] of this.b) if (bx < x + w && x < bx + bw && by < y + h && y < by + bh) return false;
+		this.b.push([x, y, w, h]);
+		return true;
+	}
+}
+
+export class SphereRenderer {
+	readonly renderer: THREE.WebGLRenderer;
+	readonly scene = new THREE.Scene();
+	readonly camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 200);
+	/** Everything that rotates with the sphere. */
+	readonly world = new THREE.Group();
+	private readonly overlay: CanvasRenderingContext2D;
+	private points: SpherePoint[] = [];
+	private index = new Map<string, number>();
+	private palette: Record<string, string> = {};
+	private pointGeo = new THREE.BufferGeometry();
+	private lineGeo = new THREE.BufferGeometry();
+	private pointObj: THREE.Points | null = null;
+	private lineObj: THREE.LineSegments | null = null;
+	/** Per point: the line-vertex index of its tree edge (child end), or -1. */
+	private edgeOf: Int32Array = new Int32Array(0);
+	private readonly shellWires: THREE.LineSegments[] = [];
+	private readonly arcs = new THREE.Group();
+	private arcsFor: string | null = null;
+	private readonly beams: THREE.LineSegments;
+	private readonly beamGeo = new THREE.BufferGeometry();
+	private readonly pointMat: THREE.ShaderMaterial;
+	private vault: THREE.Sprite | null = null;
+	private width = 1;
+	private height = 1;
+	/** Camera distance from the centre, and its eased target. */
+	distance = 12;
+	private targetDistance = 12;
+	private targetQuat: THREE.Quaternion | null = null;
+	/** Camera pan (screen-aligned, world units at the centre). */
+	private pan = new THREE.Vector2(0, 0);
+	private readonly projected = new THREE.Vector3();
+	private screen: Float32Array = new Float32Array(0);
+	rootLabel = "Vault";
+	/** Screen rects (the HUD's boxes) labels, tags and orbs keep out of. */
+	avoid: Array<{ x: number; y: number; w: number; h: number }> = [];
+	/** The click view's shell (the depth buttons show it), null outside the click view. */
+	private focusShell: Shell | null = null;
+	/** Frames drawn (the bench reads it). */
+	frames = 0;
+
+	constructor(
+		readonly canvas: HTMLCanvasElement,
+		readonly overlayCanvas: HTMLCanvasElement,
+	) {
+		this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, preserveDrawingBuffer: false });
+		this.renderer.setClearColor(0x070707, 1);
+		this.overlay = overlayCanvas.getContext("2d")!;
+		this.scene.add(this.world);
+		this.pointMat = new THREE.ShaderMaterial({
+			uniforms: { scale: { value: 300 } },
+			vertexShader: POINT_VS,
+			fragmentShader: POINT_FS,
+			transparent: true,
+			depthWrite: false,
+			blending: THREE.AdditiveBlending,
+		});
+		SHELL_RADII.forEach((r) => {
+			const wire = new THREE.LineSegments(
+				new THREE.WireframeGeometry(new THREE.SphereGeometry(r, 40, 20)),
+				new THREE.LineBasicMaterial({ color: 0x2b2a28, transparent: true, opacity: 0.18, depthWrite: false }),
+			);
+			this.shellWires.push(wire);
+			this.world.add(wire);
+		});
+		this.world.add(this.arcs);
+		this.beams = new THREE.LineSegments(
+			this.beamGeo,
+			new THREE.ShaderMaterial({ vertexShader: LINE_VS, fragmentShader: LINE_FS, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }),
+		);
+		this.scene.add(this.beams);
+		this.world.rotation.set(0.38, -0.5, 0.06);
+	}
+
+	setMark(img: HTMLImageElement): void {
+		const make = () => {
+			const c = document.createElement("canvas");
+			c.width = c.height = 128;
+			const g = c.getContext("2d")!;
+			const bloom = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+			bloom.addColorStop(0, withAlpha(DARK.shell, 0.55));
+			bloom.addColorStop(1, withAlpha(DARK.shell, 0));
+			g.fillStyle = bloom;
+			g.fillRect(0, 0, 128, 128);
+			g.fillStyle = "#111111";
+			g.fillRect(40, 40, 48, 48);
+			g.strokeStyle = DARK.shell;
+			g.lineWidth = 2;
+			g.strokeRect(41, 41, 46, 46);
+			g.drawImage(img, 47, 47, 34, 34);
+			const tex = new THREE.CanvasTexture(c);
+			tex.colorSpace = THREE.SRGBColorSpace;
+			if (this.vault) this.world.remove(this.vault);
+			this.vault = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
+			this.vault.scale.set(0.85, 0.85, 0.85);
+			this.world.add(this.vault);
+		};
+		if (img.complete) make();
+		else img.onload = make;
+	}
+
+	resize(width: number, height: number, dpr: number): void {
+		this.width = Math.max(1, width);
+		this.height = Math.max(1, height);
+		this.renderer.setPixelRatio(dpr);
+		this.renderer.setSize(this.width, this.height, false);
+		this.overlayCanvas.width = Math.round(this.width * dpr);
+		this.overlayCanvas.height = Math.round(this.height * dpr);
+		this.camera.aspect = this.width / this.height;
+		this.camera.updateProjectionMatrix();
+		this.pointMat.uniforms["scale"]!.value = this.height * 0.42;
+		for (const c of this.arcs.children) ((c as Line2).material as LineMaterial).resolution.set(this.width, this.height);
+		const fit = this.fitDistance();
+		if (this.targetQuat === null && Math.abs(this.targetDistance - fit) > 0.01 && this.distance >= this.targetDistance - 0.01) this.targetDistance = fit;
+	}
+
+	/** The distance that frames the outer shell. */
+	fitDistance(): number {
+		const half = ((FOV / 2) * Math.PI) / 180;
+		const fov = Math.min(half, Math.atan(Math.tan(half) * this.camera.aspect));
+		return (OUTER * 1.12) / Math.sin(fov);
+	}
+
+	/** Load a scene (new layout or palette). */
+	setScene(points: readonly SpherePoint[], palette: Record<string, string>): void {
+		this.points = [...points];
+		this.index = new Map(this.points.map((p, i) => [p.id, i]));
+		this.palette = palette;
+		this.screen = new Float32Array(this.points.length * 3);
+		const n = this.points.length;
+		const pos = new Float32Array(n * 3);
+		const tint = new Float32Array(n * 3);
+		const c = new THREE.Color();
+		this.points.forEach((p, i) => {
+			pos.set([p.x, p.y, p.z], i * 3);
+			c.set(sceneColor(p.type, palette));
+			tint.set([c.r, c.g, c.b], i * 3);
+		});
+		this.pointGeo.dispose();
+		this.pointGeo = new THREE.BufferGeometry();
+		this.pointGeo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+		this.pointGeo.setAttribute("tint", new THREE.BufferAttribute(tint, 3));
+		this.pointGeo.setAttribute("size", new THREE.BufferAttribute(new Float32Array(n), 1).setUsage(THREE.DynamicDrawUsage));
+		this.pointGeo.setAttribute("alpha", new THREE.BufferAttribute(new Float32Array(n), 1).setUsage(THREE.DynamicDrawUsage));
+		this.pointGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), OUTER * 1.2);
+		if (this.pointObj) this.world.remove(this.pointObj);
+		this.pointObj = new THREE.Points(this.pointGeo, this.pointMat);
+		this.world.add(this.pointObj);
+
+		// Tree edges: a segment from each concept to its parent (the vault at 0,0,0).
+		const withParent = this.points.filter((p) => p.parent !== null);
+		const lp = new Float32Array(withParent.length * 6);
+		const lt = new Float32Array(withParent.length * 6);
+		this.edgeOf = new Int32Array(n).fill(-1);
+		withParent.forEach((p, k) => {
+			const q = p.parent === "@vault" ? { x: 0, y: 0, z: 0 } : (this.points[this.index.get(p.parent!) ?? -1] ?? { x: 0, y: 0, z: 0 });
+			lp.set([p.x, p.y, p.z, q.x, q.y, q.z], k * 6);
+			c.set(p.parent === "@vault" ? DARK.shell : sceneColor(p.type, palette));
+			lt.set([c.r, c.g, c.b, c.r, c.g, c.b], k * 6);
+			this.edgeOf[this.index.get(p.id)!] = k * 2;
+		});
+		this.lineGeo.dispose();
+		this.lineGeo = new THREE.BufferGeometry();
+		this.lineGeo.setAttribute("position", new THREE.BufferAttribute(lp, 3));
+		this.lineGeo.setAttribute("tint", new THREE.BufferAttribute(lt, 3));
+		this.lineGeo.setAttribute("alpha", new THREE.BufferAttribute(new Float32Array(withParent.length * 2), 1).setUsage(THREE.DynamicDrawUsage));
+		this.lineGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), OUTER * 1.2);
+		if (this.lineObj) this.world.remove(this.lineObj);
+		this.lineObj = new THREE.LineSegments(
+			this.lineGeo,
+			new THREE.ShaderMaterial({ vertexShader: LINE_VS, fragmentShader: LINE_FS, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }),
+		);
+		this.world.add(this.lineObj);
+		this.arcsFor = "\u0000"; // rebuild arcs against the new scene
+	}
+
+	point(id: string): SpherePoint | null {
+		const i = this.index.get(id);
+		return i === undefined ? null : this.points[i]!;
+	}
+
+	/** A concept's position in the scene (after the sphere's rotation). */
+	worldPos(id: string, out = new THREE.Vector3()): THREE.Vector3 | null {
+		if (id === "@vault") return out.set(0, 0, 0);
+		const p = this.point(id);
+		if (!p) return null;
+		return out.set(p.x, p.y, p.z).applyQuaternion(this.world.quaternion);
+	}
+
+	// ------------------------------------------------------------ navigation
+	/** Drag to rotate (screen px). */
+	rotateBy(dx: number, dy: number): void {
+		this.targetQuat = null;
+		const qx = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), dx * 0.006);
+		const qy = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), dy * 0.006);
+		this.world.quaternion.premultiply(qx).premultiply(qy);
+	}
+	/** Right-drag to pan (screen px). */
+	panBy(dx: number, dy: number): void {
+		const unit = (2 * this.distance * Math.tan(((FOV / 2) * Math.PI) / 180)) / this.height;
+		this.pan.x -= dx * unit;
+		this.pan.y += dy * unit;
+	}
+	/** Scroll to fly in or out (deltaY > 0 = out). */
+	zoomBy(deltaY: number): void {
+		const next = Math.max(0.6, Math.min(this.fitDistance() * 1.8, this.targetDistance * Math.exp(deltaY * 0.0012)));
+		// The pan is in world units: scale it with the distance so a pan's place on
+		// screen holds, and flying in also drifts it toward the centre.
+		this.pan.multiplyScalar((next / this.targetDistance) * (deltaY < 0 ? 0.9 : 1));
+		this.targetDistance = next;
+	}
+	/** Fly to the distance that shows `shell` (2 = the whole sphere). */
+	flyToShell(shell: Shell): void {
+		this.pan.set(0, 0);
+		this.targetDistance = shell === 2 ? this.fitDistance() : SHELL_RADII[(shell + 1) as 1 | 2] * 0.92;
+	}
+	/** Turn the sphere so `id` faces the camera, and fly in to its shell. */
+	face(id: string): void {
+		const p = this.point(id);
+		if (!p) return;
+		const dir = new THREE.Vector3(p.x, p.y, p.z).normalize();
+		// Face the camera, tipped up a little so the concept sits above the vault, not on it.
+		const facing = new THREE.Quaternion().setFromUnitVectors(dir, new THREE.Vector3(0, 0, 1));
+		this.targetQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -0.42).multiply(facing);
+		// One shell in: closer than the whole-sphere fit (the outer shells fade in draw()).
+		this.targetDistance = this.fitDistance() * (p.shell === 2 ? 0.8 : 0.66);
+		this.pan.set(0, 0);
+	}
+	/** Back out to the whole sphere. */
+	unfocus(): void {
+		this.targetQuat = null;
+		this.pan.set(0, 0);
+		this.targetDistance = this.fitDistance();
+	}
+	/** Which shell the camera is looking at (for the depth buttons). */
+	shellInView(): Shell {
+		if (this.focusShell !== null) return this.focusShell;
+		if (this.distance > OUTER * 1.05) return 2;
+		if (this.distance > SHELL_RADII[1] * 1.02) return 1;
+		return 0;
+	}
+	/** Follow a world point (an actor): keep it near the centre. */
+	follow(p: THREE.Vector3 | null, dt: number): void {
+		if (!p) return;
+		const f = 1 - Math.pow(0.5, dt / 400);
+		this.pan.x += (p.x - this.pan.x) * f * 0.5;
+		this.pan.y += (p.y - this.pan.y) * f * 0.5;
+	}
+
+	private step(dt: number): void {
+		const f = 1 - Math.pow(0.5, dt / 260);
+		this.distance += (this.targetDistance - this.distance) * f;
+		if (this.targetQuat) {
+			this.world.quaternion.slerp(this.targetQuat, f);
+			if (this.world.quaternion.angleTo(this.targetQuat) < 0.002) this.world.quaternion.copy(this.targetQuat);
+		}
+		this.camera.position.set(this.pan.x, this.pan.y, this.distance);
+		this.camera.lookAt(this.pan.x, this.pan.y, 0);
+	}
+
+	/** Opacity of a shell at the current camera distance: shells the camera is inside fade. */
+	private shellFade(shell: Shell): number {
+		const r = SHELL_RADII[shell];
+		return Math.max(0.06, Math.min(1, (this.distance - r * 0.98) / (r * 0.5)));
+	}
+
+	// ------------------------------------------------------------ picking
+	/** The grown concept under a screen point, nearest the camera first. */
+	pick(sx: number, sy: number, ph: Playhead): string | null {
+		let best: string | null = null;
+		let bestScore = Number.POSITIVE_INFINITY;
+		for (let i = 0; i < this.points.length; i++) {
+			const p = this.points[i]!;
+			if (!ph.isBorn(p.id) || this.shellFade(p.shell) < 0.3) continue;
+			const x = this.screen[i * 3]!, y = this.screen[i * 3 + 1]!, z = this.screen[i * 3 + 2]!;
+			if (z > 1) continue;
+			const d = Math.hypot(x - sx, y - sy);
+			const reach = p.shell === 0 ? 14 : p.shell === 1 ? 10 : 7;
+			if (d > reach) continue;
+			const score = d + z * 20;
+			if (score < bestScore) (bestScore = score), (best = p.id);
+		}
+		return best;
+	}
+
+	// ------------------------------------------------------------ draw
+	private buildArcs(focus: string | null, neighbours: ReadonlySet<string>, treeLinks: ReadonlySet<string>): void {
+		if (this.arcsFor === focus) return;
+		this.arcsFor = focus;
+		this.arcNeighbours = focus ? neighbours : new Set();
+		for (const child of [...this.arcs.children]) {
+			this.arcs.remove(child);
+			(child as Line2).geometry.dispose();
+			((child as Line2).material as LineMaterial).dispose();
+		}
+		const f = focus ? this.point(focus) : null;
+		if (!f) return;
+		const a = new THREE.Vector3(f.x, f.y, f.z);
+		for (const id of neighbours) {
+			const q = id === "@vault" ? { x: 0, y: 0, z: 0 } : this.point(id);
+			if (!q) continue;
+			const b = new THREE.Vector3(q.x, q.y, q.z);
+			const mid = a.clone().add(b).multiplyScalar(0.5);
+			const lift = (mid.length() < 1e-3 ? a.clone() : mid.clone()).normalize().multiplyScalar(Math.max(a.length(), b.length()) * 1.06 + a.distanceTo(b) * 0.16);
+			const pts = new THREE.QuadraticBezierCurve3(a, lift, b).getPoints(36);
+			const tree = treeLinks.has(id);
+			// Thick, normally blended arcs: saturated pink (tree links) and violet (cross links), as in mock C.
+			const geo = new LineGeometry();
+			geo.setPositions(pts.flatMap((p) => [p.x, p.y, p.z]));
+			// LineMaterial encodes its output to sRGB; colour management is off, so hand it the
+			// token in linear space or it comes out one sRGB step too pale.
+			const color = new THREE.Color(tree ? DARK.accent : "#a594f9").convertSRGBToLinear();
+			const mat = new LineMaterial({ color, linewidth: tree ? 2.6 : 2, transparent: true, opacity: 0.92, depthWrite: false });
+			mat.resolution.set(this.width, this.height);
+			this.arcs.add(new Line2(geo, mat));
+		}
+	}
+
+	draw(o: SphereFrame, dt: number, neighbours: ReadonlySet<string>, treeLinks: ReadonlySet<string>): void {
+		this.step(dt);
+		const ph = o.playhead;
+		const size = this.pointGeo.getAttribute("size") as THREE.BufferAttribute;
+		const alpha = this.pointGeo.getAttribute("alpha") as THREE.BufferAttribute;
+		const lineAlpha = this.lineGeo.getAttribute("alpha") as THREE.BufferAttribute | undefined;
+		const focus = o.focusId && this.index.has(o.focusId) ? o.focusId : null;
+		this.focusShell = focus ? this.point(focus)!.shell : null;
+		const fshell = focus ? this.point(focus)!.shell : 2;
+		// Flown in one shell: the shells outside the focused concept's fade back.
+		const fades = ([0, 1, 2] as const).map((sh) => this.shellFade(sh) * (focus && sh > fshell ? 0.12 : 1));
+		for (let i = 0; i < this.points.length; i++) {
+			const p = this.points[i]!;
+			const born = ph.isBorn(p.id);
+			const lit = !focus || p.id === focus || neighbours.has(p.id);
+			const a = born ? fades[p.shell]! * (lit ? 1 : 0.16) : 0;
+			const s = (p.shell === 0 ? 1.5 : p.shell === 1 ? 0.85 : 0.52) * (focus && lit ? 1.4 : 1) * (p.id === o.selectedId || p.id === o.hoverId ? 1.8 : 1);
+			size.array[i] = s;
+			alpha.array[i] = a;
+			const e = this.edgeOf[i]!;
+			if (lineAlpha && e >= 0) {
+				const la = born ? fades[p.shell]! * (focus ? (lit && (p.id === focus || treeLinks.has(p.id)) ? 0.5 : 0.025) : p.shell === 0 ? 0.5 : p.shell === 1 ? 0.13 : 0.06) : 0;
+				lineAlpha.array[e] = la;
+				lineAlpha.array[e + 1] = la;
+			}
+		}
+		// Pulses: touches inside the window swell and brighten, the newest first.
+		const stream = ph.timeline.stream;
+		const first = ph.recentStart(o.pulseWindow);
+		for (let k = ph.cursor - 1, drawn = 0; k >= first && drawn < MAX_PULSES; k--) {
+			const ev: SceneEvent = stream[k]!;
+			const i = this.index.get(ev.concept);
+			if (i === undefined || !ph.isBorn(ev.concept)) continue;
+			const win = ev.kind === "born" ? o.pulseWindow * 0.45 : o.pulseWindow;
+			const f = (ph.t - ev.at) / Math.max(1, win);
+			if (f < 0 || f > 1) continue;
+			drawn++;
+			size.array[i] = (size.array[i] as number) * (1 + (1 - f) * (ev.kind === "born" ? 0.6 : 1.1));
+			alpha.array[i] = Math.min(1, (alpha.array[i] as number) + (1 - f) * 0.4);
+		}
+		size.needsUpdate = true;
+		alpha.needsUpdate = true;
+		if (lineAlpha) lineAlpha.needsUpdate = true;
+		this.shellWires.forEach((w, i) => ((w.material as THREE.LineBasicMaterial).opacity = 0.16 * fades[i as Shell]!));
+		this.buildArcs(focus, neighbours, treeLinks);
+
+		// Actors' beams (scene space, not rotating with the sphere: actors fly in it).
+		const beamPos: number[] = [];
+		const beamTint: number[] = [];
+		const beamAlpha: number[] = [];
+		const tmp = new THREE.Vector3();
+		const c = new THREE.Color();
+		for (const a of o.actors) {
+			if (!a.beamTo || a.alpha <= 0.01 || !ph.isBorn(a.beamTo)) continue;
+			const t = this.worldPos(a.beamTo, tmp);
+			if (!t) continue;
+			c.set(a.person ? DARK.text : DARK.live);
+			beamPos.push(a.pos.x, a.pos.y, a.pos.z, t.x, t.y, t.z);
+			beamTint.push(c.r, c.g, c.b, c.r, c.g, c.b);
+			beamAlpha.push(0.95 * a.alpha, 0.2 * a.alpha);
+		}
+		this.beamGeo.setAttribute("position", new THREE.Float32BufferAttribute(beamPos, 3));
+		this.beamGeo.setAttribute("tint", new THREE.Float32BufferAttribute(beamTint, 3));
+		this.beamGeo.setAttribute("alpha", new THREE.Float32BufferAttribute(beamAlpha, 1));
+
+		this.renderer.render(this.scene, this.camera);
+		this.frames++;
+		this.drawOverlay(o, fades);
+	}
+
+	/** Labels, actor orbs and tags, and (recording) the HUD, on the 2D overlay. */
+	private drawOverlay(o: SphereFrame, fades: number[]): void {
+		const g = this.overlay;
+		const w = this.width, h = this.height;
+		const dpr = this.overlayCanvas.width / w;
+		g.setTransform(dpr, 0, 0, dpr, 0, 0);
+		g.clearRect(0, 0, w, h);
+		// Project every point once (picking reuses it).
+		const m = this.world.matrixWorld;
+		this.world.updateMatrixWorld();
+		for (let i = 0; i < this.points.length; i++) {
+			const p = this.points[i]!;
+			this.projected.set(p.x, p.y, p.z).applyMatrix4(m).project(this.camera);
+			this.screen[i * 3] = ((this.projected.x + 1) / 2) * w;
+			this.screen[i * 3 + 1] = ((1 - this.projected.y) / 2) * h;
+			this.screen[i * 3 + 2] = this.projected.z;
+		}
+		const ph = o.playhead;
+		const boxes = new Boxes();
+		for (const r of this.avoid) boxes.claim(r.x, r.y, r.w, r.h);
+		const inHud = (x: number, y: number, pad: number) => this.avoid.some((r) => x + pad > r.x && x - pad < r.x + r.w && y + pad > r.y && y - pad < r.y + r.h);
+		g.textBaseline = "middle";
+		g.lineJoin = "round";
+		const label = (text: string, x: number, y: number, font: string, color: string): void => {
+			g.font = font;
+			g.textAlign = "center";
+			const tw = g.measureText(text).width;
+			const cx = Math.max(tw / 2 + 4, Math.min(w - tw / 2 - 4, x));
+			if (!boxes.claim(cx - tw / 2 - 3, y - 9, tw + 6, 18)) return;
+			g.lineWidth = 4;
+			g.strokeStyle = "#070707";
+			g.strokeText(text, cx, y);
+			g.fillStyle = color;
+			g.fillText(text, cx, y);
+		};
+		// The vault's name first: it always shows.
+		this.projected.set(0, 0, 0).project(this.camera);
+		label(this.rootLabel.toUpperCase(), ((this.projected.x + 1) / 2) * w, ((1 - this.projected.y) / 2) * h + 30, "800 13px Archivo, sans-serif", DARK.text);
+		const at = (id: string): [number, number, number] | null => {
+			const i = this.index.get(id);
+			if (i === undefined) return null;
+			return [this.screen[i * 3]!, this.screen[i * 3 + 1]!, this.screen[i * 3 + 2]!];
+		};
+		const short = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
+		// The vault, the focused / selected / hovered concepts, then domains (nearest first).
+		for (const [id, color] of [
+			[o.focusId, DARK.accent],
+			[o.selectedId, DARK.accent],
+			[o.hoverId, DARK.text],
+		] as const) {
+			const s = id ? at(id) : null;
+			if (s && s[2] < 1 && ph.isBorn(id!)) label(short(this.point(id!)!.title, 40), s[0], s[1] - 16, "700 12.5px Archivo, sans-serif", color);
+		}
+		const domains = this.points.filter((p) => p.shell === 0 && ph.isBorn(p.id)).map((p) => ({ p, s: at(p.id)! })).filter((d) => d.s[2] < 1).sort((a, b) => a.s[2] - b.s[2]);
+		for (const { p, s } of domains) if (fades[0]! > 0.3 && (!o.focusId || this.arcNeighbours.has(p.id))) label(short(p.title, 28).toUpperCase(), s[0], s[1] - 15, "800 12px Archivo, sans-serif", DARK.text);
+		if (o.focusId) {
+			let n = 0;
+			for (const p of this.points) {
+				if (n >= 14 || p.id === o.focusId || p.shell === 0) continue;
+				if (!this.arcsHas(p.id)) continue;
+				const s = at(p.id);
+				if (s && s[2] < 1) (label(short(p.title, 30), s[0], s[1] - 13, "500 11px Archivo, sans-serif", DARK.dim), n++);
+			}
+		}
+		// Actors: an orb, a mono tag and a caption (the beam is drawn in WebGL).
+		for (const a of o.actors) {
+			if (a.alpha <= 0.01) continue;
+			this.projected.copy(a.pos).project(this.camera);
+			if (this.projected.z > 1) continue;
+			const x = ((this.projected.x + 1) / 2) * w, y = ((1 - this.projected.y) / 2) * h;
+			if (y < 12 || y > h - 12 || x < 12 || x > w - 12 || inHud(x, y, 12)) continue;
+			const hue = a.person ? DARK.text : DARK.live;
+			g.globalAlpha = a.alpha;
+			const glow = g.createRadialGradient(x, y, 0, x, y, 20);
+			glow.addColorStop(0, withAlpha(hue, 0.5));
+			glow.addColorStop(1, withAlpha(hue, 0));
+			g.fillStyle = glow;
+			g.fillRect(x - 20, y - 20, 40, 40);
+			g.fillStyle = hue;
+			g.beginPath();
+			g.arc(x, y, a.person ? 9 : 6, 0, Math.PI * 2);
+			g.fill();
+			g.strokeStyle = "#070707";
+			g.lineWidth = 2;
+			g.stroke();
+			if (a.person) {
+				g.fillStyle = "#111111";
+				g.font = "800 10px Archivo, sans-serif";
+				g.textAlign = "center";
+				g.fillText((a.name.trim()[0] ?? "?").toUpperCase(), x, y + 0.5);
+			}
+			if (a.followed) {
+				g.strokeStyle = DARK.accent;
+				g.lineWidth = 1.5;
+				g.setLineDash([3, 3]);
+				g.beginPath();
+				g.arc(x, y, 15, 0, Math.PI * 2);
+				g.stroke();
+				g.setLineDash([]);
+			}
+			g.font = "500 10.5px 'Martian Mono', monospace";
+			g.textAlign = "left";
+			const tw = g.measureText(a.name).width;
+			const lx = x + 13 + tw + 10 > w - 4 ? x - 13 - tw - 10 : x + 13;
+			if (!boxes.claim(lx - 1, y - 9, tw + 12, 18)) {
+				g.globalAlpha = 1;
+				continue;
+			}
+			g.fillStyle = "rgba(11,11,10,0.82)";
+			g.fillRect(lx, y - 9, tw + 10, 18);
+			g.strokeStyle = withAlpha(hue, 0.45);
+			g.lineWidth = 1;
+			g.strokeRect(lx + 0.5, y - 8.5, tw + 9, 17);
+			g.fillStyle = hue;
+			g.fillText(a.name, lx + 5, y + 0.5);
+			const target = a.beamTo ? this.point(a.beamTo) : null;
+			if (target && a.verb) {
+				g.font = "600 11px Archivo, sans-serif";
+				const cap = `${a.verb} · ${short(target.title, 30)}`;
+				const cw = g.measureText(cap).width;
+				const cx = Math.max(4, Math.min(w - cw - 4, lx + 5));
+				if (boxes.claim(cx - 2, y + 9, cw + 4, 16)) {
+					g.lineWidth = 3;
+					g.strokeStyle = "#070707";
+					g.strokeText(cap, cx, y + 17);
+					g.fillStyle = DARK.dim;
+					g.fillText(cap, cx, y + 17);
+				}
+			}
+			g.globalAlpha = 1;
+		}
+		if (o.burnIn) this.drawBurnIn(o.burnIn);
+	}
+
+	private arcsHas(id: string): boolean {
+		return this.arcs.children.length > 0 && this.arcNeighbours.has(id);
+	}
+	/** The neighbour set the current arcs were built for (labels read it). */
+	arcNeighbours: ReadonlySet<string> = new Set();
+
+	private drawBurnIn(b: NonNullable<SphereFrame["burnIn"]>): void {
+		const g = this.overlay;
+		g.textAlign = "left";
+		g.textBaseline = "alphabetic";
+		g.fillStyle = DARK.text;
+		g.font = "850 48px Archivo, sans-serif";
+		g.fillText(b.title.toUpperCase(), 24, 64);
+		g.fillStyle = DARK.dim;
+		g.font = "500 13px 'Martian Mono', monospace";
+		g.fillText(b.subtitle, 24, 88);
+		let x = this.width - 24;
+		g.textAlign = "right";
+		for (const [value, name] of [...b.counters].reverse()) {
+			g.font = "500 11px 'Martian Mono', monospace";
+			const nw = g.measureText(name).width;
+			g.fillStyle = DARK.dim;
+			g.fillText(name, x, 70);
+			g.font = "800 24px Archivo, sans-serif";
+			g.fillStyle = DARK.text;
+			g.fillText(value, x, 50);
+			x -= Math.max(nw, g.measureText(value).width) + 28;
+		}
+	}
+
+	/** Shell names for the depth buttons. */
+	static readonly shellNames = SHELL_NAMES;
+
+	dispose(): void {
+		this.pointGeo.dispose();
+		this.lineGeo.dispose();
+		this.beamGeo.dispose();
+		this.renderer.dispose();
+	}
+}

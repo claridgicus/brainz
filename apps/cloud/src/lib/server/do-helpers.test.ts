@@ -108,6 +108,22 @@ describe("buildGraphPayload", () => {
     expect(b?.degree).toBe(2); // a→b + self-loop (once)
   });
 
+  it("carries createdAt/updatedAt for the Gource replay, omitting them when unknown", () => {
+    const payload = buildGraphPayload(
+      [meta("a", { createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-02T00:00:00.000Z" }), meta("b")],
+      [],
+    );
+    expect(graphResponseSchema.safeParse(payload).success).toBe(true);
+    expect(payload.nodes[0]).toMatchObject({ createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-02T00:00:00.000Z" });
+    expect("createdAt" in payload.nodes[1]!).toBe(false);
+  });
+
+  it("carries a task's status and claimant", () => {
+    const payload = buildGraphPayload([meta("t", { type: "task", taskStatus: "taken", takenBy: "herdr:x" })], []);
+    expect(graphResponseSchema.safeParse(payload).success).toBe(true);
+    expect(payload.nodes[0]).toMatchObject({ taskStatus: "taken", takenBy: "herdr:x" });
+  });
+
   it("returns empty payload for an empty vault", () => {
     const payload = buildGraphPayload([], []);
     expect(payload).toEqual({ nodes: [], edges: [] });

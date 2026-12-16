@@ -571,8 +571,9 @@ async function featuresTreeBrowserSteps() {
   const chip = await browserUntil(`document.querySelector('.scope-chip')?.dataset.scope ?? ''`);
   step("browser: Show on board opens the board scoped to the node", chip === "checkout-epic", chip ?? "(timed out)");
 
-  // "Open in graph" lands on the graph workspace with the node selected,
-  // sticky-focused and centred (the workspace reads ?focus=).
+  // "Open in graph" lands on the graph workspace in the node's ego view, with
+  // the node selected; Esc returns to the graph, focused and centred on it
+  // (the workspace reads ?focus=).
   agentBrowser(["open", featuresUrl]);
   const again = await browserUntil(hydratedExpr);
   step("browser: the features tree hydrates again", again !== null, again === null ? browserDiagnostics() : "");
@@ -597,21 +598,107 @@ async function featuresTreeBrowserSteps() {
     const off = Math.hypot(a.x + a.width / 2 - (b.x + b.width / 2), a.y + a.height / 2 - (b.y + b.height / 2));
     return off < 60 ? 'centred' : '';
   })()`;
+  const egoOpen = await browserUntil(`(() => { const e = document.querySelector('[data-testid="ego-view"]');
+    return e?.dataset.center === 'checkout-epic' && document.querySelector('aside.panel h2')?.textContent?.trim() === 'Checkout v2' ? 'ego' : ''; })()`);
+  step("browser: Open in graph opens the node's ego view with the panel", egoOpen === "ego", egoOpen ?? browserDiagnostics());
+  // An open modal owns Escape: it closes, the ego view stays.
+  agentBrowser(["eval", `[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '+ New concept')?.click()`]);
+  const modalOpen = await browserUntil(`document.querySelector('[aria-modal="true"]') ? 'open' : ''`);
+  agentBrowser(["eval", `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`]);
+  const modalFirst = await browserUntil(`!document.querySelector('[aria-modal="true"]') && document.querySelector('[data-testid="ego-view"]') ? 'modal-closed' : ''`);
+  step("browser: Esc with the editor open closes the editor, not the ego view", modalOpen === "open" && modalFirst === "modal-closed", `${modalOpen} ${modalFirst ?? browserDiagnostics()}`);
+  agentBrowser(["eval", `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`]);
   const focused = await browserUntil(focusedExpr);
-  step("browser: Open in graph selects, focuses and centres the node", focused === "centred", focused ?? browserDiagnostics());
+  const whyNot = () =>
+    agentBrowser(["eval", `JSON.stringify({ ego: !!document.querySelector('[data-testid="ego-view"]'), title: document.querySelector('aside.panel h2')?.textContent?.trim() ?? null,
+      focused: document.querySelector('svg g.node.focused')?.dataset.id ?? null, nodes: document.querySelectorAll('svg g.node').length,
+      off: (() => { const g = document.querySelector('svg g.node.focused'); const svg = g?.ownerSVGElement; if (!g || !svg) return null; const a = g.getBoundingClientRect(), b = svg.getBoundingClientRect(); return Math.round(Math.hypot(a.x + a.width / 2 - (b.x + b.width / 2), a.y + a.height / 2 - (b.y + b.height / 2))); })() })`]);
+  step("browser: Esc leaves the ego view for the graph, focused and centred on the node", focused === "centred", focused ?? `${whyNot()} ${browserDiagnostics()}`);
+  const noFocusParam = await browserUntil(`new URLSearchParams(location.search).has('focus') ? '' : 'dropped'`);
+  step("browser: leaving the ego view drops ?focus from the address bar", noFocusParam === "dropped", noFocusParam ?? browserDiagnostics());
+
+  // Gource: the third layout reads the vault's real task feed and is stored as graph.layoutKind.
+  agentBrowser(["eval", `document.querySelector('[data-testid="layout-gource"]')?.click()`]);
+  // The sphere is WebGL: a browser without it gets the static radial view and says why.
+  const gource = await browserUntil(`(() => { const g = document.querySelector('[data-testid="gource-scene"]');
+    if (g?.dataset.loaded === 'true' && Number(g.dataset.concepts) > 0) return 'sphere:' + g.dataset.concepts;
+    return /no WebGL/.test(document.querySelector('.motion-note')?.textContent ?? '') ? 'fallback:no-webgl' : ''; })()`);
+  step("browser: Gource loads the vault's history on the sphere (or falls back to radial without WebGL)", gource !== null, gource ?? browserDiagnostics());
+  const gourcePref = await prefsUntil((p) => p["graph.layoutKind"] === "gource");
+  step("browser: choosing Gource stores graph.layoutKind", gourcePref !== null, JSON.stringify(gourcePref));
+  const stillDropped = await browserUntil(`new URLSearchParams(location.search).has('focus') ? '' : 'dropped'`);
+  step("browser: a later layout switch doesn't write the dropped ?focus back", stillDropped === "dropped", stillDropped ?? `${await browserUntil("location.search")}`);
 
   // The Radial/Force toggle is the account pref graph.layoutKind: Force reaches
   // GET /api/prefs, the next server render already highlights it, and Radial
   // (the default) clears the row.
-  agentBrowser(["eval", `document.querySelector('[data-testid="layout-toggle"] button:nth-child(2)')?.click()`]);
+  agentBrowser(["eval", `document.querySelector('[data-testid="layout-toggle"] button:nth-child(3)')?.click()`]);
   const forced = await prefsUntil((p) => p["graph.layoutKind"] === "force");
   step("browser: choosing Force stores graph.layoutKind in the account's prefs", forced !== null, JSON.stringify(forced));
   const ssr = await api("GET", "/v/ui-vault");
   const forceOn = typeof ssr.text === "string" && /aria-pressed="true"[^>]*>\s*Force/.test(ssr.text.replace(/<!--[^>]*-->/g, ""));
   step("SSR: the workspace renders the stored layout (Force highlighted on first paint)", ssr.status === 200 && forceOn, `status ${ssr.status}`);
-  agentBrowser(["eval", `document.querySelector('[data-testid="layout-toggle"] button:nth-child(1)')?.click()`]);
+  agentBrowser(["eval", `document.querySelector('[data-testid="layout-toggle"] button:nth-child(2)')?.click()`]);
   const cleared = await prefsUntil((p) => !("graph.layoutKind" in p));
   step("browser: back to Radial (the default) clears the pref", cleared !== null, JSON.stringify(cleared));
+
+  // The flat ego view never sits over the sphere: open it in Radial, switch to Gource.
+  agentBrowser(["open", `${BASE}/v/ui-vault?focus=checkout-epic`]);
+  const egoFirst = await browserUntil(`document.querySelector('.workspace')?.dataset.hydrated === 'true' && document.querySelector('[data-testid="ego-view"]')?.dataset.center === 'checkout-epic' ? 'ego' : ''`);
+  agentBrowser(["eval", `document.querySelector('[data-testid="layout-gource"]')?.click()`]);
+  const overSphere = await browserUntil(`(() => { const g = document.querySelector('[data-testid="gource-scene"]');
+    if (g?.dataset.loaded === 'true') return document.querySelector('[data-testid="ego-view"]') ? 'ego-over-sphere' : 'sphere-clear';
+    return /no WebGL/.test(document.querySelector('.motion-note')?.textContent ?? '') ? 'fallback' : ''; })()`);
+  step("browser: switching to Gource closes the flat ego view (the sphere has its own click view)", egoFirst === "ego" && (overSphere === "sphere-clear" || overSphere === "fallback"), `${egoFirst} → ${overSphere ?? browserDiagnostics()}`);
+  agentBrowser(["eval", `document.querySelector('[data-testid="layout-toggle"] button:nth-child(2)')?.click()`]);
+  await prefsUntil((p) => !("graph.layoutKind" in p));
+
+  // Moving to another vault by a client-side link (same route) resets the ego
+  // walk, the panel and a shared replay's window: none of it belongs there.
+  // A throwaway vault, deleted after so later vault counts are unchanged.
+  const other = await api("POST", "/api/vaults", { body: { name: "Switch Vault", slug: "switch-vault" } });
+  const otherId = other.json?.id;
+  if (otherId) await api("POST", `/api/vaults/${otherId}/concepts`, { body: { title: "Switch concept", body: "A concept in another vault." } });
+  agentBrowser(["open", `${BASE}/v/ui-vault?focus=checkout-epic&view=gource&mode=replay&speed=1000&from=2026-01-01T00:00:00.000Z&to=2026-01-01T00:00:01.000Z`]);
+  // With WebGL, ?focus opens the sphere's click view; without it, the radial fallback's ego view.
+  const before = await browserUntil(`(() => { if (document.querySelector('.workspace')?.dataset.hydrated !== 'true') return '';
+    const g = document.querySelector('[data-testid="gource-scene"]');
+    if (g?.dataset.mode === 'replay' && g.dataset.focus === 'checkout-epic') return 'sphere';
+    return /no WebGL/.test(document.querySelector('.motion-note')?.textContent ?? '') && document.querySelector('[data-testid="ego-view"]')?.dataset.center === 'checkout-epic' ? 'fallback' : ''; })()`);
+  step("browser: a shared replay link with ?focus opens Gource in replay, focused on the concept", before === "sphere" || before === "fallback", before ?? browserDiagnostics());
+  agentBrowser(["eval", `(() => { const a = document.createElement('a'); a.href = '/v/switch-vault'; a.textContent = 'switch'; document.body.append(a); a.click(); })()`]);
+  const after = await browserUntil(`(() => { if (location.pathname !== '/v/switch-vault' || document.querySelector('.workspace')?.dataset.hydrated !== 'true') return '';
+    const g = document.querySelector('[data-testid="gource-scene"]');
+    const common = ['ego=' + (document.querySelector('[data-testid="ego-view"]') ? 1 : 0), 'panel=' + (document.querySelector('aside.panel') ? 1 : 0)];
+    if (g) return g.dataset.loaded === 'true' ? [...common, 'focus=' + (g.dataset.focus || '-'), 'mode=' + g.dataset.mode, 'concepts=' + g.dataset.concepts].join(' ') : '';
+    return document.querySelector('svg[aria-label="Concept graph"]') ? [...common, 'fallback'].join(' ') : ''; })()`);
+  step("browser: switching vaults closes the click/ego view and the panel and drops the replay window", after === "ego=0 panel=0 focus=- mode=live concepts=1" || after === "ego=0 panel=0 fallback", after ?? browserDiagnostics());
+  // A plain Radial switch draws the new vault as a fresh load does: its own
+  // fit, zoom and type chips, never the old vault's.
+  const radialState = `(() => { const svg = document.querySelector('svg[aria-label="Concept graph"]');
+    if (!svg || document.querySelector('.workspace')?.dataset.hydrated !== 'true' || svg.dataset.layout !== 'radial') return '';
+    const m = /scale\\(([\\d.]+)\\)/.exec(svg.querySelector('g')?.getAttribute('transform') ?? '');
+    return ['nodes=' + svg.querySelectorAll('g.node').length, 'chips=' + document.querySelectorAll('.filters .chip:not(.off):not(.chip-mode):not(.chip-action)').length, 'k=' + (m ? Number(m[1]).toFixed(2) : '?')].join(' '); })()`;
+  /** The state once two reads 400ms apart agree (the fit animates in). */
+  const settled = async (expr) => {
+    let prev = null;
+    for (let i = 0; i < 40; i++) {
+      const v = await browserUntil(expr);
+      if (v && v === prev) return v;
+      prev = v;
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    return null;
+  };
+  agentBrowser(["open", `${BASE}/v/switch-vault`]);
+  const fresh = await settled(radialState);
+  agentBrowser(["open", `${BASE}/v/ui-vault`]);
+  await settled(radialState);
+  agentBrowser(["eval", `(() => { const a = document.createElement('a'); a.href = '/v/switch-vault'; document.body.append(a); a.click(); })()`]);
+  await browserUntil(`location.pathname === '/v/switch-vault' ? 'ok' : ''`);
+  const viaLink = await settled(radialState);
+  step("browser: a Radial vault switch draws the new vault like a fresh load (nodes, chips, zoom)", fresh !== null && viaLink === fresh, `fresh=${fresh} switched=${viaLink}`);
+  if (otherId) await api("DELETE", `/api/vaults/${otherId}`);
 }
 
 /**

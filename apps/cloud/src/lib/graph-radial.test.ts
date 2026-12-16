@@ -19,6 +19,10 @@ import {
 	curvePath,
 	isTreeEdge,
 	parseLayoutKind,
+	parseViewKind,
+	radialCentreScale,
+	RADIAL_EXPAND_PX,
+	RADIAL_MIN_AUTO_K,
 	pathToVault,
 	radialLayout,
 	sectorPath,
@@ -306,11 +310,24 @@ describe("path helpers", () => {
 		expect(sectorPath(10, 20, 0, 2 * Math.PI).match(/A/g)?.length).toBe(4);
 	});
 
+	it("jumps to a concept at the radial wedge-open zoom, not the force layout's", () => {
+		// A 20-unit wedge opens past RADIAL_EXPAND_PX on screen: 30px / 20 = 1.5.
+		expect(radialCentreScale(20, 0.2)).toBeCloseTo((RADIAL_EXPAND_PX * 1.25) / 20, 6);
+		// Never below the current zoom or the radial auto-open floor; capped.
+		expect(radialCentreScale(20, 3)).toBe(3);
+		expect(radialCentreScale(100_000, 0.01)).toBe(RADIAL_MIN_AUTO_K);
+		expect(radialCentreScale(0.1, 1)).toBe(8);
+	});
+
 	it("parses the stored layout kind, defaulting to radial", () => {
 		expect(parseLayoutKind("force")).toBe("force");
 		expect(parseLayoutKind("radial")).toBe("radial");
 		expect(parseLayoutKind(null)).toBe("radial");
 		expect(parseLayoutKind("junk")).toBe("radial");
+		expect(parseLayoutKind("gource")).toBe("radial"); // the Graph component only lays out radial/force
+		expect(parseViewKind("gource")).toBe("gource");
+		expect(parseViewKind("force")).toBe("force");
+		expect(parseViewKind(undefined)).toBe("radial");
 	});
 });
 

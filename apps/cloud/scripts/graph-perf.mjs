@@ -19,7 +19,10 @@
  *
  * Modes: auto (semantic-zoom type LOD, the default view), all (every type
  * shown), all-flat-edges (every type, edge bundling off — the bundling cost).
- * Layouts: force and radial (the workspace default), each run for every mode.
+ * Layouts: force and radial (the workspace default), each run for every mode;
+ * gource (opt in: --layouts gource) runs the Gource scene over a synthetic
+ * history instead: "replay" (3s playing at 100×, ~4 days a second: the tree growing, actors
+ * flying) and "live" (3s at the clock, the whole vault drawn).
  *
  * Run: node scripts/graph-perf.mjs [--sizes 500,2000,5000]
  *      [--modes auto,all,all-flat-edges] [--layouts force,radial] [--json out.json] [--headed]
@@ -180,7 +183,23 @@ console.log(
 );
 const rows = [];
 try {
-	for (const layout of layouts)
+	for (const layout of layouts.filter((l) => l === "gource"))
+		for (const n of sizes) {
+			await page.navigate(`${server.url}/?n=${n}&view=gource&mode=replay&speed=100${extra ? `&${extra}` : ""}`);
+			await page.evaluate(METER);
+			for (let i = 0; i < 100; i++) {
+				if (await page.evaluate("document.querySelector('[data-testid=\"gource-scene\"]')?.dataset.loaded === 'true'")) break;
+				await sleep(100);
+			}
+			await page.evaluate("document.querySelector('[data-testid=\"gource-play\"]').click()");
+			const rp = await phase(page, "replay", () => sleep(PHASE_MS));
+			await page.evaluate("document.querySelector('[data-testid=\"gource-live\"]').click()");
+			await sleep(500);
+			const lv = await phase(page, "live", () => sleep(PHASE_MS));
+			for (const r of [rp, lv]) rows.push({ n, mode: "gource", ...r });
+			console.log(`n=${String(n).padStart(5)} gource         ` + [rp, lv].map((r) => `${r.phase} ${String(r.fps).padStart(5)}fps p95 ${String(r.p95ms).padStart(6)}ms [js ${r.scriptMsPerS} other ${r.otherMsPerS} ms/s]`).join("  |  "));
+		}
+	for (const layout of layouts.filter((l) => l !== "gource"))
 	for (const mode0 of modes) {
 		// Radial edges are never bundled: its no-bundling run would repeat "all".
 		if (layout === "radial" && mode0 === "all-flat-edges") continue;

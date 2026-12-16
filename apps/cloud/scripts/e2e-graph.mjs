@@ -15,7 +15,9 @@
  * link-community clusters (no "Unfiled <type>" buckets), and the radial layout
  * (vault at the centre, domains on ring 1, every concept on a ring, tinted
  * domain sectors, the selection's path to the vault, collapsed wedges with
- * counts at 5k that open on click, focus and ?focus= centring).
+ * counts at 5k that open on click, focus and ?focus= centring), the Gource
+ * scene (a 5k replay: grows, scrubs, live lanes, frame budget) and the ego view
+ * (click re-centres at 5k, walk, 2 hops, Esc back).
  *
  * Run: node scripts/e2e-graph.mjs   (E2E_GRAPH_SKIP_BUILD=1 reuses a build).
  * Without Chrome the run fails (E2E_UI_ALLOW_SKIP=1 skips it knowingly).
@@ -533,6 +535,84 @@ try {
 	await open(`n=2000&mode=all&layout=radial&focus=${focusId}&panel=1`);
 	const rc = await until(() => offCentre(focusId), (v) => v !== null && v.panel && v.w < 1100 && v.off < 30);
 	step("radial ?focus= centres the focused node in the canvas beside the panel", rc !== null, `${focusId}: ${JSON.stringify(await offCentre(focusId))}`);
+
+	console.log("gource: a 5k vault replays its history (synthetic, 24 agents) within the frame budget");
+	await page.navigate(`${server.url}/?n=5000&view=gource&mode=replay&speed=100`);
+	const G = `document.querySelector('[data-testid="gource-scene"]')`;
+	// The sphere is WebGL: on a box without a GPU it renders in software (SwiftShader/llvmpipe),
+	// which measures a CPU rasteriser, not the scene. There the budget only proves it keeps
+	// drawing; the real numbers come from perf:graph --layouts gource on a GPU (60fps at 5k on a T4).
+	const glRenderer = await page.evaluate("(() => { const c = document.createElement('canvas').getContext('webgl2'); const d = c && c.getExtension('WEBGL_debug_renderer_info'); return d ? c.getParameter(d.UNMASKED_RENDERER_WEBGL) : 'unknown'; })()");
+	const softwareGL = /swiftshader|llvmpipe|software/i.test(glRenderer);
+	const budget = (gpuMs) => (softwareGL ? 100 : gpuMs);
+	console.log(`  (WebGL renderer: ${glRenderer}${softwareGL ? " — software, loose frame budget" : ""})`);
+	const gs = () => page.evaluate(`(() => { const d = ${G}?.dataset; return d ? { loaded: d.loaded, mode: d.mode, playing: d.playing, concepts: Number(d.concepts), open: Number(d.openTasks), lanes: Number(d.liveLanes), t: Number(d.t) } : null; })()`);
+	const g0 = await until(gs, (v) => v !== null && v.loaded === "true" && v.t > 0, 200);
+	step("the scene loads its history and parks at the window's start", g0 !== null && g0.mode === "replay" && g0.playing === "false", JSON.stringify(g0));
+	await page.evaluate(`document.querySelector('[data-testid="gource-play"]').click()`);
+	await page.evaluate(`(() => { window.__frames = []; let last = 0; const loop = (t) => { if (last) window.__frames.push(t - last); last = t; if (window.__frames.length < 400) requestAnimationFrame(loop); }; requestAnimationFrame(loop); })()`);
+	await sleep(2500);
+	const g1 = await gs();
+	step("playing at 100× (~4 days a second) grows the tree and advances time", g1 !== null && g1.playing === "true" && g1.t > (g0?.t ?? 0) && g1.concepts > (g0?.concepts ?? 0), `${g0?.concepts}→${g1?.concepts} concepts, t +${Math.round(((g1?.t ?? 0) - (g0?.t ?? 0)) / 60000)}min`);
+	const frames = await page.evaluate(`(() => { const f = [...window.__frames].sort((a, b) => a - b); return { n: f.length, p50: f[Math.floor(f.length / 2)] ?? 999, p95: f[Math.floor(f.length * 0.95)] ?? 999 }; })()`);
+	// Headless CI boxes are slow and noisy: the gate is a loose median (≥ ~24fps); graph-perf reports the real numbers.
+	step(`5k replay holds its frame budget (median frame ≤ ${budget(20)}ms)`, frames.n > 20 && frames.p50 <= budget(20), JSON.stringify(frames));
+	const draws = await page.evaluate(`new Promise((resolve) => { const el = ${G}; const f0 = Number(el.dataset.frames); setTimeout(() => {
+		const o = el.querySelector('canvas.overlay'); const x = o.getContext('2d'); const d = x.getImageData(0, 0, o.width, o.height).data; let lit = 0;
+		for (let i = 0; i < d.length; i += 16) if (d[i + 3] > 200) lit++;
+		resolve({ frames: Number(el.dataset.frames) - f0, webgl: !!el.querySelector('canvas:not(.overlay)').getContext('webgl2'), lit }); }, 1000); })`);
+	step("the sphere draws in WebGL every frame, labels on its overlay", draws.frames > 10 && draws.lit > 50, JSON.stringify(draws));
+	// Scrub back to the window's first 2% (the playhead is ~17% in by now): fewer concepts than now.
+	await page.evaluate(`(() => { const t = document.querySelector('[data-testid="gource-track"]'); const r = t.getBoundingClientRect();
+		const ev = (type) => new PointerEvent(type, { clientX: r.left + r.width * 0.02, clientY: r.top + r.height / 2, pointerId: 1, bubbles: true });
+		t.dispatchEvent(ev('pointerdown')); t.dispatchEvent(ev('pointerup')); })()`);
+	const g2 = await until(gs, (v) => v !== null && v.concepts < (g1?.concepts ?? 0), 50);
+	step("scrubbing back rewinds the tree", g2 !== null, `${g1?.concepts} → ${g2?.concepts}`);
+	await page.evaluate(`document.querySelector('[data-testid="gource-live"]').click()`);
+	const g3 = await until(gs, (v) => v !== null && v.mode === "live" && v.concepts === 5000, 50);
+	step("live shows the whole vault and the lanes still running", g3 !== null && g3.lanes > 0, JSON.stringify(g3));
+	// The click view: the sphere turns to face a concept and flies in a shell; Esc backs out.
+	const hub = await page.evaluate(`(() => { const g = window.__bench.graph(); return g.nodes.find((n) => n.type === "feature")?.id ?? ""; })()`);
+	await page.evaluate(`window.__bench.focus(${JSON.stringify(hub)})`);
+	const faced = await until(() => page.evaluate(`(() => { const d = ${G}.dataset; return { focus: d.focus, shell: d.shell }; })()`), (v) => v.focus === hub && v.shell !== "2", 60);
+	step("clicking a concept faces it and flies in past the outer shell", faced !== null, `${hub}: ${JSON.stringify(faced)}`);
+	await page.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+	const backed = await until(() => page.evaluate(`(() => { const d = ${G}.dataset; return { focus: d.focus, shell: d.shell }; })()`), (v) => v.focus === "" && v.shell === "2", 60);
+	step("Esc leaves the click view and flies back out", backed !== null, JSON.stringify(backed));
+	// Live at 5k: the whole sphere every frame.
+	await sleep(800);
+	const liveFrames = await page.evaluate(`new Promise((resolve) => { const f = []; let last = 0; const loop = (t) => { if (last) f.push(t - last); last = t; if (f.length < 90) requestAnimationFrame(loop); else { f.sort((a, b) => a - b); resolve({ n: f.length, p50: f[Math.floor(f.length / 2)], p95: f[Math.floor(f.length * 0.95)] }); } }; requestAnimationFrame(loop); })`);
+	step(`5k live holds its frame budget (median frame ≤ ${budget(20)}ms)`, liveFrames.p50 <= budget(20), JSON.stringify(liveFrames));
+
+	console.log("gource: exporting a replay shorter than a recording's minimum (60 days at 1000× ≈ 1.4s) still produces a video");
+	await page.navigate(`${server.url}/?n=300&view=gource&mode=replay&speed=1000`);
+	await until(gs, (v) => v !== null && v.loaded === "true", 200);
+	await page.evaluate(`(() => { window.__exported = null; const orig = URL.createObjectURL; URL.createObjectURL = (b) => { window.__exported = b.size; return orig.call(URL, b); };
+		HTMLAnchorElement.prototype.click = function () {}; document.querySelector('[data-testid="gource-export"]').click(); })()`);
+	const exported = await until(() => page.evaluate("window.__exported"), (v) => v !== null, 120);
+	const exportErr = await page.evaluate(`document.querySelector('[data-testid="gource-scene"] .note.err')?.textContent ?? null`);
+	step("Export video downloads a non-empty .webm for a short replay", typeof exported === "number" && exported > 0, `size=${exported} error=${exportErr}`);
+
+	console.log("ego view: click re-centres (5k concepts, the best-connected hub)");
+	await open("n=5000&mode=all&layout=radial&ego=hub");
+	const E = `document.querySelector('[data-testid="ego-view"]')`;
+	const ego = () => page.evaluate(`(() => { const e = ${E}; return e ? { center: e.dataset.center, hops: e.dataset.hops, r1: e.querySelectorAll('g.node.r1').length, r2: e.querySelectorAll('g.node.r2').length, labels: e.querySelectorAll('.edge-label').length, crumbs: e.querySelectorAll('.crumbs .crumb').length } : null; })()`);
+	const e0 = await until(ego, (v) => v !== null && v.r1 > 0);
+	step("the concept is centred with its neighbours on ring 1, grouped by relation", e0 !== null && e0.r1 >= 3 && (await page.evaluate(`${E}.querySelectorAll('.group-label').length`)) >= 1, JSON.stringify(e0));
+	const walkTo = await page.evaluate(`${E}.querySelector('g.node.r1').dataset.id`);
+	const t0 = Date.now();
+	await page.evaluate(`${E}.querySelector('g.node.r1 circle').dispatchEvent(new MouseEvent('click', { bubbles: true }))`);
+	const e1 = await until(ego, (v) => v !== null && v.center === walkTo);
+	step("clicking a neighbour walks to it (breadcrumb grows)", e1 !== null && e1.crumbs === 3, `${walkTo}: ${JSON.stringify(e1)} in ${Date.now() - t0}ms`);
+	await page.evaluate(`document.querySelector('[data-testid="ego-hops-2"]').click()`);
+	const e2 = await until(ego, (v) => v !== null && v.hops === "2" && v.r2 > 0);
+	step("2 hops adds the faint second ring, capped", e2 !== null && e2.r2 <= 360, JSON.stringify(e2));
+	const recentre = await page.evaluate(`(async () => { const hub = window.__bench.egoTrail()[0]; const t = performance.now(); window.__bench.ego(hub);
+		await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); return { ms: Math.round(performance.now() - t), center: ${E}?.dataset.center === hub }; })()`);
+	step("re-centring on the 5k hub with 2 hops renders within 400ms", recentre.center && recentre.ms < 400, JSON.stringify(recentre));
+	await page.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+	const gone = await until(() => page.evaluate(`${E} === null`), (v) => v === true);
+	step("Esc returns to the full graph", gone === true);
 
 	step("no uncaught page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
 } finally {

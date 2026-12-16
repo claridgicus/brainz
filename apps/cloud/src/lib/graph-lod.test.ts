@@ -268,13 +268,15 @@ describe("expansionCandidates", () => {
 		expect(expansionCandidates([big], at(MIN_AUTO_K * 0.8), new Set(), new Set(), 120, "auto", { minAutoK: MIN_AUTO_K * 0.7 }).map((x) => x.id)).toEqual(["big"]);
 	});
 
-	it("policy 'all' drops the size test; 'none' admits only manual clusters", () => {
+	it("policy 'all' drops the size test; 'none' admits only manual clusters and singletons", () => {
 		const small = c("small", 500, 400, 5);
 		const lone = c("lone", 100, 100, 10, 1);
 		const off = c("off", 5000, 400, 300);
 		expect(expansionCandidates([small, off], view, new Set(), new Set(), 120, "all").map((x) => x.id)).toEqual(["small"]);
-		expect(expansionCandidates([small, lone], view, new Set(), new Set(), 120, "none")).toEqual([]);
-		expect(expansionCandidates([small, lone], view, new Set(["small"]), new Set(["small"]), 120, "none").map((x) => x.id)).toEqual(["small"]);
+		// Collapse all: a one-member cluster has no bubble to fold into, so it
+		// stays (else a singleton radial wedge vanished outright).
+		expect(expansionCandidates([small, lone], view, new Set(), new Set(), 120, "none").map((x) => x.id)).toEqual(["lone"]);
+		expect(expansionCandidates([small, lone], view, new Set(["small"]), new Set(["small"]), 120, "none").map((x) => x.id).sort()).toEqual(["lone", "small"]);
 	});
 });
 

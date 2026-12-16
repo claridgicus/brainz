@@ -45,6 +45,7 @@
     "postal-mime": "^2.7.6",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "three": "0.180.0",
     "zod": "^3.25.76"
   },
   "devDependencies": {
@@ -57,6 +58,7 @@
     "@types/node": "^20.17.0",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
+    "@types/three": "0.180.0",
     "agent-browser": "^0.38.1",
     "better-sqlite3": "^12.11.1",
     "drizzle-kit": "^0.31.0",

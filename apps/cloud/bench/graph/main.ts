@@ -11,10 +11,16 @@
 // the LOD/cluster e2e drives the force layout; the radial checks pass radial),
 // shape=pairs (n features in linked pairs, no domains) | single (one domain,
 // 4 features) | fan (one domain, n tasks) | chain (a part_of chain n deep), isolated=k (k edge-less glossary concepts appended).
+// view=gource mounts the Gource scene over the graph plus a synthetic history
+// (actors=k agents, default 24; the share params mode/from/to/t/speed/follow
+// apply). ego=<id> opens that concept's ego view over the graph (ego=hub: the
+// best-connected concept; hops=2 for the second ring).
 import { mount } from "svelte";
 import "../../src/app.css";
 import Bench from "./Bench.svelte";
-import { chainGraph, fanGraph, pairsGraph, singleDomainGraph, syntheticGraph, withIsolated } from "./synthetic";
+import BenchGource from "./BenchGource.svelte";
+import { parseShare } from "../../src/lib/gource/share";
+import { chainGraph, fanGraph, pairsGraph, singleDomainGraph, syntheticGraph, withHistory, withIsolated } from "./synthetic";
 
 const params = new URLSearchParams(location.search);
 const n = Number(params.get("n") ?? 2000);
@@ -40,4 +46,13 @@ const flatMax = params.has("flatmax") ? Number(params.get("flatmax")) : undefine
 const focus = params.get("focus");
 const panel = params.get("panel") === "1";
 const layout = params.get("layout") === "radial" ? "radial" : "force";
-mount(Bench, { target: document.getElementById("app")!, props: { graph, mode, bundling, budget, flatMax, focus, panel, layout } });
+const target = document.getElementById("app")!;
+if (params.get("view") === "gource") {
+	const h = withHistory(graph, Number(params.get("actors") ?? 24));
+	mount(BenchGource, { target, props: { graph: h.graph, events: h.events, initial: parseShare(params) } });
+} else {
+	const egoParam = params.get("ego");
+	const ego = egoParam === "hub" ? [...graph.nodes].sort((a, b) => b.degree - a.degree)[0]?.id ?? null : egoParam;
+	const hops = params.get("hops") === "2" ? 2 : 1;
+	mount(Bench, { target, props: { graph, mode, bundling, budget, flatMax, focus, panel, layout, ego, hops } });
+}
