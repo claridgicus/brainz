@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BOTTOM_MARGIN, CAPTION_SIZE, MIN_CAPTION_SIZE, SAFE_COLUMN, captionBox } from "../src/film/captions.js";
+import { endLines } from "../src/film/end-card.js";
+import { TERMINAL_PACE, terminalAt } from "../src/film/terminal.js";
 import { cutArgs, moovFirst, probeProblems, type Probe } from "../src/film/cut.js";
 import {
   FILM_CANVAS,
@@ -164,5 +166,33 @@ describe("the spec check", () => {
     };
     expect(moovFirst(join(box("ftyp", 24), box("moov", 16), box("mdat", 32)))).toBe(true);
     expect(moovFirst(join(box("ftyp", 24), box("mdat", 32), box("moov", 16)))).toBe(false);
+  });
+});
+
+describe("the terminal", () => {
+  const transcript = { agent: "herdr:x", command: "get_context()", output: ["# A", "- b", "c"] };
+  const { leadMs, keyMs, answerMs, lineMs } = TERMINAL_PACE;
+  const typedAt = leadMs + transcript.command.length * keyMs;
+
+  it("types the command key by key after a beat", () => {
+    expect(terminalAt(transcript, 0).typed).toBe("");
+    expect(terminalAt(transcript, leadMs + keyMs * 3).typed).toBe("get");
+    expect(terminalAt(transcript, typedAt).typed).toBe(transcript.command);
+    expect(terminalAt(transcript, leadMs + keyMs).cursor).toBe(true);
+  });
+
+  it("streams the answer a line at a time once it has been typed, then holds", () => {
+    expect(terminalAt(transcript, typedAt + answerMs - 1).lines).toEqual([]);
+    expect(terminalAt(transcript, typedAt + answerMs).lines).toEqual(["# A"]);
+    expect(terminalAt(transcript, typedAt + answerMs + lineMs).lines).toEqual(["# A", "- b"]);
+    expect(terminalAt(transcript, 60_000).lines).toEqual(transcript.output);
+  });
+});
+
+describe("the end card", () => {
+  it("says the line in full in both cuts", () => {
+    for (const aspect of ["wide", "square"] as const) {
+      expect(endLines(aspect).join(" ").toLowerCase()).toBe("give your agent fleet a shared brain");
+    }
   });
 });
