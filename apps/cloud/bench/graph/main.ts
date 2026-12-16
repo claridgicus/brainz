@@ -14,7 +14,9 @@
 // view=gource mounts the Gource scene over the graph plus a synthetic history
 // (actors=k agents, default 24; the share params mode/from/to/t/speed/follow
 // apply). ego=<id> opens that concept's ego view over the graph (ego=hub: the
-// best-connected concept; hops=2 for the second ring).
+// best-connected concept; hops=2 for the second ring). Gource: bursts=k squeezes the
+// history into k bursts with quiet days between; icon=<url> is the project favicon
+// at the centre (none: the vault name). Radial: icon=<url> too.
 import { mount } from "svelte";
 import "../../src/app.css";
 import Bench from "./Bench.svelte";
@@ -48,11 +50,11 @@ const panel = params.get("panel") === "1";
 const layout = params.get("layout") === "radial" ? "radial" : "force";
 const target = document.getElementById("app")!;
 if (params.get("view") === "gource") {
-	const h = withHistory(graph, Number(params.get("actors") ?? 24));
-	mount(BenchGource, { target, props: { graph: h.graph, events: h.events, initial: parseShare(params) } });
+	const h = withHistory(graph, Number(params.get("actors") ?? 24), 60, 7, Number(params.get("bursts") ?? 0));
+	mount(BenchGource, { target, props: { graph: h.graph, events: h.events, initial: parseShare(params), iconUrl: params.get("icon") } });
 } else {
 	const egoParam = params.get("ego");
 	const ego = egoParam === "hub" ? [...graph.nodes].sort((a, b) => b.degree - a.degree)[0]?.id ?? null : egoParam;
 	const hops = params.get("hops") === "2" ? 2 : 1;
-	mount(Bench, { target, props: { graph, mode, bundling, budget, flatMax, focus, panel, layout, ego, hops } });
+	mount(Bench, { target, props: { graph, mode, bundling, budget, flatMax, focus, panel, layout, ego, hops, vaultIcon: params.get("icon") } });
 }

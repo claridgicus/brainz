@@ -157,7 +157,7 @@ export type SyntheticFeedEvent = { at: string; task: string; kind: "created" | "
  * decisions edited in between. Some tasks are still taken at the end (live
  * lanes). Deterministic for a given graph, seed and minute.
  */
-export function withHistory(g: GraphPayload, actors = 24, days = 60, seed = 7): { graph: GraphPayload; events: SyntheticFeedEvent[] } {
+export function withHistory(g: GraphPayload, actors = 24, days = 60, seed = 7, bursts = 0): { graph: GraphPayload; events: SyntheticFeedEvent[] } {
 	const rand = rng(seed + g.nodes.length);
 	// Ends a minute ago, so live mode (the clock) sees the whole history on any machine.
 	const end = Math.floor(Date.now() / 60_000) * 60_000 - 60_000;
@@ -199,9 +199,19 @@ export function withHistory(g: GraphPayload, actors = 24, days = 60, seed = 7): 
 		}
 	}
 	events.sort((a, b) => a.at.localeCompare(b.at));
+	// `bursts` > 0: squeeze the activity into that many bursts (each 30% of its slot)
+	// with quiet days between, the shape the replay's quiet-stretch skipping is for.
+	const squeeze = (iso: string): string => {
+		if (bursts <= 0) return iso;
+		const f = Math.max(0, Math.min(1, (Date.parse(iso) - start) / span));
+		const idx = Math.min(bursts - 1, Math.floor(f * bursts));
+		return new Date(Math.round(start + ((idx + (f * bursts - idx) * 0.3) / bursts) * span)).toISOString();
+	};
+	for (const e of events) e.at = squeeze(e.at);
 	const withStatus = nodes.map((x) => {
 		const st = status.get(x.id);
-		return st ? { ...x, taskStatus: st.s, ...(st.s === "taken" && st.by ? { takenBy: st.by } : {}) } : x;
+		const y = x.createdAt ? { ...x, createdAt: squeeze(x.createdAt) } : x;
+		return st ? { ...y, taskStatus: st.s, ...(st.s === "taken" && st.by ? { takenBy: st.by } : {}) } : y;
 	});
 	return { graph: { ...g, nodes: withStatus }, events };
 }

@@ -6,7 +6,7 @@
 	import { DEFAULT_SHARE, type GourceShare } from "$lib/gource/share";
 	import type { SyntheticFeedEvent } from "./synthetic";
 
-	let { graph, events, initial = DEFAULT_SHARE }: { graph: GraphPayload; events: SyntheticFeedEvent[]; initial?: GourceShare } = $props();
+	let { graph, events, initial = DEFAULT_SHARE, iconUrl = null }: { graph: GraphPayload; events: SyntheticFeedEvent[]; initial?: GourceShare; iconUrl?: string | null } = $props();
 	let selectedId = $state<string | null>(null);
 	let focusId = $state<string | null>(null);
 	// An in-memory task feed: cursors are `b.<index>`, pages of 500.
@@ -33,6 +33,7 @@
 		{graph}
 		history={source}
 		vaultName="Bench vault"
+		{iconUrl}
 		{selectedId}
 		{initial}
 		{focusId}
