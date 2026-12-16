@@ -8,6 +8,9 @@ export interface ApiNode {
   tags: string[];
   degree: number;
   pending?: boolean;
+  /** Linked to nothing (SPEC.md "Orphan guard"): the "Show orphans" filter. */
+  orphan?: boolean;
+  taskStatus?: "open" | "taken" | "done";
 }
 
 export interface ApiEdge {
@@ -43,6 +46,8 @@ export interface StatsPayload {
   tags: string[];
   byType: Record<string, number>;
   onboarded: boolean;
+  /** Concepts linked to nothing (SPEC.md "Orphan guard"). */
+  orphans?: number;
   embeddingStatus: "ready" | "unavailable";
 }
 

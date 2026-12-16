@@ -1,7 +1,7 @@
 import type { ConceptMeta, Edge } from "@brainz/core";
 import { describe, expect, it } from "vitest";
 import { buildGraph } from "../src/graph.js";
-import { filterGraph, neighborhood } from "../frontend/graph-data.js";
+import { filterGraph, graphUrl, neighborhood } from "../frontend/graph-data.js";
 
 const meta = (id: string, type: ConceptMeta["type"] = "concept"): ConceptMeta => ({
   id,
@@ -89,5 +89,26 @@ describe("filterGraph (frontend)", () => {
     const out = filterGraph(graph, { focus: new Set(["b", "c"]) });
     expect(out.nodes.map((n) => n.id)).toEqual(["b", "c"]);
     expect(out.edges).toEqual([edge("b", "c")]);
+  });
+});
+
+describe("Show orphans / Show done (frontend)", () => {
+  it("orphansOnly keeps only orphan nodes, of any type, ignoring the type filter", () => {
+    const g = {
+      nodes: [
+        { id: "a", title: "A", type: "feature", tags: [], degree: 1 },
+        { id: "z", title: "Z", type: "glossary", tags: [], degree: 0, orphan: true },
+        { id: "s", title: "S", type: "spec", tags: [], degree: 0, orphan: true },
+      ],
+      edges: [],
+    };
+    const out = filterGraph(g, { types: new Set(["domain"]), orphansOnly: true });
+    expect(out.nodes.map((n) => n.id)).toEqual(["z", "s"]);
+    expect(filterGraph(g, { types: new Set(["feature"]) }).nodes.map((n) => n.id)).toEqual(["a"]);
+  });
+
+  it("graphUrl asks for done tasks only when Show done is on", () => {
+    expect(graphUrl(false)).toBe("/api/graph");
+    expect(graphUrl(true)).toBe("/api/graph?includeDone=true");
   });
 });

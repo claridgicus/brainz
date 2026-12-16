@@ -123,6 +123,7 @@ button:hover { border-color: var(--accent); }
   cursor: pointer;
 }
 .filter-action:hover { color: var(--text); border-color: var(--accent); }
+.filter-action.active { color: var(--text); border-color: var(--accent); background: var(--accent); }
 
 #focus-chip {
   background: rgb(79 156 249 / 0.15);

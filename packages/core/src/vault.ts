@@ -810,6 +810,30 @@ export class Vault {
     input: UpsertInput,
     opts: { allowOrphan?: boolean } = {},
   ): Promise<Concept & { autoLinked?: { id: string; relation: string } }> {
+    return this.#serialized(() => this.#upsertConceptLocked(input, opts));
+  }
+
+  /**
+   * Writes that can take an edge away (upsert, delete, a task's create) run
+   * one at a time per vault, each checking the orphan invariant and writing
+   * with no other such write in between (their own awaits included), so two
+   * concurrent writes can't each pass the check and together leave an orphan.
+   */
+  #writeChain: Promise<unknown> = Promise.resolve();
+
+  #serialized<R>(fn: () => Promise<R>): Promise<R> {
+    const run = this.#writeChain.then(fn, fn);
+    this.#writeChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  async #upsertConceptLocked(
+    input: UpsertInput,
+    opts: { allowOrphan?: boolean },
+  ): Promise<Concept & { autoLinked?: { id: string; relation: string } }> {
     const title = input.title?.trim();
     if (!title) throw new Error("upsertConcept requires a non-empty title");
     const id = input.id?.trim() || slugify(title);
@@ -918,6 +942,13 @@ export class Vault {
   async deleteConcept(
     id: string,
     opts: { reparentTo?: string } = {},
+  ): Promise<{ deleted: boolean; reparented?: string[] }> {
+    return this.#serialized(() => this.#deleteConceptLocked(id, opts));
+  }
+
+  async #deleteConceptLocked(
+    id: string,
+    opts: { reparentTo?: string },
   ): Promise<{ deleted: boolean; reparented?: string[] }> {
     const existing = this.getConcept(id);
     if (!existing) return { deleted: false };
@@ -1305,7 +1336,8 @@ export class Vault {
         search: async (query, limit) =>
           (await this.search({ query, limit })).map((h) => ({ id: h.concept.id })),
         cosine: (text, ids) => this.#cosineTo(text, ids),
-        commitCreate: (base, fields, { unique }) => this.#commitTaskCreate(base, fields, unique, opts.allowOrphan === true),
+        commitCreate: (base, fields, { unique }) =>
+          this.#serialized(() => this.#commitTaskCreate(base, fields, unique, opts.allowOrphan === true)),
         commitMerge: (id, plan) => this.#withTaskLock(id, () => this.#commitTaskMerge(id, plan)),
       },
       { settings: this.taskGuardSettings(), allowOrphan: opts.allowOrphan === true },

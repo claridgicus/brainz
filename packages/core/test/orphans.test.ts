@@ -134,3 +134,21 @@ describe("local relations written as a single string", () => {
     expect(vault.edges()).toContainEqual({ from: "legacy-note", to: "billing", relation: "part_of" });
   });
 });
+
+describe("local writes are serialised behind the orphan check", () => {
+  it("an upsert linking x → t and a concurrent delete of t never leave x an orphan", async () => {
+    const vault = await seeded();
+    // t can be deleted on its own: billing keeps its link from invoice-pdf.
+    await vault.upsertConcept({ id: "temp-note", title: "Temp note", type: "concept", body: "x", relations: { related_to: ["billing"] } });
+    const before = vault.stats().orphans;
+    const results = await Promise.allSettled([
+      vault.upsertConcept({ id: "quokka-xyz", title: "Quokka xyz", type: "glossary", body: "y", relations: { related_to: ["temp-note"] } }),
+      vault.deleteConcept("temp-note"),
+    ]);
+    // In call order: the upsert lands, then the delete is refused (it would orphan the new note).
+    expect(results[0].status).toBe("fulfilled");
+    expect(results[1]).toMatchObject({ status: "rejected", reason: expect.objectContaining({ message: expect.stringMatching(/quokka-xyz/) }) });
+    expect(vault.stats().orphans).toBe(before);
+    expect(vault.getConcept("temp-note")).not.toBeNull();
+  });
+});

@@ -42,12 +42,21 @@ export interface FilterOptions {
   types?: Set<string>;
   /** If set, only nodes in this set survive (focus mode). */
   focus?: Set<string> | null;
+  /** "Show orphans": only nodes flagged `orphan`, whatever their type (the type filter is ignored). */
+  orphansOnly?: boolean;
+}
+
+/** The graph API URL: done tasks are left out unless `includeDone` ("Show done"). */
+export function graphUrl(includeDone: boolean): string {
+  return includeDone ? "/api/graph?includeDone=true" : "/api/graph";
 }
 
 /** Apply type + focus filters; edges survive only if both endpoints do. */
 export function filterGraph(graph: GraphPayload, opts: FilterOptions): GraphPayload {
   const keep = (n: ApiNode): boolean => {
-    if (opts.types && !opts.types.has(n.type)) return false;
+    if (opts.orphansOnly) {
+      if (n.orphan !== true) return false;
+    } else if (opts.types && !opts.types.has(n.type)) return false;
     if (opts.focus && !opts.focus.has(n.id)) return false;
     return true;
   };

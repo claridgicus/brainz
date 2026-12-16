@@ -160,7 +160,7 @@ export interface CreateTaskRequest extends CreateTaskLinks {
   duplicateOf?: string;
   /** With duplicateOf: reopen the existing task if it is done. */
   reopen?: boolean;
-  /** Create anyway (unique id, `related_to` the conflicting concepts; an unlinked task is created unlinked). */
+  /** Create anyway despite a duplicate (unique id, `related_to` the conflicting concepts). Never lifts the link requirement. */
   force?: boolean;
 }
 
@@ -520,8 +520,9 @@ export function planDuplicateReport(
  * 1. `duplicateOf` → merge into that task (no other check runs).
  * 2. The derived id exists → refuse `exists` (unless `force`).
  * 3. Similar tasks (settings.similarity) → refuse `similar` (unless `force`).
- * 4. No relation at all → auto-link one clear suggestion, else refuse
- *    `unlinked` with suggestions (`force` creates it unlinked, flagged).
+ * 4. No link to an existing concept → auto-link one clear suggestion, else
+ *    refuse `unlinked` with suggestions (`force` doesn't lift this; only the
+ *    host's `allowOrphan`, admin / migration, creates it unlinked, flagged).
  * 5. Commit insert-only; with `force` under a unique id and `related_to` the
  *    conflicts. Losing a race at commit is the same `exists` refusal.
  */

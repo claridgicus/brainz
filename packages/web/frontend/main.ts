@@ -10,7 +10,7 @@ import {
   type SimulationLinkDatum,
   type SimulationNodeDatum,
 } from "d3-force";
-import { filterGraph, neighborhood } from "./graph-data.js";
+import { filterGraph, graphUrl, neighborhood } from "./graph-data.js";
 import {
   cullEdge,
   defaultEnabledTypes,
@@ -81,6 +81,10 @@ const emptyHint = $("empty-hint");
 // ---------------------------------------------------------------- state
 
 let graph: GraphPayload = { nodes: [], edges: [] };
+/** "Show done": refetch the graph with done tasks (hidden by default). */
+let showDone = false;
+/** "Show orphans": only the concepts linked to nothing, of any type. */
+let showOrphans = false;
 const enabledTypes = defaultEnabledTypes();
 let focusId: string | null = null;
 let selectedId: string | null = null;
@@ -146,7 +150,7 @@ const toGraphCoords = (cx: number, cy: number): [number, number] => {
 
 function visibleGraph(): GraphPayload {
   const focus = focusId ? neighborhood(graph.edges, focusId, 2) : null;
-  const filtered = filterGraph(graph, { types: enabledTypes, focus });
+  const filtered = filterGraph(graph, { types: enabledTypes, focus, orphansOnly: showOrphans });
   // Sticky click-focus reveals the focused node's 1-hop neighbors even if their
   // type is off — union them back in so the sim + DOM can show (dimly) them.
   if (stickyReveal.size === 0) return filtered;
@@ -764,7 +768,9 @@ function setupFilters(): void {
   wrap.innerHTML =
     checkboxes +
     `<button id="filter-all" class="filter-action" title="Show every node type">All</button>` +
-    `<button id="filter-reset" class="filter-action" title="Reset to default node types">Reset</button>`;
+    `<button id="filter-reset" class="filter-action" title="Reset to default node types">Reset</button>` +
+    `<button id="filter-orphans" class="filter-action" aria-pressed="false" title="Show only concepts linked to nothing">Show orphans</button>` +
+    `<button id="filter-done" class="filter-action" aria-pressed="false" title="Include done tasks (hidden by default)">Show done</button>`;
 
   wrap.addEventListener("change", (ev) => {
     const input = ev.target as HTMLInputElement;
@@ -785,19 +791,38 @@ function setupFilters(): void {
   $<HTMLButtonElement>("filter-reset").addEventListener("click", () =>
     setTypes(defaultEnabledTypes()),
   );
+  const orphansBtn = $<HTMLButtonElement>("filter-orphans");
+  orphansBtn.addEventListener("click", () => {
+    showOrphans = !showOrphans;
+    orphansBtn.setAttribute("aria-pressed", String(showOrphans));
+    orphansBtn.classList.toggle("active", showOrphans);
+    renderGraph();
+  });
+  const doneBtn = $<HTMLButtonElement>("filter-done");
+  doneBtn.addEventListener("click", () => {
+    showDone = !showDone;
+    doneBtn.setAttribute("aria-pressed", String(showDone));
+    doneBtn.classList.toggle("active", showDone);
+    void loadData().then(renderGraph);
+  });
 }
 
 // ---------------------------------------------------------------- boot
 
 async function loadData(): Promise<void> {
-  const [graphRes, statsRes] = await Promise.all([fetch("/api/graph"), fetch("/api/stats")]);
-  graph = (await graphRes.json()) as GraphPayload;
+  const includeDone = showDone;
+  const [graphRes, statsRes] = await Promise.all([fetch(graphUrl(includeDone)), fetch("/api/stats")]);
+  const next = (await graphRes.json()) as GraphPayload;
+  // A "Show done" flip while this loaded refetches: drop the stale payload.
+  if (includeDone !== showDone) return;
+  graph = next;
   const stats = (await statsRes.json()) as StatsPayload;
   $("vault-name").textContent = stats.name;
   const pendingCount = graph.nodes.filter((n) => n.pending).length;
   $("vault-stats").textContent =
     `${stats.concepts} concepts · ${stats.edges} edges` +
     (pendingCount > 0 ? ` · ${pendingCount} pending` : "") +
+    (stats.orphans ? ` · ${stats.orphans} orphan${stats.orphans === 1 ? "" : "s"}` : "") +
     ` · embeddings ${stats.embeddingStatus}`;
   document.title = `${stats.name} — Brainz`;
 }
