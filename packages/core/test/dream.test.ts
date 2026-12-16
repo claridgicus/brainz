@@ -101,6 +101,19 @@ describe("Vault.dream (local)", () => {
     expect(vault.stats().orphans).toBeLessThanOrEqual(before);
   });
 
+  it("a dream write whose file changed since the plan is skipped (and so is its merge's delete)", async () => {
+    const { vault } = await makeVault();
+    vault.beforeDreamApply = async () => {
+      // The merge's survivor is edited between planning and apply.
+      await vault.upsertConcept({ id: "session-refresh", title: "Session refresh", type: "feature", body: "Edited meanwhile.", relations: { part_of: ["auth"] } });
+    };
+    const run = await vault.dream({ llm });
+    expect(run.status).toBe("done");
+    expect(vault.getConcept("session-refresh")!.body).toContain("Edited meanwhile.");
+    expect(vault.getConcept("session-refreshing")).not.toBeNull();
+    expect(run.entry?.rejected).toMatchObject({ changed: 1, orphans: 1 });
+  });
+
   it("merges duplicates, redirects edges, promotes outcomes, and reverts exactly", async () => {
     const { vault, dir } = await makeVault();
     const before = await snapshotFiles(dir);

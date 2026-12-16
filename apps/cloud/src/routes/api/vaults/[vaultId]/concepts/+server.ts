@@ -9,7 +9,7 @@ import { showsDone } from "@brainz/engine";
 import { guarded, parseBody, parseQuery, requirePlatform } from "$lib/server/api-util";
 import { listQuerySchema } from "$lib/server/concept-list-query";
 import { requireVaultAccess } from "$lib/server/vault-access";
-import { vaultClient } from "$lib/server/vault-client";
+import { guardNotes, vaultClient } from "$lib/server/vault-client";
 
 export const GET = guarded(async (event) => {
   const { vault } = await requireVaultAccess(event, event.params.vaultId!);
@@ -23,6 +23,7 @@ export const POST = guarded(async (event) => {
   const { vault } = await requireVaultAccess(event, event.params.vaultId!, { role: "editor" });
   const input = await parseBody(event, conceptUpsertRequestSchema);
   const client = vaultClient(requirePlatform(event).env.VAULT_DO, vault.id);
-  const { concept } = await client.upsertConcept(input);
-  return json(concept, { status: 201 });
+  const { concept, ...notes } = await client.upsertConcept(input);
+  // The orphan guard's notes ride along (conceptUpsertResponseSchema).
+  return json({ ...concept, ...guardNotes(notes) }, { status: 201 });
 });

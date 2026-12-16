@@ -261,6 +261,7 @@ export type DreamRejectReason =
   | "protected"
   | "phase-off"
   | "orphans"
+  | "changed"
   | "unparseable";
 
 export interface DreamPlan {
@@ -1202,13 +1203,20 @@ export function planDeep(
  * written during the sweep): each such merge's summary says it was kept, and
  * `rejected.orphans` counts it.
  */
-export function markSkippedDeletes(plan: DreamPlan, skipped: readonly string[]): DreamPlan {
-  if (skipped.length === 0) return plan;
-  const rejected = { ...plan.rejected, orphans: (plan.rejected.orphans ?? 0) + skipped.length };
+export function markSkippedDeletes(
+  plan: DreamPlan,
+  skipped: readonly string[],
+  skippedWrites: readonly string[] = [],
+): DreamPlan {
+  if (skipped.length === 0 && skippedWrites.length === 0) return plan;
+  const rejected: Partial<Record<DreamRejectReason, number>> = { ...plan.rejected };
+  if (skipped.length > 0) rejected.orphans = (rejected.orphans ?? 0) + skipped.length;
+  // Writes the host left alone because the concept changed since the plan.
+  if (skippedWrites.length > 0) rejected.changed = (rejected.changed ?? 0) + skippedWrites.length;
   const applied = plan.applied.map((a) => {
     const id = skipped.find((s) => a.kind === "merge" && a.summary.startsWith(`merged "${s}" into`));
     return id
-      ? { ...a, summary: `${a.summary}; "${id}" was kept, not deleted (deleting it would orphan a concept written during the sweep)` }
+      ? { ...a, summary: `${a.summary}; "${id}" was kept, not deleted (the vault changed during the sweep and deleting it could orphan a concept)` }
       : a;
   });
   return { ...plan, applied, rejected };

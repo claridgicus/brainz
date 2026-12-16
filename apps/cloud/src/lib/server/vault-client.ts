@@ -236,3 +236,18 @@ export function vaultClient(ns: DurableObjectNamespace, vaultId: string): VaultC
     dreamApply: (id, proposals) => call("dreamApply", proposals === undefined ? { id } : { id, proposals }),
   };
 }
+
+/** The orphan guard's notes on an upsert result, for a REST response (only the ones present). */
+export function guardNotes(n: {
+  autoLinked?: { id: string; relation: string };
+  warning?: string;
+  suggestedLinks?: unknown[];
+  suggestedScopes?: unknown[];
+}): Record<string, unknown> {
+  return {
+    ...(n.autoLinked ? { autoLinked: n.autoLinked } : {}),
+    ...(n.warning !== undefined ? { warning: n.warning } : {}),
+    ...(n.suggestedLinks ? { suggestedLinks: n.suggestedLinks } : {}),
+    ...(n.suggestedScopes ? { suggestedScopes: n.suggestedScopes } : {}),
+  };
+}

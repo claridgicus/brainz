@@ -152,3 +152,22 @@ describe("local writes are serialised behind the orphan check", () => {
     expect(vault.getConcept("temp-note")).not.toBeNull();
   });
 });
+
+describe("link and task merges are on the write chain too", () => {
+  it("a task merge racing a delete's re-parent never overwrites the re-parent link", async () => {
+    const vault = await seeded();
+    // n's only link is to x; deleting x re-parents n onto billing.
+    await vault.upsertConcept({ id: "x-feature", title: "X feature", type: "feature", body: "x", relations: { part_of: ["billing"] } });
+    const n = await vault.createTask({ title: "Polish the X feature", body: "n", realizes: ["x-feature"] });
+    if (!n.ok || !("task" in n)) throw new Error("seed task");
+    const before = vault.stats().orphans;
+    const [del, merged] = await Promise.all([
+      vault.deleteConcept("x-feature", { reparentTo: "billing" }),
+      vault.createTask({ title: "X feature polish again", body: "seen again", duplicateOf: n.task.id }),
+    ]);
+    expect(del).toMatchObject({ deleted: true, reparented: [n.task.id] });
+    expect(merged).toMatchObject({ ok: true, resolution: "merged" });
+    expect(vault.edges()).toContainEqual({ from: n.task.id, to: "billing", relation: "related_to" });
+    expect(vault.stats().orphans).toBeLessThanOrEqual(before);
+  });
+});

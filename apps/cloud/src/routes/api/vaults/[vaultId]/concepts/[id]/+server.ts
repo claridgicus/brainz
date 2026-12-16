@@ -6,7 +6,7 @@ import { json } from "@sveltejs/kit";
 import { conceptUpsertRequestSchema } from "@brainz/contracts";
 import { guarded, HttpError, parseBody, requirePlatform } from "$lib/server/api-util";
 import { requireVaultAccess } from "$lib/server/vault-access";
-import { vaultClient } from "$lib/server/vault-client";
+import { guardNotes, vaultClient } from "$lib/server/vault-client";
 
 export const GET = guarded(async (event) => {
   const { vault, accessor } = await requireVaultAccess(event, event.params.vaultId!);
@@ -27,8 +27,9 @@ export const PUT = guarded(async (event) => {
     throw new HttpError(400, "body id does not match the URL");
   }
   const client = vaultClient(requirePlatform(event).env.VAULT_DO, vault.id);
-  const { concept } = await client.upsertConcept({ ...input, id: event.params.id! });
-  return json(concept);
+  const { concept, ...notes } = await client.upsertConcept({ ...input, id: event.params.id! });
+  // The orphan guard's notes ride along (conceptUpsertResponseSchema).
+  return json({ ...concept, ...guardNotes(notes) });
 });
 
 export const DELETE = guarded(async (event) => {

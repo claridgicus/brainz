@@ -1298,6 +1298,8 @@ export class VaultDO {
   #assertOrphanWrite(write: OrphanGuardWrite, suggestions: LinkSuggestion[] = []): OrphanGuardResult & { ok: true } {
     const r = checkOrphanWrite(this.#orphanView(), write);
     if (r.ok) return r;
+    // A bad reparentTo is the caller's mistake (400); an orphan refusal is a 409.
+    if (r.conflict === "invalid") throw new Error(r.error);
     throw new ConflictError(orphanConflictMessage(r, suggestions));
   }
 

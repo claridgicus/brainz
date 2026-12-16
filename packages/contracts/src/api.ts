@@ -196,6 +196,20 @@ export const apiConceptSchema = toolConceptMetaSchema.extend({
 });
 export type ApiConcept = z.infer<typeof apiConceptSchema>;
 
+/**
+ * POST/PUT .../concepts response: the saved concept, plus the orphan guard's
+ * notes (SPEC.md "Orphan guard"): `autoLinked` when a new concept was linked
+ * to its one clear match, `warning` + `suggestedLinks` (or `suggestedScopes`
+ * for a decision) while an edited concept is still linked to nothing.
+ */
+export const conceptUpsertResponseSchema = apiConceptSchema.extend({
+  autoLinked: z.object({ id: z.string(), relation: z.string() }).strict().optional(),
+  warning: z.string().optional(),
+  suggestedLinks: z.array(linkSuggestionSchema).optional(),
+  suggestedScopes: z.array(z.object({ id: z.string(), title: z.string(), type: z.string() }).strict()).optional(),
+});
+export type ConceptUpsertResponse = z.infer<typeof conceptUpsertResponseSchema>;
+
 /** GET .../concepts response body — same shape as the list_concepts tool output. */
 export const conceptListResponseSchema = listConceptsOutputSchema;
 

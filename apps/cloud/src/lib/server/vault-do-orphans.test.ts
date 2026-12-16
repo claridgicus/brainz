@@ -8,6 +8,7 @@
 import Database from "better-sqlite3";
 import { createTaskConflictSchema, graphResponseSchema, orphanAttachReportSchema, orphanConflictSchema } from "@brainz/contracts";
 import { describe, expect, it } from "vitest";
+import { VAULT_ID_HEADER } from "./do-helpers";
 import { VaultDO } from "./vault-do";
 
 function fakeState() {
@@ -129,6 +130,27 @@ describe("orphans: nudge, stats, graph, backfill (VaultDO)", () => {
     });
     expect(vault.graph().edges).toContainEqual({ from: "dunning", to: "billing", relation: "related_to" });
     expect(vault.stats().orphans).toBe(0);
+  });
+
+  it("a bad reparentTo is the caller's mistake: 400 over the RPC, not a 409", async () => {
+    const vault = await seeded();
+    await vault.upsertConcept({ id: "dunning", title: "Dunning", type: "feature", body: "x", relations: { part_of: ["invoice-pdf"] } });
+    const res = await vault.fetch(
+      new Request("https://vault-do/deleteConcept", {
+        method: "POST",
+        headers: { [VAULT_ID_HEADER]: "v1" },
+        body: JSON.stringify({ id: "invoice-pdf", reparentTo: "nope" }),
+      }),
+    );
+    expect(res.status).toBe(400);
+    const refused = await vault.fetch(
+      new Request("https://vault-do/deleteConcept", {
+        method: "POST",
+        headers: { [VAULT_ID_HEADER]: "v1" },
+        body: JSON.stringify({ id: "invoice-pdf" }),
+      }),
+    );
+    expect(refused.status).toBe(409);
   });
 
   it("an existing (legacy) orphan can be edited, and warns while it stays unlinked", async () => {

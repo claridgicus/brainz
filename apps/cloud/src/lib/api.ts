@@ -10,6 +10,7 @@ import {
   prefResponseSchema,
   prefsResponseSchema,
   apiConceptSchema,
+  conceptUpsertResponseSchema,
   burndownResponseSchema,
   type BurndownResultWire,
   type TaskCreateResponse,
@@ -43,6 +44,7 @@ import {
   vaultSchema,
   type AccountDreaming,
   type ApiConcept,
+  type ConceptUpsertResponse,
   type ApiKey,
   type ConceptTypeCreateRequest,
   type ConceptTypeEntry,
@@ -232,13 +234,13 @@ export function createApi(fetchFn: Fetch) {
     getConcept(vaultId: string, id: string): Promise<ApiConcept> {
       return request(apiConceptSchema, `/api/vaults/${enc(vaultId)}/concepts/${enc(id)}`);
     },
-    upsertConcept(vaultId: string, body: UpsertConceptBody): Promise<ApiConcept> {
+    upsertConcept(vaultId: string, body: UpsertConceptBody): Promise<ConceptUpsertResponse> {
       return body.id !== undefined
-        ? request(apiConceptSchema, `/api/vaults/${enc(vaultId)}/concepts/${enc(body.id)}`, {
+        ? request(conceptUpsertResponseSchema, `/api/vaults/${enc(vaultId)}/concepts/${enc(body.id)}`, {
             method: "PUT",
             body,
           })
-        : request(apiConceptSchema, `/api/vaults/${enc(vaultId)}/concepts`, {
+        : request(conceptUpsertResponseSchema, `/api/vaults/${enc(vaultId)}/concepts`, {
             method: "POST",
             body,
           });

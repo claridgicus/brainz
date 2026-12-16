@@ -961,7 +961,7 @@ export class Vault {
       ...(opts.reparentTo !== undefined ? { reparentTo: opts.reparentTo } : {}),
     });
     if (!verdict.ok) throw new Error(orphanConflictMessage(verdict));
-    for (const n of verdict.reparent ?? []) await this.link(n, opts.reparentTo!, "related_to");
+    for (const n of verdict.reparent ?? []) await this.#linkLocked(n, opts.reparentTo!, "related_to");
     const before = this.#taskState(id);
     await fsp.rm(existing.filePath, { force: true });
     // File is gone → #reindexFile drops the concept's rows (and its edges/FTS/
@@ -972,6 +972,11 @@ export class Vault {
   }
 
   async link(from: string, to: string, relation = "related_to"): Promise<void> {
+    return this.#serialized(() => this.#linkLocked(from, to, relation));
+  }
+
+  /** link() inside the write chain (delete's re-parent calls it from there; the public link() queues). */
+  async #linkLocked(from: string, to: string, relation: string): Promise<void> {
     const source = this.getConcept(from);
     if (!source) throw new Error(`unknown concept: ${from}`);
 
@@ -1339,7 +1344,9 @@ export class Vault {
         cosine: (text, ids) => this.#cosineTo(text, ids),
         commitCreate: (base, fields, { unique }) =>
           this.#serialized(() => this.#commitTaskCreate(base, fields, unique, opts.allowOrphan === true)),
-        commitMerge: (id, plan) => this.#withTaskLock(id, () => this.#commitTaskMerge(id, plan)),
+        // On the write chain too: a merge rewrites the task's relations, which
+        // must not race a delete's re-parent link (orphan invariant).
+        commitMerge: (id, plan) => this.#withTaskLock(id, () => this.#serialized(() => this.#commitTaskMerge(id, plan))),
       },
       { settings: this.taskGuardSettings(), allowOrphan: opts.allowOrphan === true },
     );
@@ -1668,7 +1675,7 @@ export class Vault {
 
     const result = plan?.status === "apply" && !proposing ? await this.#applyDreamPlan(plan, live.files) : null;
     const ops = result?.ops ?? [];
-    const entry = diaryEntry(state, plan && result ? markSkippedDeletes(plan, result.skipped) : plan, new Date().toISOString(), {
+    const entry = diaryEntry(state, plan && result ? markSkippedDeletes(plan, result.skipped, result.skippedWrites) : plan, new Date().toISOString(), {
       mode: settings.mode,
     });
     const record: LocalDreamRecord = {
@@ -1703,7 +1710,7 @@ export class Vault {
   async #applyDreamPlan(
     plan: DreamPlan,
     files: Map<string, { filePath: string; raw: string }>,
-  ): Promise<{ ops: LocalDreamOp[]; skipped: string[] }> {
+  ): Promise<{ ops: LocalDreamOp[]; skipped: string[]; skippedWrites: string[] }> {
     await this.beforeDreamApply?.();
     return this.#serialized(async () => {
       const all: LocalDreamOp[] = [];
@@ -1714,11 +1721,35 @@ export class Vault {
         const afterRaw = op.after ? serializeDreamConcept(op.after, beforeRaw) : null;
         all.push({ id: op.id, filePath, beforeRaw, afterRaw });
       }
-      const writes = all.filter((o) => o.afterRaw !== null);
+      // A write applies only to the revision the plan read (like the cloud's
+      // #writeDreamConcept): a file changed since (an upsert landed between
+      // planning and now) is left alone, and then no delete runs either, so a
+      // half-applied merge can't drop content or orphan anything.
+      const writes: LocalDreamOp[] = [];
+      const skippedWrites: string[] = [];
+      for (const o of all.filter((x) => x.afterRaw !== null)) {
+        let current: string | null = null;
+        try {
+          current = await fsp.readFile(o.filePath, "utf8");
+        } catch {
+          current = null;
+        }
+        if (current !== o.beforeRaw) {
+          console.warn(`brainz: dream left "${o.id}" alone: it changed since the dream planned`);
+          skippedWrites.push(o.id);
+          continue;
+        }
+        writes.push(o);
+      }
       await this.#writeDreamFiles(writes.map((o) => ({ filePath: o.filePath, raw: o.afterRaw })));
       const applied = [...writes];
       const skipped: string[] = [];
-      for (const o of all.filter((x) => x.afterRaw === null)) {
+      const deletes = all.filter((x) => x.afterRaw === null);
+      if (skippedWrites.length > 0) {
+        for (const o of deletes) skipped.push(o.id);
+        return { ops: applied, skipped, skippedWrites };
+      }
+      for (const o of deletes) {
         const verdict = checkOrphanWrite(this.orphanView(), { kind: "delete", id: o.id });
         if (!verdict.ok) {
           console.warn(`brainz: dream kept "${o.id}": deleting it now would orphan a concept written during the sweep`);
@@ -1728,7 +1759,7 @@ export class Vault {
         await this.#writeDreamFiles([{ filePath: o.filePath, raw: null }]);
         applied.push(o);
       }
-      return { ops: applied, skipped };
+      return { ops: applied, skipped, skippedWrites };
     });
   }
 
@@ -1765,7 +1796,7 @@ export class Vault {
       if (plan.status === "apply") {
         const result = await this.#applyDreamPlan(plan, files);
         ops = result.ops;
-        plan = markSkippedDeletes(plan, result.skipped);
+        plan = markSkippedDeletes(plan, result.skipped, result.skippedWrites);
       }
     }
     const entry = decideEntry(record.entry, plan, selected, now);
