@@ -54,6 +54,7 @@ const OUTER = SHELL_RADII[2];
 // at a static brightness. During the entry each shell's points scale out from
 // the centre (`shellScale`).
 const POINT_VS = `
+#define DISC 0.34
 attribute float size;
 attribute float alpha;
 attribute vec3 tint;
@@ -80,7 +81,8 @@ void main() {
 	float w = 0.5 + 0.5 * sin(time * gfreq * 6.2831853 + gphase);
 	float tw = mix(0.5, w * w * (0.6 + 0.4 * sin(time * gfreq * 2.71 + gphase * 1.7)), motion);
 	vGlow = glim * tw;
-	float disc = max(1.6 * dpr, size * scale / -mv.z);
+	// The disc is the old glow's visible core (a third of its sprite), so sizes read as before.
+	float disc = max(1.6 * dpr, DISC * size * scale / -mv.z);
 	// Room for the halo around a glimmering disc; a plain disc is drawn at its own size.
 	float room = 1.0 + 1.6 * glim;
 	gl_PointSize = disc * room;
@@ -214,7 +216,8 @@ export class SphereRenderer {
 			fragmentShader: POINT_FS,
 			transparent: true,
 			depthWrite: false,
-			blending: THREE.AdditiveBlending,
+			// Normal blending keeps each disc its own colour (additive piled dense shells up to white).
+			blending: THREE.NormalBlending,
 		});
 		SHELL_RADII.forEach((r) => {
 			const wire = new THREE.LineSegments(
@@ -387,6 +390,8 @@ export class SphereRenderer {
 			this.lineGeo,
 			new THREE.ShaderMaterial({ vertexShader: LINE_VS, fragmentShader: LINE_FS, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }),
 		);
+		// Under the discs: the edges draw first, so no line streaks across a point.
+		this.lineObj.renderOrder = -1;
 		this.world.add(this.lineObj);
 		this.arcsFor = "\u0000"; // rebuild arcs against the new scene
 	}
