@@ -6,7 +6,9 @@
  *
  * - `animatic`: every shot as its keyframe still (`<stills>/<shot>.<aspect>.png`)
  *   or, without one, a slate, cut with the storyboard's timings, transitions
- *   and captions: the script at length, for approval before recording.
+ *   and captions: the script at length, for approval before recording. The
+ *   end card is the real one; the MCP shot is the real terminal over
+ *   `--transcript <json>` (a `Transcript`), or a marked placeholder.
  * - `cut`: the recorded clips (`<clips>/<shot>.<aspect>.mp4`) cut, captioned
  *   and encoded to Twitter's spec.
  *
@@ -17,13 +19,15 @@
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, openSync, readSync, closeSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { root } from "../stack.js";
 import { loadFilmFonts, renderCaption } from "./captions.js";
 import { cutArgs, moovFirst, posterArgs, probeProblems, type Probe } from "./cut.js";
+import { renderEndCard } from "./end-card.js";
 import { renderSlate } from "./slate.js";
+import { terminalClip, type Transcript } from "./terminal.js";
 import { FILM_FPS, STORYBOARD, clipLength, cuesOf, startsOf, storyboardProblems, type Aspect } from "./storyboard.js";
 
 const say = (line: string) => console.log(line); // lint: allow-log(CLI output for a person)
@@ -33,6 +37,7 @@ interface Flags {
   readonly aspects: ReadonlyArray<Aspect>;
   readonly clips: string | undefined;
   readonly stills: string | undefined;
+  readonly transcript: string | undefined;
   readonly out: string;
 }
 
@@ -49,8 +54,23 @@ const parse = (argv: ReadonlyArray<string>): Flags => {
     aspects: aspect === "both" ? ["wide", "square"] : [aspect as Aspect],
     clips: value("--clips"),
     stills: value("--stills"),
+    transcript: value("--transcript"),
     out: value("--out") ?? join(homedir(), "Videos/brainz-twitter"),
   };
+};
+
+/** The MCP shot before the real `get_context` output is captured: says what it is. */
+const PLACEHOLDER_TRANSCRIPT: Transcript = {
+  agent: "herdr:<lane> · brainz MCP",
+  command: 'get_context({ query: "<the hub\'s topic>" })',
+  output: [
+    "# PLACEHOLDER: the real briefing from the recorded vault goes here",
+    "- <hub concept> (feature): …",
+    "- <decision it inherits> (decision): …",
+    "- <spec that governs it> (spec): …",
+    "- <task in flight> (task, taken by herdr:…): …",
+    '{"included":[…],"truncated":false,"approxTokens":…}',
+  ],
 };
 
 const ffmpeg = (args: ReadonlyArray<string>) => execFileSync("ffmpeg", args, { stdio: ["ignore", "inherit", "inherit"] });
@@ -99,13 +119,28 @@ const run = async (flags: Flags): Promise<number> => {
         clips.push(clip);
         continue;
       }
+      const clip = join(work, `animatic-${shot.id}.${aspect}.mp4`);
+      if (shot.id === "mcp") {
+        const transcript = flags.transcript === undefined
+          ? PLACEHOLDER_TRANSCRIPT
+          : (JSON.parse(await readFile(flags.transcript, "utf8")) as Transcript);
+        await terminalClip(aspect, transcript, clipLength(shot), clip);
+        clips.push(clip);
+        continue;
+      }
+      if (shot.id === "end-card") {
+        const png = join(work, `end-card.${aspect}.png`);
+        await writeFile(png, await renderEndCard(aspect));
+        stillClip(png, clipLength(shot), clip);
+        clips.push(clip);
+        continue;
+      }
       const still = flags.stills === undefined ? undefined : join(flags.stills, `${shot.id}.${aspect}.png`);
       let png = still;
       if (png === undefined || !existsSync(png)) {
         png = join(work, `slate-${shot.id}.${aspect}.png`);
         await writeFile(png, renderSlate(aspect, shot, i, STORYBOARD.length));
       }
-      const clip = join(work, `animatic-${shot.id}.${aspect}.mp4`);
       stillClip(png, clipLength(shot), clip);
       clips.push(clip);
     }
