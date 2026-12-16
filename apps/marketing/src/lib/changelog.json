@@ -1,7 +1,21 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "4d527be7fd9aadf7a9109fe9f83ae663676cb57e",
+  "mchangelog": "21d67b8760fe3ccbc42a33c0cacb9a35bcdc1687",
   "days": [
+    {
+      "date": "2026-12-17",
+      "added": [
+        {
+          "text": "Gource entry, quiet-day skips, glimmer and project centre",
+          "pr": 20,
+          "breaking": false,
+          "sha": "21d67b8760fe3ccbc42a33c0cacb9a35bcdc1687"
+        }
+      ],
+      "fixed": [],
+      "improved": [],
+      "changed": []
+    },
     {
       "date": "2026-12-16",
       "added": [
