@@ -1573,6 +1573,8 @@ export class Vault {
       const linked: typeof plan.links = [];
       for (const l of plan.links) {
         try {
+          // A target deleted since the plan would be a pending link (still an orphan): skip it.
+          if (!this.getConcept(l.to)) continue;
           await this.link(l.from, l.to, l.relation);
           linked.push(l);
         } catch (err) {
@@ -1721,34 +1723,30 @@ export class Vault {
         const afterRaw = op.after ? serializeDreamConcept(op.after, beforeRaw) : null;
         all.push({ id: op.id, filePath, beforeRaw, afterRaw });
       }
-      // A write applies only to the revision the plan read (like the cloud's
-      // #writeDreamConcept): a file changed since (an upsert landed between
-      // planning and now) is left alone, and then no delete runs either, so a
-      // half-applied merge can't drop content or orphan anything.
-      const writes: LocalDreamOp[] = [];
+      // The plan applies only to the revisions it read (like the cloud's
+      // #writeDreamConcept), and all or nothing: if any file it writes changed
+      // since (an upsert landed between planning and now), nothing of the plan
+      // is written, since a half-applied merge (a referrer redirected, its
+      // survivor not) could orphan the merged-away concept.
+      const writesPlanned = all.filter((x) => x.afterRaw !== null);
       const skippedWrites: string[] = [];
-      for (const o of all.filter((x) => x.afterRaw !== null)) {
+      for (const o of writesPlanned) {
         let current: string | null = null;
         try {
           current = await fsp.readFile(o.filePath, "utf8");
         } catch {
           current = null;
         }
-        if (current !== o.beforeRaw) {
-          console.warn(`brainz: dream left "${o.id}" alone: it changed since the dream planned`);
-          skippedWrites.push(o.id);
-          continue;
-        }
-        writes.push(o);
+        if (current !== o.beforeRaw) skippedWrites.push(o.id);
       }
-      await this.#writeDreamFiles(writes.map((o) => ({ filePath: o.filePath, raw: o.afterRaw })));
-      const applied = [...writes];
-      const skipped: string[] = [];
       const deletes = all.filter((x) => x.afterRaw === null);
       if (skippedWrites.length > 0) {
-        for (const o of deletes) skipped.push(o.id);
-        return { ops: applied, skipped, skippedWrites };
+        console.warn(`brainz: dream left the vault alone: ${skippedWrites.join(", ")} changed since it planned`);
+        return { ops: [], skipped: deletes.map((o) => o.id), skippedWrites: writesPlanned.map((o) => o.id) };
       }
+      await this.#writeDreamFiles(writesPlanned.map((o) => ({ filePath: o.filePath, raw: o.afterRaw })));
+      const applied = [...writesPlanned];
+      const skipped: string[] = [];
       for (const o of deletes) {
         const verdict = checkOrphanWrite(this.orphanView(), { kind: "delete", id: o.id });
         if (!verdict.ok) {

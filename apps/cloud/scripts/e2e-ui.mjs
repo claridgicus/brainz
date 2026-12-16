@@ -258,6 +258,27 @@ async function burndownJourney(vaultId, task) {
       `status ${created.status} ${created.json?.startDate} → ${created.json?.endDate}`,
     );
 
+    // A new milestone (no milestone parent exists for it) relates to a concept
+    // through the form's "Relates to" picker (the orphan guard refuses one linked to nothing).
+    agentBrowser(["click", '[data-testid="new-milestone"]']);
+    const msForm = await browserUntil(`!!document.querySelector('#bd-title') && !!document.querySelector('#bd-link')`);
+    step("browser: the milestone form offers a Relates to picker", msForm !== null, msForm === null ? browserDiagnostics() : "");
+    setValue("#bd-title", "Q1 launch");
+    setValue("#bd-end", new Date(Date.now() + 60 * 86_400_000).toISOString().slice(0, 10));
+    agentBrowser([
+      "eval",
+      `(() => { const el = document.querySelector('#bd-link'); el.value = 'auth-system'; el.dispatchEvent(new Event('change', { bubbles: true })); return el.value; })()`,
+    ]);
+    agentBrowser(["click", ".draft button[type=submit]"]);
+    let milestone = { status: 0, json: null };
+    const msDeadline = Date.now() + BROWSER_DEADLINE_MS;
+    while (Date.now() < msDeadline) {
+      milestone = await api("GET", `/api/vaults/${vaultId}/concepts/q1-launch`);
+      if (milestone.status === 200) break;
+      await sleep(500);
+    }
+    step("browser: a new milestone saves linked to the concept it relates to", milestone.status === 200, `status ${milestone.status}`);
+
     // The milestone with two same-day iterations renders both velocity rows
     // after hydration (a duplicate key would throw and leave the page broken).
     agentBrowser(["open", `${BASE}/v/ui-vault/burndown?scope=release-1`]);

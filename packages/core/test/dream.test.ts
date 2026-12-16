@@ -101,7 +101,7 @@ describe("Vault.dream (local)", () => {
     expect(vault.stats().orphans).toBeLessThanOrEqual(before);
   });
 
-  it("a dream write whose file changed since the plan is skipped (and so is its merge's delete)", async () => {
+  it("a dream whose files changed since the plan writes nothing at all (no half-applied merge)", async () => {
     const { vault } = await makeVault();
     vault.beforeDreamApply = async () => {
       // The merge's survivor is edited between planning and apply.
@@ -111,7 +111,10 @@ describe("Vault.dream (local)", () => {
     expect(run.status).toBe("done");
     expect(vault.getConcept("session-refresh")!.body).toContain("Edited meanwhile.");
     expect(vault.getConcept("session-refreshing")).not.toBeNull();
-    expect(run.entry?.rejected).toMatchObject({ changed: 1, orphans: 1 });
+    // login-flow was not redirected either: it still links the duplicate.
+    expect(vault.edges()).toContainEqual({ from: "login-flow", to: "session-refreshing", relation: "depends_on" });
+    expect(run.entry?.rejected).toMatchObject({ orphans: 1 });
+    expect(run.entry?.rejected.changed).toBeGreaterThanOrEqual(2);
   });
 
   it("merges duplicates, redirects edges, promotes outcomes, and reverts exactly", async () => {

@@ -2662,6 +2662,8 @@ export class VaultDO {
       const linked: typeof plan.links = [];
       for (const l of plan.links) {
         try {
+          // A target deleted since the plan would be a pending link (still an orphan): skip it.
+          if (!this.#getRow(l.to)) continue;
           await this.link({ from: l.from, to: l.to, relation: l.relation });
           linked.push(l);
         } catch (err) {
