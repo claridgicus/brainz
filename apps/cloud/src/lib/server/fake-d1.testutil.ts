@@ -44,6 +44,8 @@ export function fakeD1(opts: { through?: number } = {}): {
       first<T = Record<string, unknown>>(): Promise<T | null>;
       run(): Promise<unknown>;
       all<T = Record<string, unknown>>(): Promise<{ results: T[] }>;
+      /** Rows as value arrays (drizzle's d1 driver reads selects this way). */
+      raw?<T = unknown[]>(): Promise<T[]>;
     };
   };
   db: Database.Database;
@@ -67,6 +69,9 @@ export function fakeD1(opts: { through?: number } = {}): {
             },
             async all<T>() {
               return { results: stmt.all(...values) as T[] };
+            },
+            async raw<T>() {
+              return (stmt.reader ? stmt.raw(true).all(...values) : (stmt.run(...values), [])) as T[];
             },
             /** Synchronous run, for batch(). */
             runSync() {

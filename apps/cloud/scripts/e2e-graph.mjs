@@ -549,6 +549,9 @@ try {
 	const gs = () => page.evaluate(`(() => { const d = ${G}?.dataset; return d ? { loaded: d.loaded, mode: d.mode, playing: d.playing, concepts: Number(d.concepts), open: Number(d.openTasks), lanes: Number(d.liveLanes), t: Number(d.t) } : null; })()`);
 	const g0 = await until(gs, (v) => v !== null && v.loaded === "true" && v.t > 0, 200);
 	step("the scene loads its history and parks at the window's start", g0 !== null && g0.mode === "replay" && g0.playing === "false", JSON.stringify(g0));
+	// The entry intro plays once on mount (~1.5s), then hands over; a poll's refresh never replays it.
+	const introDone = await until(() => page.evaluate(`${G}?.dataset.intro ?? null`), (v) => v === "false", 60);
+	step("the entry intro ends and leaves the sphere settled", introDone === "false", String(introDone));
 	await page.evaluate(`document.querySelector('[data-testid="gource-play"]').click()`);
 	await page.evaluate(`(() => { window.__frames = []; let last = 0; const loop = (t) => { if (last) window.__frames.push(t - last); last = t; if (window.__frames.length < 400) requestAnimationFrame(loop); }; requestAnimationFrame(loop); })()`);
 	await sleep(2500);
@@ -579,6 +582,18 @@ try {
 	await page.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
 	const backed = await until(() => page.evaluate(`(() => { const d = ${G}.dataset; return { focus: d.focus, shell: d.shell }; })()`), (v) => v.focus === "" && v.shell === "2", 60);
 	step("Esc leaves the click view and flies back out", backed !== null, JSON.stringify(backed));
+	// Scroll zooms toward the pointer: the scene point under it holds its pixel (no recentring).
+	const settle = `new Promise((res) => { const r = ${G}.gourceRenderer; let prev = -1, still = 0, n = 0;
+		const tick = () => { const d = r.distance; still = Math.abs(d - prev) < 1e-4 ? still + 1 : 0; prev = d; if (still >= 5 || ++n > 400) res(d); else requestAnimationFrame(tick); }; tick(); })`;
+	await page.evaluate(settle);
+	const zoomAt = await page.evaluate(`(() => { const el = ${G}; const r = el.gourceRenderer; const c = el.querySelector('canvas:not(.overlay)'); const b = c.getBoundingClientRect();
+		const sx = b.width * 0.32, sy = b.height * 0.42; const a = r.anchorAt(sx, sy, null); window.__anchor = [a.x, a.y, a.z]; const s = r.toScreen(a);
+		for (let i = 0; i < 4; i++) c.dispatchEvent(new WheelEvent('wheel', { deltaY: -200, clientX: b.left + sx, clientY: b.top + sy, bubbles: true, cancelable: true }));
+		return { sx, sy, before: s, d0: r.distance }; })()`);
+	await page.evaluate(settle);
+	const zoomEnd = await page.evaluate(`(() => { const r = ${G}.gourceRenderer; const [x, y, z] = window.__anchor; const s = r.toScreen({ x, y, z, clone() { return this; } }); return { after: s, d1: r.distance }; })()`);
+	const drift = Math.hypot(zoomEnd.after.x - zoomAt.sx, zoomEnd.after.y - zoomAt.sy);
+	step("scrolling flies in toward the pointer: the point under it stays within 4px", zoomEnd.d1 < zoomAt.d0 * 0.9 && drift < 4, JSON.stringify({ ...zoomAt, ...zoomEnd, drift: Math.round(drift * 10) / 10 }));
 	// Live at 5k: the whole sphere every frame.
 	await sleep(800);
 	const liveFrames = await page.evaluate(`new Promise((resolve) => { const f = []; let last = 0; const loop = (t) => { if (last) f.push(t - last); last = t; if (f.length < 90) requestAnimationFrame(loop); else { f.sort((a, b) => a - b); resolve({ n: f.length, p50: f[Math.floor(f.length / 2)], p95: f[Math.floor(f.length * 0.95)] }); } }; requestAnimationFrame(loop); })`);

@@ -108,6 +108,11 @@ export const vault = sqliteTable(
     publicEnabled: integer("public_enabled", { mode: "boolean" }).notNull().default(false),
     publicTokenHash: text("public_token_hash"),
     publicCreatedAt: integer("public_created_at", { mode: "timestamp_ms" }),
+    /**
+     * The project's website (optional, http/https): the graph's centre shows
+     * its favicon (decision-vault-core-favicon-or-name), cached in `vault_icon`.
+     */
+    website: text("website"),
   },
   (t) => [
     uniqueIndex("vault_owner_slug_unique").on(t.ownerId, t.slug),
@@ -116,6 +121,26 @@ export const vault = sqliteTable(
     uniqueIndex("vault_public_token_hash_unique").on(t.publicTokenHash),
   ],
 );
+
+// ------------------------------------------------------- vault icon cache
+
+/**
+ * The favicon of a vault's project website (decision-vault-core-favicon-or-
+ * name), fetched by the server and cached here, apart from `vault` so a vault
+ * list never loads the bytes. `data` null = the last fetch failed (the centre
+ * shows the vault name); `source` is the website it was fetched for, so a
+ * changed website refetches. See $lib/server/vault-icon.
+ */
+export const vaultIcon = sqliteTable("vault_icon", {
+  vaultId: text("vault_id")
+    .primaryKey()
+    .references(() => vault.id, { onDelete: "cascade" }),
+  source: text("source").notNull(),
+  contentType: text("content_type"),
+  /** The icon bytes, base64 (at most ~64 KB raw). */
+  data: text("data_b64"),
+  fetchedAt: integer("fetched_at", { mode: "timestamp_ms" }).notNull(),
+});
 
 // -------------------------------------------------- vault membership (Wave M)
 

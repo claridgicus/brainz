@@ -9,6 +9,8 @@ import * as THREE from "three";
 import { Line2 } from "three/examples/jsm/lines/Line2.js";
 import { LineGeometry } from "three/examples/jsm/lines/LineGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
+import { glimmerOf } from "./glimmer";
+import { DONE, introFrame, type IntroFrame } from "./intro";
 import { DARK, sceneColor, withAlpha } from "./palette";
 import { SHELL_NAMES, SHELL_RADII, type Shell, type SpherePoint } from "./sphere-layout";
 import type { Playhead, SceneEvent } from "./timeline";
@@ -33,7 +35,7 @@ export interface SphereFrame {
 	/** The click view's centre: its links light up as arcs, the rest dims. */
 	focusId: string | null;
 	now: number;
-	burnIn?: { title: string; subtitle: string; counters: Array<[string, string]> } | null;
+	burnIn?: { title: string; subtitle: string; counters: Array<[string, string]>; note?: string | null } | null;
 }
 
 // The scene's colours are Autopsy Plate's sRGB tokens, written straight to
@@ -45,32 +47,67 @@ export const MAX_PULSES = 160;
 const FOV = 42;
 const OUTER = SHELL_RADII[2];
 
+// Points are crisp discs (an anti-aliased edge one device pixel wide, at any
+// zoom or DPR), with a faint glimmer for referenced concepts: a soft halo and a
+// lift whose strength (`glim`) and pace (`gfreq`) follow the in-degree, each
+// on its own phase (`gphase`). `motion` 0 (reduced motion) holds the glimmer
+// at a static brightness. During the entry each shell's points scale out from
+// the centre (`shellScale`).
 const POINT_VS = `
 attribute float size;
 attribute float alpha;
 attribute vec3 tint;
+attribute float shell;
+attribute float glim;
+attribute float gfreq;
+attribute float gphase;
 varying vec3 vTint;
 varying float vAlpha;
+varying float vSize;
+varying float vDisc;
+varying float vGlow;
 uniform float scale;
+uniform float dpr;
+uniform float time;
+uniform float motion;
+uniform vec3 shellScale;
 void main() {
 	vTint = tint;
 	vAlpha = alpha;
-	vec4 mv = modelViewMatrix * vec4(position, 1.0);
-	gl_PointSize = max(1.5, size * scale / -mv.z);
+	float k = shell < 0.5 ? shellScale.x : shell < 1.5 ? shellScale.y : shellScale.z;
+	vec4 mv = modelViewMatrix * vec4(position * k, 1.0);
+	// The twinkle: a slow swell with a sharper crest, never in step with a neighbour.
+	float w = 0.5 + 0.5 * sin(time * gfreq * 6.2831853 + gphase);
+	float tw = mix(0.5, w * w * (0.6 + 0.4 * sin(time * gfreq * 2.71 + gphase * 1.7)), motion);
+	vGlow = glim * tw;
+	float disc = max(1.6 * dpr, size * scale / -mv.z);
+	// Room for the halo around a glimmering disc; a plain disc is drawn at its own size.
+	float room = 1.0 + 1.6 * glim;
+	gl_PointSize = disc * room;
+	vSize = gl_PointSize;
+	vDisc = 1.0 / room;
 	gl_Position = projectionMatrix * mv;
 }`;
-// The glow is computed, not sampled: a texture sampled across a point sprite
-// picks a mip level from gl_PointCoord's derivatives and can come out empty.
+// Computed, not sampled: a texture sampled across a point sprite picks a mip
+// level from gl_PointCoord's derivatives and can come out empty.
 const POINT_FS = `
 varying vec3 vTint;
 varying float vAlpha;
+varying float vSize;
+varying float vDisc;
+varying float vGlow;
 void main() {
 	float d = length(gl_PointCoord - 0.5) * 2.0;
 	if (d > 1.0) discard;
-	float core = smoothstep(0.34, 0.18, d);
-	float halo = pow(1.0 - d, 2.4) * 0.5;
-	float a = max(core, halo);
-	gl_FragColor = vec4(vTint * (0.55 + 0.45 * core) + core * 0.25, a * vAlpha);
+	// One device pixel of anti-aliasing at the disc's edge (d spans 2 over the sprite).
+	float px = 2.0 / vSize;
+	float disc = 1.0 - smoothstep(vDisc - px, vDisc + px * 0.5, d);
+	// The glimmer: a faint halo outside the disc, and a lift of the disc itself.
+	float out_ = max(0.0, d - vDisc) / max(1e-3, 1.0 - vDisc);
+	float halo = vGlow * 0.42 * pow(1.0 - out_, 3.0) * step(vDisc, d);
+	vec3 col = vTint * (0.9 + 0.25 * vGlow) + vGlow * 0.12;
+	float a = max(disc, halo);
+	gl_FragColor = vec4(mix(vTint, col, disc), a * vAlpha);
 }`;
 const LINE_VS = `
 attribute float alpha;
@@ -138,8 +175,10 @@ export class SphereRenderer {
 	distance = 12;
 	private targetDistance = 12;
 	private targetQuat: THREE.Quaternion | null = null;
-	/** Camera pan (screen-aligned, world units at the centre). */
+	/** Camera pan (screen-aligned, world units at the centre), and its eased target. */
 	private pan = new THREE.Vector2(0, 0);
+	private targetPan = new THREE.Vector2(0, 0);
+	private readonly raycaster = new THREE.Raycaster();
 	private readonly projected = new THREE.Vector3();
 	private screen: Float32Array = new Float32Array(0);
 	rootLabel = "Vault";
@@ -149,6 +188,11 @@ export class SphereRenderer {
 	private focusShell: Shell | null = null;
 	/** Frames drawn (the bench reads it). */
 	frames = 0;
+	/** Reduced motion: no entry intro, and the glimmer holds still. */
+	reducedMotion = false;
+	/** When the entry intro started (performance.now), or null once done or skipped. */
+	private introStart: number | null = null;
+	private intro: IntroFrame = DONE;
 
 	constructor(
 		readonly canvas: HTMLCanvasElement,
@@ -159,7 +203,13 @@ export class SphereRenderer {
 		this.overlay = overlayCanvas.getContext("2d")!;
 		this.scene.add(this.world);
 		this.pointMat = new THREE.ShaderMaterial({
-			uniforms: { scale: { value: 300 } },
+			uniforms: {
+				scale: { value: 300 },
+				dpr: { value: 1 },
+				time: { value: 0 },
+				motion: { value: 1 },
+				shellScale: { value: new THREE.Vector3(1, 1, 1) },
+			},
 			vertexShader: POINT_VS,
 			fragmentShader: POINT_FS,
 			transparent: true,
@@ -183,31 +233,56 @@ export class SphereRenderer {
 		this.world.rotation.set(0.38, -0.5, 0.06);
 	}
 
-	setMark(img: HTMLImageElement): void {
-		const make = () => {
-			const c = document.createElement("canvas");
-			c.width = c.height = 128;
-			const g = c.getContext("2d")!;
-			const bloom = g.createRadialGradient(64, 64, 0, 64, 64, 64);
-			bloom.addColorStop(0, withAlpha(DARK.shell, 0.55));
-			bloom.addColorStop(1, withAlpha(DARK.shell, 0));
-			g.fillStyle = bloom;
-			g.fillRect(0, 0, 128, 128);
-			g.fillStyle = "#111111";
-			g.fillRect(40, 40, 48, 48);
-			g.strokeStyle = DARK.shell;
-			g.lineWidth = 2;
-			g.strokeRect(41, 41, 46, 46);
-			g.drawImage(img, 47, 47, 34, 34);
-			const tex = new THREE.CanvasTexture(c);
-			tex.colorSpace = THREE.SRGBColorSpace;
-			if (this.vault) this.world.remove(this.vault);
-			this.vault = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
-			this.vault.scale.set(0.85, 0.85, 0.85);
-			this.world.add(this.vault);
-		};
-		if (img.complete) make();
-		else img.onload = make;
+	/**
+	 * The centre node is the vault's project (decision-vault-core-favicon-or-
+	 * name): its favicon crisp on a dark disc, the vault name beneath; with no
+	 * icon (`null`), just the vault name, centred in condensed caps.
+	 */
+	setCore(img: HTMLImageElement | null): void {
+		if (this.vault) {
+			this.world.remove(this.vault);
+			this.vault.material.map?.dispose();
+			this.vault.material.dispose();
+			this.vault = null;
+		}
+		if (!img || !img.complete || img.naturalWidth === 0) return;
+		const c = document.createElement("canvas");
+		c.width = c.height = 256;
+		const g = c.getContext("2d")!;
+		const bloom = g.createRadialGradient(128, 128, 60, 128, 128, 128);
+		bloom.addColorStop(0, withAlpha(DARK.shell, 0.35));
+		bloom.addColorStop(1, withAlpha(DARK.shell, 0));
+		g.fillStyle = bloom;
+		g.fillRect(0, 0, 256, 256);
+		g.beginPath();
+		g.arc(128, 128, 84, 0, Math.PI * 2);
+		g.fillStyle = "#111111";
+		g.fill();
+		g.lineWidth = 3;
+		g.strokeStyle = DARK.shell;
+		g.stroke();
+		// The icon at its own aspect, inside the disc, smoothed (most favicons are small rasters).
+		const ar = img.naturalWidth / Math.max(1, img.naturalHeight);
+		const box = 104;
+		const [w, h] = ar >= 1 ? [box, box / ar] : [box * ar, box];
+		g.imageSmoothingEnabled = true;
+		g.imageSmoothingQuality = "high";
+		try {
+			g.drawImage(img, 128 - w / 2, 128 - h / 2, w, h);
+		} catch {
+			return; // an image the canvas can't draw: the name stands in
+		}
+		const tex = new THREE.CanvasTexture(c);
+		tex.colorSpace = THREE.SRGBColorSpace;
+		tex.anisotropy = 4;
+		this.vault = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
+		this.vault.scale.set(0.85, 0.85, 0.85);
+		this.world.add(this.vault);
+	}
+
+	/** Does the centre show an icon (else the vault name alone)? */
+	get hasCoreIcon(): boolean {
+		return this.vault !== null;
 	}
 
 	resize(width: number, height: number, dpr: number): void {
@@ -219,7 +294,9 @@ export class SphereRenderer {
 		this.overlayCanvas.height = Math.round(this.height * dpr);
 		this.camera.aspect = this.width / this.height;
 		this.camera.updateProjectionMatrix();
-		this.pointMat.uniforms["scale"]!.value = this.height * 0.42;
+		// gl_PointSize is in device pixels: scale by the DPR so a point is the same size on every screen.
+		this.pointMat.uniforms["scale"]!.value = this.height * 0.42 * dpr;
+		this.pointMat.uniforms["dpr"]!.value = dpr;
 		for (const c of this.arcs.children) ((c as Line2).material as LineMaterial).resolution.set(this.width, this.height);
 		const fit = this.fitDistance();
 		if (this.targetQuat === null && Math.abs(this.targetDistance - fit) > 0.01 && this.distance >= this.targetDistance - 0.01) this.targetDistance = fit;
@@ -232,8 +309,24 @@ export class SphereRenderer {
 		return (OUTER * 1.12) / Math.sin(fov);
 	}
 
-	/** Load a scene (new layout or palette). */
-	setScene(points: readonly SpherePoint[], palette: Record<string, string>): void {
+	// ------------------------------------------------------------ entry intro
+	/** Play the entry intro from `now` (performance.now); none with reduced motion. */
+	startIntro(now: number): void {
+		this.introStart = this.reducedMotion ? null : now;
+		this.intro = this.introStart === null ? DONE : introFrame(0);
+	}
+	/** Any input: jump to the intro's end. */
+	skipIntro(): void {
+		this.introStart = null;
+		this.intro = DONE;
+	}
+	/** Is the entry intro still playing? */
+	get introPlaying(): boolean {
+		return this.introStart !== null;
+	}
+
+	/** Load a scene (new layout, palette or in-degrees). */
+	setScene(points: readonly SpherePoint[], palette: Record<string, string>, inDegree: ReadonlyMap<string, number> = new Map()): void {
 		this.points = [...points];
 		this.index = new Map(this.points.map((p, i) => [p.id, i]));
 		this.palette = palette;
@@ -241,16 +334,29 @@ export class SphereRenderer {
 		const n = this.points.length;
 		const pos = new Float32Array(n * 3);
 		const tint = new Float32Array(n * 3);
+		const shell = new Float32Array(n);
+		const glim = new Float32Array(n);
+		const gfreq = new Float32Array(n);
+		const gphase = new Float32Array(n);
 		const c = new THREE.Color();
 		this.points.forEach((p, i) => {
 			pos.set([p.x, p.y, p.z], i * 3);
 			c.set(sceneColor(p.type, palette));
 			tint.set([c.r, c.g, c.b], i * 3);
+			shell[i] = p.shell;
+			const g = glimmerOf(p.id, inDegree.get(p.id) ?? 0);
+			glim[i] = g.amp;
+			gfreq[i] = g.freq;
+			gphase[i] = g.phase;
 		});
 		this.pointGeo.dispose();
 		this.pointGeo = new THREE.BufferGeometry();
 		this.pointGeo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
 		this.pointGeo.setAttribute("tint", new THREE.BufferAttribute(tint, 3));
+		this.pointGeo.setAttribute("shell", new THREE.BufferAttribute(shell, 1));
+		this.pointGeo.setAttribute("glim", new THREE.BufferAttribute(glim, 1));
+		this.pointGeo.setAttribute("gfreq", new THREE.BufferAttribute(gfreq, 1));
+		this.pointGeo.setAttribute("gphase", new THREE.BufferAttribute(gphase, 1));
 		this.pointGeo.setAttribute("size", new THREE.BufferAttribute(new Float32Array(n), 1).setUsage(THREE.DynamicDrawUsage));
 		this.pointGeo.setAttribute("alpha", new THREE.BufferAttribute(new Float32Array(n), 1).setUsage(THREE.DynamicDrawUsage));
 		this.pointGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), OUTER * 1.2);
@@ -311,18 +417,68 @@ export class SphereRenderer {
 		const unit = (2 * this.distance * Math.tan(((FOV / 2) * Math.PI) / 180)) / this.height;
 		this.pan.x -= dx * unit;
 		this.pan.y += dy * unit;
+		this.targetPan.x -= dx * unit;
+		this.targetPan.y += dy * unit;
 	}
-	/** Scroll to fly in or out (deltaY > 0 = out). */
-	zoomBy(deltaY: number): void {
-		const next = Math.max(0.6, Math.min(this.fitDistance() * 1.8, this.targetDistance * Math.exp(deltaY * 0.0012)));
-		// The pan is in world units: scale it with the distance so a pan's place on
-		// screen holds, and flying in also drifts it toward the centre.
-		this.pan.multiplyScalar((next / this.targetDistance) * (deltaY < 0 ? 0.9 : 1));
+	/**
+	 * The scene point under a screen point (CSS px), for zooming about the
+	 * pointer: the concept `hoverId` when given, else where the ray through the
+	 * pointer meets the outermost shell the camera is outside of, else the
+	 * focal plane through the centre (z = 0).
+	 */
+	anchorAt(sx: number, sy: number, hoverId: string | null = null): THREE.Vector3 {
+		this.camera.updateMatrixWorld();
+		// Anchors closer than this to the camera are passed through, so scrolling flies on inward.
+		const near = 0.6;
+		if (hoverId) {
+			const p = this.worldPos(hoverId);
+			if (p && p.distanceTo(this.camera.position) > near) return p;
+		}
+		this.raycaster.setFromCamera(new THREE.Vector2((sx / this.width) * 2 - 1, 1 - (sy / this.height) * 2), this.camera);
+		const ray = this.raycaster.ray;
+		const camR = this.camera.position.length();
+		const hit = new THREE.Vector3();
+		for (const r of [...SHELL_RADII].reverse()) {
+			if (r >= camR * 0.98) continue;
+			if (ray.intersectSphere(new THREE.Sphere(new THREE.Vector3(), r), hit) && hit.distanceTo(ray.origin) > near) return hit;
+		}
+		// The focal plane: where the ray crosses z = 0 (the camera always looks down -z).
+		const dz = ray.direction.z;
+		const k = dz < -1e-6 ? -ray.origin.z / dz : this.distance;
+		return ray.at(k, hit);
+	}
+	/** Where a scene point is on screen (CSS px, after the current camera). */
+	toScreen(p: THREE.Vector3): { x: number; y: number } {
+		this.camera.updateMatrixWorld();
+		this.projected.copy(p).project(this.camera);
+		return { x: ((this.projected.x + 1) / 2) * this.width, y: ((1 - this.projected.y) / 2) * this.height };
+	}
+	/**
+	 * Scroll to fly in or out (deltaY > 0 = out), toward the pointer: the
+	 * camera dollies along the ray through `anchor` (`anchorAt`), so the point
+	 * under the pointer holds its place on screen. Without an anchor it flies
+	 * along the view axis. Zooming never recentres.
+	 */
+	zoomBy(deltaY: number, anchor: THREE.Vector3 | null = null): void {
+		let next = Math.max(0.6, Math.min(this.fitDistance() * 1.8, this.targetDistance * Math.exp(deltaY * 0.0012)));
+		// Never dolly past the anchor (the view would flip).
+		if (anchor) next = Math.max(next, Math.min(this.targetDistance, anchor.z + 0.3));
+		if (!anchor || anchor.z >= this.targetDistance - 1e-3) {
+			// The pan is in world units: scale it with the distance so a pan's place on screen holds.
+			this.targetPan.multiplyScalar(next / this.targetDistance);
+			this.targetDistance = next;
+			return;
+		}
+		// A homothety about the anchor: camera' = anchor + (camera - anchor) · s. The camera
+		// keeps looking down -z, so the anchor stays on the same pixel all the way (the
+		// distance and pan ease together, by the same factor, in step()).
+		const s = (next - anchor.z) / (this.targetDistance - anchor.z);
+		this.targetPan.set(anchor.x + (this.targetPan.x - anchor.x) * s, anchor.y + (this.targetPan.y - anchor.y) * s);
 		this.targetDistance = next;
 	}
 	/** Fly to the distance that shows `shell` (2 = the whole sphere). */
 	flyToShell(shell: Shell): void {
-		this.pan.set(0, 0);
+		this.targetPan.set(0, 0);
 		this.targetDistance = shell === 2 ? this.fitDistance() : SHELL_RADII[(shell + 1) as 1 | 2] * 0.92;
 	}
 	/** Turn the sphere so `id` faces the camera, and fly in to its shell. */
@@ -335,12 +491,12 @@ export class SphereRenderer {
 		this.targetQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -0.42).multiply(facing);
 		// One shell in: closer than the whole-sphere fit (the outer shells fade in draw()).
 		this.targetDistance = this.fitDistance() * (p.shell === 2 ? 0.8 : 0.66);
-		this.pan.set(0, 0);
+		this.targetPan.set(0, 0);
 	}
 	/** Back out to the whole sphere. */
 	unfocus(): void {
 		this.targetQuat = null;
-		this.pan.set(0, 0);
+		this.targetPan.set(0, 0);
 		this.targetDistance = this.fitDistance();
 	}
 	/** Which shell the camera is looking at (for the depth buttons). */
@@ -354,25 +510,29 @@ export class SphereRenderer {
 	follow(p: THREE.Vector3 | null, dt: number): void {
 		if (!p) return;
 		const f = 1 - Math.pow(0.5, dt / 400);
-		this.pan.x += (p.x - this.pan.x) * f * 0.5;
-		this.pan.y += (p.y - this.pan.y) * f * 0.5;
+		this.targetPan.x += (p.x - this.targetPan.x) * f * 0.5;
+		this.targetPan.y += (p.y - this.targetPan.y) * f * 0.5;
 	}
 
 	private step(dt: number): void {
 		const f = 1 - Math.pow(0.5, dt / 260);
 		this.distance += (this.targetDistance - this.distance) * f;
+		// The pan eases by the same factor, so a zoom about the pointer stays a homothety.
+		this.pan.lerp(this.targetPan, f);
 		if (this.targetQuat) {
 			this.world.quaternion.slerp(this.targetQuat, f);
 			if (this.world.quaternion.angleTo(this.targetQuat) < 0.002) this.world.quaternion.copy(this.targetQuat);
 		}
-		this.camera.position.set(this.pan.x, this.pan.y, this.distance);
+		this.camera.position.set(this.pan.x, this.pan.y, this.distance * this.intro.distance);
 		this.camera.lookAt(this.pan.x, this.pan.y, 0);
 	}
 
 	/** Opacity of a shell at the current camera distance: shells the camera is inside fade. */
 	private shellFade(shell: Shell): number {
 		const r = SHELL_RADII[shell];
-		return Math.max(0.06, Math.min(1, (this.distance - r * 0.98) / (r * 0.5)));
+		// From the centre, not along the view axis: a zoom toward the pointer pans as it flies.
+		const d = Math.hypot(this.pan.x, this.pan.y, this.distance);
+		return Math.max(0.06, Math.min(1, (d - r * 0.98) / (r * 0.5)));
 	}
 
 	// ------------------------------------------------------------ picking
@@ -380,6 +540,8 @@ export class SphereRenderer {
 	pick(sx: number, sy: number, ph: Playhead): string | null {
 		let best: string | null = null;
 		let bestScore = Number.POSITIVE_INFINITY;
+		// Mid-intro the points aren't where they settle (any input skips it anyway).
+		if (this.introStart !== null) return null;
 		for (let i = 0; i < this.points.length; i++) {
 			const p = this.points[i]!;
 			if (!ph.isBorn(p.id) || this.shellFade(p.shell) < 0.3) continue;
@@ -428,7 +590,16 @@ export class SphereRenderer {
 	}
 
 	draw(o: SphereFrame, dt: number, neighbours: ReadonlySet<string>, treeLinks: ReadonlySet<string>): void {
+		if (this.introStart !== null) {
+			this.intro = introFrame(o.now - this.introStart);
+			if (this.intro.done) this.introStart = null;
+		}
+		const intro = this.intro;
 		this.step(dt);
+		const u = this.pointMat.uniforms;
+		u["time"]!.value = (o.now / 1000) % 3600;
+		u["motion"]!.value = this.reducedMotion ? 0 : 1;
+		(u["shellScale"]!.value as THREE.Vector3).set(...intro.shellScale);
 		const ph = o.playhead;
 		const size = this.pointGeo.getAttribute("size") as THREE.BufferAttribute;
 		const alpha = this.pointGeo.getAttribute("alpha") as THREE.BufferAttribute;
@@ -442,13 +613,13 @@ export class SphereRenderer {
 			const p = this.points[i]!;
 			const born = ph.isBorn(p.id);
 			const lit = !focus || p.id === focus || neighbours.has(p.id);
-			const a = born ? fades[p.shell]! * (lit ? 1 : 0.16) : 0;
+			const a = born ? fades[p.shell]! * (lit ? 1 : 0.16) * intro.shellAlpha[p.shell] : 0;
 			const s = (p.shell === 0 ? 1.5 : p.shell === 1 ? 0.85 : 0.52) * (focus && lit ? 1.4 : 1) * (p.id === o.selectedId || p.id === o.hoverId ? 1.8 : 1);
 			size.array[i] = s;
 			alpha.array[i] = a;
 			const e = this.edgeOf[i]!;
 			if (lineAlpha && e >= 0) {
-				const la = born ? fades[p.shell]! * (focus ? (lit && (p.id === focus || treeLinks.has(p.id)) ? 0.5 : 0.025) : p.shell === 0 ? 0.5 : p.shell === 1 ? 0.13 : 0.06) : 0;
+				const la = born ? intro.edges * fades[p.shell]! * (focus ? (lit && (p.id === focus || treeLinks.has(p.id)) ? 0.5 : 0.025) : p.shell === 0 ? 0.5 : p.shell === 1 ? 0.13 : 0.06) : 0;
 				lineAlpha.array[e] = la;
 				lineAlpha.array[e + 1] = la;
 			}
@@ -465,13 +636,21 @@ export class SphereRenderer {
 			if (f < 0 || f > 1) continue;
 			drawn++;
 			size.array[i] = (size.array[i] as number) * (1 + (1 - f) * (ev.kind === "born" ? 0.6 : 1.1));
-			alpha.array[i] = Math.min(1, (alpha.array[i] as number) + (1 - f) * 0.4);
+			alpha.array[i] = Math.min(1, (alpha.array[i] as number) + (1 - f) * 0.4 * intro.shellAlpha[this.points[i]!.shell]);
 		}
 		size.needsUpdate = true;
 		alpha.needsUpdate = true;
 		if (lineAlpha) lineAlpha.needsUpdate = true;
-		this.shellWires.forEach((w, i) => ((w.material as THREE.LineBasicMaterial).opacity = 0.16 * fades[i as Shell]!));
+		this.shellWires.forEach((w, i) => {
+			(w.material as THREE.LineBasicMaterial).opacity = 0.16 * fades[i as Shell]! * intro.shellAlpha[i as Shell];
+			w.scale.setScalar(intro.shellScale[i as Shell]);
+		});
+		if (this.vault) {
+			this.vault.scale.setScalar(0.85 * (0.4 + 0.6 * intro.vault));
+			this.vault.material.opacity = intro.vault;
+		}
 		this.buildArcs(focus, neighbours, treeLinks);
+		for (const arc of this.arcs.children) ((arc as Line2).material as LineMaterial).opacity = 0.92 * intro.edges;
 
 		// Actors' beams (scene space, not rotating with the sphere: actors fly in it).
 		const beamPos: number[] = [];
@@ -486,7 +665,7 @@ export class SphereRenderer {
 			c.set(a.person ? DARK.text : DARK.live);
 			beamPos.push(a.pos.x, a.pos.y, a.pos.z, t.x, t.y, t.z);
 			beamTint.push(c.r, c.g, c.b, c.r, c.g, c.b);
-			beamAlpha.push(0.95 * a.alpha, 0.2 * a.alpha);
+			beamAlpha.push(0.95 * a.alpha * intro.edges, 0.2 * a.alpha * intro.edges);
 		}
 		this.beamGeo.setAttribute("position", new THREE.Float32BufferAttribute(beamPos, 3));
 		this.beamGeo.setAttribute("tint", new THREE.Float32BufferAttribute(beamTint, 3));
@@ -494,7 +673,7 @@ export class SphereRenderer {
 
 		this.renderer.render(this.scene, this.camera);
 		this.frames++;
-		this.drawOverlay(o, fades);
+		this.drawOverlay(o, fades.map((f, i) => f * intro.shellAlpha[i as Shell]));
 	}
 
 	/** Labels, actor orbs and tags, and (recording) the HUD, on the 2D overlay. */
@@ -534,7 +713,20 @@ export class SphereRenderer {
 		};
 		// The vault's name first: it always shows.
 		this.projected.set(0, 0, 0).project(this.camera);
-		label(this.rootLabel.toUpperCase(), ((this.projected.x + 1) / 2) * w, ((1 - this.projected.y) / 2) * h + 30, "800 13px Archivo, sans-serif", DARK.text);
+		// Beneath the icon, or alone at the centre (condensed caps) when there is none.
+		const rootX = ((this.projected.x + 1) / 2) * w;
+		const rootY = ((1 - this.projected.y) / 2) * h;
+		if (this.vault) label(this.rootLabel.toUpperCase(), rootX, rootY + 30, "800 13px Archivo, sans-serif", DARK.text);
+		else {
+			g.fontStretch = "condensed";
+			label(this.rootLabel.toUpperCase(), rootX, rootY, "850 17px Archivo, sans-serif", withAlpha(DARK.text, Math.max(0.05, this.intro.vault)));
+			g.fontStretch = "normal";
+		}
+		// Mid-intro the concepts aren't where they settle yet: their labels and the actors wait.
+		if (this.intro.edges < 0.5) {
+			if (o.burnIn) this.drawBurnIn(o.burnIn);
+			return;
+		}
 		const at = (id: string): [number, number, number] | null => {
 			const i = this.index.get(id);
 			if (i === undefined) return null;
@@ -647,6 +839,10 @@ export class SphereRenderer {
 		g.fillStyle = DARK.dim;
 		g.font = "500 13px 'Martian Mono', monospace";
 		g.fillText(b.subtitle, 24, 88);
+		if (b.note) {
+			g.fillStyle = DARK.accent;
+			g.fillText(b.note, 24, 108);
+		}
 		let x = this.width - 24;
 		g.textAlign = "right";
 		for (const [value, name] of [...b.counters].reverse()) {

@@ -336,13 +336,22 @@ export function standingClaims(nodes: readonly GraphNode[], timeline: Timeline):
 	return out;
 }
 
-/** Histogram of the stream across [start, end] for the scrubber: event counts and decision ticks. */
-export function density(timeline: Timeline, bins: number): { counts: number[]; decisions: number[] } {
+/**
+ * Histogram of the stream for the scrubber: event counts and decision ticks,
+ * across [start, end], or across an axis's window in its own (possibly
+ * non-linear: quiet stretches collapsed) fractions, events outside it left out.
+ */
+export function density(
+	timeline: Timeline,
+	bins: number,
+	axis?: { from: number; to: number; toFrac(t: number): number },
+): { counts: number[]; decisions: number[] } {
 	const counts = new Array<number>(Math.max(1, bins)).fill(0);
 	const decisions: number[] = [];
 	const span = timeline.end - timeline.start || 1;
 	for (const e of timeline.stream) {
-		const f = (e.at - timeline.start) / span;
+		if (axis && (e.at < axis.from || e.at > axis.to)) continue;
+		const f = axis ? axis.toFrac(e.at) : (e.at - timeline.start) / span;
 		const b = Math.min(counts.length - 1, Math.max(0, Math.floor(f * counts.length)));
 		counts[b]!++;
 		const isDecision = e.kind === "decision" || (e.kind === "born" && (timeline.typeOf.get(e.concept) === "decision" || timeline.typeOf.get(e.concept) === "constraint"));

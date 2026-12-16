@@ -127,6 +127,13 @@
       "when": 1797151726838,
       "tag": "0017_user_prefs",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1797405164882,
+      "tag": "0018_vault_website_icon",
+      "breakpoints": true
     }
   ]
 }

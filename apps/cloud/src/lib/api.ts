@@ -202,7 +202,7 @@ export function createApi(fetchFn: Fetch) {
     createVault(body: { name: string; slug?: string }): Promise<Vault> {
       return request(vaultSchema, "/api/vaults", { method: "POST", body });
     },
-    updateVault(vaultId: string, body: { name?: string; slug?: string }): Promise<Vault> {
+    updateVault(vaultId: string, body: { name?: string; slug?: string; website?: string | null }): Promise<Vault> {
       return request(vaultSchema, `/api/vaults/${enc(vaultId)}`, { method: "PATCH", body });
     },
     async deleteVault(vaultId: string): Promise<void> {

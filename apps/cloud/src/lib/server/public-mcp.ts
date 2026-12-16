@@ -172,6 +172,7 @@ export async function handleSignup(input: SignupInput, deps: SignupDeps): Promis
         createdAt: now,
         onboardedAt: null,
         lastSyncedAt: null,
+        website: null,
         // Provisioned vaults start private; public access is opt-in later.
         publicEnabled: false,
         publicTokenHash: null,
