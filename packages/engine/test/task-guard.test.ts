@@ -510,6 +510,13 @@ describe("runCreateTask", () => {
     expect(writes[0].input.relations).toBeUndefined();
   });
 
+  it("an auto-link is added to the caller's pending links, never replacing them", async () => {
+    const { host, writes } = memHost([concept("burndown-chart", "Burndown chart", "feature", "Velocity.")]);
+    const out = await runCreateTask({ title: "Burndown chart misses reopened tasks", body: "", epic: "charts-v2" }, host);
+    expect(out).toMatchObject({ ok: true, autoLinked: { id: "burndown-chart", relation: "realizes" } });
+    expect(writes[0].input.relations).toEqual({ part_of: ["charts-v2"], realizes: ["burndown-chart"] });
+  });
+
   it("a relation to a pending id does not count as a link; the vault's first concept may stand alone", async () => {
     const pending = memHost([dom("other")]);
     expect(await runCreateTask({ title: "Ghost link", body: "", domain: "nowhere" }, pending.host)).toMatchObject({

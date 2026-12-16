@@ -2882,7 +2882,9 @@ export class VaultDO {
       if (op.after) before = await this.#writeDreamConcept(op.before, op.after);
       else {
         before = this.#getRow(op.id);
-        this.deleteConcept(op.id);
+        // The plan was checked as a whole (planDeep); its ops are applied one
+        // at a time, so a merge's delete may precede its redirects: unguarded.
+        this.#atomic(() => this.#deleteConceptNow(op.id));
       }
       const after = this.#getRow(op.id);
       preimages.push({
@@ -3140,7 +3142,8 @@ export class VaultDO {
     }
     if (conflicts.length > 0) return { id, reverted: false, restored: 0, conflicts };
     for (const p of [...preimages].reverse()) {
-      if (p.before === null) this.deleteConcept(p.id);
+      // A revert restores the preimages as they were: never refused by the orphan guard.
+      if (p.before === null) this.#atomic(() => this.#deleteConceptNow(p.id));
       else {
         this.#putRow(p.before);
         await this.#reembedIfStale(p.id);

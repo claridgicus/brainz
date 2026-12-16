@@ -592,7 +592,8 @@ export async function runCreateTask<T>(
     const pick = pickAutoLink(suggestions, settings);
     if (pick) {
       autoLinked = { id: pick.id, relation: pick.relation };
-      relations = { [pick.relation]: [pick.id] };
+      // Added to the caller's links (pending targets are kept), never replacing them.
+      relations = mergeRelations(relations, { [pick.relation]: [pick.id] });
     } else if (opts.allowOrphan) {
       unlinked = true;
     } else {

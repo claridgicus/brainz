@@ -219,6 +219,34 @@ describe("VaultDO dreaming", () => {
     await expect(vault.dreamRevert(run.id!)).rejects.toThrow(/already reverted/);
   });
 
+  it("a merge whose referrer sorts after the dropped concept applies (ops run unguarded) and reverts", async () => {
+    const { vault } = await seededVault(billed({ AI: fakeAi() }).env);
+    // zz-flow's only edge is to the duplicate that the merge drops; its redirect
+    // op comes after the delete op, so a per-op orphan check would refuse it.
+    await vault.upsertConcept({
+      id: "zz-flow",
+      title: "ZZ flow",
+      type: "workflow",
+      body: "Uses the refresh.",
+      relations: { depends_on: ["session-refreshing"] },
+    });
+    // Enough of a vault that the loss rail allows the 4 touched concepts (20% of 20+).
+    // Distinct words, so no filler pair looks like a duplicate.
+    const words = ["amber", "basalt", "cobalt", "dune", "ember", "fjord", "garnet", "harbor", "indigo", "jasper", "kelp", "lagoon", "mesa", "nectar", "onyx", "prism"];
+    for (const w of words) {
+      await vault.upsertConcept({ id: `term-${w}`, title: `Term ${w}`, type: "glossary", body: `About ${w} things.`, relations: { part_of: ["auth"] } });
+    }
+    const run = await vault.dreamRun();
+    expect(run.entry?.status).toBe("applied");
+    expect(run.entry?.deep).toMatchObject({ merged: 1 });
+    expect(vault.getConcept("session-refreshing").concept).toBeNull();
+    expect(vault.graph().edges).toContainEqual({ from: "zz-flow", to: "session-refresh", relation: "depends_on" });
+    expect(vault.stats().orphans).toBe(0);
+    const reverted = await vault.dreamRevert(run.id!);
+    expect(reverted.reverted).toBe(true);
+    expect(vault.getConcept("session-refreshing").concept).not.toBeNull();
+  });
+
   it("refuses to revert over later edits", async () => {
     const { vault } = await seededVault(billed({ AI: fakeAi() }).env);
     const run = await vault.dreamRun();
