@@ -55,7 +55,9 @@ import {
 } from "../src/index.js";
 
 describe("CONTRACTS_VERSION", () => {
-  it('is "35"', () => {
+  it('is "36"', () => {
+    // 36: vaults gain optional `website` (the project's site; the graph's
+    //     centre shows its favicon via GET /api/vaults/:id/icon).
     // 35: graph nodes gain optional createdAt / updatedAt / taskStatus /
     //     takenBy (the Gource replay); the graph.layoutKind pref gains
     //     "gource". Additive.
@@ -153,7 +155,7 @@ describe("CONTRACTS_VERSION", () => {
     //     MCP tool (remove a concept + its edges; idempotent no-op on missing id).
     // 8: Wave M — vault membership & email invites (role on vault shapes,
     //    member/invite schemas + endpoints).
-    expect(CONTRACTS_VERSION).toBe("35");
+    expect(CONTRACTS_VERSION).toBe("36");
   });
 });
 
