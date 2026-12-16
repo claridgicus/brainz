@@ -354,7 +354,7 @@ try {
 	step("radial layout renders every concept flat, no bubbles", s.layout === "radial" && s.mode === "flat" && s.bubbles === "0" && Number(s.rendered) > 50, `layout=${s.layout} mode=${s.mode} rendered=${s.rendered}`);
 	const geo = await page.evaluate(`(() => {
 		const svg = ${SVG};
-		const v = svg.querySelector('g.vault rect').getBoundingClientRect();
+		const v = svg.querySelector('g.vault circle.core').getBoundingClientRect();
 		const cx = v.x + v.width / 2, cy = v.y + v.height / 2;
 		const rings = [...svg.querySelectorAll('circle.ring')].map((c) => c.getBoundingClientRect().width / 2);
 		const domains = window.__bench.graph().nodes.filter((n) => n.type === 'domain').map((n) => n.id);
@@ -458,7 +458,7 @@ try {
 			const g = svg.querySelector('g.node[data-id="isolated-1"]');
 			const ring = svg.querySelector('circle.ring.unplaced');
 			if (!g || !ring) return null;
-			const v = svg.querySelector('g.vault rect').getBoundingClientRect();
+			const v = svg.querySelector('g.vault circle.core').getBoundingClientRect();
 			const m = g.querySelector('circle.mark').getBoundingClientRect();
 			const d = Math.hypot(m.x + m.width / 2 - v.x - v.width / 2, m.y + m.height / 2 - v.y - v.height / 2);
 			return { selected: g.classList.contains('selected'), d: Math.round(d), ring: Math.round(ring.getBoundingClientRect().width / 2) };
