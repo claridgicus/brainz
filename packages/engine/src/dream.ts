@@ -996,7 +996,10 @@ export function planDeep(
     applied.push({ kind: "link", id: from.id, summary: `linked "${from.id}" ${relation} "${l.to}"` });
   }
 
-  // attach orphans (staged by light; deterministic)
+  // attach orphans (staged by light; deterministic). Attach fills only the
+  // loss-rail allowance left after the changes above, so a backlog of
+  // orphans never trips the rail (which would reject the whole plan).
+  const allowanceSoFar = Math.max(o.minTouchAllowance, Math.floor(o.maxTouchFraction * snapshot.concepts.length));
   let attached = 0;
   const connected = (id: string): boolean => {
     const c = work.get(id);
@@ -1028,7 +1031,7 @@ export function planDeep(
       reject("exists");
       continue;
     }
-    if (attached >= o.maxAttach) {
+    if (attached >= o.maxAttach || (!touched.has(from.id) && touched.size >= allowanceSoFar)) {
       reject("cap");
       continue;
     }

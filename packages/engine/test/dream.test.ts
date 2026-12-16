@@ -568,6 +568,26 @@ describe("attach orphans", () => {
     expect(planDeep(none, snap, { now: NOW }).status).toBe("nothing");
   });
 
+  it("attach fills only the loss-rail allowance left, so an orphan backlog never rejects the plan", () => {
+    // A linked domain + 12 orphans that each clearly match it: allowance = max(3, floor(0.2 × 14)) = 3.
+    const concepts = [
+      concept("billing", { type: "domain", title: "Billing", body: "Invoices.\n" }),
+      concept("payments", { type: "domain", title: "Payments", relations: { related_to: ["billing"] } }),
+      ...Array.from({ length: 12 }, (_, i) =>
+        concept(`billing-thing-${i}`, { title: `Billing thing ${i}`, body: `Billing chore ${i}.\n` }),
+      ),
+    ];
+    const snap = { concepts };
+    const state = startSweep({ id: "d", trigger: "manual", now: NOW, since: NOW, snapshot: snap });
+    expect(state.rem.proposals.attach).toHaveLength(12);
+    const plan = planDeep(state, snap, { now: NOW });
+    expect(plan.status).toBe("apply");
+    expect(plan.allowance).toBe(3);
+    expect(plan.touched).toBe(3);
+    expect(plan.applied.filter((a) => a.kind === "attach")).toHaveLength(3);
+    expect(plan.rejected).toEqual({ cap: 9 });
+  });
+
   it("settings carry the attach toggle, threshold and cap", () => {
     const s = normalizeDreamSettings({ phases: { attach: false }, thresholds: { attach: 0.2 }, caps: { maxAttach: 999 } });
     expect(s.phases.attach).toBe(false);

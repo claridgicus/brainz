@@ -35,6 +35,7 @@ import {
   dreamOptionsFromSettings,
   isEmptySweep,
   hasAttachProposals,
+  DREAM_DEFAULTS,
   normalizeDreamSettings,
   patchDreamSettings,
   ONBOARDING_SUMMARY_ID,
@@ -1426,7 +1427,6 @@ export class Vault {
     return path.join(this.dir, ".dreams");
   }
 
-  /** Every note as dreaming sees it, plus the raw file behind each id. */
   /**
    * The one-off orphan backfill (SPEC.md "Orphan guard"; `brainz orphans
    * --attach`): link each orphan to its one clear match (the create_task
@@ -1447,10 +1447,22 @@ export class Vault {
         : undefined,
     });
     const dryRun = opts.dryRun === true;
-    if (!dryRun) for (const l of plan.links) await this.link(l.from, l.to, l.relation);
+    if (!dryRun) {
+      const linked: typeof plan.links = [];
+      for (const l of plan.links) {
+        try {
+          await this.link(l.from, l.to, l.relation);
+          linked.push(l);
+        } catch {
+          // Gone since the plan (deleted mid-run): skip it, report the rest.
+        }
+      }
+      plan.links = linked;
+    }
     return orphanAttachReport(plan, snapshot.concepts, dryRun);
   }
 
+  /** Every note as dreaming sees it, plus the raw file behind each id. */
   async #dreamSnapshot(): Promise<{
     snapshot: DreamSnapshot;
     files: Map<string, { filePath: string; raw: string }>;
@@ -1512,7 +1524,10 @@ export class Vault {
     }
     const settings = this.dreamSettings();
     const options = { ...dreamOptionsFromSettings(settings), ...(opts.options ?? {}) };
-    let state = startSweep({ id, trigger: opts.trigger ?? "manual", now, since: this.lastDreamAt, snapshot, options });
+    // Light-only never runs deep, so attach proposals would only repeat every sweep.
+    const lightOptions =
+      settings.mode === "light-only" ? { ...options, phases: { ...DREAM_DEFAULTS.phases, ...options.phases, attach: false } } : options;
+    let state = startSweep({ id, trigger: opts.trigger ?? "manual", now, since: this.lastDreamAt, snapshot, options: lightOptions });
     if (isEmptySweep(state)) {
       this.#config.lastDreamAt = now;
       await this.#writeConfig();

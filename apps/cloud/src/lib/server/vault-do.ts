@@ -103,6 +103,7 @@ import {
   extractWikiLinks,
   isEmptySweep,
   hasAttachProposals,
+  DREAM_DEFAULTS,
   nextDreamDue,
   firstFreeTaskId,
   normalizeDreamSettings,
@@ -2540,7 +2541,18 @@ export class VaultDO {
         : undefined,
     });
     const dryRun = opts.dryRun === true;
-    if (!dryRun) for (const l of plan.links) await this.link({ from: l.from, to: l.to, relation: l.relation });
+    if (!dryRun) {
+      const linked: typeof plan.links = [];
+      for (const l of plan.links) {
+        try {
+          await this.link({ from: l.from, to: l.to, relation: l.relation });
+          linked.push(l);
+        } catch {
+          // Gone since the plan (deleted mid-run): skip it, report the rest.
+        }
+      }
+      plan.links = linked;
+    }
     return orphanAttachReport(plan, snapshot.concepts, dryRun);
   }
 
@@ -2722,7 +2734,13 @@ export class VaultDO {
       // REM owed from a budget/disabled skip: re-stage the same material.
       const backlog = this.#metaGet("dream_backlog_since");
       const since = backlog === null ? this.#metaGet("last_dream_at") : backlog === "*" ? null : backlog;
-      state = startSweep({ id, trigger, now, since, snapshot, options: this.#dreamEngineOptions(this.#dreamSettings()) });
+      // Light-only never runs deep, so attach proposals would only repeat every sweep.
+      const sweepSettings = this.#dreamSettings();
+      const sweepOptions = this.#dreamEngineOptions(sweepSettings);
+      if (sweepSettings.mode === "light-only") {
+        sweepOptions.phases = { ...DREAM_DEFAULTS.phases, ...sweepOptions.phases, attach: false };
+      }
+      state = startSweep({ id, trigger, now, since, snapshot, options: sweepOptions });
       if (isEmptySweep(state)) {
         this.#metaSet("last_dream_at", now);
         return { status: "idle", id: null };
