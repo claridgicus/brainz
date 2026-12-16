@@ -540,7 +540,8 @@ export function buildProgram(ctx: Ctx): Command {
               : {}),
           }, { allowOrphan: opts.allowOrphan === true });
           if (g.json) {
-            printJson(ctx, saved as Concept);
+            // cliAddJsonSchema: the saved Concept, plus the auto-link when one was made.
+            printJson(ctx, { ...(saved as Concept), ...(autoLinked ? { autoLinked } : {}) });
             return;
           }
           const relPath = path.relative(process.cwd(), saved.filePath);

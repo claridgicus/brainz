@@ -255,6 +255,7 @@ export {
   extractOutcome,
   isEmptySweep,
   hasAttachProposals,
+  markSkippedDeletes,
   lexicalSimilarity,
   nextDreamDue,
   normalizeDreamSettings,

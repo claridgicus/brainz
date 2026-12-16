@@ -215,7 +215,23 @@ describe("checkOrphanWrite", () => {
     expect(linkTargetsOf({ part_of: "auth" as unknown as string[], related_to: ["x", ""] }, "").sort()).toEqual(["auth", "x"]);
   });
 
-  it("done tasks count as linked nodes (an edge to one keeps its neighbour linked)", () => {
+  it("the onboarding summary is never judged itself, but may not drop the last edge of a concept it links to", () => {
+    const v = memoryOrphanView(["product-onboarding-summary", "lonely", "a", "b"], [
+      { from: "product-onboarding-summary", to: "lonely" },
+      { from: "a", to: "b" },
+    ]);
+    // Rewriting the summary without its [[lonely]] link would orphan "lonely".
+    expect(checkOrphanWrite(v, { kind: "upsert", id: "product-onboarding-summary", targets: [] })).toMatchObject({
+      conflict: "orphans",
+      orphaned: ["lonely"],
+    });
+    // Keeping the link is fine, and the summary itself linking to nothing is fine.
+    expect(checkOrphanWrite(v, { kind: "upsert", id: "product-onboarding-summary", targets: ["lonely"] })).toEqual({ ok: true });
+    const bare = memoryOrphanView(["product-onboarding-summary", "a", "b"], [{ from: "a", to: "b" }]);
+    expect(checkOrphanWrite(bare, { kind: "upsert", id: "product-onboarding-summary", targets: [] })).toEqual({ ok: true });
+  });
+
+    it("done tasks count as linked nodes (an edge to one keeps its neighbour linked)", () => {
     const ids = ["t-done", "feature"];
     expect(findOrphansFromEdges([{ id: "t-done", type: "task", taskStatus: "done" }, { id: "feature", type: "feature" }], [{ from: "t-done", to: "feature" }])).toEqual([]);
     expect(findOrphansFromEdges([{ id: "t-done", type: "task", taskStatus: "done" }], [])).toEqual(["t-done"]);

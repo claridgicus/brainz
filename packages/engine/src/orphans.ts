@@ -460,7 +460,9 @@ export function checkOrphanWrite(view: OrphanGuardView, write: OrphanGuardWrite)
 
   if (write.kind === "upsert") {
     const x = write.id;
-    if (exempt(x)) return { ok: true };
+    // An exempt concept (the onboarding summary) is never judged an orphan
+    // itself, but the targets it stops linking to are still protected below.
+    const exemptX = exempt(x);
     const isNew = !view.exists(x);
     const targets = new Set(write.targets.filter((t) => t !== x));
     // x afterwards: its new outgoing targets, or an inbound edge from another concept.
@@ -468,7 +470,9 @@ export function checkOrphanWrite(view: OrphanGuardView, write: OrphanGuardWrite)
       [...targets].some((t) => view.exists(t)) ||
       keepsEdge(x, (e) => e.from === x); // inbound edges survive; x's own outgoing are replaced
     const orphaned: string[] = [];
-    if (isNew) {
+    if (exemptX) {
+      // not judged
+    } else if (isNew) {
       if (!xLinked && view.conceptCount() > 0) return { ok: false, conflict: "unlinked", id: x };
     } else if (!xLinked) {
       if (keepsEdge(x, () => false)) orphaned.push(x);
@@ -480,7 +484,7 @@ export function checkOrphanWrite(view: OrphanGuardView, write: OrphanGuardWrite)
       if (!keepsEdge(t, (e) => e.from === x && e.to === t)) orphaned.push(t);
     }
     if (orphaned.length > 0) return orphansConflict(orphaned, `editing "${x}"`);
-    return !isNew && !xLinked ? { ok: true, stillOrphan: true } : { ok: true };
+    return !exemptX && !isNew && !xLinked ? { ok: true, stillOrphan: true } : { ok: true };
   }
 
   // delete

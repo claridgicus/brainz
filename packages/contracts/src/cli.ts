@@ -85,3 +85,12 @@ export type CliReindexJson = z.infer<typeof cliReindexJsonSchema>;
 /** `brainz orphans [--attach [--dry-run]] --json` → the orphan backfill report (same as REST POST …/orphans/attach). */
 export const cliOrphansJsonSchema = orphanAttachReportSchema;
 export type CliOrphansJson = z.infer<typeof cliOrphansJsonSchema>;
+
+/**
+ * `brainz add --json` → the saved Concept, plus `autoLinked` when the orphan
+ * guard linked a new concept to its one clear match (SPEC.md "Orphan guard").
+ */
+export const cliAddJsonSchema = conceptSchema.extend({
+  autoLinked: z.object({ id: z.string(), relation: z.string() }).strict().optional(),
+});
+export type CliAddJson = z.infer<typeof cliAddJsonSchema>;

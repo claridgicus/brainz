@@ -35,6 +35,7 @@ import {
   dreamOptionsFromSettings,
   isEmptySweep,
   hasAttachProposals,
+  markSkippedDeletes,
   DREAM_DEFAULTS,
   normalizeDreamSettings,
   patchDreamSettings,
@@ -1665,8 +1666,11 @@ export class Vault {
         : null;
     const proposing = settings.mode === "propose" && plan?.status === "apply";
 
-    const ops = plan?.status === "apply" && !proposing ? await this.#applyDreamPlan(plan, live.files) : [];
-    const entry = diaryEntry(state, plan, new Date().toISOString(), { mode: settings.mode });
+    const result = plan?.status === "apply" && !proposing ? await this.#applyDreamPlan(plan, live.files) : null;
+    const ops = result?.ops ?? [];
+    const entry = diaryEntry(state, plan && result ? markSkippedDeletes(plan, result.skipped) : plan, new Date().toISOString(), {
+      mode: settings.mode,
+    });
     const record: LocalDreamRecord = {
       entry,
       ops,
@@ -1685,20 +1689,47 @@ export class Vault {
   }
 
   /** Write a plan's ops as markdown and return them with their preimages. */
+  /** Test seam: awaited right before a dream's plan is applied (after it was planned). */
+  beforeDreamApply?: () => Promise<void>;
+
+  /**
+   * Apply a dream plan on the write chain (no upsert / delete / task create
+   * interleaves): its writes first, then its deletes, each delete re-checked
+   * against the store as it is now. planDeep judged a snapshot; a concept
+   * written since, linked only to a merged-away one, must not be orphaned, so
+   * such a delete is skipped (the merged survivor stays; logged) and left out
+   * of the ops a revert would undo. Returns the ops applied and the ids skipped.
+   */
   async #applyDreamPlan(
     plan: DreamPlan,
     files: Map<string, { filePath: string; raw: string }>,
-  ): Promise<LocalDreamOp[]> {
-    const ops: LocalDreamOp[] = [];
-    for (const op of plan.ops) {
-      const prior = files.get(op.id);
-      const filePath = prior?.filePath ?? path.join(this.dir, "concepts", `${op.id}.md`);
-      const beforeRaw = prior?.raw ?? null;
-      const afterRaw = op.after ? serializeDreamConcept(op.after, beforeRaw) : null;
-      ops.push({ id: op.id, filePath, beforeRaw, afterRaw });
-    }
-    await this.#writeDreamFiles(ops.map((o) => ({ filePath: o.filePath, raw: o.afterRaw })));
-    return ops;
+  ): Promise<{ ops: LocalDreamOp[]; skipped: string[] }> {
+    await this.beforeDreamApply?.();
+    return this.#serialized(async () => {
+      const all: LocalDreamOp[] = [];
+      for (const op of plan.ops) {
+        const prior = files.get(op.id);
+        const filePath = prior?.filePath ?? path.join(this.dir, "concepts", `${op.id}.md`);
+        const beforeRaw = prior?.raw ?? null;
+        const afterRaw = op.after ? serializeDreamConcept(op.after, beforeRaw) : null;
+        all.push({ id: op.id, filePath, beforeRaw, afterRaw });
+      }
+      const writes = all.filter((o) => o.afterRaw !== null);
+      await this.#writeDreamFiles(writes.map((o) => ({ filePath: o.filePath, raw: o.afterRaw })));
+      const applied = [...writes];
+      const skipped: string[] = [];
+      for (const o of all.filter((x) => x.afterRaw === null)) {
+        const verdict = checkOrphanWrite(this.orphanView(), { kind: "delete", id: o.id });
+        if (!verdict.ok) {
+          console.warn(`brainz: dream kept "${o.id}": deleting it now would orphan a concept written during the sweep`);
+          skipped.push(o.id);
+          continue;
+        }
+        await this.#writeDreamFiles([{ filePath: o.filePath, raw: null }]);
+        applied.push(o);
+      }
+      return { ops: applied, skipped };
+    });
   }
 
   /**
@@ -1731,7 +1762,11 @@ export class Vault {
       const pending = record.pending;
       const state = { ...pending, rem: { ...pending.rem, proposals: selectProposals(pending.rem.proposals, selected) } };
       plan = planDeep(state, snapshot, { now, options: dreamOptionsFromSettings(this.dreamSettings()) });
-      if (plan.status === "apply") ops = await this.#applyDreamPlan(plan, files);
+      if (plan.status === "apply") {
+        const result = await this.#applyDreamPlan(plan, files);
+        ops = result.ops;
+        plan = markSkippedDeletes(plan, result.skipped);
+      }
     }
     const entry = decideEntry(record.entry, plan, selected, now);
     const next: LocalDreamRecord = { entry, ops };

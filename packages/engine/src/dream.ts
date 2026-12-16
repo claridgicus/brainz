@@ -1196,6 +1196,24 @@ export function planDeep(
   };
 }
 
+/**
+ * The plan as it was actually applied, when the host skipped some of its
+ * deletes (a merged-away concept that, deleted now, would orphan a concept
+ * written during the sweep): each such merge's summary says it was kept, and
+ * `rejected.orphans` counts it.
+ */
+export function markSkippedDeletes(plan: DreamPlan, skipped: readonly string[]): DreamPlan {
+  if (skipped.length === 0) return plan;
+  const rejected = { ...plan.rejected, orphans: (plan.rejected.orphans ?? 0) + skipped.length };
+  const applied = plan.applied.map((a) => {
+    const id = skipped.find((s) => a.kind === "merge" && a.summary.startsWith(`merged "${s}" into`));
+    return id
+      ? { ...a, summary: `${a.summary}; "${id}" was kept, not deleted (deleting it would orphan a concept written during the sweep)` }
+      : a;
+  });
+  return { ...plan, applied, rejected };
+}
+
 // -------------------------------------------------------------------- diary
 
 /**

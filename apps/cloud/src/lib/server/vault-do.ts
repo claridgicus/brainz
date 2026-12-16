@@ -103,6 +103,7 @@ import {
   extractWikiLinks,
   isEmptySweep,
   hasAttachProposals,
+  markSkippedDeletes,
   DREAM_DEFAULTS,
   nextDreamDue,
   firstFreeTaskId,
@@ -2897,8 +2898,9 @@ export class VaultDO {
   }
 
   /** Apply a plan's ops, returning the preimage of each touched concept. */
-  async #applyDreamPlan(plan: DreamPlan): Promise<DreamPreimage[]> {
+  async #applyDreamPlan(plan: DreamPlan): Promise<{ preimages: DreamPreimage[]; skipped: string[] }> {
     const preimages: DreamPreimage[] = [];
+    const skipped: string[] = [];
     // Writes first (a merge's survivor and its redirected referrers), then the
     // deletes, each re-checked against the LIVE store in the same synchronous
     // section: planDeep judged a snapshot taken before awaits (REM, hashing),
@@ -2918,6 +2920,7 @@ export class VaultDO {
         });
         if (!deleted) {
           console.warn(`brainz: dream kept "${op.id}": deleting it now would orphan a concept written during the sweep`);
+          skipped.push(op.id);
           continue;
         }
       }
@@ -2929,7 +2932,7 @@ export class VaultDO {
         afterHash: after?.hash ?? null,
       });
     }
-    return preimages;
+    return { preimages, skipped };
   }
 
   async #finishDream(
@@ -2946,8 +2949,12 @@ export class VaultDO {
         : null;
     // Propose mode writes nothing: it keeps the staged material + accepted proposals.
     const proposing = settings.mode === "propose" && plan?.status === "apply";
-    const preimages = plan?.status === "apply" && !proposing ? await this.#applyDreamPlan(plan) : [];
-    const entry = diaryEntry(state, plan, new Date().toISOString(), { mode: settings.mode });
+    const result = plan?.status === "apply" && !proposing ? await this.#applyDreamPlan(plan) : null;
+    const preimages = result?.preimages ?? [];
+    // A merge whose delete was skipped (it would orphan a concept written meanwhile) reports so.
+    const entry = diaryEntry(state, plan && result ? markSkippedDeletes(plan, result.skipped) : plan, new Date().toISOString(), {
+      mode: settings.mode,
+    });
     const pending = proposing ? { ...state, rem: { ...state.rem, proposals: plan.accepted } } : null;
     this.#sql.exec(
       `INSERT INTO dream (id, started_at, finished_at, trigger, status, diary_json, preimage_json, reverted_at, pending_json)
@@ -3218,7 +3225,11 @@ export class VaultDO {
     if (selected.length > 0) {
       const state = { ...pending, rem: { ...pending.rem, proposals: selectProposals(pending.rem.proposals, selected) } };
       plan = planDeep(state, this.#dreamSnapshot(), { now, options: this.#dreamEngineOptions() });
-      if (plan.status === "apply") preimages = await this.#applyDreamPlan(plan);
+      if (plan.status === "apply") {
+        const result = await this.#applyDreamPlan(plan);
+        preimages = result.preimages;
+        plan = markSkippedDeletes(plan, result.skipped);
+      }
     }
     const decided = decideEntry(entry, plan, selected, now);
     this.#sql.exec(

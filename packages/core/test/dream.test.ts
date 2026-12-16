@@ -79,6 +79,28 @@ async function snapshotFiles(dir: string): Promise<Record<string, string>> {
 }
 
 describe("Vault.dream (local)", () => {
+  it("a concept written between planning and apply, linked only to the merged-away one, is never orphaned", async () => {
+    const { vault } = await makeVault();
+    const before = vault.stats().orphans;
+    vault.beforeDreamApply = async () => {
+      await vault.upsertConcept({
+        id: "late-flow",
+        title: "Late flow",
+        type: "workflow",
+        body: "Written after the dream planned.",
+        relations: { depends_on: ["session-refreshing"] },
+      });
+    };
+    const run = await vault.dream({ llm });
+    expect(run.status).toBe("done");
+    // The merge's delete was skipped: deleting it would have orphaned late-flow.
+    expect(vault.getConcept("session-refreshing")).not.toBeNull();
+    expect(vault.edges()).toContainEqual({ from: "late-flow", to: "session-refreshing", relation: "depends_on" });
+    expect(run.entry?.rejected).toMatchObject({ orphans: 1 });
+    expect(run.entry?.applied.find((a) => a.kind === "merge")?.summary).toMatch(/"session-refreshing" was kept/);
+    expect(vault.stats().orphans).toBeLessThanOrEqual(before);
+  });
+
   it("merges duplicates, redirects edges, promotes outcomes, and reverts exactly", async () => {
     const { vault, dir } = await makeVault();
     const before = await snapshotFiles(dir);

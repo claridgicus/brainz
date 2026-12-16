@@ -11,6 +11,7 @@ import {
   dreamRunOutputSchema,
   dreamStatusOutputSchema,
   cliContextJsonSchema,
+  cliAddJsonSchema,
   cliCreateTaskJsonSchema,
   cliOrphansJsonSchema,
   createTaskConflictSchema,
@@ -750,6 +751,17 @@ describe("brainz create-task", () => {
     const allowed = await run(["create-task", "Zebra stripes quokka", "--allow-orphan", "--vault", dir]);
     expect(allowed.code).toBe(0);
     expect(allowed.out).toContain("created (unlinked: --allow-orphan)");
+  });
+});
+
+describe("brainz add (orphan guard)", () => {
+  it("--json reports the auto-link a new unlinked concept got", async () => {
+    const dir = await copyDemoVault();
+    const res = await run(["add", "Scoring weights", "--body", "Weights used by lead-scoring.", "--vault", dir, "--json"]);
+    expect(res.code).toBe(0);
+    const saved = JSON.parse(res.out);
+    expectContract(cliAddJsonSchema, saved);
+    expect(saved.autoLinked).toMatchObject({ id: "lead-scoring" });
   });
 });
 
