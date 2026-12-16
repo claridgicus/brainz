@@ -87,6 +87,52 @@ describe("finding the icon", () => {
 		).toBeNull();
 	});
 
+	it("follows redirects by hand, re-checking every hop", async () => {
+		const redirect = (to: string) => new Response(null, { status: 302, headers: { location: to } });
+		const seen: string[] = [];
+		const via = (routes: Record<string, () => Response>) => async (url: string, init?: RequestInit) => {
+			seen.push(url);
+			expect(init?.redirect).toBe("manual");
+			return (routes[url] ?? (() => new Response("", { status: 404 })))();
+		};
+		// A public redirect is followed, and the page's links resolve against where it landed.
+		const ok = await fetchProjectIcon(
+			"https://example.com/",
+			via({
+				"https://example.com/": () => redirect("https://www.example.com/home"),
+				"https://www.example.com/home": () => new Response(`<link rel="icon" href="i.png">`, { headers: { "content-type": "text/html" } }),
+				"https://www.example.com/i.png": () => new Response(PNG),
+			}),
+		);
+		expect(ok?.contentType).toBe("image/png");
+		// A redirect into a private address is refused, for the page and for an icon.
+		seen.length = 0;
+		const inward = await fetchProjectIcon(
+			"https://example.com/",
+			via({
+				"https://example.com/": () => redirect("http://169.254.169.254/latest/meta-data/"),
+				"https://example.com/favicon.ico": () => redirect("http://127.0.0.1/favicon.ico"),
+			}),
+		);
+		expect(inward).toBeNull();
+		expect(seen.some((u) => /169\.254|127\.0\.0\.1/.test(u))).toBe(false);
+		// At most three hops.
+		seen.length = 0;
+		const loop = await fetchProjectIcon(
+			"https://example.com/",
+			via({
+				"https://example.com/": () => new Response("", { status: 500 }),
+				"https://example.com/favicon.ico": () => redirect("https://a.example/1"),
+				"https://a.example/1": () => redirect("https://a.example/2"),
+				"https://a.example/2": () => redirect("https://a.example/3"),
+				"https://a.example/3": () => redirect("https://a.example/4"),
+				"https://a.example/4": () => new Response(PNG),
+			}),
+		);
+		expect(loop).toBeNull();
+		expect(seen).not.toContain("https://a.example/4");
+	});
+
 	it("serves icons inert", () => {
 		const h = iconHeaders({ contentType: "image/svg+xml", bytes: new Uint8Array() });
 		expect(h["content-security-policy"]).toContain("sandbox");

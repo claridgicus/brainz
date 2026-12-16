@@ -185,12 +185,31 @@ async function readCapped(res: Response, cap: number): Promise<Uint8Array | null
   return out;
 }
 
-const get = (fetchFn: FetchFn, url: string, accept: string): Promise<Response> =>
-  fetchFn(url, { headers: { accept, "user-agent": "BrainzIconFetcher/1.0" }, redirect: "follow", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+/** Redirects followed per fetch. */
+export const MAX_REDIRECTS = 3;
+
+/**
+ * GET with redirects followed by hand (`redirect: "manual"`), so every hop is
+ * checked like the website itself: http(s) only and never a private host. At
+ * most `MAX_REDIRECTS` hops. Returns the final response and its URL.
+ */
+async function get(fetchFn: FetchFn, url: string, accept: string): Promise<{ res: Response; url: string }> {
+  let at = url;
+  for (let hop = 0; ; hop++) {
+    const u = new URL(at);
+    if ((u.protocol !== "https:" && u.protocol !== "http:") || isPrivateHost(u.hostname)) throw new Error(`refused: ${u.protocol}//${u.hostname}`);
+    const res = await fetchFn(at, { headers: { accept, "user-agent": "BrainzIconFetcher/1.0" }, redirect: "manual", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    const location = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
+    if (!location) return { res, url: at };
+    await res.body?.cancel().catch(() => {});
+    if (hop >= MAX_REDIRECTS) throw new Error("too many redirects");
+    at = new URL(location, at).toString();
+  }
+}
 
 /** Fetch and check one candidate icon. */
 async function fetchOne(fetchFn: FetchFn, url: string): Promise<Icon | null> {
-  const res = await get(fetchFn, url, "image/svg+xml,image/png,image/*;q=0.8,*/*;q=0.1");
+  const { res } = await get(fetchFn, url, "image/svg+xml,image/png,image/*;q=0.8,*/*;q=0.1");
   if (!res.ok) return null;
   const bytes = await readCapped(res, MAX_ICON_BYTES);
   if (!bytes || bytes.length === 0) return null;
@@ -206,8 +225,8 @@ export async function fetchProjectIcon(website: string, fetchFn: FetchFn = fetch
   let base = website;
   let html = "";
   try {
-    const res = await get(fetchFn, website, "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1");
-    if (res.url && /^https?:/.test(res.url)) base = res.url;
+    const { res, url: final } = await get(fetchFn, website, "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1");
+    base = final;
     if (res.ok && /html|xml/i.test(res.headers.get("content-type") ?? "")) {
       const page = await readCapped(res, MAX_HTML_BYTES);
       html = page ? new TextDecoder().decode(page) : "";

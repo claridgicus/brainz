@@ -283,6 +283,17 @@ export class SphereRenderer {
 		this.world.add(this.vault);
 	}
 
+	/**
+	 * The centre disc's radius on screen (CSS px): the sprite is `vault.scale` world
+	 * units wide and its disc fills 84/128 of that half-width (see setCore).
+	 */
+	coreRadiusPx(height = this.height): number {
+		if (!this.vault) return 0;
+		const r = (this.vault.scale.x / 2) * (84 / 128);
+		const dist = Math.max(1e-3, this.camera.position.length());
+		return (r * height) / (2 * Math.tan(((FOV / 2) * Math.PI) / 180) * dist);
+	}
+
 	/** Does the centre show an icon (else the vault name alone)? */
 	get hasCoreIcon(): boolean {
 		return this.vault !== null;
@@ -721,7 +732,8 @@ export class SphereRenderer {
 		// Beneath the icon, or alone at the centre (condensed caps) when there is none.
 		const rootX = ((this.projected.x + 1) / 2) * w;
 		const rootY = ((1 - this.projected.y) / 2) * h;
-		if (this.vault) label(this.rootLabel.toUpperCase(), rootX, rootY + 30, "800 13px Archivo, sans-serif", DARK.text);
+		// Beneath the disc at any zoom: offset by the disc's projected radius (it grows as you fly in).
+		if (this.vault) label(this.rootLabel.toUpperCase(), rootX, rootY + this.coreRadiusPx(h) + 16, "800 13px Archivo, sans-serif", DARK.text);
 		else {
 			g.fontStretch = "condensed";
 			label(this.rootLabel.toUpperCase(), rootX, rootY, "850 17px Archivo, sans-serif", withAlpha(DARK.text, Math.max(0.05, this.intro.vault)));
