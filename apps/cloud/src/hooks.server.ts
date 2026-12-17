@@ -15,6 +15,7 @@ import {
   PASSWORD_SIGN_IN_PATH,
   recordPasswordFailure,
 } from "$lib/server/reviewer-login";
+import { recordPageView } from "$lib/server/page-views";
 import { resolveRateLimitIp } from "$lib/server/rate-limit";
 import { withVersionHeader } from "$lib/server/version-header";
 
@@ -130,6 +131,21 @@ const appHandle: Handle = async ({ event, resolve }) => {
   return withFrameProtection(response);
 };
 
-/** Every response names the Worker version that served it (see version-header.ts). */
-export const handle: Handle = async (input) =>
-  withVersionHeader(await appHandle(input), input.event.platform?.env?.CF_VERSION_METADATA?.id);
+/**
+ * Every response names the Worker version that served it (see
+ * version-header.ts), and each HTML page served is counted first-party
+ * (see page-views.ts; best-effort, never alters or fails the response).
+ */
+export const handle: Handle = async (input) => {
+  const { event } = input;
+  const response = withVersionHeader(await appHandle(input), event.platform?.env?.CF_VERSION_METADATA?.id);
+  if (!building) {
+    recordPageView(event.platform?.env?.PAGE_VIEWS, {
+      request: event.request,
+      response,
+      routeId: event.route.id,
+      cf: event.platform?.cf,
+    });
+  }
+  return response;
+};

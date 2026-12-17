@@ -20,6 +20,12 @@ export interface CloudEnv {
    */
   CF_VERSION_METADATA?: { id: string; tag?: string; timestamp?: string };
   /**
+   * Workers Analytics Engine dataset for first-party page-view counts
+   * (wrangler.jsonc `analytics_engine_datasets`; see $lib/server/page-views).
+   * Absent in local dev/tests: nothing is counted.
+   */
+  PAGE_VIEWS?: import("@cloudflare/workers-types").AnalyticsEngineDataset;
+  /**
    * Cloudflare `send_email` binding (Email Routing → MailChannels). Present in
    * production (wrangler.jsonc); absent in local dev/tests, where the mailer
    * factory falls back to DevMailer.

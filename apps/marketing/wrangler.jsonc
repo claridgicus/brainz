@@ -1,14 +1,25 @@
 {
-  // Brainz marketing site — static assets only, no Worker code.
+  // Brainz marketing site — prerendered static assets, fronted by a small
+  // Worker (worker/index.js) that counts each HTML page first-party.
   // Deploy: `npm run deploy` from apps/marketing (wrangler login first).
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "brainz-marketing",
+  "main": "worker/index.js",
   "compatibility_date": "2026-06-01",
   "assets": {
+    "binding": "ASSETS",
     "directory": "./build",
     "html_handling": "auto-trailing-slash",
-    "not_found_handling": "404-page"
+    "not_found_handling": "404-page",
+    // The Worker runs only for page paths; bundles, fonts and demo clips are
+    // served straight from the asset store.
+    "run_worker_first": ["/*", "!/_app/*", "!/fonts/*", "!/demos/*"]
   },
+  // First-party page-view counts (SPEC-CLOUD "Page-view counting"): one data
+  // point per HTML page (path, status, country, colo, referrer host; no
+  // cookies or IPs). Replaces Cloudflare's Web Analytics beacon. The dataset
+  // is created on first write; data is kept 3 months.
+  "analytics_engine_datasets": [{ "binding": "PAGE_VIEWS", "dataset": "brainz_marketing_page_views" }],
   "routes": [
     // www.brownmatter.ai -> brownmatter.ai is configured account-side
     // (Cloudflare redirect rule / Bulk Redirects), not in this config.

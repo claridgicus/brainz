@@ -1,0 +1,121 @@
+import type { AnalyticsEngineDataPoint, AnalyticsEngineDataset } from "@cloudflare/workers-types";
+import { describe, expect, it } from "vitest";
+import { pageViewPoint, recordPageView, referrerHost, type PageViewInput } from "./page-views";
+
+const html = (status = 200) => new Response("<p>hi</p>", { status, headers: { "content-type": "text/html" } });
+const json = () => new Response("{}", { headers: { "content-type": "application/json" } });
+
+function req(path: string, init: RequestInit & { headers?: Record<string, string> } = {}): Request {
+  return new Request(`https://brainz.brownmatter.ai${path}`, init);
+}
+
+function sink() {
+  const points: AnalyticsEngineDataPoint[] = [];
+  const dataset = { writeDataPoint: (p?: AnalyticsEngineDataPoint) => p && points.push(p) } as AnalyticsEngineDataset;
+  return { points, dataset };
+}
+
+const cf = { country: "AU", colo: "MEL", clientTcpRtt: 12, asn: 1221, city: "Melbourne", latitude: "-37.8" };
+
+describe("pageViewPoint", () => {
+  it("counts an HTML page as its route id, status, country, colo and referrer host", () => {
+    const point = pageViewPoint({
+      request: req("/v/acme-secret-vault/board?focus=x", {
+        headers: { referer: "https://news.example.com/item?id=9#c", cookie: "better-auth.session_token=abc" },
+      }),
+      response: html(),
+      routeId: "/(app)/v/[slug]/board",
+      cf,
+    });
+    expect(point).toEqual({
+      blobs: ["/(app)/v/[slug]/board", "AU", "MEL", "news.example.com"],
+      doubles: [200],
+      indexes: ["/(app)/v/[slug]/board"],
+    });
+  });
+
+  it("writes no personal data: no path params, query, cookie, IP, user agent or city", () => {
+    const input: PageViewInput = {
+      request: req("/claim/tok_123456?email=a@b.example", {
+        headers: {
+          cookie: "better-auth.session_token=secret",
+          "cf-connecting-ip": "203.0.113.7",
+          "user-agent": "Mozilla/5.0 UniqueAgent",
+          referer: "https://user:pass@mail.example.com/inbox/a@b.example",
+        },
+      }),
+      response: html(),
+      routeId: "/claim/[token]",
+      cf,
+    };
+    const written = JSON.stringify(pageViewPoint(input));
+    for (const secret of ["tok_123456", "a@b.example", "secret", "203.0.113.7", "UniqueAgent", "user", "pass", "inbox", "Melbourne", "1221"]) {
+      expect(written).not.toContain(secret);
+    }
+  });
+
+  it("records an unmatched path as 404, never the path itself", () => {
+    const point = pageViewPoint({ request: req("/some/typo-with-a@b.example"), response: html(404), routeId: null });
+    expect(point?.blobs).toEqual(["404", "", "", ""]);
+    expect(point?.doubles).toEqual([404]);
+  });
+
+  it("does not count API, MCP, OAuth, discovery or non-HTML responses", () => {
+    const cases: [string, Response][] = [
+      ["/api/vaults", html()],
+      ["/mcp", html()],
+      ["/mcp/agent", html()],
+      ["/oauth/authorize", html()],
+      ["/.well-known/oauth-authorization-server", html()],
+      ["/dashboard/__data.json", json()],
+      ["/fonts/archivo.woff2", new Response("", { headers: { "content-type": "font/woff2" } })],
+      ["/login", new Response(null, { status: 302, headers: { location: "/dashboard" } })],
+    ];
+    for (const [path, response] of cases) {
+      expect(pageViewPoint({ request: req(path), response, routeId: "/x" }), path).toBeNull();
+    }
+  });
+
+  it("does not count non-GET requests or prefetches", () => {
+    expect(pageViewPoint({ request: req("/login", { method: "POST" }), response: html(), routeId: "/login" })).toBeNull();
+    for (const headers of [{ "sec-purpose": "prefetch" }, { purpose: "prefetch" }, { "sec-purpose": "prefetch;prerender" }]) {
+      expect(pageViewPoint({ request: req("/login", { headers }), response: html(), routeId: "/login" })).toBeNull();
+    }
+  });
+
+  it("caps long values", () => {
+    const point = pageViewPoint({ request: req("/x"), response: html(), routeId: `/${"a".repeat(500)}` });
+    expect((point?.blobs?.[0] as string).length).toBe(96);
+  });
+});
+
+describe("referrerHost", () => {
+  it("keeps only an http(s) host name", () => {
+    expect(referrerHost("https://www.google.com/search?q=brainz")).toBe("www.google.com");
+    expect(referrerHost("android-app://com.slack/")).toBe("");
+    expect(referrerHost("not a url")).toBe("");
+    expect(referrerHost(null)).toBe("");
+  });
+});
+
+describe("recordPageView", () => {
+  it("writes one data point per page view", () => {
+    const { points, dataset } = sink();
+    recordPageView(dataset, { request: req("/dashboard"), response: html(), routeId: "/(app)/dashboard" });
+    recordPageView(dataset, { request: req("/api/vaults"), response: json(), routeId: "/api/vaults" });
+    expect(points).toHaveLength(1);
+  });
+
+  it("is a no-op without the binding (local dev, tests)", () => {
+    expect(() => recordPageView(undefined, { request: req("/"), response: html(), routeId: "/" })).not.toThrow();
+  });
+
+  it("never throws when the binding fails", () => {
+    const broken = {
+      writeDataPoint: () => {
+        throw new Error("analytics engine down");
+      },
+    } as AnalyticsEngineDataset;
+    expect(() => recordPageView(broken, { request: req("/"), response: html(), routeId: "/" })).not.toThrow();
+  });
+});

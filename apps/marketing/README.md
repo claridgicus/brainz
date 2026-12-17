@@ -1,7 +1,9 @@
 # brainz-marketing
 
 Static SvelteKit marketing site for brownmatter.ai, deployed to Cloudflare
-Workers static assets.
+Workers static assets. A small Worker (`worker/index.js`) fronts the page
+paths to count page views first-party in Workers Analytics Engine
+(`worker/page-views.js`; SPEC-CLOUD.md "Page-view counting").
 
 ## Commands
 
@@ -10,7 +12,7 @@ npm run dev      # vite dev
 npm run build    # vite build (prerendered static site into build/) + regenerate build/sitemap.xml
 npm run preview  # wrangler dev over the built assets
 npm run check    # svelte-check
-npm test         # scripts/check-build.mjs — post-build assertions (CTA links, no external assets, SEO head)
+npm test         # worker + script unit tests, then scripts/check-build.mjs — post-build assertions (CTA links, no external assets, SEO head)
 npm run deploy   # GATED: predeploy runs the marketing test subset first, then build + wrangler deploy
 ```
 
