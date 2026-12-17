@@ -342,13 +342,16 @@
 	);
 	let appBusyId = $state<string | null>(null);
 	let appError = $state<string | null>(null);
+	let appRevoked = $state(false);
 
 	async function revokeApp(app: ConnectedApp) {
 		appBusyId = app.id;
 		appError = null;
+		appRevoked = false;
 		try {
 			await api.revokeConnectedApp(app.id);
 			connectedApps = (connectedApps ?? []).filter((a) => a.id !== app.id);
+			appRevoked = true;
 		} catch (err) {
 			appError = errMsg(err, "Failed to revoke the app.");
 		} finally {
@@ -1343,6 +1346,9 @@
 			of every vault it covers. Everything you've connected is on your
 			<a href="/account">account page</a>.
 		</p>
+		{#if appRevoked}
+			<p class="ok-text" role="status">Revoked. That app can no longer reach your vaults.</p>
+		{/if}
 		{#if connectedApps === null}
 			<p class="error-text" role="alert">Couldn't load your connected apps.</p>
 		{:else if appsHere.length === 0}

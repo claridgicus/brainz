@@ -453,8 +453,7 @@ export function createApi(fetchFn: Fetch) {
       return request(prefResponseSchema, `/api/prefs/${enc(key)}`, { method: "DELETE" });
     },
 
-    // ---------------------------------------------- account dreaming / BYOK
-    /** The caller's dream provider, key hint, today's spend vs cap, kill switch. */
+    // ------------------------------------------------- connected apps (OAuth)
     /** The apps connected to the caller's account over OAuth (live grants, newest first). */
     async listConnectedApps(): Promise<ConnectedApp[]> {
       return (await request(connectedAppsResponseSchema, "/api/account/connected-apps")).apps;
@@ -463,6 +462,9 @@ export function createApi(fetchFn: Fetch) {
     async revokeConnectedApp(grantId: string): Promise<void> {
       await expectNoContent(await fetchFn(`/api/account/connected-apps/${enc(grantId)}`, { method: "DELETE" }));
     },
+
+    // ---------------------------------------------- account dreaming / BYOK
+    /** The caller's dream provider, key hint, today's spend vs cap, kill switch. */
     getAccountDreaming(): Promise<AccountDreaming> {
       return request(accountDreamingSchema, "/api/account/dreaming");
     },
