@@ -632,4 +632,37 @@ describe("persisted backfill keeps its causal order", () => {
       "t:done",
     ]);
   });
+
+  it("backfill of an earlier incarnation stays in it when create/delete/re-create share a millisecond", () => {
+    // All in one millisecond, in stored order: the first life is created and
+    // completed, its pre-log membership, estimate and claim are persisted
+    // (appended after the done), then it is deleted and re-created.
+    const at = D("2026-11-03");
+    const events: TaskEvent[] = [
+      { at, task: "t", kind: "created" },
+      { at, task: "t", kind: "done", by: "w" },
+      { at, task: "t", kind: "scope_added", scope: "tag:old", backfilled: true },
+      { at, task: "t", kind: "estimated", points: 5, backfilled: true },
+      { at, task: "t", kind: "taken", by: "w", backfilled: true },
+      { at, task: "t", kind: "deleted" },
+      { at, task: "t", kind: "created" },
+      { at, task: "t", kind: "scope_added", scope: "tag:new" },
+    ];
+    expect(sortTaskEvents(events).map((e) => e.kind)).toEqual([
+      "created",
+      "scope_added",
+      "estimated",
+      "taken",
+      "done",
+      "deleted",
+      "created",
+      "scope_added",
+    ]);
+    // The re-created task is open in tag:new with no estimate.
+    const now = task("t", { createdAt: at, updatedAt: at, tags: ["new"] });
+    // Nothing reconciled into the replacement: no invented removal, estimate clearing or release.
+    const merged = backfillTaskEvents([now], [], events);
+    expect(merged.filter((e) => !events.includes(e))).toEqual([]);
+    expect(missingTaskHistory(now, [], events)).toEqual([]);
+  });
 });
