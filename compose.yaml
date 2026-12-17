@@ -8,10 +8,16 @@
 # apps/cloud/.svelte-kit/cloudflare. D1 and Durable Object state live on a
 # tmpfs: every `up` starts empty, every `down` forgets.
 #
+# The image is built from demos/stack/Dockerfile (Node 26 pinned by digest, with
+# CA certificates); stack.ts passes `--build`, so a changed Dockerfile is
+# picked up and an unchanged one is a cache hit.
+#
 # The dev secrets below are the insecure ones from apps/cloud/.dev.vars.example.
 services:
   cloud:
-    image: node:24-bookworm-slim
+    build:
+      context: demos/stack
+    image: brainz-demos-cloud:local
     user: "${BRAINZ_DEMOS_UID:-1000}:${BRAINZ_DEMOS_GID:-1000}"
     cpuset: "${BRAINZ_DEMOS_CPUS:-8-15}"
     # Docker's default bridge: one service needs no network of its own, and a

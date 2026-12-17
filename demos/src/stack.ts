@@ -108,7 +108,8 @@ export const up = async (say: (line: string) => void): Promise<void> => {
   if (!existsSync(builtWorker)) throw new Error(`${builtWorker} is missing: build the cloud app first`);
   down();
   say(`demos: starting ${projectName()} on ${origin()}…`);
-  compose("up", "-d", "cloud");
+  // --build: the image comes from demos/stack/Dockerfile; unchanged, it is a cache hit.
+  compose("up", "-d", "--build", "cloud");
   const deadline = Date.now() + 120_000;
   while (Date.now() < deadline) {
     if (await reachable()) return;

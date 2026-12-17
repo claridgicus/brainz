@@ -16,6 +16,7 @@ import { createHash } from "node:crypto";
 export const IMPLICIT_DEPENDENCIES: ReadonlyArray<string> = [
   "demos/src/**",
   "compose.yaml",
+  "demos/stack/**",
   // The sample product every demo account is filled with (tenant.ts).
   "examples/demo-vault/concepts/**",
   "docs/submissions/seed-reviewer-vault.mjs",
