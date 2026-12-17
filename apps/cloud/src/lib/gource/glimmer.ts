@@ -47,3 +47,12 @@ export function glimmerOf(id: string, inDegree: number): Glimmer {
 		phase: u * Math.PI * 2,
 	};
 }
+
+/**
+ * Is this WebGL renderer (UNMASKED_RENDERER_WEBGL) a CPU rasteriser? There
+ * every covered pixel costs CPU time, so the sphere draws without MSAA and
+ * without the glimmer's halo (the disc still lifts).
+ */
+export function isSoftwareRenderer(name: string | null | undefined): boolean {
+	return /swiftshader|llvmpipe|softpipe|software|basic render/i.test(name ?? "");
+}
