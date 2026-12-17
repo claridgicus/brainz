@@ -12,10 +12,10 @@ import { vaultClient } from "$lib/server/vault-client";
 
 export const GET = guarded(async (event) => {
   const { vault } = await requireVaultAccess(event, event.params.vaultId!);
-  const { taskStatus, domain, includeDone } = parseQuery(event, tasksQuerySchema);
+  const { taskStatus, state, domain, includeDone } = parseQuery(event, tasksQuerySchema);
   const client = vaultClient(requirePlatform(event).env.VAULT_DO, vault.id);
-  // No taskStatus: open and taken, plus done only with includeDone (SPEC.md "Done tasks are hidden").
-  return json(await client.listTasks({ taskStatus, domain, includeDone: includeDone === true }));
+  // No taskStatus or state: open and taken, plus done only with includeDone (SPEC.md "Done tasks are hidden").
+  return json(await client.listTasks({ taskStatus, state, domain, includeDone: includeDone === true }));
 });
 
 export const POST = guarded(async (event) => {

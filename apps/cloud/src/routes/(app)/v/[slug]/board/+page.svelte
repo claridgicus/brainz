@@ -38,6 +38,9 @@
 		toggleCollapsed,
 		visibleStatuses,
 		withEpicReparent,
+		cardMoves,
+		hasCustomWorkflow,
+		stateOf,
 	} from "./board-lanes";
 
 	let { data } = $props();
@@ -50,11 +53,16 @@
 	let tasks = $state<TaskMeta[]>(data.tasks);
 	// svelte-ignore state_referenced_locally
 	let graph = $state<GraphPayload>(data.graph);
+	/** The vault's task workflow (SPEC.md "Task workflows"); a custom one gives Status its own columns. */
+	// svelte-ignore state_referenced_locally
+	let workflow = $state(data.workflow);
+	const customFlow = $derived(hasCustomWorkflow(workflow) ? workflow : null);
 	/** The vault's type colours, so the concept panel matches the graph. */
 	const typeColors = $derived(typeColorsFromRegistry(graph.types));
 	$effect(() => {
 		tasks = data.tasks;
 		graph = data.graph;
+		workflow = data.workflow;
 	});
 
 	const statusOf = laneStatusOf;
@@ -118,7 +126,7 @@
 	);
 	/** The cards on screen (the count): done ones only with "Show done". */
 	const shownCards = $derived(showDone ? shown : shown.filter((t) => statusOf(t) !== "done"));
-	const lanes = $derived.by((): Lane[] => computeLanes(shown, graph, groupBy, { showDone }));
+	const lanes = $derived.by((): Lane[] => computeLanes(shown, graph, groupBy, { showDone, workflow }));
 	// Scoped, empty epic lanes outside the subtree are noise: keep the lanes
 	// with tasks (and the scope's own lane, if it is an epic).
 	const epicLanes = $derived.by((): EpicLane[] =>
@@ -171,10 +179,12 @@
 		if (!polling) return;
 		const includeDone = needDone;
 		try {
-			const next = await api.listTasks(vault.id, { includeDone });
+			const pile = await api.taskPile(vault.id, { includeDone });
+			const next = pile.tasks;
 			// Only replace when something actually changed (avoids re-anim churn),
 			// and not with a pile fetched before a "Show done" flip.
 			if (includeDone === needDone && JSON.stringify(next) !== JSON.stringify(tasks)) tasks = next;
+			if (JSON.stringify(pile.workflow) !== JSON.stringify(workflow)) workflow = pile.workflow;
 		} catch {
 			/* keep the last good pile */
 		}
@@ -244,6 +254,32 @@
 				const saved = await api.moveTask(vault.id, task.id, { action: "reopen" });
 				applyOptimistic(task.id, saved);
 			}
+		} catch (err) {
+			tasks = snapshot; // roll back
+			error = err instanceof ApiError ? err.message : "Move failed.";
+		} finally {
+			busyId = null;
+		}
+	}
+
+	/**
+	 * Move a card to another workflow state (custom workflow, SPEC.md "Task
+	 * workflows"): the server checks the move and records who made it. A move
+	 * the workflow refuses rolls back with the server's message (it names the
+	 * allowed states).
+	 */
+	async function moveToState(task: TaskMeta, target: string) {
+		if (!canEdit || !customFlow) return;
+		if (stateOf(task, customFlow) === target) return;
+		const bucket = customFlow.states.find((s) => s.id === target)?.bucket;
+		if (!bucket) return;
+		busyId = task.id;
+		error = null;
+		const snapshot = tasks;
+		try {
+			applyOptimistic(task.id, { state: target, taskStatus: bucket });
+			const saved = await api.moveTask(vault.id, task.id, { action: "transition", to: target });
+			applyOptimistic(task.id, saved);
 		} catch (err) {
 			tasks = snapshot; // roll back
 			error = err instanceof ApiError ? err.message : "Move failed.";
@@ -460,6 +496,7 @@
 					{#if isLiveClaim(task)}<span class="live-dot"></span>{/if}
 					{#if st === "taken" && task.takenBy}<span class="who">{task.takenBy}</span>{/if}
 					{#if badge}<span class="lane-state lane-{badge.state}">{badge.label}</span>{/if}
+					{#if customFlow && groupBy !== "status"}<span class="wf-state">{customFlow.states.find((x) => x.id === stateOf(task, customFlow))?.label ?? stateOf(task, customFlow)}</span>{/if}
 					{#if st === "taken" && task.staleClaim}<span class="stale-mark">stale</span>{/if}
 				</span>
 			{/if}
@@ -527,7 +564,23 @@
 				</select>
 			</label>
 		{/if}
-		{#if canEdit}
+		{#if canEdit && customFlow}
+		<div class="card-moves">
+			{#each cardMoves(task, customFlow) as mv (mv.id)}
+				<button
+					type="button"
+					class="move-btn"
+					onclick={(e) => {
+						e.stopPropagation();
+						void moveToState(task, mv.id);
+					}}
+					title="Move to {mv.label}"
+				>
+					{mv.label}<Icon name="arrow-right" size={11} />
+				</button>
+			{/each}
+		</div>
+		{:else if canEdit}
 		<div class="card-moves">
 			{#if prevStatus[st]}
 				<button
@@ -719,7 +772,14 @@
 					role="group"
 					aria-label={lane.label}
 					ondragover={(e) => lane.status && e.preventDefault()}
-					ondrop={() => lane.status && onDrop(lane.status)}
+					ondrop={() => {
+						if (lane.state && customFlow) {
+							const id = dragId;
+							dragId = null;
+							const task = id ? tasks.find((t) => t.id === id) : undefined;
+							if (task) void moveToState(task, lane.state);
+						} else if (lane.status) onDrop(lane.status);
+					}}
 					class:drop-target={lane.status && dragId !== null}
 				>
 					<header class="col-head">
@@ -1226,5 +1286,12 @@
 		overflow: hidden;
 		clip: rect(0 0 0 0);
 		white-space: nowrap;
+	}
+	.wf-state {
+		font-size: 10px;
+		padding: 0 6px;
+		border-radius: 999px;
+		background: var(--bg-overlay);
+		color: var(--text-dim);
 	}
 </style>

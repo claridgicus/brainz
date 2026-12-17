@@ -55,7 +55,15 @@ import {
 } from "../src/index.js";
 
 describe("CONTRACTS_VERSION", () => {
-  it('is "37"', () => {
+  it('is "38"', () => {
+    // 38: task workflows — concept meta gains `state` / `refs` (taskRefSchema);
+    //     upsert_concept / create_task gain state / refs; list_tasks gains a
+    //     `state` filter and returns the vault's `workflow`; new
+    //     `transition_task` tool (transitionTaskInputSchema /
+    //     transitionTaskOutputSchema); feed kind `transition` (from, to, note);
+    //     REST GET/PUT/DELETE .../task-workflow (taskWorkflowSchema),
+    //     POST .../tasks/:id/transition, board move action "transition".
+    //     Additive.
     // 37: the orphan guard (create_task `unlinked` refusal + autoLinked /
     //     unlinked results, upsert suggestedLinks, vault_stats/validate
     //     orphans, graph node `orphan`, dream attach phase, POST
@@ -161,7 +169,7 @@ describe("CONTRACTS_VERSION", () => {
     //     MCP tool (remove a concept + its edges; idempotent no-op on missing id).
     // 8: Wave M — vault membership & email invites (role on vault shapes,
     //    member/invite schemas + endpoints).
-    expect(CONTRACTS_VERSION).toBe("37");
+    expect(CONTRACTS_VERSION).toBe("38");
   });
 });
 
@@ -186,6 +194,7 @@ describe("MCP_TOOLS registry", () => {
       "task_events",
       "set_lane",
       "clear_lane",
+      "transition_task",
       "take_task",
       "complete_task",
       "create_task",

@@ -32,6 +32,8 @@ export function compactMeta(meta: ConceptMeta): ToolConceptMeta {
     ...(meta.endDate !== undefined ? { endDate: meta.endDate } : {}),
     ...(meta.estimate !== undefined ? { estimate: meta.estimate } : {}),
     ...(meta.lane !== undefined ? { lane: meta.lane } : {}),
+    ...(meta.state !== undefined ? { state: meta.state } : {}),
+    ...(meta.refs !== undefined ? { refs: meta.refs } : {}),
     ...(meta.lastAccessedAt !== undefined ? { lastAccessedAt: meta.lastAccessedAt } : {}),
     ...(meta.lastAccessedBy !== undefined ? { lastAccessedBy: meta.lastAccessedBy } : {}),
   };

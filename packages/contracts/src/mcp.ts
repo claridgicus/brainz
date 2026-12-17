@@ -34,9 +34,11 @@ import {
   edgeSchema,
   embeddingStatusSchema,
   taskLaneSchema,
+  taskRefSchema,
   taskStatusSchema,
   vaultStatsSchema,
 } from "./domain.js";
+import { taskWorkflowSchema, transitionTaskInputSchema } from "./workflow.js";
 
 /** Compact concept metadata as MCP tools emit it: no absolute filePath noise.
  * `type` is a registry-resolved string (a key in the vault's concept-type
@@ -62,6 +64,10 @@ export const toolConceptMetaSchema = z
     estimate: z.number().optional(),
     /** Orchestration lane state (tasks; set_lane / clear_lane). */
     lane: taskLaneSchema.optional(),
+    /** Workflow state (tasks; SPEC.md "Task workflows"): one of the vault's states, in bucket `taskStatus`. */
+    state: z.string().optional(),
+    /** Typed external refs (tasks): work items, PRs, previews, URLs. */
+    refs: z.array(taskRefSchema).optional(),
     /**
      * Last access (SPEC.md "Last accessed"): ISO time and accessor label.
      * Side metadata, never part of the note. Absent = never accessed. A read
@@ -187,6 +193,21 @@ export const upsertConceptInputSchema = z.object({
     .nullable()
     .optional()
     .describe("For tasks: story points (null clears it)."),
+  state: z
+    .string()
+    .nullable()
+    .optional()
+    .describe(
+      "For tasks: workflow state, one of the vault's states (list_tasks returns the workflow). Sets taskStatus to the state's bucket. To move a task with its history recorded, prefer transition_task.",
+    ),
+  refs: z
+    .array(taskRefSchema)
+    .max(20)
+    .nullable()
+    .optional()
+    .describe(
+      "For tasks: typed external refs [{kind: workitem|pr|preview|url, id?, url}] (null clears them).",
+    ),
   relations: z
     .record(z.string(), z.array(z.string()))
     .optional()
@@ -473,6 +494,10 @@ export const listTasksInputSchema = z.object({
     .describe(
       "Only tasks in this lifecycle state (\"open\" | \"taken\" | \"done\"). Omit for open and taken (done is hidden unless includeDone).",
     ),
+  state: z
+    .string()
+    .optional()
+    .describe("Only tasks in this workflow state (one of the vault's states; see `workflow` in the result)."),
   domain: z
     .string()
     .optional()
@@ -522,6 +547,15 @@ export const createTaskInputSchema = z.object({
     .optional()
     .describe("Rough codebase paths/globs where the work lands."),
   tags: z.array(z.string()).optional().describe("Tags, e.g. a priority tag like \"high\" or an area tag."),
+  state: z
+    .string()
+    .optional()
+    .describe("Initial workflow state (default: the vault's first open state); its bucket must be open."),
+  refs: z
+    .array(taskRefSchema)
+    .max(20)
+    .optional()
+    .describe("Typed external refs [{kind: workitem|pr|preview|url, id?, url}], e.g. the ticket this task tracks."),
   duplicateOf: z
     .string()
     .optional()
@@ -977,6 +1011,8 @@ export const listTasksOutputSchema = z
   .object({
     count: z.number().int(),
     tasks: z.array(taskMetaSchema),
+    /** The vault's task workflow (SPEC.md "Task workflows"): its states and allowed moves. */
+    workflow: taskWorkflowSchema.optional(),
   })
   .strict();
 
@@ -1014,6 +1050,17 @@ export const completeTaskOutputSchema = z
   })
   .strict();
 
+
+/** transition_task responds with the task as stored after the move. */
+export const transitionTaskOutputSchema = z
+  .object({
+    task: taskMetaSchema,
+    /** The state it left. */
+    from: z.string(),
+    /** The state it entered. */
+    to: z.string(),
+  })
+  .strict();
 
 /** set_lane / clear_lane respond with the task as stored after the write. */
 export const laneOutputSchema = z
@@ -1340,7 +1387,9 @@ export const MCP_TOOLS = [
       "List the vault's work pile: `task`-type concepts with their lifecycle (open/taken/done), oldest " +
       "first, including who has taken each one (takenBy). Without taskStatus it lists open and taken " +
       "tasks (done ones only with `includeDone: true`). Filter by taskStatus or by the domain the " +
-      "tasks are part_of. Each task carries decisionCount (decisions it inherits) and newDecisionCount " +
+      "tasks are part_of, or by workflow `state`. Each task carries its workflow `state` and the result " +
+      "carries the vault's `workflow` (states, each in an open/taken/done bucket, and allowed moves). " +
+      "Each task carries decisionCount (decisions it inherits) and newDecisionCount " +
       "(new since it was taken or last acknowledged) when non-zero. Read-only; take_task is what claims a task.",
     inputSchema: listTasksInputSchema,
     outputSchema: listTasksOutputSchema,
@@ -1369,7 +1418,8 @@ export const MCP_TOOLS = [
       "Read the vault's task events in the order they were recorded: created, taken, released, done, " +
       "reopened, scope_added / scope_removed (tags, epics, iterations), estimated, deleted, edited (task " +
       "fields changed), decision (a decision or constraint linked to the task, or to a feature, epic or " +
-      "domain the task is in (`via`), was created, edited, linked, unlinked or deleted) and lane (set_lane / clear_lane). Pass the returned `cursor` back as `since` to " +
+      "domain the task is in (`via`), was created, edited, linked, unlinked or deleted), lane (set_lane / clear_lane) " +
+      "and transition (the task's workflow state changed: from, to, by, note). Pass the returned `cursor` back as `since` to " +
       "get only what happened after it; `hasMore` means another page is ready. `reset: true` means `since` " +
       "is no longer valid: no events are returned, and `cursor` is the current head. `tags` and `epic` " +
       "filter by the task. Read-only.",
@@ -1398,6 +1448,18 @@ export const MCP_TOOLS = [
       "landing or releasing it. Title, body and lifecycle are unchanged. Returns the task.",
     inputSchema: clearLaneInputSchema,
     outputSchema: laneOutputSchema,
+    annotations: ADDITIVE_WRITE_TOOL,
+  },
+  {
+    name: "transition_task",
+    title: "Move a task to another workflow state",
+    description:
+      "Move a task to another state of the vault's workflow (list_tasks returns it), e.g. triaged → " +
+      "in_progress → needs_merchant. Records a `transition` event with who moved it, when, and `note`. A " +
+      "move into another bucket also updates taskStatus (taken records takenBy/takenAt, done records " +
+      "doneAt). A move the workflow doesn't allow is refused with the allowed states. Returns the task.",
+    inputSchema: transitionTaskInputSchema,
+    outputSchema: transitionTaskOutputSchema,
     annotations: ADDITIVE_WRITE_TOOL,
   },
   {

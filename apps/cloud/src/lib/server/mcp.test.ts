@@ -33,7 +33,7 @@ import {
   TASK_COMPLETE_NOTICE,
   TASK_COMPLETE_REMINDER,
 } from "@brainz/engine";
-import { firstFreeTaskId, normalizeDreamSettings, normalizeTaskGuardSettings, runCreateTask } from "@brainz/engine";
+import { DEFAULT_TASK_WORKFLOW, firstFreeTaskId, normalizeDreamSettings, normalizeTaskGuardSettings, runCreateTask } from "@brainz/engine";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   buildMcpServer,
@@ -426,6 +426,25 @@ function fakeVault(): FakeVault {
       state.acks.push({ id, ...(by !== undefined ? { by } : {}) });
       return { task: id, ackedAt: "2026-02-03T00:00:00.000Z", acked: [] };
     },
+    // Task workflows: a move to "done" from "open" is refused with the allowed list.
+    transitionTask: async ({ id, to, by }) => {
+      const t = state.tasks.find((x) => x.id === id);
+      if (!t) throw new VaultDoError(`no task with id "${id}"`, 404);
+      if (to === "done") {
+        throw new VaultDoError(`cannot move from "open" to "done"; allowed: taken`, 409, {
+          from: "open",
+          to: "done",
+          allowed: ["taken"],
+        });
+      }
+      return {
+        task: { ...taskMeta(t), taskStatus: "taken", state: to, ...(by ? { takenBy: by } : {}), body: "b" },
+        from: "open",
+        to,
+      };
+    },
+    taskWorkflow: async () => ({ workflow: DEFAULT_TASK_WORKFLOW, isDefault: true }),
+    configureTaskWorkflow: async () => ({ workflow: DEFAULT_TASK_WORKFLOW, isDefault: true }),
   };
   return vault;
 }
@@ -635,6 +654,21 @@ describe("task tools", () => {
     expect(getMcpTool("clear_lane").outputSchema.safeParse(cleared).success).toBe(true);
     expect((await client.callTool({ name: "set_lane", arguments: { id: "nope" } })).isError).toBe(true);
     expect((await client.callTool({ name: "set_lane", arguments: { id: "task-a", state: "bogus" } })).isError).toBe(true);
+  });
+
+  it("transition_task returns the task without its body; a refused move keeps its allowed list", async () => {
+    const moved = JSON.parse(
+      textBlocks(await client.callTool({ name: "transition_task", arguments: { id: "task-a", to: "taken", by: "ops" } }))[0],
+    );
+    expect(getMcpTool("transition_task").outputSchema.safeParse(moved).success).toBe(true);
+    expect(moved).toMatchObject({ from: "open", to: "taken", task: { state: "taken", takenBy: "ops" } });
+    expect(moved.task.body).toBeUndefined();
+    const refused = await client.callTool({ name: "transition_task", arguments: { id: "task-a", to: "done" } });
+    expect(refused.isError).toBe(true);
+    const [line, ...json] = textBlocks(refused)[0]!.split("\n");
+    expect(line).toMatch(/^Error: cannot move/);
+    expect(JSON.parse(json.join("\n"))).toMatchObject({ from: "open", to: "done", allowed: ["taken"] });
+    expect((await client.callTool({ name: "transition_task", arguments: { id: "nope", to: "taken" } })).isError).toBe(true);
   });
 
   it("list_tasks returns tasks oldest-first, parsing with the contract schema", async () => {
@@ -1400,6 +1434,7 @@ describe("public-vault viewer surface (only: PUBLIC_VAULT_READ_TOOL_NAMES)", () 
     "task_events",
     "set_lane",
     "clear_lane",
+    "transition_task",
     "ack_decisions",
   ];
 

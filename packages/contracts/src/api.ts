@@ -253,6 +253,7 @@ export const queryBoolSchema = z
  * returns the same task list regardless (grouping happens client-side). */
 export const tasksQuerySchema = z.object({
   taskStatus: taskStatusSchema.optional(),
+  state: z.string().optional(),
   domain: z.string().optional(),
   /** Include done tasks when no taskStatus is given (they're hidden by default). */
   includeDone: queryBoolSchema.optional(),
@@ -327,12 +328,15 @@ export type OrphanAttachReportWire = z.infer<typeof orphanAttachReportSchema>;
 
 /**
  * PATCH .../tasks/:id body — a card move on the board. `action` maps to a task
- * mutation: take (claim), complete (done + outcome), reopen (back to open).
+ * mutation: take (claim), complete (done + outcome), reopen (back to open),
+ * transition (to a workflow state, SPEC.md "Task workflows").
  */
 export const taskMoveRequestSchema = z.union([
   z.object({ action: z.literal("take"), takenBy: z.string().optional() }),
   z.object({ action: z.literal("complete"), outcome: z.string().min(1) }),
   z.object({ action: z.literal("reopen") }),
+  /** A move to another workflow state (the board's Status columns). */
+  z.object({ action: z.literal("transition"), to: z.string().min(1), note: z.string().max(2000).optional() }),
 ]);
 export type TaskMoveRequest = z.infer<typeof taskMoveRequestSchema>;
 

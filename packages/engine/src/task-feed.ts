@@ -12,12 +12,12 @@
  */
 import { MEMBERSHIP_RELATIONS, TASK_EVENT_KINDS, UnknownScopeError, scopeClosure } from "./burndown.js";
 import type { TaskEvent } from "./burndown.js";
-import type { Edge, TaskLane } from "./types.js";
+import type { Edge, TaskLane, TaskRef } from "./types.js";
 
 // -------------------------------------------------------------------- kinds
 
 /** Feed-only kinds: recorded in the task history log, ignored by burndown. */
-export const TASK_FEED_EXTRA_KINDS = ["edited", "decision", "lane"] as const;
+export const TASK_FEED_EXTRA_KINDS = ["edited", "decision", "lane", "transition"] as const;
 /** Every kind the feed returns: burndown's lifecycle kinds plus the feed-only ones. */
 export const TASK_FEED_KINDS = [...TASK_EVENT_KINDS, ...TASK_FEED_EXTRA_KINDS] as const;
 export type TaskFeedKind = (typeof TASK_FEED_KINDS)[number];
@@ -40,6 +40,7 @@ export const TASK_EDIT_FIELDS = [
   "startDate",
   "endDate",
   "relations",
+  "refs",
 ] as const;
 export type TaskEditField = (typeof TASK_EDIT_FIELDS)[number];
 
@@ -56,7 +57,9 @@ export type DecisionEditField = (typeof DECISION_EDIT_FIELDS)[number];
  * `edited` names the changed `fields`; `decision` names the decision
  * (`concept`), what happened to it (`change`), for `edited` its `fields` and,
  * when it reached the task through a scope it is linked to, that scope (`via`);
- * `lane` carries the task's new lane (null = cleared).
+ * `lane` carries the task's new lane (null = cleared); `transition` the
+ * workflow states it moved between (`from` / `to`), who moved it (`by`) and
+ * their `note` (SPEC.md "Task workflows").
  */
 export interface TaskFeedEvent extends Omit<TaskEvent, "kind"> {
   kind: TaskFeedKind;
@@ -69,6 +72,12 @@ export interface TaskFeedEvent extends Omit<TaskEvent, "kind"> {
    */
   via?: string;
   lane?: TaskLane | null;
+  /** `transition`: the state the task left (absent when it was just created). */
+  from?: string;
+  /** `transition`: the state it entered. */
+  to?: string;
+  /** `transition`: why, as given to transition_task. */
+  note?: string;
 }
 
 const LIFECYCLE = new Set<string>(TASK_EVENT_KINDS);
@@ -272,6 +281,9 @@ export interface FeedSnapshot {
   /** Linked decisions/constraints (for a task) or linked tasks (for a decision), either direction, sorted. */
   links: string[];
   lane?: TaskLane;
+  /** A task's effective workflow state. */
+  state?: string;
+  refs?: TaskRef[];
 }
 
 /** The concept fields a feed snapshot reads. ConceptMeta satisfies it. */
@@ -286,6 +298,8 @@ export interface FeedConcept {
   startDate?: string;
   endDate?: string;
   lane?: TaskLane;
+  state?: string;
+  refs?: TaskRef[];
 }
 
 function isDecisionType(type: string | undefined): boolean {
@@ -331,6 +345,8 @@ export function feedSnapshot(
   if (concept.startDate !== undefined) snap.startDate = concept.startDate;
   if (concept.endDate !== undefined) snap.endDate = concept.endDate;
   if (concept.lane !== undefined) snap.lane = concept.lane;
+  if (isTask && concept.state !== undefined) snap.state = concept.state;
+  if (isTask && concept.refs !== undefined && concept.refs.length > 0) snap.refs = concept.refs;
   return snap;
 }
 
@@ -369,6 +385,7 @@ export function diffFeedEvents(
   prev: FeedSnapshot | null,
   next: FeedSnapshot | null,
   at: string,
+  ctx: TransitionContext = {},
 ): TaskFeedEvent[] {
   const out: TaskFeedEvent[] = [];
   const prevTask = prev?.type === "task" ? prev : null;
@@ -378,6 +395,20 @@ export function diffFeedEvents(
     if (prevTask) {
       const fields = changedFields(prevTask, nextTask);
       if (fields.length > 0) out.push({ at, task, kind: "edited", fields });
+    }
+    // A state change is a transition whichever path made it (transition_task,
+    // take/complete/reopen moving the bucket, an upsert): never on creation,
+    // which is the `created` lifecycle event.
+    if (prevTask && prevTask.state !== nextTask.state && nextTask.state !== undefined) {
+      out.push({
+        at,
+        task,
+        kind: "transition",
+        ...(prevTask.state !== undefined ? { from: prevTask.state } : {}),
+        to: nextTask.state,
+        ...(ctx.by ? { by: ctx.by } : {}),
+        ...(ctx.note ? { note: ctx.note } : {}),
+      });
     }
     if (laneKey(prevTask?.lane) !== laneKey(nextTask.lane)) {
       out.push({ at, task, kind: "lane", lane: nextTask.lane ?? null });
@@ -413,6 +444,12 @@ export function diffFeedEvents(
     }
   }
   return out;
+}
+
+/** Who made a write and why: stamped on the `transition` event it records. */
+export interface TransitionContext {
+  by?: string;
+  note?: string;
 }
 
 // ------------------------------------------------------------------- cursor

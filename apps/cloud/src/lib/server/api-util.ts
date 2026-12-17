@@ -24,7 +24,11 @@ export function guarded(
       return await fn(event);
     } catch (err) {
       if (err instanceof HttpError) return apiError(err.status, err.message);
-      if (err instanceof VaultDoError) return apiError(err.status, err.message);
+      if (err instanceof VaultDoError) {
+        // Typed refusals keep their details (fieldErrors; from/to/allowed).
+        if (err.details) return json({ error: err.message, ...err.details }, { status: err.status });
+        return apiError(err.status, err.message);
+      }
       console.error("api error:", err);
       return apiError(500, "internal error");
     }

@@ -1,6 +1,7 @@
 /**
  * PATCH /api/vaults/:vaultId/tasks/:id — a Kanban card move.
- * `action`: take (claim), complete (done + outcome), reopen (back to open).
+ * `action`: take (claim), complete (done + outcome), reopen (back to open),
+ * transition (to a workflow state; the move is recorded with the user's name).
  * Session-auth only: board mutations are human/UI actions.
  */
 import { json } from "@sveltejs/kit";
@@ -11,7 +12,7 @@ import { vaultClient } from "$lib/server/vault-client";
 
 export const PATCH = guarded(async (event) => {
   // Wave M: card moves are writes — editor+ (viewers are read-only).
-  const { vault } = await requireVaultAccess(event, event.params.vaultId!, {
+  const { vault, accessor } = await requireVaultAccess(event, event.params.vaultId!, {
     sessionOnly: true,
     role: "editor",
   });
@@ -26,6 +27,17 @@ export const PATCH = guarded(async (event) => {
   if (move.action === "complete") {
     const { task } = await client.completeTask({ id, outcome: move.outcome });
     return json(task);
+  }
+  if (move.action === "transition") {
+    // A drag between Status columns of a custom workflow (SPEC.md "Task workflows").
+    const { task } = await client.transitionTask({
+      id,
+      to: move.to,
+      ...(move.note !== undefined ? { note: move.note } : {}),
+      ...(accessor ? { by: accessor } : {}),
+    });
+    const { body: _body, ...meta } = task;
+    return json(meta);
   }
   const { task } = await client.reopenTask({ id });
   return json(task);

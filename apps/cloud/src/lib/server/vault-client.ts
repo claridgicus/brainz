@@ -18,6 +18,7 @@ import type {
   TaskFeedResult,
   TaskLanePatch,
   TaskStatus,
+  TaskWorkflow,
   UpsertInput,
 } from "@brainz/engine";
 import type {
@@ -47,9 +48,15 @@ import type {
 
 export class VaultDoError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  /**
+   * A typed refusal's details beside `error` (SPEC.md "Task workflows"):
+   * `fieldErrors`, or a refused transition's `from` / `to` / `allowed`.
+   */
+  details?: Record<string, unknown>;
+  constructor(message: string, status: number, details?: Record<string, unknown>) {
     super(message);
     this.status = status;
+    if (details && Object.keys(details).length > 0) this.details = details;
   }
 }
 
@@ -103,8 +110,10 @@ export interface VaultClient {
     count: number;
     concepts: ToolConceptMeta[];
   }>;
-  listTasks(filter?: { taskStatus?: TaskStatus; domain?: string; includeDone?: boolean }): Promise<{
+  listTasks(filter?: { taskStatus?: TaskStatus; state?: string; domain?: string; includeDone?: boolean }): Promise<{
     count: number;
+    /** The vault's task workflow (always sent by the VaultDO). */
+    workflow?: TaskWorkflow;
     tasks: (ToolConceptMeta & {
       createdAt?: string;
       updatedAt?: string;
@@ -121,6 +130,15 @@ export interface VaultClient {
   /** create_task through the guard; a refusal resolves (ok: false), it does not throw. */
   createTask(req: CreateTaskRequest): Promise<CreateTaskOutcome<WireConcept>>;
   taskGuard(): Promise<TaskGuardSettings>;
+  /** Task workflows (SPEC.md "Task workflows"). A refused move ⇒ 409 with details {from, to, allowed}. */
+  transitionTask(args: { id: string; to: string; note?: string; by?: string }): Promise<{
+    task: WireConcept;
+    from: string;
+    to: string;
+  }>;
+  taskWorkflow(): Promise<{ workflow: TaskWorkflow; isDefault: boolean }>;
+  /** null resets to the default; an invalid workflow ⇒ 400 with details {fieldErrors}. */
+  configureTaskWorkflow(workflow: unknown): Promise<{ workflow: TaskWorkflow; isDefault: boolean }>;
   configureTaskGuard(patch: Partial<TaskGuardSettings>): Promise<TaskGuardSettings>;
   /** Server-side only: create a system concept if missing, past the orphan guard (logged). */
   ensureSystemConcept(input: { id: string; title: string; type: string; body: string }): Promise<{ created: boolean }>;
@@ -188,7 +206,10 @@ export function vaultClient(ns: DurableObjectNamespace, vaultId: string): VaultC
       body: JSON.stringify(args ?? {}),
     });
     const data = (await res.json()) as T & { error?: string };
-    if (!res.ok) throw new VaultDoError(data?.error ?? `VaultDO ${method} failed`, res.status);
+    if (!res.ok) {
+      const { error, ...details } = (data ?? {}) as { error?: string } & Record<string, unknown>;
+      throw new VaultDoError(error ?? `VaultDO ${method} failed`, res.status, details);
+    }
     return data;
   }
 
@@ -203,6 +224,9 @@ export function vaultClient(ns: DurableObjectNamespace, vaultId: string): VaultC
     reopenTask: (args) => call("reopenTask", args),
     createTask: (req) => call("createTask", req),
     taskGuard: () => call("taskGuard"),
+    transitionTask: (args) => call("transitionTask", args),
+    taskWorkflow: () => call("taskWorkflow"),
+    configureTaskWorkflow: (workflow) => call("configureTaskWorkflow", { workflow }),
     configureTaskGuard: (patch) => call("configureTaskGuard", patch),
     attachOrphans: (args) => call("attachOrphans", args),
     ensureSystemConcept: (input) => call("ensureSystemConcept", input),

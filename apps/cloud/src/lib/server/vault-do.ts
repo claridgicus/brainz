@@ -49,6 +49,18 @@ import {
   laneStateTags,
   normalizeLane,
   scopeAncestors,
+  normalizeRefs,
+  checkTransition,
+  effectiveTaskState,
+  isDefaultWorkflow,
+  parseWorkflow,
+  resolveTaskWrite,
+  storedStateAfterWrite,
+  transitionLifecycle,
+  workflowOrDefault,
+  TaskFieldsError,
+  TransitionError,
+  WorkflowConfigError,
   selectFeedPage,
   taskFeedFilter,
   DECISION_TYPES,
@@ -84,6 +96,9 @@ import {
   type TaskFeedResult,
   type TaskLane,
   type TaskLanePatch,
+  type TaskWorkflow,
+  type TaskRef,
+  type TransitionContext,
   MEMBERSHIP_RELATIONS,
   missingTaskHistory,
   nearestContainer,
@@ -189,7 +204,7 @@ import {
   type KillSwitch,
 } from "./dream-budget";
 
-const SCHEMA_VERSION = 15;
+const SCHEMA_VERSION = 16;
 const EMBEDDING_MODEL = "@cf/baai/bge-base-en-v1.5";
 
 /**
@@ -313,6 +328,10 @@ interface ConceptRow {
   end_date: string | null;
   estimate: number | null;
   lane_json: string | null;
+  /** The task's stored workflow state (SPEC.md "Task workflows"); read through effectiveTaskState. */
+  workflow_state: string | null;
+  /** The task's external refs, JSON. */
+  refs_json: string | null;
   relations_json: string;
   body: string;
   hash: string;
@@ -323,7 +342,7 @@ interface ConceptRow {
 /** The concept columns #rowToMeta reads: what listTasks selects (no body, relations or hash). */
 const TASK_META_COLUMNS =
   "id, title, type, status, product, tags_json, code_areas_json, task_status, taken_by, taken_at, " +
-  "done_at, start_date, end_date, estimate, lane_json, created_at, updated_at";
+  "done_at, start_date, end_date, estimate, lane_json, workflow_state, refs_json, created_at, updated_at";
 
 class NotFoundError extends Error {}
 /** A write refused because of the vault's current state (409). */
@@ -417,6 +436,8 @@ export class VaultDO {
         end_date TEXT,
         estimate REAL,
         lane_json TEXT,
+        workflow_state TEXT,
+        refs_json TEXT,
         relations_json TEXT NOT NULL DEFAULT '{}',
         body TEXT NOT NULL,
         hash TEXT NOT NULL,
@@ -564,6 +585,16 @@ export class VaultDO {
         // SPEC-CLOUD.md "Lane details in history"). Drop it from the ones
         // already stored; revert never reads it.
         this.#stripDreamPreimageLanes();
+      }
+      if (version < 16) {
+        // v15 → v16: task workflows (SPEC.md "Task workflows"). A task's
+        // stored workflow state and its external refs. Additive, nullable: a
+        // task without a state reads as its bucket's first state.
+        const concept = new Set(
+          this.#sql.exec<{ name: string }>(`PRAGMA table_info(concept)`).toArray().map((c) => c.name),
+        );
+        if (!concept.has("workflow_state")) this.#sql.exec(`ALTER TABLE concept ADD COLUMN workflow_state TEXT`);
+        if (!concept.has("refs_json")) this.#sql.exec(`ALTER TABLE concept ADD COLUMN refs_json TEXT`);
       }
     }
     // Idempotent seed: if the registry table exists but is empty (fresh vault or
@@ -916,7 +947,13 @@ export class VaultDO {
         case "list":
           return json(this.list(args as ListArgs));
         case "listTasks":
-          return json(this.listTasks(args as { taskStatus?: TaskStatus; domain?: string; includeDone?: boolean }));
+          return json(this.listTasks(args as { taskStatus?: TaskStatus; state?: string; domain?: string; includeDone?: boolean }));
+        case "transitionTask":
+          return json(this.transitionTask(args as { id: string; to: string; note?: string; by?: string }));
+        case "taskWorkflow":
+          return json(this.taskWorkflowResult());
+        case "configureTaskWorkflow":
+          return json(this.configureTaskWorkflow(args.workflow ?? null));
         case "takeTask":
           return json(await this.takeTask(args as { id?: string; takenBy?: string }));
         case "completeTask":
@@ -1026,6 +1063,13 @@ export class VaultDO {
       }
     } catch (err) {
       if (err instanceof NotFoundError) return json({ error: err.message }, 404);
+      // Typed refusals keep their details (SPEC.md "Task workflows").
+      if (err instanceof TaskFieldsError || err instanceof WorkflowConfigError) {
+        return json({ error: err.message, fieldErrors: err.fieldErrors }, 400);
+      }
+      if (err instanceof TransitionError) {
+        return json({ error: err.message, from: err.from, to: err.to, allowed: err.allowed }, 409);
+      }
       if (err instanceof ConflictError) return json({ error: err.message }, 409);
       return json({ error: err instanceof Error ? err.message : String(err) }, 400);
     }
@@ -1123,6 +1167,7 @@ export class VaultDO {
     hash: string,
     input: UpsertInput,
     opts: { insertOnly?: boolean } = {},
+    ctx: TransitionContext = {},
   ): boolean {
     const existing = this.#getRow(id);
     if (opts.insertOnly && existing) return false;
@@ -1151,8 +1196,26 @@ export class VaultDO {
         : existing
           ? (JSON.parse(existing.relations_json) as Record<string, string[]>)
           : {};
-    const taskStatus =
-      input.taskStatus !== undefined ? input.taskStatus : (existing?.task_status ?? null);
+    // Workflow state + refs (SPEC.md "Task workflows"): validated against the
+    // vault's workflow (throws TaskFieldsError); an explicit state sets the
+    // bucket, and a bucket change by any other path clears a stale state.
+    const resolved = resolveTaskWrite(this.taskWorkflow(), {
+      type,
+      prevStatus: (existing?.task_status as TaskStatus | null | undefined) ?? null,
+      prevState: existing?.workflow_state ?? null,
+      input,
+      isNew: existing?.type !== "task",
+    });
+    const taskStatus = resolved.taskStatus;
+    const refsJson =
+      type !== "task" || input.refs === null
+        ? null
+        : input.refs !== undefined
+          ? (() => {
+              const refs = normalizeRefs(input.refs);
+              return refs ? JSON.stringify(refs) : null;
+            })()
+          : (existing?.refs_json ?? null);
     const takenBy = input.takenBy !== undefined ? input.takenBy : (existing?.taken_by ?? null);
     const takenAt = input.takenAt !== undefined ? input.takenAt : (existing?.taken_at ?? null);
     const doneAt = input.doneAt !== undefined ? input.doneAt : (existing?.done_at ?? null);
@@ -1191,8 +1254,8 @@ export class VaultDO {
     const createdAt = existing?.created_at ?? now;
 
     this.#sql.exec(
-      `INSERT INTO concept (id, title, type, status, product, tags_json, code_areas_json, task_status, taken_by, taken_at, done_at, start_date, end_date, estimate, lane_json, relations_json, body, hash, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)` +
+      `INSERT INTO concept (id, title, type, status, product, tags_json, code_areas_json, task_status, taken_by, taken_at, done_at, start_date, end_date, estimate, lane_json, workflow_state, refs_json, relations_json, body, hash, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)` +
         (opts.insertOnly
           ? ""
           : `
@@ -1204,6 +1267,7 @@ export class VaultDO {
          taken_at = excluded.taken_at, done_at = excluded.done_at,
          start_date = excluded.start_date, end_date = excluded.end_date,
          estimate = excluded.estimate, lane_json = excluded.lane_json,
+         workflow_state = excluded.workflow_state, refs_json = excluded.refs_json,
          relations_json = excluded.relations_json, body = excluded.body,
          hash = excluded.hash, created_at = excluded.created_at, updated_at = excluded.updated_at`),
       id,
@@ -1221,6 +1285,8 @@ export class VaultDO {
       endDate,
       estimate,
       finalLaneJson,
+      resolved.state,
+      refsJson,
       JSON.stringify(relations),
       body,
       hash,
@@ -1230,7 +1296,7 @@ export class VaultDO {
 
     this.#rebuildEdges(id, relations, body);
     this.#updateFts(id, title, body, tags);
-    this.#recordTaskDiff(before, this.#taskState(id), now);
+    this.#recordTaskDiff(before, this.#taskState(id), now, ctx);
     if (retypedAway) {
       // The feed sees the lane cleared, and its history keeps no host or path.
       if (droppedLane) this.#insertTaskEvent({ at: now, task: id, kind: "lane", lane: null });
@@ -1593,18 +1659,20 @@ export class VaultDO {
   /** Task-type concepts, oldest-first (createdAt then id). A task with no
    * task_status is treated as "open". Optionally filtered by status / part_of domain.
    * Each `taken` task carries a computed `staleClaim` flag (claim past the TTL). */
-  listTasks(filter: { taskStatus?: TaskStatus; domain?: string; includeDone?: boolean } = {}): {
+  listTasks(filter: { taskStatus?: TaskStatus; state?: string; domain?: string; includeDone?: boolean } = {}): {
     count: number;
     tasks: (ReturnType<typeof compactMeta> & { staleClaim?: boolean; decisionCount?: number; newDecisionCount?: number })[];
+    workflow: TaskWorkflow;
   } {
     const now = Date.now();
     // Only the metadata columns (never body, relations or hash), and only the
     // rows of the asked status: the dashboard asks every vault for its taken
     // tasks, which must not read every done task's body to find them.
     // No status asked: open and taken only, unless includeDone (SPEC.md "Done tasks are hidden").
+    // A workflow `state` filter names its own bucket, so it reads every status.
     const status =
       filter.taskStatus === undefined
-        ? filter.includeDone === true
+        ? filter.includeDone === true || filter.state !== undefined
           ? { sql: "", args: [] as string[] }
           : { sql: " AND (task_status IS NULL OR task_status <> 'done')", args: [] as string[] }
         : filter.taskStatus === "open"
@@ -1622,6 +1690,7 @@ export class VaultDO {
     const tasks = rows
       .map((r) => this.#rowToMeta(r, access))
       .filter((m) => !(filter.domain && domainOf && !domainOf(m.id).includes(filter.domain)))
+      .filter((m) => !filter.state || m.state === filter.state)
       .sort(
         (a, b) =>
           (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id),
@@ -1639,7 +1708,7 @@ export class VaultDO {
       if (!c) return t;
       return { ...t, decisionCount: c.count, ...(c.fresh > 0 ? { newDecisionCount: c.fresh } : {}) };
     });
-    return { count: withCounts.length, tasks: withCounts };
+    return { count: withCounts.length, tasks: withCounts, workflow: this.taskWorkflow() };
   }
 
   /**
@@ -1710,7 +1779,8 @@ export class VaultDO {
     this.#atomic(() => {
       const before = this.#taskState(target.id);
       this.#sql.exec(
-        `UPDATE concept SET task_status = 'taken', taken_by = ?, taken_at = ?, updated_at = ? WHERE id = ?`,
+        // A take puts the task in its bucket's first state (the stored state is cleared).
+        `UPDATE concept SET task_status = 'taken', workflow_state = NULL, taken_by = ?, taken_at = ?, updated_at = ? WHERE id = ?`,
         takenBy,
         takenAt,
         takenAt,
@@ -2121,6 +2191,85 @@ export class VaultDO {
     return { concept: this.#rowToWire(saved) };
   }
 
+  // ---------------------------------------------------------- task workflow
+
+  /** Parsed `task_workflow` meta, cached until the next configure (read on every task row). */
+  #workflowCache: TaskWorkflow | null = null;
+
+  /** The vault's task workflow (meta `task_workflow`; absent or invalid = open/taken/done). */
+  taskWorkflow(): TaskWorkflow {
+    if (this.#workflowCache) return this.#workflowCache;
+    let raw: unknown = null;
+    try {
+      raw = JSON.parse(this.#metaGet("task_workflow") ?? "null");
+    } catch {
+      raw = null;
+    }
+    this.#workflowCache = workflowOrDefault(raw);
+    return this.#workflowCache;
+  }
+
+  /** GET .../task-workflow: the workflow and whether it is the default. */
+  taskWorkflowResult(): { workflow: TaskWorkflow; isDefault: boolean } {
+    const workflow = this.taskWorkflow();
+    return { workflow, isDefault: isDefaultWorkflow(workflow) };
+  }
+
+  /**
+   * PUT .../task-workflow: replace the workflow (validated; WorkflowConfigError
+   * ⇒ 400 with fieldErrors), or with null go back to the default. Tasks keep
+   * their stored state; one the new workflow lacks reads as its bucket's first.
+   */
+  configureTaskWorkflow(raw: unknown): { workflow: TaskWorkflow; isDefault: boolean } {
+    if (raw === null || raw === undefined) {
+      this.#metaDelete("task_workflow");
+    } else {
+      this.#metaSet("task_workflow", JSON.stringify(parseWorkflow(raw)));
+    }
+    this.#workflowCache = null;
+    return this.taskWorkflowResult();
+  }
+
+  /**
+   * transition_task (SPEC.md "Task workflows"): move a task to another state
+   * of the vault's workflow. The move is checked (TransitionError ⇒ 409 with
+   * the allowed list), the state's bucket becomes taskStatus (entering taken
+   * records takenBy/takenAt, entering done doneAt), and the `transition`
+   * event carries `by` and `note`. One synchronous section: the row read is
+   * the row written. Body unchanged, so no re-embed.
+   */
+  transitionTask(args: { id: string; to: string; note?: string; by?: string }): {
+    task: WireConcept;
+    from: string;
+    to: string;
+  } {
+    return this.#atomic(() => {
+      const row = this.#getRow(args.id);
+      if (!row) throw new NotFoundError(`no task with id "${args.id}"`);
+      if (row.type !== "task") throw new Error(`concept "${args.id}" is not a task`);
+      const meta = this.#rowToMeta(row);
+      const wf = this.taskWorkflow();
+      const from = meta.state ?? effectiveTaskState(meta, wf);
+      const target = checkTransition(wf, from, args.to);
+      const by = args.by?.trim() || "an agent";
+      const now = new Date().toISOString();
+      const lifecycle = transitionLifecycle(target, meta.taskStatus ?? "open", by, now);
+      const note = args.note?.trim();
+      this.#writeConceptNow(
+        row.id,
+        row.title,
+        row.body,
+        row.hash,
+        { id: row.id, title: row.title, body: row.body, state: target.id, ...lifecycle },
+        {},
+        { by, ...(note ? { note } : {}) },
+      );
+      const saved = this.#getRow(row.id);
+      if (!saved) throw new Error(`failed to move task: ${row.id}`);
+      return { task: this.#rowToWire(saved), from, to: target.id };
+    });
+  }
+
   // ------------------------------------------------------- create_task guard
 
   /** The create_task guard settings (meta `task_guard` JSON), defaults filled in. */
@@ -2229,7 +2378,7 @@ export class VaultDO {
         },
         serialize: this.#createQueue,
       },
-      { settings: this.taskGuardSettings() },
+      { settings: this.taskGuardSettings(), workflow: this.taskWorkflow() },
     );
     // The orphan guard's escape hatch is logged (SPEC.md "Orphan guard").
     if (outcome.ok && outcome.unlinked) console.warn(`brainz: create_task forced an unlinked task: ${outcome.task.id}`);
@@ -2306,7 +2455,7 @@ export class VaultDO {
     const now = new Date().toISOString();
     const before = this.#taskState(args.id);
     this.#sql.exec(
-      `UPDATE concept SET task_status = 'open', taken_by = NULL, taken_at = NULL, done_at = NULL, updated_at = ? WHERE id = ?`,
+      `UPDATE concept SET task_status = 'open', workflow_state = NULL, taken_by = NULL, taken_at = NULL, done_at = NULL, updated_at = ? WHERE id = ?`,
       now,
       args.id,
     );
@@ -3090,6 +3239,8 @@ export class VaultDO {
         end_date: cur?.end_date ?? null,
         estimate: cur?.estimate ?? null,
         lane_json: cur?.lane_json ?? null,
+        workflow_state: cur?.workflow_state ?? null,
+        refs_json: cur?.refs_json ?? null,
         id: merged.id,
         title: merged.title,
         type: this.#resolveType(merged.type),
@@ -3121,11 +3272,22 @@ export class VaultDO {
     // A lane belongs to a task: a row that isn't one (now) carries none.
     const prior = this.#getRow(input.id);
     const retypedAway = prior?.type === "task" && input.type !== "task";
-    const row: ConceptRow = input.type === "task" ? input : { ...input, lane_json: null };
+    const row: ConceptRow =
+      input.type === "task"
+        ? {
+            ...input,
+            // A dream's status change clears a stored state the new bucket doesn't hold.
+            workflow_state: storedStateAfterWrite(
+              this.taskWorkflow(),
+              input.workflow_state ?? null,
+              (input.task_status as TaskStatus | null) ?? null,
+            ),
+          }
+        : { ...input, lane_json: null, workflow_state: null, refs_json: null };
     const before = this.#taskState(row.id);
     this.#sql.exec(
-      `INSERT INTO concept (id, title, type, status, product, tags_json, code_areas_json, task_status, taken_by, taken_at, done_at, start_date, end_date, estimate, lane_json, relations_json, body, hash, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO concept (id, title, type, status, product, tags_json, code_areas_json, task_status, taken_by, taken_at, done_at, start_date, end_date, estimate, lane_json, workflow_state, refs_json, relations_json, body, hash, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          title = excluded.title, type = excluded.type, status = excluded.status,
          product = excluded.product, tags_json = excluded.tags_json,
@@ -3134,6 +3296,7 @@ export class VaultDO {
          taken_at = excluded.taken_at, done_at = excluded.done_at,
          start_date = excluded.start_date, end_date = excluded.end_date,
          estimate = excluded.estimate, lane_json = excluded.lane_json,
+         workflow_state = excluded.workflow_state, refs_json = excluded.refs_json,
          relations_json = excluded.relations_json, body = excluded.body,
          hash = excluded.hash, created_at = excluded.created_at, updated_at = excluded.updated_at`,
       row.id,
@@ -3151,6 +3314,8 @@ export class VaultDO {
       row.end_date ?? null,
       row.estimate ?? null,
       row.lane_json ?? null,
+      row.workflow_state ?? null,
+      row.refs_json ?? null,
       row.relations_json,
       row.body,
       row.hash,
@@ -3381,6 +3546,24 @@ export class VaultDO {
         /* a mangled lane reads as none */
       }
     }
+    if (row.type === "task") {
+      // The effective workflow state (SPEC.md "Task workflows"): every task has one.
+      meta.state = effectiveTaskState(
+        {
+          ...(meta.taskStatus ? { taskStatus: meta.taskStatus } : {}),
+          ...(row.workflow_state ? { state: row.workflow_state } : {}),
+        },
+        this.taskWorkflow(),
+      );
+      if (row.refs_json) {
+        try {
+          const refs = normalizeRefs(JSON.parse(row.refs_json));
+          if (refs) meta.refs = refs;
+        } catch {
+          /* mangled refs read as none */
+        }
+      }
+    }
     if (row.product !== null) meta.product = row.product;
     if (row.created_at !== null) meta.createdAt = row.created_at;
     if (row.updated_at !== null) meta.updatedAt = row.updated_at;
@@ -3478,6 +3661,9 @@ export class VaultDO {
       const within = this.#scopeAncestors(e.scope);
       if (within.length > 0) data.within = within;
     }
+    if (f.from !== undefined) data.from = f.from;
+    if (f.to !== undefined) data.to = f.to;
+    if (f.note !== undefined) data.note = f.note;
     this.#sql.exec(
       `INSERT INTO task_event (at, task, kind, by, scope, points, backfilled, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       e.at,
@@ -3517,11 +3703,11 @@ export class VaultDO {
     return scopeAncestors(scope, hops);
   }
 
-  #recordTaskDiff(before: TaskState | null, after: TaskState | null, at: string): void {
+  #recordTaskDiff(before: TaskState | null, after: TaskState | null, at: string, ctx: TransitionContext = {}): void {
     const events = diffTaskEvents(before?.snap ?? null, after?.snap ?? null, at);
     // Feed-only events (edited / decision / lane) follow the lifecycle ones;
     // burndown never reads them (taskEvents() filters by kind).
-    const feed = diffFeedEvents(before?.feed ?? null, after?.feed ?? null, at);
+    const feed = diffFeedEvents(before?.feed ?? null, after?.feed ?? null, at, ctx);
     // Any recorded change overwrites (or deletes) the fields backfill reads:
     // status, claim, memberships, estimate. First persist the history those
     // fields can still rebuild (a task from before the history table has none
@@ -3640,6 +3826,9 @@ export class VaultDO {
           if (typeof d.change === "string") e.change = d.change;
           if (typeof d.via === "string") e.via = d.via;
           if (r.kind === "lane") e.lane = d.lane ? (normalizeLane(d.lane) ?? null) : null;
+          if (typeof d.from === "string") e.from = d.from;
+          if (typeof d.to === "string") e.to = d.to;
+          if (typeof d.note === "string") e.note = d.note;
         } catch {
           /* a mangled payload: the event still carries its kind */
         }
@@ -3823,6 +4012,9 @@ export interface WireConcept {
   endDate?: string;
   estimate?: number;
   lane?: TaskLane;
+  /** Effective workflow state (tasks; SPEC.md "Task workflows"). */
+  state?: string;
+  refs?: TaskRef[];
   createdAt?: string;
   updatedAt?: string;
   /** Last access (SPEC.md "Last accessed"); side metadata, never in the row. */

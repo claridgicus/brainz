@@ -7,7 +7,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { getMcpTool, linkConceptsOutputSchema } from "@brainz/contracts";
-import { DEFAULT_TASK_GUARD_SETTINGS, normalizeDreamSettings } from "@brainz/engine";
+import { DEFAULT_TASK_GUARD_SETTINGS, DEFAULT_TASK_WORKFLOW, normalizeDreamSettings } from "@brainz/engine";
 import { describe, expect, it } from "vitest";
 import { buildMcpServer } from "./mcp";
 import { VaultDoError, type VaultClient } from "./vault-client";
@@ -90,6 +90,9 @@ function vaultWith(overrides: Partial<VaultClient>): VaultClient {
     clearLane: async (args) => notFound(args.id),
     taskDecisions: async (args) => notFound(args.id),
     ackDecisions: async (args) => notFound(args.id),
+    transitionTask: async (args) => notFound(args.id),
+    taskWorkflow: async () => ({ workflow: DEFAULT_TASK_WORKFLOW, isDefault: true }),
+    configureTaskWorkflow: async () => ({ workflow: DEFAULT_TASK_WORKFLOW, isDefault: true }),
   };
   return { ...base, ...overrides };
 }

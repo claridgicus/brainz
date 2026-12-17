@@ -22,7 +22,8 @@ import {
 } from "./orphans.js";
 import { slugify } from "./slugify.js";
 import { createTaskRelations, type CreateTaskLinks } from "./tasks.js";
-import type { TaskStatus, UpsertInput } from "./types.js";
+import type { TaskRef, TaskStatus, UpsertInput } from "./types.js";
+import { DEFAULT_TASK_WORKFLOW, validateTaskFields, workflowState, type TaskWorkflow } from "./workflow.js";
 
 // ----------------------------------------------------------------- settings
 
@@ -162,6 +163,10 @@ export interface CreateTaskRequest extends CreateTaskLinks {
   reopen?: boolean;
   /** Create anyway despite a duplicate (unique id, `related_to` the conflicting concepts). Never lifts the link requirement. */
   force?: boolean;
+  /** Initial workflow state (SPEC.md "Task workflows"); must be an `open` state. */
+  state?: string;
+  /** Typed external refs. */
+  refs?: TaskRef[];
 }
 
 /** What the guard reads of a stored concept. */
@@ -565,11 +570,25 @@ export function planDuplicateReport(
 export async function runCreateTask<T>(
   req: CreateTaskRequest,
   host: TaskGuardHost<T>,
-  opts: { settings?: TaskGuardSettings; now?: string; allowOrphan?: boolean } = {},
+  opts: { settings?: TaskGuardSettings; now?: string; allowOrphan?: boolean; workflow?: TaskWorkflow } = {},
 ): Promise<CreateTaskOutcome<T>> {
   const settings = opts.settings ?? DEFAULT_TASK_GUARD_SETTINGS;
   const title = req.title?.trim() ?? "";
   if (!title) return { ok: false, invalid: "create_task requires a non-empty title", status: 400 };
+  // Typed task fields (SPEC.md "Task workflows"): checked before anything is
+  // searched or written. A new task starts in an open state.
+  const workflow = opts.workflow ?? DEFAULT_TASK_WORKFLOW;
+  const fieldErrors = validateTaskFields({ state: req.state, refs: req.refs }, workflow);
+  if (fieldErrors.length === 0 && req.state !== undefined && workflowState(workflow, req.state)?.bucket !== "open") {
+    fieldErrors.push({ path: "state", keyword: "enum", message: `a new task starts in an open state, not "${req.state}"` });
+  }
+  if (fieldErrors.length > 0) {
+    return {
+      ok: false,
+      invalid: `invalid task fields: ${fieldErrors.map((e) => `${e.path}: ${e.message}`).join("; ")}`,
+      status: 400,
+    };
+  }
   // Flags that can't mean anything together are refused rather than ignored:
   // `reopen` alone would silently do nothing, and `force` with `duplicateOf`
   // would silently merge when the caller may have meant a separate task.
@@ -678,6 +697,8 @@ async function checkAndCreate<T>(
       tags: req.tags,
       codeAreas: req.codeAreas,
       relations: Object.keys(relations).length > 0 ? relations : undefined,
+      ...(req.state !== undefined ? { state: req.state } : {}),
+      ...(req.refs !== undefined && req.refs.length > 0 ? { refs: req.refs } : {}),
     },
     { unique: req.force === true },
   );

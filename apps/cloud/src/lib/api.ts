@@ -56,6 +56,7 @@ import {
   type PublicStatus,
   type TaskMeta,
   type TaskMoveRequest,
+  type TaskWorkflowWire,
   type Vault,
   type VaultInvite,
   type VaultMember,
@@ -341,6 +342,15 @@ export function createApi(fetchFn: Fetch) {
       const qs = params.toString();
       const path = `/api/vaults/${enc(vaultId)}/tasks${qs ? `?${qs}` : ""}`;
       return (await request(taskListResponseSchema, path)).tasks;
+    },
+    /** The task pile with the vault's task workflow (SPEC.md "Task workflows"), for the board. */
+    async taskPile(
+      vaultId: string,
+      opts: { includeDone?: boolean } = {},
+    ): Promise<{ tasks: Task[]; workflow: TaskWorkflowWire | null }> {
+      const qs = opts.includeDone ? "?includeDone=true" : "";
+      const res = await request(taskListResponseSchema, `/api/vaults/${enc(vaultId)}/tasks${qs}`);
+      return { tasks: res.tasks, workflow: res.workflow ?? null };
     },
     /** A guard refusal throws ApiError with status 409 (the error names the conflict). */
     createTask(vaultId: string, body: CreateTaskBody): Promise<TaskCreateResponse> {

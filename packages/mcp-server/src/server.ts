@@ -23,6 +23,9 @@ import {
   showsDone,
   BurndownInputError,
   UnknownScopeError,
+  TaskFieldsError,
+  TransitionError,
+  WorkflowConfigError,
   DECISION_FLOW_CONTEXT_TASKS,
   decisionsMark,
   fitDecisionsSections,
@@ -94,7 +97,7 @@ function fail(message: string): ToolResult {
  * A refused create_task (SPEC.md "create_task guard"): an isError result whose
  * text is the error line followed by the conflict object as JSON.
  */
-function conflict(c: { error: string }): ToolResult {
+function conflict(c: { error: string } & Record<string, unknown>): ToolResult {
   return { isError: true, content: [{ type: "text", text: `Error: ${c.error}\n${JSON.stringify(c, null, 2)}` }] };
 }
 
@@ -103,6 +106,14 @@ async function guarded(fn: () => ToolResult | Promise<ToolResult>): Promise<Tool
   try {
     return await fn();
   } catch (err) {
+    // Typed refusals carry their details as JSON after the error line
+    // (SPEC.md "Task workflows"): field errors, or a refused transition.
+    if (err instanceof TaskFieldsError || err instanceof WorkflowConfigError) {
+      return conflict({ error: err.message, fieldErrors: err.fieldErrors });
+    }
+    if (err instanceof TransitionError) {
+      return conflict({ error: err.message, from: err.from, to: err.to, allowed: err.allowed });
+    }
     return fail(err instanceof Error ? err.message : String(err));
   }
 }
@@ -124,6 +135,8 @@ function compactMeta(c: ConceptMeta) {
     ...(c.startDate !== undefined ? { startDate: c.startDate } : {}),
     ...(c.endDate !== undefined ? { endDate: c.endDate } : {}),
     ...(c.estimate !== undefined ? { estimate: c.estimate } : {}),
+    ...(c.state !== undefined ? { state: c.state } : {}),
+    ...(c.refs !== undefined ? { refs: c.refs } : {}),
     ...(c.lastAccessedAt !== undefined ? { lastAccessedAt: c.lastAccessedAt } : {}),
     ...(c.lastAccessedBy !== undefined ? { lastAccessedBy: c.lastAccessedBy } : {}),
   };
@@ -321,10 +334,14 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
       startDate,
       endDate,
       estimate,
+      state,
+      refs,
       relations,
     }) =>
       guarded(async () => {
         const saved = await vault.upsertConcept({
+          state,
+          refs,
           id,
           title,
           body,
@@ -626,7 +643,7 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
         return ok(await status());
       }),
 
-    list_tasks: async ({ taskStatus, domain, includeDone }) =>
+    list_tasks: async ({ taskStatus, state, domain, includeDone }) =>
       guarded(() => {
         const edges = vault.edges();
         const domainOf = (id: string): string[] =>
@@ -636,8 +653,9 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
           .filter((m) => {
             const status = m.taskStatus ?? "open";
             if (taskStatus && status !== taskStatus) return false;
-            // No status asked: open and taken only, unless includeDone (SPEC.md "Done tasks are hidden").
-            if (!taskStatus && status === "done" && includeDone !== true) return false;
+            // No status or state asked: open and taken only, unless includeDone (SPEC.md "Done tasks are hidden").
+            if (!taskStatus && !state && status === "done" && includeDone !== true) return false;
+            if (state && m.state !== state) return false;
             if (domain && !domainOf(m.id).includes(domain)) return false;
             return true;
           })
@@ -649,6 +667,7 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
         const graph = vault.decisionGraph();
         return ok({
           count: tasks.length,
+          workflow: vault.taskWorkflow(),
           tasks: tasks.map((t) => {
             const d = vault.taskDecisions(t.id, { graph });
             if (!d || d.decisionsTotal === 0) return compactMeta(t);
@@ -678,6 +697,20 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
     task_events: async () => guarded(() => fail(localFeedUnsupported("task_events"))),
     set_lane: async () => guarded(() => fail(localFeedUnsupported("set_lane"))),
     clear_lane: async () => guarded(() => fail(localFeedUnsupported("clear_lane"))),
+
+    transition_task: async ({ id, to, note, by }) =>
+      guarded(async () => {
+        const { task, from, to: entered } = await vault.transitionTask({ id, to, note, by: accessor(by) });
+        return ok({
+          task: {
+            ...compactMeta(task),
+            ...(task.createdAt !== undefined ? { createdAt: task.createdAt } : {}),
+            ...(task.updatedAt !== undefined ? { updatedAt: task.updatedAt } : {}),
+          },
+          from,
+          to: entered,
+        });
+      }),
 
     take_task: async ({ id, takenBy }) =>
       guarded(async () => {

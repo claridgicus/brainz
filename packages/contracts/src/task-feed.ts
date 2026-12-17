@@ -10,7 +10,7 @@ import type { TaskFeedEvent, TaskFeedResult, TaskLane, TaskLanePatch } from "@br
 import { TASK_EVENT_KIND_NAMES } from "./burndown.js";
 import { taskLaneSchema } from "./domain.js";
 
-export const TASK_FEED_KIND_NAMES = [...TASK_EVENT_KIND_NAMES, "edited", "decision", "lane"] as const;
+export const TASK_FEED_KIND_NAMES = [...TASK_EVENT_KIND_NAMES, "edited", "decision", "lane", "transition"] as const;
 export const DECISION_CHANGE_NAMES = ["created", "edited", "linked", "unlinked", "deleted"] as const;
 export const LANE_STATE_NAMES = ["running", "review", "stuck", "pr"] as const;
 
@@ -33,6 +33,12 @@ export const taskFeedEventSchema = z
     via: z.string().optional(),
     /** `lane`: the task's new lane, null when cleared. */
     lane: taskLaneSchema.nullable().optional(),
+    /** `transition`: the workflow state the task left (absent if it had none). */
+    from: z.string().optional(),
+    /** `transition`: the state it entered. */
+    to: z.string().optional(),
+    /** `transition`: the note given to transition_task. */
+    note: z.string().optional(),
   })
   .strict();
 

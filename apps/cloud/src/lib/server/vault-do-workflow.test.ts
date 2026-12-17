@@ -1,0 +1,237 @@
+/**
+ * Task workflows through the REAL VaultDO class over better-sqlite3 (same
+ * shim as vault-do-task-feed.test.ts): the workflow config, transitionTask
+ * and its `transition` feed event, state/refs columns, take/complete/reopen
+ * keeping the state in its bucket, list filters and the v15 → v16 migration.
+ * Results parse against the contracts.
+ */
+import Database from "better-sqlite3";
+import {
+  listTasksOutputSchema,
+  taskFeedResultSchema,
+  taskWorkflowResponseSchema,
+  transitionTaskOutputSchema,
+} from "@brainz/contracts";
+import { TaskFieldsError, TransitionError, WorkflowConfigError } from "@brainz/engine";
+import { describe, expect, it } from "vitest";
+import { VaultDO } from "./vault-do";
+
+function fakeState() {
+  const db = new Database(":memory:");
+  let ready: Promise<unknown> = Promise.resolve();
+  const sql = {
+    exec(query: string, ...raw: unknown[]) {
+      // DO SQLite binds ArrayBuffer blobs; better-sqlite3 wants Buffers.
+      const binds = raw.map((b) => (b instanceof ArrayBuffer ? Buffer.from(b) : b));
+      const stmt = db.prepare(query);
+      const rows = stmt.reader ? (stmt.all(...binds) as Record<string, unknown>[]) : (stmt.run(...binds), []);
+      return {
+        toArray: () => rows,
+        one: () => {
+          if (rows.length !== 1) throw new Error(`expected one row, got ${rows.length}`);
+          return rows[0];
+        },
+      };
+    },
+  };
+  const state = {
+    storage: {
+      sql,
+      // DO transactionSync: everything inside commits or rolls back together.
+      transactionSync<T>(fn: () => T): T {
+        return db.transaction(fn)();
+      },
+      getAlarm: async () => null,
+      setAlarm: async () => {},
+      deleteAlarm: async () => {},
+      deleteAll: async () => {},
+    },
+    blockConcurrencyWhile(fn: () => Promise<unknown>) {
+      ready = fn();
+      return ready;
+    },
+  };
+  return { state, ready: () => ready, db };
+}
+
+async function freshVault() {
+  const fake = fakeState();
+  const vault = new VaultDO(fake.state as never, {});
+  await fake.ready();
+  return { vault, fake };
+}
+
+const TICKETS = {
+  states: [
+    { id: "new", bucket: "open" },
+    { id: "triaged", bucket: "open" },
+    { id: "in_progress", label: "In progress", bucket: "taken" },
+    { id: "needs_merchant", bucket: "taken" },
+    { id: "done", bucket: "done" },
+    { id: "rejected", bucket: "done" },
+  ],
+  transitions: {
+    new: ["triaged", "rejected"],
+    triaged: ["in_progress", "rejected"],
+    in_progress: ["needs_merchant", "done"],
+    needs_merchant: ["in_progress", "done", "rejected"],
+    rejected: ["triaged"],
+  },
+};
+
+const taskOnly = (r: { task: object; from: string; to: string }) => {
+  const { body: _b, ...task } = r.task as { body?: string };
+  return { ...r, task };
+};
+
+describe("VaultDO task workflows", () => {
+  it("defaults to open/taken/done; configures, validates and resets the workflow", async () => {
+    const { vault } = await freshVault();
+    const initial = vault.taskWorkflowResult();
+    expect(taskWorkflowResponseSchema.safeParse(initial).success).toBe(true);
+    expect(initial.isDefault).toBe(true);
+    expect(() => vault.configureTaskWorkflow({ states: [{ id: "a", bucket: "open" }] })).toThrow(WorkflowConfigError);
+    const set = vault.configureTaskWorkflow(TICKETS);
+    expect(set.isDefault).toBe(false);
+    expect(set.workflow.states.map((s) => s.id)).toEqual(TICKETS.states.map((s) => s.id));
+    expect(vault.configureTaskWorkflow(null).isDefault).toBe(true);
+  });
+
+  it("moves a task with transitionTask and feeds a transition event with actor and note", async () => {
+    const { vault } = await freshVault();
+    vault.configureTaskWorkflow(TICKETS);
+    await vault.upsertConcept({
+      id: "t1",
+      title: "Theme publish fails",
+      body: "b",
+      type: "task",
+      state: "triaged",
+      refs: [{ kind: "workitem", id: "NF-1", url: "https://tickets.test/NF-1" }],
+    });
+    const head = vault.taskFeed({ since: "now" }).cursor;
+
+    const moved = vault.transitionTask({ id: "t1", to: "in_progress", by: "ops", note: "on it" });
+    expect(transitionTaskOutputSchema.safeParse(taskOnly(moved)).success).toBe(true);
+    expect(moved.task).toMatchObject({ state: "in_progress", taskStatus: "taken", takenBy: "ops" });
+    expect(moved.task.refs).toEqual([{ kind: "workitem", id: "NF-1", url: "https://tickets.test/NF-1" }]);
+    vault.transitionTask({ id: "t1", to: "needs_merchant", by: "ops" });
+
+    const feed = vault.taskFeed({ since: head });
+    expect(taskFeedResultSchema.safeParse(feed).success).toBe(true);
+    const shape = feed.events.map((e) => `${e.kind}${e.kind === "transition" ? `:${e.from}>${e.to}:${e.by}:${e.note ?? ""}` : ""}`);
+    expect(shape).toEqual(["taken", "transition:triaged>in_progress:ops:on it", "transition:in_progress>needs_merchant:ops:"]);
+
+    let refused: unknown;
+    try {
+      vault.transitionTask({ id: "t1", to: "new" });
+    } catch (err) {
+      refused = err;
+    }
+    expect(refused).toBeInstanceOf(TransitionError);
+    expect((refused as TransitionError).allowed).toEqual(["in_progress", "done", "rejected"]);
+    // nothing written by the refusal
+    expect(vault.taskFeed({ since: feed.cursor }).events).toEqual([]);
+  });
+
+  it("answers a refused move as 409 with the allowed list over fetch", async () => {
+    const { vault } = await freshVault();
+    vault.configureTaskWorkflow(TICKETS);
+    await vault.upsertConcept({ id: "t", title: "T", body: "b", type: "task" });
+    const res = await vault.fetch(
+      new Request("https://vault-do/transitionTask", { method: "POST", body: JSON.stringify({ id: "t", to: "done" }) }),
+    );
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ from: "new", to: "done", allowed: ["triaged", "rejected"] });
+    const bad = await vault.fetch(
+      new Request("https://vault-do/upsertConcept", {
+        method: "POST",
+        body: JSON.stringify({ id: "t", title: "T", body: "b", state: "ghost" }),
+      }),
+    );
+    expect(bad.status).toBe(400);
+    expect(((await bad.json()) as { fieldErrors: { path: string }[] }).fieldErrors[0]!.path).toBe("state");
+  });
+
+  it("keeps the stored state in step with take, complete and reopen", async () => {
+    const { vault } = await freshVault();
+    vault.configureTaskWorkflow(TICKETS);
+    await vault.upsertConcept({ id: "t", title: "T", body: "b", type: "task", state: "triaged" });
+    await vault.takeTask({ id: "t", takenBy: "w" });
+    expect(vault.listTasks().tasks[0]!.state).toBe("in_progress");
+    vault.transitionTask({ id: "t", to: "needs_merchant" });
+    await vault.completeTask({ id: "t", outcome: "fixed" });
+    expect(vault.listTasks({ includeDone: true }).tasks[0]).toMatchObject({ taskStatus: "done", state: "done" });
+    vault.reopenTask({ id: "t" });
+    expect(vault.listTasks().tasks[0]).toMatchObject({ taskStatus: "open", state: "new" });
+    const kinds = vault.taskFeed().events.filter((e) => e.kind === "transition").map((e) => `${e.from}>${e.to}`);
+    expect(kinds).toEqual(["triaged>in_progress", "in_progress>needs_merchant", "needs_merchant>done", "done>new"]);
+  });
+
+  it("filters list_tasks by state and returns the workflow", async () => {
+    const { vault } = await freshVault();
+    vault.configureTaskWorkflow(TICKETS);
+    await vault.upsertConcept({ id: "a", title: "A", body: "b", type: "task" });
+    await vault.upsertConcept({
+      id: "b",
+      title: "B",
+      body: "b",
+      type: "task",
+      state: "triaged",
+      relations: { related_to: ["a"] },
+    });
+    const all = vault.listTasks();
+    expect(listTasksOutputSchema.safeParse(all).success).toBe(true);
+    expect(all.workflow.states).toHaveLength(6);
+    expect(vault.listTasks({ state: "triaged" }).tasks.map((t) => t.id)).toEqual(["b"]);
+    expect(vault.listTasks({ state: "new" }).tasks.map((t) => t.id)).toEqual(["a"]);
+  });
+
+  it("validates create_task's state and refs, and refuses state on a non-task", async () => {
+    const { vault } = await freshVault();
+    vault.configureTaskWorkflow(TICKETS);
+    // Tasks must link to the graph (orphan guard): a domain for the tickets.
+    await vault.upsertConcept({ id: "merchant-support", title: "Merchant support", body: "Tickets.", type: "domain" });
+    const out = await vault.createTask({ title: "Already working", body: "x", state: "in_progress", domain: "merchant-support" });
+    expect(out.ok).toBe(false);
+    const ok = await vault.createTask({ title: "Fresh ticket", body: "x", state: "triaged", domain: "merchant-support" });
+    expect(ok.ok && ok.task.state).toBe("triaged");
+    // upsert_concept creating a task: an open state only.
+    await expect(
+      vault.upsertConcept({
+        id: "late",
+        title: "Late",
+        body: "b",
+        type: "task",
+        state: "rejected",
+        relations: { part_of: ["merchant-support"] },
+      }),
+    ).rejects.toThrow(/new task starts in an open state/);
+    await expect(
+      vault.upsertConcept({
+        id: "f",
+        title: "F",
+        body: "b",
+        type: "feature",
+        state: "new",
+        relations: { part_of: ["merchant-support"] },
+      }),
+    ).rejects.toThrow(TaskFieldsError);
+  });
+
+  it("migrates a v15 vault: tasks read their bucket's first state", async () => {
+    const fake = fakeState();
+    const first = new VaultDO(fake.state as never, {});
+    await fake.ready();
+    await first.upsertConcept({ id: "t", title: "T", body: "b", type: "task", taskStatus: "taken" });
+    // Back to v15: drop the v16 columns and the recorded version.
+    fake.db.exec(`ALTER TABLE concept DROP COLUMN workflow_state`);
+    fake.db.exec(`ALTER TABLE concept DROP COLUMN refs_json`);
+    fake.db.exec(`UPDATE meta SET value = '15' WHERE key = 'schema_version'`);
+    const again = new VaultDO(fake.state as never, {});
+    await fake.ready();
+    const cols = fake.db.prepare(`PRAGMA table_info(concept)`).all() as { name: string }[];
+    expect(cols.map((c) => c.name)).toEqual(expect.arrayContaining(["workflow_state", "refs_json"]));
+    again.configureTaskWorkflow(TICKETS);
+    expect(again.listTasks().tasks[0]!.state).toBe("in_progress");
+  });
+});

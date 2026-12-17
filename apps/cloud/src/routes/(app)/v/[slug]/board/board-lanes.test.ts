@@ -25,7 +25,11 @@ import {
 	toggleCollapsed,
 	visibleStatuses,
 	withEpicReparent,
+	cardMoves,
+	hasCustomWorkflow,
+	stateOf,
 } from "./board-lanes";
+import { DEFAULT_TASK_WORKFLOW, parseWorkflow } from "@brainz/engine";
 
 const task = (over: Partial<TaskMeta> & { id: string; title: string }): TaskMeta => ({
 	type: "task",
@@ -441,5 +445,56 @@ describe("withPolledTask", () => {
 		expect(withPolledTask(opened, [released])).not.toHaveProperty("takenBy");
 		expect(withPolledTask({ id: "f", type: "feature" }, [polled])).toEqual({ id: "f", type: "feature" });
 		expect(withPolledTask(null, [polled])).toBeNull();
+	});
+});
+
+describe("custom task workflow columns (SPEC.md \"Task workflows\")", () => {
+	const wf = parseWorkflow({
+		states: [
+			{ id: "new", bucket: "open" },
+			{ id: "triaged", label: "Triaged", bucket: "open" },
+			{ id: "in_progress", label: "In progress", bucket: "taken" },
+			{ id: "done", bucket: "done" },
+		],
+		transitions: { new: ["triaged"], triaged: ["in_progress", "done"], in_progress: ["done"] },
+	});
+	const tasks = [
+		task({ id: "a", title: "A" }),
+		task({ id: "b", title: "B", taskStatus: "open", state: "triaged" }),
+		task({ id: "c", title: "C", taskStatus: "taken" }),
+		task({ id: "d", title: "D", taskStatus: "done", state: "ghost" }),
+	];
+
+	it("uses the vault's states as Status columns, in order, with their buckets", () => {
+		const lanes = computeLanes(tasks, graph, "status", { workflow: wf });
+		expect(lanes.map((l) => [l.label, l.status, l.state, l.tasks.map((t) => t.id)])).toEqual([
+			["new", "open", "new", ["a"]],
+			["Triaged", "open", "triaged", ["b"]],
+			["In progress", "taken", "in_progress", ["c"]],
+			["done", "done", "done", ["d"]],
+		]);
+	});
+
+	it("hides done-bucket states unless Show done is on", () => {
+		expect(computeLanes(tasks, graph, "status", { workflow: wf, showDone: false }).map((l) => l.state)).toEqual([
+			"new",
+			"triaged",
+			"in_progress",
+		]);
+	});
+
+	it("keeps the three fixed columns for the default workflow", () => {
+		expect(hasCustomWorkflow(DEFAULT_TASK_WORKFLOW)).toBe(false);
+		expect(hasCustomWorkflow(null)).toBe(false);
+		expect(computeLanes(tasks, graph, "status", { workflow: DEFAULT_TASK_WORKFLOW }).map((l) => l.id)).toEqual(["open", "taken", "done"]);
+	});
+
+	it("offers only the moves the workflow allows", () => {
+		expect(stateOf(tasks[0]!, wf)).toBe("new");
+		expect(cardMoves(tasks[1]!, wf)).toEqual([
+			{ id: "in_progress", label: "In progress" },
+			{ id: "done", label: "done" },
+		]);
+		expect(cardMoves(tasks[3]!, wf)).toEqual([]);
 	});
 });
