@@ -214,6 +214,8 @@
 	const LOD_THROTTLE_MS = 100;
 	/** A big force map's settle runs this long per frame (see buildTree). */
 	const SETTLE_SLICE_MS = 6;
+	/** LOD passes while dragging the canvas: at most one per this many ms. */
+	const LOD_PAN_MS = 250;
 	/** A wheel zoom counts as one gesture while its events come less than this apart. */
 	const WHEEL_SETTLE_MS = 140;
 	/** Time budget per LOD pass for computing new cluster layouts. */
@@ -283,6 +285,11 @@
 	let forceUnits = new Map<string, Unit>();
 	/** The force map is settling in slices (hidden); a new build supersedes the old one's token. */
 	let treeSettling = false;
+	/** The next draw of a fresh force map defers its bundling one frame (see draw()). */
+	let firstBundle = false;
+	function reveal(): void {
+		viewport?.style.removeProperty("visibility");
+	}
 	/** Per graph: the radial layout and its wedges, and the force layout's clusters (a layout switch reuses them). */
 	let radialMemo: { graph: GraphPayload; rl: RadialLayout; wedges: { skeleton: number; w: ReturnType<typeof buildWedges> } | null } | null = null;
 	let clusterMemo: { graph: GraphPayload; index: ReturnType<typeof buildClusters> } | null = null;
@@ -527,7 +534,10 @@
 	function scheduleLod(): void {
 		if (lodTimer) return;
 		const now = performance.now();
-		const wait = Math.max(0, lastLod + LOD_THROTTLE_MS - now, wheelUntil - now);
+		// Mid-drag a pass mounts and unmounts at the edges only: fewer of them, each a
+		// stall on a slow CPU (decision-graph-60fps; the margin keeps the edges filled).
+		const throttle = svg?.classList.contains("panning") ? LOD_PAN_MS : LOD_THROTTLE_MS;
+		const wait = Math.max(0, lastLod + throttle - now, wheelUntil - now);
 		lodTimer = setTimeout(() => {
 			lodTimer = null;
 			// The wheel moved again while waiting: wait for it to settle.
@@ -674,7 +684,8 @@
 
 	/** Full re-render: re-index if the data changed, refilter, (re)build the layout. */
 	function renderGraph(gentle = false): void {
-		if (builtFor.graph !== graph || builtFor.registry !== registry || builtFor.layout !== layout) rebuild();
+		const rebuilt = builtFor.graph !== graph || builtFor.registry !== registry || builtFor.layout !== layout;
+		if (rebuilt) rebuild();
 		refilter();
 		// Drop hover state that references now-gone nodes.
 		if (hovered && !nodeById.has(hovered)) hovered = null;
@@ -690,7 +701,14 @@
 		// A force map still settling from the last build is superseded.
 		settleToken++;
 		treeSettling = false;
-		viewport?.style.removeProperty("visibility");
+		reveal();
+		// A clustered force map shows once its first bundle is drawn (see draw()).
+		firstBundle = rebuilt && !radial && mode === "tree";
+		if (firstBundle) {
+			viewport.style.visibility = "hidden";
+			// Never left hidden: a pass that never reaches draw() still shows the map.
+			setTimeout(reveal, 1500);
+		}
 		if (radial) buildRadial();
 		else if (mode === "flat") buildFlat(gentle);
 		else buildTree();
@@ -925,7 +943,7 @@
 		};
 		const finish = (): void => {
 			treeSettling = false;
-			viewport.style.removeProperty("visibility");
+			if (!firstBundle) reveal();
 			settling.alpha(0);
 			backboneVersion = -1;
 			settling.on("tick", onTick).on("end", () => {
@@ -1919,6 +1937,16 @@
 		}
 		if (radial) {
 			drawRadialEdges();
+			return;
+		}
+		// A fresh force map (a load or a layout switch): this task mounted it (hidden);
+		// its edges bundle in the next frame, which then shows it, so neither task is long.
+		if (firstBundle) {
+			firstBundle = false;
+			requestAnimationFrame(() => {
+				draw();
+				reveal();
+			});
 			return;
 		}
 		const hot = layoutHot();
