@@ -52,6 +52,10 @@ describe("validatePref", () => {
     expect(validatePref("vault:v1:graph.anchors", { a: { x: 1, y: 2 } })).toMatchObject({ ok: true });
     expect(validatePref("vault:v1:graph.anchors", { a: { x: "1", y: 2 } })).toMatchObject({ ok: false });
     expect(validatePref("vault:v1:board.epicCollapsed", ["e1", "e2"])).toMatchObject({ ok: true });
+    for (const name of ["graph.showOrphans", "graph.showDone", "board.showDone", "features.showDone"]) {
+      expect(validatePref(`vault:v1:${name}`, true)).toMatchObject({ ok: true });
+      expect(validatePref(`vault:v1:${name}`, "yes")).toMatchObject({ ok: false });
+    }
     expect(validatePref("nope", 1)).toEqual({ ok: false, error: 'unknown preference "nope"' });
   });
 

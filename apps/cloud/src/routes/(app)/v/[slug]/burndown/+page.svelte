@@ -92,6 +92,23 @@
 			),
 	);
 	const milestones = $derived(concepts.filter((c) => c.type === "milestone"));
+	/**
+	 * What a new milestone / iteration can be linked to: orphans aren't
+	 * allowed (SPEC.md "Orphan guard"), so a new one without a milestone
+	 * parent relates to one of these (related_to, which doesn't change any
+	 * burndown scope).
+	 */
+	const LINK_TYPES = ["domain", "epic", "feature", "milestone", "iteration"];
+	const linkTargets = $derived.by(() => {
+		const preferred = concepts
+			.filter((c) => LINK_TYPES.includes(c.type))
+			.sort((a, b) => LINK_TYPES.indexOf(a.type) - LINK_TYPES.indexOf(b.type) || a.title.localeCompare(b.title));
+		if (preferred.length > 0) return preferred;
+		// None of those yet: any concept but a task or the onboarding summary (bookkeeping).
+		return concepts
+			.filter((c) => c.type !== "task" && c.id !== "product-onboarding-summary")
+			.sort((a, b) => a.title.localeCompare(b.title));
+	});
 
 	interface Draft {
 		id?: string;
@@ -100,6 +117,8 @@
 		startDate: string;
 		endDate: string;
 		parent: string;
+		/** New only: the concept it relates to (related_to) when it has no milestone parent. */
+		link: string;
 		body: string;
 	}
 	const emptyDraft = (type: Draft["type"] = "iteration"): Draft => ({
@@ -108,6 +127,7 @@
 		startDate: "",
 		endDate: "",
 		parent: "",
+		link: "",
 		body: "",
 	});
 	let draft = $state<Draft | null>(null);
@@ -129,6 +149,7 @@
 				startDate: full.startDate ?? "",
 				endDate: full.endDate ?? "",
 				parent,
+				link: "",
 				body: full.body,
 			};
 		} catch (err) {
@@ -145,6 +166,9 @@
 			return void (formError = "An iteration needs a start and an end date.");
 		if (draft.startDate && draft.endDate && draft.endDate < draft.startDate)
 			return void (formError = "The end date is before the start date.");
+		// Only when the picker has something to offer (else it's the vault's first linkable concept).
+		if (!draft.id && !draft.parent && !draft.link && linkTargets.length > 0)
+			return void (formError = "Pick what it relates to: every concept links to the graph.");
 		saving = true;
 		try {
 			// A new concept carries its parent in the create; an edit keeps its
@@ -158,7 +182,14 @@
 				type: draft.type,
 				startDate: draft.startDate || null,
 				endDate: draft.endDate || null,
-				...(isNew && draft.parent ? { relations: { part_of: [draft.parent] } } : {}),
+				...(isNew && (draft.parent || draft.link)
+					? {
+							relations: {
+								...(draft.parent ? { part_of: [draft.parent] } : {}),
+								...(draft.link && draft.link !== draft.parent ? { related_to: [draft.link] } : {}),
+							},
+						}
+					: {}),
 			});
 			if (!isNew && draft.type === "iteration") {
 				await api.setMembership(vault.id, saved.id, {
@@ -167,7 +198,7 @@
 				});
 			}
 			draft = null;
-			concepts = (await api.listConcepts(vault.id)).concepts;
+			concepts = (await api.listConcepts(vault.id, { includeDone: true })).concepts;
 			if (!scope) setQuery({ scope: saved.id });
 		} catch (err) {
 			formError = err instanceof ApiError ? err.message : "Save failed.";
@@ -393,6 +424,15 @@
 							<select id="bd-parent" class="select" bind:value={draft.parent}>
 								<option value="">None</option>
 								{#each milestones as m (m.id)}<option value={m.id}>{m.title}</option>{/each}
+							</select>
+						</div>
+					{/if}
+					{#if !draft.id && !draft.parent && linkTargets.length > 0}
+						<div class="field">
+							<label for="bd-link">Relates to</label>
+							<select id="bd-link" class="select" data-testid="bd-link" bind:value={draft.link}>
+								<option value="">Choose…</option>
+								{#each linkTargets as c (c.id)}<option value={c.id}>{c.title} ({c.type})</option>{/each}
 							</select>
 						</div>
 					{/if}

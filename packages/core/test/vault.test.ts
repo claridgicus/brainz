@@ -534,7 +534,9 @@ describe("upsertConcept", () => {
   it("accepts the new ontology types", async () => {
     const vault = await makeVault();
     for (const type of ["domain", "story", "spec", "workflow"] as const) {
-      const saved = await vault.upsertConcept({ title: `A ${type}`, body: "x", type });
+      // The first concept (the domain) may stand alone; the rest link to it (orphan guard).
+      const relations = type === "domain" ? undefined : { part_of: ["a-domain"] };
+      const saved = await vault.upsertConcept({ title: `A ${type}`, body: "x", type, ...(relations ? { relations } : {}) });
       expect(saved.type).toBe(type);
     }
     expect(vault.listConcepts({ type: "domain" })).toHaveLength(1);
@@ -731,8 +733,10 @@ describe("demo vault", () => {
 describe("task history + burndown", () => {
   it("appends lifecycle and scope events to history/task-events.jsonl", async () => {
     const vault = await makeVault();
-    await vault.upsertConcept({ id: "s1", title: "S1", body: "", type: "iteration", startDate: "2026-11-02", endDate: "2026-11-13" });
-    await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task", taskStatus: "open", estimate: 2 });
+    // A domain both link to, so neither the task nor the sprint is ever an orphan (orphan guard).
+    await vault.upsertConcept({ id: "d", title: "D", body: "", type: "domain" });
+    await vault.upsertConcept({ id: "s1", title: "S1", body: "", type: "iteration", startDate: "2026-11-02", endDate: "2026-11-13", relations: { related_to: ["d"] } });
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task", taskStatus: "open", estimate: 2, relations: { related_to: ["d"] } });
     await vault.link("t1", "s1", "part_of");
     await vault.upsertConcept({ id: "t1", title: "T1", body: "", taskStatus: "taken", takenBy: "a" });
     await vault.upsertConcept({ id: "t1", title: "T1", body: "", taskStatus: "done", estimate: null });
@@ -778,7 +782,8 @@ describe("task history: editing a note from before the log", () => {
         "",
       ),
       "m.md": note({ id: "m", title: "M", type: "milestone" }, ""),
-      "s.md": note({ id: "s", title: "S", type: "iteration" }, ""),
+      // s keeps an edge of its own once t leaves the sprint (orphan guard).
+      "s.md": note({ id: "s", title: "S", type: "iteration", relations: { related_to: ["m"] } }, ""),
     });
   const now = new Date("2026-11-10T00:00:00Z");
   const oct5 = (vault: Awaited<ReturnType<typeof makeVault>>, scope: string) =>
@@ -818,7 +823,7 @@ describe("task history: persisted backfill keeps its causal order", () => {
     const vault = await makeVault();
     await vault.upsertConcept({ id: "other", title: "Other", body: "", type: "task", taskStatus: "open" });
     // Created already done, its claim (takenAt) older than the creation write.
-    await vault.upsertConcept({ id: "t", title: "T", body: "", type: "task", taskStatus: "done", takenBy: "w", takenAt: "2026-10-30T12:00:00.000Z" });
+    await vault.upsertConcept({ id: "t", title: "T", body: "", type: "task", taskStatus: "done", takenBy: "w", takenAt: "2026-10-30T12:00:00.000Z", relations: { related_to: ["other"] } });
     const kinds = (id: string) => vault.taskEvents().filter((e) => e.task === id).map((e) => e.kind);
     expect(kinds("t")).toEqual(["created", "done"]);
     // A later edit appends the rebuilt claim, flagged so it replays before the logged done.
@@ -843,7 +848,9 @@ describe("task history: deleting a note from before the log", () => {
         { id: "t", title: "T", type: "task", task_status: "done", taken_by: "w", createdAt: "2026-10-01T00:00:00Z", taken_at: "2026-10-02T00:00:00Z", done_at: "2026-10-03T00:00:00Z", relations: { part_of: ["m"] } },
         "",
       ),
-      "m.md": note({ id: "m", title: "M", type: "milestone" }, ""),
+      // m keeps an edge of its own once t is deleted (orphan guard).
+      "m.md": note({ id: "m", title: "M", type: "milestone", relations: { related_to: ["d"] } }, ""),
+      "d.md": note({ id: "d", title: "D", type: "domain" }, ""),
     });
     const now = new Date("2026-11-10T00:00:00Z");
     const oct5 = () =>

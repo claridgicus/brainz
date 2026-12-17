@@ -15,6 +15,7 @@ import {
 	lanePillTitle,
 	withPolledTask,
 	nearestEpicOf,
+	orphanTasks,
 	parseCollapsed,
 	planEpicReparent,
 	priorityOf,
@@ -22,6 +23,7 @@ import {
 	serializeCollapsed,
 	statusOf,
 	toggleCollapsed,
+	visibleStatuses,
 	withEpicReparent,
 } from "./board-lanes";
 
@@ -66,6 +68,33 @@ describe("computeLanes", () => {
 		expect(lanes[2].tasks.map((t) => t.id)).toEqual(["task-b"]);
 	});
 
+	it("status mode leaves the Done column out when showDone is false", () => {
+		const tasks = [
+			task({ id: "task-a", title: "Ship it", taskStatus: "open" }),
+			task({ id: "task-b", title: "Fix it", taskStatus: "done" }),
+		];
+		const lanes = computeLanes(tasks, graph, "status", { showDone: false });
+		expect(lanes.map((l) => l.id)).toEqual(["open", "taken"]);
+		expect(lanes.flatMap((l) => l.tasks.map((t) => t.id))).toEqual(["task-a"]);
+		expect(computeLanes(tasks, graph, "status", { showDone: true }).map((l) => l.id)).toEqual(["open", "taken", "done"]);
+	});
+
+	it("swimlane modes drop done tasks when showDone is false", () => {
+		const tasks = [
+			task({ id: "task-a", title: "Ship it", taskStatus: "done" }),
+			task({ id: "task-b", title: "Fix it", taskStatus: "taken" }),
+		];
+		const lanes = computeLanes(tasks, graph, "concept", { showDone: false });
+		expect(lanes.flatMap((l) => l.tasks.map((t) => t.id))).toEqual(["task-b"]);
+		// A lane with only done tasks doesn't appear at all.
+		expect(lanes.map((l) => l.label)).toEqual(["unlinked"]);
+	});
+
+	it("visibleStatuses hides done unless asked", () => {
+		expect(visibleStatuses(false)).toEqual(["open", "taken"]);
+		expect(visibleStatuses(true)).toEqual(["open", "taken", "done"]);
+	});
+
 	it("concept mode labels a lane with the concept title from the graph", () => {
 		const tasks = [task({ id: "task-a", title: "Ship it" })];
 		const lanes = computeLanes(tasks, graph, "concept");
@@ -88,6 +117,23 @@ describe("computeLanes", () => {
 		const lanes = computeLanes(tasks, graph, "concept");
 		expect(lanes[0].id).toBe("_none");
 		expect(lanes[0].label).toBe("unlinked");
+	});
+});
+
+describe("orphanTasks", () => {
+	const g: GraphPayload = {
+		nodes: [
+			{ id: "task-a", title: "Ship it", type: "task", tags: [], degree: 0, orphan: true },
+			{ id: "task-b", title: "Fix it", type: "task", tags: [], degree: 1 },
+		],
+		edges: [],
+	};
+	const tasks = [task({ id: "task-a", title: "Ship it" }), task({ id: "task-b", title: "Fix it" }), task({ id: "task-new", title: "New" })];
+	it("keeps only tasks whose graph node is an orphan when on", () => {
+		expect(orphanTasks(tasks, g, true).map((t) => t.id)).toEqual(["task-a"]);
+	});
+	it("returns every task when off", () => {
+		expect(orphanTasks(tasks, g, false).map((t) => t.id)).toEqual(["task-a", "task-b", "task-new"]);
 	});
 });
 

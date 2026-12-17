@@ -186,7 +186,8 @@ describe("VaultDO decision flow: new since, ack, fan-out", () => {
 
   it("an old decision linked from the scope's side after the take is new through its delivery", async () => {
     const { vault } = await seeded();
-    await vault.upsertConcept({ id: "d-old", title: "Old rule", body: "x", type: "decision" });
+    // Orphan guard: d-old needs an edge, but none into t1's scope (t3 is a done sibling, not an ancestor).
+    await vault.upsertConcept({ id: "d-old", title: "Old rule", body: "x", type: "decision", relations: { related_to: ["t3"] } });
     tick();
     await vault.takeTask({ id: "t1", takenBy: "w" });
     tick();
@@ -225,7 +226,8 @@ describe("VaultDO decision flow: new since, ack, fan-out", () => {
 
   it("an old decision linked late is new even when the task inherits more than the cap", async () => {
     const { vault } = await seeded();
-    await vault.upsertConcept({ id: "d-old", title: "Old rule", body: "x", type: "decision" });
+    // Orphan guard: d-old needs an edge, but none into t1's scope (t3 is a done sibling, not an ancestor).
+    await vault.upsertConcept({ id: "d-old", title: "Old rule", body: "x", type: "decision", relations: { related_to: ["t3"] } });
     for (let i = 0; i < 35; i++) {
       tick();
       await vault.upsertConcept({ id: `d${i}`, title: `Rule ${i}`, body: "x", type: "decision", relations: { governs: ["feat"] } });
@@ -268,13 +270,23 @@ describe("VaultDO decision flow: new since, ack, fan-out", () => {
 describe("VaultDO decision flow: write-path nudges", () => {
   it("upsert of a decision linked to nothing warns with likely scopes; a linked one does not", async () => {
     const { vault } = await seeded();
+    // A NEW unlinked decision is refused by the orphan guard, so the nudge is for a
+    // pre-existing (legacy) orphan being edited: seed it with allowOrphan, then edit it.
+    await vault.upsertConcept(
+      { id: "d-lone", title: "Retry invoices nightly", body: "Retry invoices.", type: "decision" },
+      { allowOrphan: true },
+    );
     const lone = await vault.upsertConcept({ id: "d-lone", title: "Retry invoices nightly", body: "Retry invoices.", type: "decision" });
     expect(lone.warning).toMatch(/d-lone is a decision linked to nothing/);
     expect(Array.isArray(lone.suggestedScopes)).toBe(true);
     const linked = await vault.upsertConcept({ id: "d-lone", title: "Retry invoices nightly", body: "See [[feat]].", type: "decision" });
     expect(linked.warning).toBeUndefined();
+    // A plain concept linked to nothing gets the orphan nudge instead (SPEC.md "Orphan guard").
+    await vault.upsertConcept({ id: "n", title: "Note", body: "x" }, { allowOrphan: true }); // legacy orphan
     const note = await vault.upsertConcept({ id: "n", title: "Note", body: "x" });
-    expect(note.warning).toBeUndefined();
+    expect(note.warning).toMatch(/n is a concept linked to nothing in the graph/);
+    expect(note.suggestedScopes).toBeUndefined();
+    expect(Array.isArray(note.suggestedLinks)).toBe(true);
   });
 
   it("complete_task with a decision-like outcome suggests the task's ancestors", async () => {

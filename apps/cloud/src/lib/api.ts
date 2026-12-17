@@ -10,6 +10,7 @@ import {
   prefResponseSchema,
   prefsResponseSchema,
   apiConceptSchema,
+  conceptUpsertResponseSchema,
   burndownResponseSchema,
   type BurndownResultWire,
   type TaskCreateResponse,
@@ -43,6 +44,7 @@ import {
   vaultSchema,
   type AccountDreaming,
   type ApiConcept,
+  type ConceptUpsertResponse,
   type ApiKey,
   type ConceptTypeCreateRequest,
   type ConceptTypeEntry,
@@ -65,8 +67,19 @@ export type Fetch = typeof globalThis.fetch;
 
 export class ApiError extends Error {
   status: number;
+  /** The structured refusal some 409s carry after the error line (e.g. the orphan guard's conflict JSON). */
+  detail?: unknown;
   constructor(message: string, status: number) {
-    super(message);
+    // "<error line>\n<conflict JSON>": show the line, keep the JSON as `detail`.
+    const nl = message.indexOf("\n");
+    super(nl >= 0 ? message.slice(0, nl) : message);
+    if (nl >= 0) {
+      try {
+        this.detail = JSON.parse(message.slice(nl + 1));
+      } catch {
+        /* not JSON: the line alone is the message */
+      }
+    }
     this.name = "ApiError";
     this.status = status;
   }
@@ -129,6 +142,9 @@ export interface VaultStats {
   byType: Record<string, number>;
   onboarded: boolean;
   openTasks: number;
+  /** Concepts with no edge to or from another existing concept (done tasks count like any concept). */
+  orphans: number;
+  orphanIds: string[];
   embeddings: "ready" | "unavailable" | "rate-limited";
   /** From the x-brainz-keyword-index response header. */
   keywordIndex: "fts5" | "like";
@@ -210,19 +226,21 @@ export function createApi(fetchFn: Fetch) {
     },
 
     // ----------------------------------------------------------- concepts
-    async listConcepts(vaultId: string) {
-      return request(conceptListResponseSchema, `/api/vaults/${enc(vaultId)}/concepts`);
+    /** Done tasks are left out unless `includeDone` (the burndown needs them). */
+    async listConcepts(vaultId: string, opts: { includeDone?: boolean } = {}) {
+      const qs = opts.includeDone ? "?includeDone=true" : "";
+      return request(conceptListResponseSchema, `/api/vaults/${enc(vaultId)}/concepts${qs}`);
     },
     getConcept(vaultId: string, id: string): Promise<ApiConcept> {
       return request(apiConceptSchema, `/api/vaults/${enc(vaultId)}/concepts/${enc(id)}`);
     },
-    upsertConcept(vaultId: string, body: UpsertConceptBody): Promise<ApiConcept> {
+    upsertConcept(vaultId: string, body: UpsertConceptBody): Promise<ConceptUpsertResponse> {
       return body.id !== undefined
-        ? request(apiConceptSchema, `/api/vaults/${enc(vaultId)}/concepts/${enc(body.id)}`, {
+        ? request(conceptUpsertResponseSchema, `/api/vaults/${enc(vaultId)}/concepts/${enc(body.id)}`, {
             method: "PUT",
             body,
           })
-        : request(apiConceptSchema, `/api/vaults/${enc(vaultId)}/concepts`, {
+        : request(conceptUpsertResponseSchema, `/api/vaults/${enc(vaultId)}/concepts`, {
             method: "POST",
             body,
           });
@@ -246,8 +264,10 @@ export function createApi(fetchFn: Fetch) {
     },
 
     // -------------------------------------------------- graph/search/stats
-    graph(vaultId: string): Promise<GraphPayload> {
-      return request(graphResponseSchema, `/api/vaults/${enc(vaultId)}/graph`);
+    /** Done tasks (and their edges) are left out unless `includeDone`. */
+    graph(vaultId: string, opts: { includeDone?: boolean } = {}): Promise<GraphPayload> {
+      const qs = opts.includeDone ? "?includeDone=true" : "";
+      return request(graphResponseSchema, `/api/vaults/${enc(vaultId)}/graph${qs}`);
     },
     async search(vaultId: string, q: string, limit = 8): Promise<SearchHit[]> {
       const path = `/api/vaults/${enc(vaultId)}/search?q=${enc(q)}&limit=${limit}`;
@@ -311,11 +331,13 @@ export function createApi(fetchFn: Fetch) {
     // --------------------------------------------------------------- tasks
     async listTasks(
       vaultId: string,
-      filter: { taskStatus?: "open" | "taken" | "done"; domain?: string } = {},
+      filter: { taskStatus?: "open" | "taken" | "done"; domain?: string; includeDone?: boolean } = {},
     ): Promise<Task[]> {
       const params = new URLSearchParams();
       if (filter.taskStatus) params.set("taskStatus", filter.taskStatus);
       if (filter.domain) params.set("domain", filter.domain);
+      // No taskStatus: open and taken only, unless includeDone.
+      if (filter.includeDone) params.set("includeDone", "true");
       const qs = params.toString();
       const path = `/api/vaults/${enc(vaultId)}/tasks${qs ? `?${qs}` : ""}`;
       return (await request(taskListResponseSchema, path)).tasks;

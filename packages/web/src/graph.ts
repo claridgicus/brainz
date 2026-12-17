@@ -1,5 +1,6 @@
 import type { GraphNode, GraphPayload } from "@brainz/contracts";
 import type { ConceptMeta, Edge } from "@brainz/core";
+import { findOrphansFromEdges, isDoneTask } from "@brainz/core";
 
 /** Node in the /api/graph payload. Pending nodes are edge targets with no
  * concept file yet — they get `type: "pending"` and `pending: true`.
@@ -8,8 +9,18 @@ export type { GraphNode, GraphPayload };
 
 /** Build the graph payload: one node per concept plus one "pending" node for
  * every edge endpoint that doesn't resolve to a concept. Degree counts every
- * edge touching the node (self-loops count once). */
-export function buildGraph(concepts: ConceptMeta[], edges: Edge[]): GraphPayload {
+ * edge touching the node (self-loops count once). Done tasks and their edges
+ * are left out unless `includeDone`; orphans (from the full graph) carry
+ * `orphan: true` (SPEC.md "Orphan guard"). */
+export function buildGraph(
+  allConcepts: ConceptMeta[],
+  allEdges: Edge[],
+  opts: { includeDone?: boolean } = {},
+): GraphPayload {
+  const orphans = new Set(findOrphansFromEdges(allConcepts, allEdges));
+  const done = opts.includeDone ? new Set<string>() : new Set(allConcepts.filter(isDoneTask).map((c) => c.id));
+  const concepts = done.size > 0 ? allConcepts.filter((c) => !done.has(c.id)) : allConcepts;
+  const edges = done.size > 0 ? allEdges.filter((e) => !done.has(e.from) && !done.has(e.to)) : allEdges;
   const degree = new Map<string, number>();
   const bump = (id: string) => degree.set(id, (degree.get(id) ?? 0) + 1);
   for (const e of edges) {
@@ -29,6 +40,7 @@ export function buildGraph(concepts: ConceptMeta[], edges: Edge[]): GraphPayload
     ...(c.updatedAt ? { updatedAt: c.updatedAt } : {}),
     ...(c.taskStatus !== undefined ? { taskStatus: c.taskStatus } : {}),
     ...(c.takenBy !== undefined ? { takenBy: c.takenBy } : {}),
+    ...(orphans.has(c.id) ? { orphan: true as const } : {}),
   }));
 
   const pendingIds = new Set<string>();

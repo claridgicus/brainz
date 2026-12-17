@@ -100,6 +100,9 @@ async function seededVault(env: unknown) {
     type: "feature",
     body: "Tokens rotate on a 15 minute schedule.",
     codeAreas: ["src/session.ts"],
+    // Orphan guard: the duplicate links to a third concept too, so merging it
+    // away never leaves anything edgeless (and it isn't an orphan before).
+    relations: { part_of: ["auth"] },
   });
   await vault.upsertConcept({
     id: "login-flow",
@@ -113,6 +116,8 @@ async function seededVault(env: unknown) {
     title: "Rate limit signups",
     type: "task",
     body: "Add a rate limit.",
+    // Orphan guard: a done task counts like any concept, so it needs an edge.
+    relations: { part_of: ["auth"] },
   });
   await vault.completeTask({ id: "task-rate-limit", outcome: "Signups are capped at 5 per IP per hour." });
   return { vault, ...fake };
@@ -214,11 +219,81 @@ describe("VaultDO dreaming", () => {
     await expect(vault.dreamRevert(run.id!)).rejects.toThrow(/already reverted/);
   });
 
+  it("a merge whose referrer sorts after the dropped concept applies (ops run unguarded) and reverts", async () => {
+    const { vault } = await seededVault(billed({ AI: fakeAi() }).env);
+    // zz-flow's only edge is to the duplicate that the merge drops; its redirect
+    // op comes after the delete op, so a per-op orphan check would refuse it.
+    await vault.upsertConcept({
+      id: "zz-flow",
+      title: "ZZ flow",
+      type: "workflow",
+      body: "Uses the refresh.",
+      relations: { depends_on: ["session-refreshing"] },
+    });
+    // Enough of a vault that the loss rail allows the 4 touched concepts (20% of 20+).
+    // Distinct words, so no filler pair looks like a duplicate.
+    const words = ["amber", "basalt", "cobalt", "dune", "ember", "fjord", "garnet", "harbor", "indigo", "jasper", "kelp", "lagoon", "mesa", "nectar", "onyx", "prism"];
+    for (const w of words) {
+      await vault.upsertConcept({ id: `term-${w}`, title: `Term ${w}`, type: "glossary", body: `About ${w} things.`, relations: { part_of: ["auth"] } });
+    }
+    const run = await vault.dreamRun();
+    expect(run.entry?.status).toBe("applied");
+    expect(run.entry?.deep).toMatchObject({ merged: 1 });
+    expect(vault.getConcept("session-refreshing").concept).toBeNull();
+    expect(vault.graph().edges).toContainEqual({ from: "zz-flow", to: "session-refresh", relation: "depends_on" });
+    expect(vault.stats().orphans).toBe(0);
+    const reverted = await vault.dreamRevert(run.id!);
+    expect(reverted.reverted).toBe(true);
+    expect(vault.getConcept("session-refreshing").concept).not.toBeNull();
+  });
+
+  it("a concept written during REM, linked only to the merged-away duplicate, is redirected, never orphaned", async () => {
+    // The model call is where the sweep awaits; another writer lands there.
+    let vaultRef: VaultDO | null = null;
+    let wrote = false;
+    const ai = fakeAi();
+    const env = billed({
+      AI: {
+        calls: ai.calls,
+        async run(model: string) {
+          if (!model.includes("bge") && !wrote && vaultRef) {
+            wrote = true;
+            await vaultRef.upsertConcept({
+              id: "late-flow",
+              title: "Late flow",
+              type: "workflow",
+              body: "Written while the dream was thinking.",
+              relations: { depends_on: ["session-refreshing"] },
+            });
+          }
+          return ai.run(model);
+        },
+      },
+    }).env;
+    const { vault } = await seededVault(env);
+    vaultRef = vault;
+    // Room under the loss rail for the extra touched concept.
+    for (const w of ["amber", "basalt", "cobalt", "dune", "ember", "fjord", "garnet", "harbor", "indigo", "jasper", "kelp", "lagoon", "mesa", "nectar", "onyx", "prism"]) {
+      await vault.upsertConcept({ id: `term-${w}`, title: `Term ${w}`, type: "glossary", body: `About ${w} things.`, relations: { part_of: ["auth"] } });
+    }
+    const run = await vault.dreamRun();
+    expect(wrote).toBe(true);
+    expect(run.entry?.deep).toMatchObject({ merged: 1 });
+    expect(vault.getConcept("session-refreshing").concept).toBeNull();
+    expect(vault.graph().edges).toContainEqual({ from: "late-flow", to: "session-refresh", relation: "depends_on" });
+    expect(vault.stats().orphans).toBe(0);
+  });
+
   it("refuses to revert over later edits", async () => {
     const { vault } = await seededVault(billed({ AI: fakeAi() }).env);
     const run = await vault.dreamRun();
     await new Promise((r) => setTimeout(r, 2));
-    await vault.upsertConcept({ id: "login-flow", title: "Login flow", body: "Rewritten by an agent." });
+    await vault.upsertConcept({
+      id: "login-flow",
+      title: "Login flow",
+      // Keeps its link: dropping login-flow's only edge would be refused by the orphan guard.
+      body: "Rewritten by an agent. Uses [[session-refresh]].",
+    });
     const res = await vault.dreamRevert(run.id!);
     expect(res).toMatchObject({ reverted: false, conflicts: ["login-flow"] });
   });

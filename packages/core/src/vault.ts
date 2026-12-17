@@ -34,6 +34,9 @@ import {
   dreamId,
   dreamOptionsFromSettings,
   isEmptySweep,
+  hasAttachProposals,
+  markSkippedDeletes,
+  DREAM_DEFAULTS,
   normalizeDreamSettings,
   patchDreamSettings,
   ONBOARDING_SUMMARY_ID,
@@ -52,12 +55,30 @@ import {
   taskIdCandidate,
   slugify,
   unpackVector,
+  ORPHAN_LIST_LIMIT,
+  findOrphansFromEdges,
+  isDoneTask,
+  isOrphanExempt,
+  checkOrphanWrite,
+  linkTargetsOf,
+  memoryOrphanView,
+  normalizeRelations,
+  orphanConflictMessage,
+  pickAutoLink,
+  orphanAttachReport,
+  orphanWarning,
+  planOrphanAttach,
+  rankLinkSuggestions,
 } from "@brainz/engine";
 import type {
   BurndownOptions,
   BurndownResult,
   Concept,
   CreateTaskOutcome,
+  LinkSuggestion,
+  OrphanAttachReport,
+  OrphanGuardView,
+  TaskStatus,
   CreateTaskRequest,
   DuplicateMergeWrite,
   TaskCreateFields,
@@ -432,6 +453,7 @@ export class Vault {
   #matchesFilters(meta: ConceptMeta, opts: SearchOptions): boolean {
     if (opts.product && meta.product !== opts.product) return false;
     if (opts.type && meta.type !== opts.type) return false;
+    if (opts.hideDone && isDoneTask(meta)) return false;
     if (opts.tags && opts.tags.length > 0) {
       const have = new Set(meta.tags);
       if (!opts.tags.every((t) => have.has(t))) return false;
@@ -596,6 +618,10 @@ export class Vault {
     tag?: string;
     /** ISO day/date-time or "30d" (engine parseNotAccessedSince). */
     notAccessedSince?: string;
+    /** Only tasks in this state (`open` includes tasks with no status). */
+    taskStatus?: TaskStatus;
+    /** Leave done tasks out (read surfaces set it unless asked; SPEC.md "Done tasks are hidden"). */
+    hideDone?: boolean;
   }): ConceptMeta[] {
     const cutoff =
       filter?.notAccessedSince !== undefined
@@ -612,6 +638,8 @@ export class Vault {
         if (filter?.type && m.type !== filter.type) return false;
         if (filter?.tag && !m.tags.includes(filter.tag)) return false;
         if (cutoff !== undefined && !isNotAccessedSince(m, cutoff)) return false;
+        if (filter?.hideDone && isDoneTask(m)) return false;
+        if (filter?.taskStatus && (m.type !== "task" || (m.taskStatus ?? "open") !== filter.taskStatus)) return false;
         return true;
       });
   }
@@ -632,7 +660,7 @@ export class Vault {
     // Seeds: explicit ids first (given order), then search hits ranked by score.
     const seedIds = [...(opts.ids ?? [])];
     if (opts.query) {
-      const hits = await this.search({ query: opts.query, product: opts.product, limit: 10 });
+      const hits = await this.search({ query: opts.query, product: opts.product, limit: 10, hideDone: opts.hideDone });
       seedIds.push(...hits.map((hit) => hit.concept.id));
     }
 
@@ -643,7 +671,7 @@ export class Vault {
         getMeta: (id) => this.#getMeta(id),
         getConcept: (id) => this.getConcept(id),
       },
-      { depth: opts.depth, tokenBudget: opts.tokenBudget, product: opts.product },
+      { depth: opts.depth, tokenBudget: opts.tokenBudget, product: opts.product, hideDone: opts.hideDone },
     );
   }
 
@@ -722,21 +750,36 @@ export class Vault {
     return { task: taskId, ackedAt, acked: current.decisionsSince };
   }
 
-  /** The upsert_concept nudge: a decision/constraint linked to no existing concept. */
+  /**
+   * The upsert_concept nudge: a decision/constraint linked to no existing
+   * concept (suggestedScopes), or any other concept linked to nothing in the
+   * graph (suggestedLinks; SPEC.md "Orphan guard").
+   */
   async unlinkedDecisionNudge(concept: ConceptMeta & { body?: string }): Promise<DecisionNudge> {
-    if (!isDecisionType(concept.type)) return {};
     const linked = this.edges().some((e) => {
       const other = e.from === concept.id ? e.to : e.to === concept.id ? e.from : undefined;
       return other !== undefined && other !== concept.id && this.#getMeta(other) !== null;
     });
     if (linked) return {};
+    const query = `${concept.title}\n\n${(concept.body ?? "").slice(0, 400)}`;
+    if (!isDecisionType(concept.type)) {
+      if (isOrphanExempt(concept)) return {};
+      let suggestedLinks: LinkSuggestion[] = [];
+      try {
+        // Keyword only: a nudge never spends the embedding budget.
+        const hits = await this.search({ query, mode: "keyword", limit: 30 });
+        const pool = (await Promise.all(hits.map((h) => this.#guardRecord(h.concept.id)))).filter(
+          (r): r is TaskGuardRecord => r !== null,
+        );
+        suggestedLinks = rankLinkSuggestions({ id: concept.id, title: concept.title, type: concept.type, body: concept.body ?? "" }, pool);
+      } catch {
+        /* suggestions are best-effort */
+      }
+      return { warning: orphanWarning(concept.id, concept.type, suggestedLinks), suggestedLinks };
+    }
     let suggestedScopes: ScopeSuggestion[] = [];
     try {
-      const hits = await this.search({
-        query: `${concept.title}\n\n${(concept.body ?? "").slice(0, 400)}`,
-        mode: "keyword",
-        limit: 20,
-      });
+      const hits = await this.search({ query, mode: "keyword", limit: 20 });
       suggestedScopes = hits
         .filter((h) => h.concept.id !== concept.id && SCOPE_SUGGESTION_TYPES.includes(h.concept.type))
         .slice(0, 3)
@@ -756,7 +799,42 @@ export class Vault {
 
   // ----------------------------------------------------------------- writes
 
-  async upsertConcept(input: UpsertInput): Promise<Concept> {
+  /**
+   * Create or replace a concept note. The orphan invariant (SPEC.md "Orphan
+   * guard") applies: a new concept must link to an existing one (one clear
+   * suggestion is linked for it, reported as `autoLinked`), and no edit may
+   * take the last edge from any concept. A refusal throws an Error whose
+   * message is the error line plus the conflict JSON. `allowOrphan` (admin /
+   * migration only, logged) skips the check.
+   */
+  async upsertConcept(
+    input: UpsertInput,
+    opts: { allowOrphan?: boolean } = {},
+  ): Promise<Concept & { autoLinked?: { id: string; relation: string } }> {
+    return this.#serialized(() => this.#upsertConceptLocked(input, opts));
+  }
+
+  /**
+   * Writes that can take an edge away (upsert, delete, a task's create) run
+   * one at a time per vault, each checking the orphan invariant and writing
+   * with no other such write in between (their own awaits included), so two
+   * concurrent writes can't each pass the check and together leave an orphan.
+   */
+  #writeChain: Promise<unknown> = Promise.resolve();
+
+  #serialized<R>(fn: () => Promise<R>): Promise<R> {
+    const run = this.#writeChain.then(fn, fn);
+    this.#writeChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  async #upsertConceptLocked(
+    input: UpsertInput,
+    opts: { allowOrphan?: boolean },
+  ): Promise<Concept & { autoLinked?: { id: string; relation: string } }> {
     const title = input.title?.trim();
     if (!title) throw new Error("upsertConcept requires a non-empty title");
     const id = input.id?.trim() || slugify(title);
@@ -777,6 +855,29 @@ export class Vault {
     this.#applyUpsertFields(data, input, id, title);
 
     const body = input.body.endsWith("\n") ? input.body : `${input.body}\n`;
+    // Frontmatter may hold a single string per relation (`part_of: auth`): normalised like parseNote.
+    const relationsOf = () =>
+      normalizeRelations(
+        data.relations && typeof data.relations === "object" && !Array.isArray(data.relations)
+          ? (data.relations as Record<string, unknown>)
+          : {},
+      );
+    let autoLinked: { id: string; relation: string } | undefined;
+    if (opts.allowOrphan) {
+      console.warn(`brainz: upsert_concept wrote "${id}" past the orphan guard (allowOrphan)`);
+    } else {
+      const verdict = checkOrphanWrite(this.orphanView(), { kind: "upsert", id, targets: linkTargetsOf(relationsOf(), body) });
+      if (!verdict.ok && verdict.conflict === "unlinked") {
+        const suggestions = await this.#linkSuggestions({ id, title, type: String(data.type ?? "concept"), body });
+        const pick = pickAutoLink(suggestions, this.taskGuardSettings());
+        if (!pick) throw new Error(orphanConflictMessage(verdict, suggestions));
+        const rel = relationsOf();
+        data.relations = { ...rel, [pick.relation]: [...(rel[pick.relation] ?? []), pick.id] };
+        autoLinked = { id: pick.id, relation: pick.relation };
+      } else if (!verdict.ok) {
+        throw new Error(orphanConflictMessage(verdict));
+      }
+    }
     const before = this.#taskState(id);
     await fsp.mkdir(path.dirname(filePath), { recursive: true });
     await fsp.writeFile(filePath, serializeNote(data, body));
@@ -785,7 +886,27 @@ export class Vault {
 
     const saved = this.getConcept(id);
     if (!saved) throw new Error(`failed to index upserted concept: ${id}`);
-    return saved;
+    return autoLinked ? { ...saved, autoLinked } : saved;
+  }
+
+  /** The store as the orphan invariant reads it (engine checkOrphanWrite). */
+  orphanView(): OrphanGuardView {
+    const edges = this.edges();
+    const ids = (this.#db.prepare("SELECT id FROM concepts").all() as { id: string }[]).map((r) => r.id);
+    return memoryOrphanView(ids, edges);
+  }
+
+  /** Link suggestions for a concept about to be written (keyword search only). */
+  async #linkSuggestions(subject: { id: string; title: string; type: string; body: string }): Promise<LinkSuggestion[]> {
+    try {
+      const hits = await this.search({ query: `${subject.title}\n\n${subject.body.slice(0, 400)}`, mode: "keyword", limit: 30 });
+      const pool = (await Promise.all(hits.map((h) => this.#guardRecord(h.concept.id)))).filter(
+        (r): r is TaskGuardRecord => r !== null,
+      );
+      return rankLinkSuggestions(subject, pool);
+    } catch {
+      return [];
+    }
   }
 
   /** Write an upsert's fields into frontmatter `data` (undefined keeps, null clears dates/estimate). */
@@ -819,19 +940,43 @@ export class Vault {
    * FTS, edges, embedding). Idempotent — deleting an id that doesn't exist is a
    * no-op that returns `{ deleted: false }`.
    */
-  async deleteConcept(id: string): Promise<{ deleted: boolean }> {
+  async deleteConcept(
+    id: string,
+    opts: { reparentTo?: string } = {},
+  ): Promise<{ deleted: boolean; reparented?: string[] }> {
+    return this.#serialized(() => this.#deleteConceptLocked(id, opts));
+  }
+
+  async #deleteConceptLocked(
+    id: string,
+    opts: { reparentTo?: string },
+  ): Promise<{ deleted: boolean; reparented?: string[] }> {
     const existing = this.getConcept(id);
     if (!existing) return { deleted: false };
+    // The orphan invariant: no neighbour may be left linked to nothing,
+    // unless reparentTo links them elsewhere first (SPEC.md "Orphan guard").
+    const verdict = checkOrphanWrite(this.orphanView(), {
+      kind: "delete",
+      id,
+      ...(opts.reparentTo !== undefined ? { reparentTo: opts.reparentTo } : {}),
+    });
+    if (!verdict.ok) throw new Error(orphanConflictMessage(verdict));
+    for (const n of verdict.reparent ?? []) await this.#linkLocked(n, opts.reparentTo!, "related_to");
     const before = this.#taskState(id);
     await fsp.rm(existing.filePath, { force: true });
     // File is gone → #reindexFile drops the concept's rows (and its edges/FTS/
     // embedding via #removeConcept).
     await this.#reindexFile(existing.filePath);
     this.#recordTaskDiff(before, null);
-    return { deleted: true };
+    return verdict.reparent && verdict.reparent.length > 0 ? { deleted: true, reparented: verdict.reparent } : { deleted: true };
   }
 
   async link(from: string, to: string, relation = "related_to"): Promise<void> {
+    return this.#serialized(() => this.#linkLocked(from, to, relation));
+  }
+
+  /** link() inside the write chain (delete's re-parent calls it from there; the public link() queues). */
+  async #linkLocked(from: string, to: string, relation: string): Promise<void> {
     const source = this.getConcept(from);
     if (!source) throw new Error(`unknown concept: ${from}`);
 
@@ -1036,6 +1181,7 @@ export class Vault {
         )
         .get() as { n: number }
     ).n;
+    const orphanIds = this.orphans();
     return {
       concepts,
       edges: edgeCount,
@@ -1044,7 +1190,22 @@ export class Vault {
       byType,
       onboarded: this.onboardedAt !== null,
       openTasks,
+      orphans: orphanIds.length,
+      orphanIds: orphanIds.slice(0, ORPHAN_LIST_LIMIT),
     };
+  }
+
+  /** Ids of concepts with no edge to or from another existing concept, sorted. */
+  orphans(): string[] {
+    const metas = this.#db.prepare("SELECT id, type, task_status FROM concepts").all() as {
+      id: string;
+      type: string;
+      task_status: string | null;
+    }[];
+    return findOrphansFromEdges(
+      metas.map((m) => ({ id: m.id, type: m.type, taskStatus: (m.task_status ?? undefined) as TaskStatus | undefined })),
+      this.edges(),
+    );
   }
 
   // -------------------------------------------------------------- onboarding
@@ -1172,19 +1333,26 @@ export class Vault {
    * never overwrites, refuses similar tasks with candidates, and resolves
    * with `duplicateOf` / `force`. Used by the stdio MCP server and the CLI.
    */
-  async createTask(req: CreateTaskRequest): Promise<CreateTaskOutcome<Concept>> {
-    return runCreateTask<Concept>(
+  async createTask(req: CreateTaskRequest, opts: { allowOrphan?: boolean } = {}): Promise<CreateTaskOutcome<Concept>> {
+    const outcome = await runCreateTask<Concept>(
       req,
       {
         get: (id) => this.#guardRecord(id),
+        isEmpty: () => this.orphanView().conceptCount() === 0,
         search: async (query, limit) =>
           (await this.search({ query, limit })).map((h) => ({ id: h.concept.id })),
         cosine: (text, ids) => this.#cosineTo(text, ids),
-        commitCreate: (base, fields, { unique }) => this.#commitTaskCreate(base, fields, unique),
-        commitMerge: (id, plan) => this.#withTaskLock(id, () => this.#commitTaskMerge(id, plan)),
+        commitCreate: (base, fields, { unique }) =>
+          this.#serialized(() => this.#commitTaskCreate(base, fields, unique, opts.allowOrphan === true)),
+        // On the write chain too: a merge rewrites the task's relations, which
+        // must not race a delete's re-parent link (orphan invariant).
+        commitMerge: (id, plan) => this.#withTaskLock(id, () => this.#serialized(() => this.#commitTaskMerge(id, plan))),
       },
-      { settings: this.taskGuardSettings() },
+      { settings: this.taskGuardSettings(), allowOrphan: opts.allowOrphan === true },
     );
+    // The orphan guard's escape hatch is logged (SPEC.md "Orphan guard").
+    if (outcome.ok && outcome.unlinked) console.warn(`brainz: create_task wrote an unlinked task (allowOrphan): ${outcome.task.id}`);
+    return outcome;
   }
 
   /** Per-id promise chain: merges of one task in this process run one at a time. */
@@ -1214,7 +1382,8 @@ export class Vault {
     base: string,
     fields: TaskCreateFields,
     unique: boolean,
-  ): Promise<{ task: Concept } | { existing: TaskGuardRecord }> {
+    allowOrphan = false,
+  ): Promise<{ task: Concept } | { existing: TaskGuardRecord } | { unlinked: true }> {
     const title = fields.title.trim();
     const body = fields.body.endsWith("\n") ? fields.body : `${fields.body}\n`;
     await fsp.mkdir(path.join(this.dir, "concepts"), { recursive: true });
@@ -1229,6 +1398,13 @@ export class Vault {
       const data: Record<string, unknown> = {};
       this.#applyUpsertFields(data, { ...fields, id }, id, title);
       const before = this.#taskState(id);
+      // The orphan invariant, re-checked right before the write (no await in
+      // between): a link target deleted since the guard's check must not
+      // leave the new task an orphan.
+      if (!allowOrphan) {
+        const verdict = checkOrphanWrite(this.orphanView(), { kind: "upsert", id, targets: linkTargetsOf(fields.relations, body) });
+        if (!verdict.ok) return { unlinked: true };
+      }
       try {
         await fsp.writeFile(filePath, serializeNote(data, body), { flag: "wx" });
       } catch (err) {
@@ -1373,6 +1549,44 @@ export class Vault {
     return path.join(this.dir, ".dreams");
   }
 
+  /**
+   * The one-off orphan backfill (SPEC.md "Orphan guard"; `brainz orphans
+   * --attach`): link each orphan to its one clear match (the create_task
+   * auto-link thresholds), list the ambiguous and unmatched ones. `dryRun`
+   * writes nothing.
+   */
+  async attachOrphans(opts: { dryRun?: boolean } = {}): Promise<OrphanAttachReport> {
+    const { snapshot } = await this.#dreamSnapshot();
+    const vector = snapshot.vector;
+    const plan = planOrphanAttach(snapshot.concepts, {
+      settings: this.taskGuardSettings(),
+      cosine: vector
+        ? (a, b) => {
+            const va = vector(a);
+            const vb = vector(b);
+            return va && vb && va.length === vb.length ? cosineSim(va, vb) : null;
+          }
+        : undefined,
+    });
+    const dryRun = opts.dryRun === true;
+    if (!dryRun) {
+      const linked: typeof plan.links = [];
+      for (const l of plan.links) {
+        try {
+          // A target deleted since the plan would be a pending link (still an orphan): skip it.
+          if (!this.getConcept(l.to)) continue;
+          await this.link(l.from, l.to, l.relation);
+          linked.push(l);
+        } catch (err) {
+          // Gone since the plan (deleted mid-run): skip it, report the rest. Logged, never silent.
+          console.warn(`brainz: orphan backfill could not link ${l.from} → ${l.to}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      plan.links = linked;
+    }
+    return orphanAttachReport(plan, snapshot.concepts, dryRun);
+  }
+
   /** Every note as dreaming sees it, plus the raw file behind each id. */
   async #dreamSnapshot(): Promise<{
     snapshot: DreamSnapshot;
@@ -1428,30 +1642,47 @@ export class Vault {
     opts: { llm?: DreamLlm | null; trigger?: DreamTrigger; options?: Partial<DreamOptions> } = {},
   ): Promise<{ status: "done" | "idle"; id: string | null; entry?: DreamDiaryEntry }> {
     const now = new Date().toISOString();
-    const { snapshot, files } = await this.#dreamSnapshot();
+    const { snapshot } = await this.#dreamSnapshot();
     let id = dreamId(now);
     for (let n = 2; fs.existsSync(path.join(this.#dreamsDir(), `${id}.json`)); n++) {
       id = `${dreamId(now)}-${n}`;
     }
-    let state = startSweep({ id, trigger: opts.trigger ?? "manual", now, since: this.lastDreamAt, snapshot });
+    const settings = this.dreamSettings();
+    const options = { ...dreamOptionsFromSettings(settings), ...(opts.options ?? {}) };
+    // Light-only never runs deep, so attach proposals would only repeat every sweep.
+    const lightOptions =
+      settings.mode === "light-only" ? { ...options, phases: { ...DREAM_DEFAULTS.phases, ...options.phases, attach: false } } : options;
+    let state = startSweep({ id, trigger: opts.trigger ?? "manual", now, since: this.lastDreamAt, snapshot, options: lightOptions });
     if (isEmptySweep(state)) {
       this.#config.lastDreamAt = now;
       await this.#writeConfig();
       return { status: "idle", id: null };
     }
-    const settings = this.dreamSettings();
-    const options = { ...dreamOptionsFromSettings(settings), ...(opts.options ?? {}) };
     const lightOnly = settings.mode === "light-only";
     const llm = lightOnly ? null : (opts.llm ?? null);
     const skipReason = lightOnly ? "light-only mode" : undefined;
     while (state.phase !== "deep") {
       state = await advanceSweep(state, snapshot, { llm, options, skipReason });
     }
-    const plan = state.rem.status === "ok" ? planDeep(state, snapshot, { now, options }) : null;
+    // Deep runs after REM, or on light's staged orphan links alone (no LLM
+    // needed); light-only mode only reports them. Planned on the vault as it
+    // is NOW (REM awaited a model, another writer may have written since), so
+    // the orphan check in planDeep sees every concept the plan could orphan.
+    const live = await this.#dreamSnapshot();
+    const plan =
+      state.rem.status === "ok" || (!lightOnly && hasAttachProposals(state))
+        ? planDeep(state, live.snapshot, { now, options })
+        : null;
     const proposing = settings.mode === "propose" && plan?.status === "apply";
 
-    const ops = plan?.status === "apply" && !proposing ? await this.#applyDreamPlan(plan, files) : [];
-    const entry = diaryEntry(state, plan, new Date().toISOString(), { mode: settings.mode });
+    const result = plan?.status === "apply" && !proposing ? await this.#applyDreamPlan(plan, live.files) : null;
+    const ops = result?.ops ?? [];
+    // An aborted apply (a file changed since the plan) wrote nothing: the
+    // diary says so, and the baseline stays put so the next sweep retries.
+    const appliedPlan = plan && result ? (result.aborted ? abortedPlan(plan, result.skippedWrites) : markSkippedDeletes(plan, result.skipped, result.skippedWrites)) : plan;
+    const entry = diaryEntry(state, appliedPlan, new Date().toISOString(), {
+      mode: settings.mode,
+    });
     const record: LocalDreamRecord = {
       entry,
       ops,
@@ -1464,26 +1695,76 @@ export class Vault {
       `${JSON.stringify(record, null, 2)}\n`,
     );
     // The sweep's START is the next baseline, so edits made during it are seen next time.
-    this.#config.lastDreamAt = now;
-    await this.#writeConfig();
+    if (!result?.aborted) {
+      this.#config.lastDreamAt = now;
+      await this.#writeConfig();
+    }
     return { status: "done", id, entry };
   }
 
-  /** Write a plan's ops as markdown and return them with their preimages. */
+  /** Test seam: awaited right before a dream's plan is applied (after it was planned). */
+  // (Write a plan's ops as markdown and return them with their preimages: #applyDreamPlan below.)
+  beforeDreamApply?: () => Promise<void>;
+
+  /**
+   * Apply a dream plan on the write chain (no upsert / delete / task create
+   * interleaves): its writes first, then its deletes, each delete re-checked
+   * against the store as it is now. planDeep judged a snapshot; a concept
+   * written since, linked only to a merged-away one, must not be orphaned, so
+   * such a delete is skipped (the merged survivor stays; logged) and left out
+   * of the ops a revert would undo. Returns the ops applied and the ids skipped.
+   */
   async #applyDreamPlan(
     plan: DreamPlan,
     files: Map<string, { filePath: string; raw: string }>,
-  ): Promise<LocalDreamOp[]> {
-    const ops: LocalDreamOp[] = [];
-    for (const op of plan.ops) {
-      const prior = files.get(op.id);
-      const filePath = prior?.filePath ?? path.join(this.dir, "concepts", `${op.id}.md`);
-      const beforeRaw = prior?.raw ?? null;
-      const afterRaw = op.after ? serializeDreamConcept(op.after, beforeRaw) : null;
-      ops.push({ id: op.id, filePath, beforeRaw, afterRaw });
-    }
-    await this.#writeDreamFiles(ops.map((o) => ({ filePath: o.filePath, raw: o.afterRaw })));
-    return ops;
+  ): Promise<{ ops: LocalDreamOp[]; skipped: string[]; skippedWrites: string[]; aborted: boolean }> {
+    await this.beforeDreamApply?.();
+    return this.#serialized(async () => {
+      const all: LocalDreamOp[] = [];
+      for (const op of plan.ops) {
+        const prior = files.get(op.id);
+        const filePath = prior?.filePath ?? path.join(this.dir, "concepts", `${op.id}.md`);
+        const beforeRaw = prior?.raw ?? null;
+        const afterRaw = op.after ? serializeDreamConcept(op.after, beforeRaw) : null;
+        all.push({ id: op.id, filePath, beforeRaw, afterRaw });
+      }
+      // The plan applies only to the revisions it read (like the cloud's
+      // #writeDreamConcept), and all or nothing: if any file it writes changed
+      // since (an upsert landed between planning and now), nothing of the plan
+      // is written, since a half-applied merge (a referrer redirected, its
+      // survivor not) could orphan the merged-away concept.
+      const writesPlanned = all.filter((x) => x.afterRaw !== null);
+      const skippedWrites: string[] = [];
+      // Every file the plan touches (writes and deletes) must be as it read it.
+      for (const o of all) {
+        let current: string | null = null;
+        try {
+          current = await fsp.readFile(o.filePath, "utf8");
+        } catch {
+          current = null;
+        }
+        if (current !== o.beforeRaw) skippedWrites.push(o.id);
+      }
+      const deletes = all.filter((x) => x.afterRaw === null);
+      if (skippedWrites.length > 0) {
+        console.warn(`brainz: dream left the vault alone: ${skippedWrites.join(", ")} changed since it planned`);
+        return { ops: [], skipped: [], skippedWrites, aborted: true };
+      }
+      await this.#writeDreamFiles(writesPlanned.map((o) => ({ filePath: o.filePath, raw: o.afterRaw })));
+      const applied = [...writesPlanned];
+      const skipped: string[] = [];
+      for (const o of deletes) {
+        const verdict = checkOrphanWrite(this.orphanView(), { kind: "delete", id: o.id });
+        if (!verdict.ok) {
+          console.warn(`brainz: dream kept "${o.id}": deleting it now would orphan a concept written during the sweep`);
+          skipped.push(o.id);
+          continue;
+        }
+        await this.#writeDreamFiles([{ filePath: o.filePath, raw: null }]);
+        applied.push(o);
+      }
+      return { ops: applied, skipped, skippedWrites, aborted: false };
+    });
   }
 
   /**
@@ -1516,7 +1797,18 @@ export class Vault {
       const pending = record.pending;
       const state = { ...pending, rem: { ...pending.rem, proposals: selectProposals(pending.rem.proposals, selected) } };
       plan = planDeep(state, snapshot, { now, options: dreamOptionsFromSettings(this.dreamSettings()) });
-      if (plan.status === "apply") ops = await this.#applyDreamPlan(plan, files);
+      if (plan.status === "apply") {
+        const result = await this.#applyDreamPlan(plan, files);
+        // The vault changed under the approved proposals: nothing was written,
+        // and the proposals stay pending (decide again on the current vault).
+        if (result.aborted) {
+          throw new Error(
+            `dream "${id}": ${result.skippedWrites.join(", ")} changed since it was planned; nothing was applied, decide again`,
+          );
+        }
+        ops = result.ops;
+        plan = markSkippedDeletes(plan, result.skipped, result.skippedWrites);
+      }
     }
     const entry = decideEntry(record.entry, plan, selected, now);
     const next: LocalDreamRecord = { entry, ops };
@@ -1630,4 +1922,17 @@ export interface TaskDecisionFields {
 export interface DecisionNudge {
   warning?: string;
   suggestedScopes?: ScopeSuggestion[];
+  /** upsert_concept on an orphan that isn't a decision: links to add. */
+  suggestedLinks?: LinkSuggestion[];
+}
+
+/** A plan whose apply wrote nothing (a file it touches changed since): nothing applied, `rejected.changed`. */
+function abortedPlan(plan: DreamPlan, changed: readonly string[]): DreamPlan {
+  return {
+    ...plan,
+    status: "nothing",
+    ops: [],
+    applied: [],
+    rejected: { ...plan.rejected, changed: (plan.rejected.changed ?? 0) + changed.length },
+  };
 }

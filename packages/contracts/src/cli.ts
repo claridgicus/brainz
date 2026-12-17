@@ -12,6 +12,7 @@ import {
   searchHitSchema,
   vaultStatsSchema,
 } from "./domain.js";
+import { orphanAttachReportSchema } from "./api.js";
 import { createTaskResolutionFields } from "./mcp.js";
 
 /** `brainz search <query> --json` → SearchHit[] (full metas, incl. filePath). */
@@ -67,6 +68,10 @@ export const cliValidateJsonSchema = z
     warnings: z.array(cliValidationIssueSchema),
     concepts: z.number().int(),
     edges: z.number().int(),
+    /** Concepts linked to nothing in the graph (never an error or warning). */
+    orphans: z.number().int(),
+    /** Their ids, sorted (capped at 200). */
+    orphanIds: z.array(z.string()),
   })
   .strict();
 export type CliValidateJson = z.infer<typeof cliValidateJsonSchema>;
@@ -76,3 +81,16 @@ export const cliReindexJsonSchema = vaultStatsSchema.extend({
   embeddingStatus: embeddingStatusSchema,
 });
 export type CliReindexJson = z.infer<typeof cliReindexJsonSchema>;
+
+/** `brainz orphans [--attach [--dry-run]] --json` → the orphan backfill report (same as REST POST …/orphans/attach). */
+export const cliOrphansJsonSchema = orphanAttachReportSchema;
+export type CliOrphansJson = z.infer<typeof cliOrphansJsonSchema>;
+
+/**
+ * `brainz add --json` → the saved Concept, plus `autoLinked` when the orphan
+ * guard linked a new concept to its one clear match (SPEC.md "Orphan guard").
+ */
+export const cliAddJsonSchema = conceptSchema.extend({
+  autoLinked: z.object({ id: z.string(), relation: z.string() }).strict().optional(),
+});
+export type CliAddJson = z.infer<typeof cliAddJsonSchema>;

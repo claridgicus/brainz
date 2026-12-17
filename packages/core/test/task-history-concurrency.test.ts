@@ -56,7 +56,7 @@ describe("task history log under concurrent writers", () => {
     );
     const vault = await Vault.open(dir);
     cleanups.push(async () => vault.close());
-    await vault.upsertConcept({ id: "b", title: "B", body: "", type: "task", taskStatus: "open" });
+    await vault.upsertConcept({ id: "b", title: "B", body: "", type: "task", taskStatus: "open", relations: { related_to: ["a"] } });
 
     const logPath = path.join(dir, "history", "task-events.jsonl");
     const { appendFileSync } = await vi.importActual<typeof import("node:fs")>("node:fs");

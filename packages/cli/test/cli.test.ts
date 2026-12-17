@@ -11,7 +11,9 @@ import {
   dreamRunOutputSchema,
   dreamStatusOutputSchema,
   cliContextJsonSchema,
+  cliAddJsonSchema,
   cliCreateTaskJsonSchema,
+  cliOrphansJsonSchema,
   createTaskConflictSchema,
   cliRelatedJsonSchema,
   cliSearchJsonSchema,
@@ -132,6 +134,9 @@ describe("brainz add / show", () => {
       "acme",
       "--body",
       "Sessions expire after 30 minutes of inactivity.",
+      // A new concept must link to an existing one (orphan guard): init's welcome note.
+      "--part-of",
+      "welcome",
     ]);
     expect(add.code).toBe(0);
     expect(add.out).toContain("session-timeout");
@@ -165,6 +170,8 @@ describe("brainz add / show", () => {
       "src/auth/session.ts,apps/web/src/routes/**",
       "--body",
       "As a user I stay signed in across visits.",
+      "--part-of",
+      "welcome",
     ]);
     expect(add.code).toBe(0);
 
@@ -187,7 +194,7 @@ describe("brainz add / show", () => {
   it("reads the body from stdin with --stdin", async () => {
     const dir = await makeDir();
     await run(["init", dir]);
-    const res = await run(["add", "Piped Note", "--vault", dir, "--stdin"], "body from stdin\n");
+    const res = await run(["add", "Piped Note", "--vault", dir, "--part-of", "welcome", "--stdin"], "body from stdin\n");
     expect(res.code).toBe(0);
     const show = await run(["show", "piped-note", "--vault", dir, "--json"]);
     expect(JSON.parse(show.out).body).toContain("body from stdin");
@@ -687,6 +694,8 @@ describe("brainz create-task", () => {
       "Importing a CSV with unicode contact names drops those rows.",
       "--tags",
       "bug",
+      "--domain",
+      "contact-import",
       "--vault",
       dir,
       "--json",
@@ -701,7 +710,14 @@ describe("brainz create-task", () => {
     expectContract(createTaskConflictSchema, JSON.parse(again.out));
     expect(JSON.parse(again.out)).toMatchObject({ conflict: "exists", existing: { id: task.id } });
 
-    const near = ["create-task", "Contact import drops unicode names rows", "--body", "Unicode contact names are dropped by the CSV import."];
+    const near = [
+      "create-task",
+      "Contact import drops unicode names rows",
+      "--body",
+      "Unicode contact names are dropped by the CSV import.",
+      "--domain",
+      "contact-import",
+    ];
     const similar = await run([...near, "--vault", dir]);
     expect(similar.code).toBe(1);
     expect(similar.err).toContain("similar task");
@@ -719,12 +735,67 @@ describe("brainz create-task", () => {
     expect(forced.code).toBe(0);
     expect(forced.out).toContain("created (forced");
   });
+
+  it("refuses an unlinked task with suggestions, even with --force; --allow-orphan creates it unlinked", async () => {
+    const dir = await copyDemoVault();
+    const refused = await run(["create-task", "Zebra stripes quokka", "--vault", dir, "--json"]);
+    expect(refused.code).toBe(1);
+    expectContract(createTaskConflictSchema, JSON.parse(refused.out));
+    expect(JSON.parse(refused.out)).toMatchObject({ conflict: "unlinked" });
+    const human = await run(["create-task", "Zebra stripes quokka", "--vault", dir]);
+    expect(human.err).toContain("must link to the graph");
+    expect(human.err).toContain("--domain");
+    const forced = await run(["create-task", "Zebra stripes quokka", "--force", "--vault", dir, "--json"]);
+    expect(forced.code).toBe(1);
+    expect(JSON.parse(forced.out)).toMatchObject({ conflict: "unlinked" });
+    const allowed = await run(["create-task", "Zebra stripes quokka", "--allow-orphan", "--vault", dir]);
+    expect(allowed.code).toBe(0);
+    expect(allowed.out).toContain("created (unlinked: --allow-orphan)");
+  });
+});
+
+describe("brainz add (orphan guard)", () => {
+  it("--json reports the auto-link a new unlinked concept got", async () => {
+    const dir = await copyDemoVault();
+    const res = await run(["add", "Scoring weights", "--body", "Weights used by lead-scoring.", "--vault", dir, "--json"]);
+    expect(res.code).toBe(0);
+    const saved = JSON.parse(res.out);
+    expectContract(cliAddJsonSchema, saved);
+    expect(saved.autoLinked).toMatchObject({ id: "lead-scoring" });
+  });
+});
+
+describe("brainz orphans", () => {
+  it("lists orphans as a preview, then --attach links the clear matches", async () => {
+    const dir = await copyDemoVault();
+    // A legacy orphan (written before the guard): --allow-orphan is the admin escape.
+    await run(["add", "Zebra glossary", "--type", "glossary", "--body", "Stripes.", "--allow-orphan", "--vault", dir]);
+    const preview = await run(["orphans", "--vault", dir, "--json"]);
+    expect(preview.code).toBe(0);
+    const report = JSON.parse(preview.out);
+    expectContract(cliOrphansJsonSchema, report);
+    expect(report.dryRun).toBe(true);
+    expect(report.orphans).toBeGreaterThanOrEqual(1);
+    expect(report.unmatched.map((u: { id: string }) => u.id)).toContain("zebra-glossary");
+
+    const dry = await run(["orphans", "--attach", "--dry-run", "--vault", dir, "--json"]);
+    expect(JSON.parse(dry.out).dryRun).toBe(true);
+    expect((await run(["orphans", "--dry-run", "--vault", dir])).code).not.toBe(0);
+
+    const attached = await run(["orphans", "--attach", "--vault", dir]);
+    expect(attached.code).toBe(0);
+    expect(attached.out).toMatch(/orphan\(s\); linked \d+/);
+    const validate = await run(["validate", "--vault", dir, "--json"]);
+    const v = JSON.parse(validate.out);
+    expect(v.orphanIds).toContain("zebra-glossary");
+    expect(v.orphans).toBe(v.orphanIds.length);
+  });
 });
 
 describe("brainz burndown", () => {
   it("adds an iteration and a pointed task, then reports the burndown", async () => {
     const dir = await copyDemoVault();
-    const it1 = await run(["add", "Sprint 9", "--type", "iteration", "--start", "2026-11-02", "--end", "2026-11-13", "--vault", dir, "--json"]);
+    const it1 = await run(["add", "Sprint 9", "--type", "iteration", "--start", "2026-11-02", "--end", "2026-11-13", "--part-of", "lead-scoring", "--vault", dir, "--json"]);
     expect(it1.code).toBe(0);
     expect(JSON.parse(it1.out)).toMatchObject({ type: "iteration", startDate: "2026-11-02", endDate: "2026-11-13" });
     const t = await run(["add", "Wire the chart", "--type", "task", "--estimate", "5", "--part-of", "sprint-9", "--vault", dir, "--json"]);

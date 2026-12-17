@@ -63,7 +63,9 @@ function vaultName(dir: string): string {
 
 function handleApi(vault: Vault, pathname: string, url: URL, res: http.ServerResponse): void {
   if (pathname === "/api/graph") {
-    sendJson(res, 200, buildGraph(vault.listConcepts(), vault.edges()));
+    // Done tasks (and their edges) are hidden unless ?includeDone=true (SPEC.md "Done tasks are hidden").
+    const includeDone = url.searchParams.get("includeDone") === "true";
+    sendJson(res, 200, buildGraph(vault.listConcepts(), vault.edges(), { includeDone }));
     return;
   }
 

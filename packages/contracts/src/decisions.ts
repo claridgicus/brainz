@@ -88,12 +88,28 @@ export const scopeSuggestionSchema = z
   })
   .strict();
 
+/** One suggested link on the upsert_concept orphan nudge (same shape as mcp.ts linkSuggestionSchema). */
+export const suggestedLinkSchema = z
+  .object({
+    id: z.string(),
+    title: z.string(),
+    type: z.string(),
+    score: z.number(),
+    relation: z.enum(["part_of", "realizes", "governed_by", "related_to"]),
+  })
+  .strict();
+
 /** The write-path nudge on upsert_concept / complete_task results. */
 export const decisionNudgeFields = {
-  /** Present when the write recorded a decision no task will see: what to link it to. */
+  /**
+   * Present when the write recorded a decision no task will see, or (upsert)
+   * a concept linked to nothing in the graph: what to link it to.
+   */
   warning: z.string().optional(),
   /** Scopes the warning suggests linking the decision to. */
   suggestedScopes: z.array(scopeSuggestionSchema).optional(),
+  /** upsert_concept on an orphan (not a decision): the links the warning suggests, best first. */
+  suggestedLinks: z.array(suggestedLinkSchema).optional(),
 };
 
 // Compile-time drift guards against the engine types.

@@ -32,6 +32,8 @@ import {
   SYNC_STALENESS_NUDGE,
   TASK_COMPLETE_NOTICE,
   computeCoverage,
+  createTaskResultFields,
+  showsDone,
   isSyncStale,
   onboardingPlaybook,
   serverInstructions,
@@ -208,11 +210,12 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
   };
 
   const handlers: ToolHandlers = {
-    search_concepts: async ({ query, mode, product, tags, type, limit, notAccessedSince }) =>
+    search_concepts: async ({ query, mode, product, tags, type, limit, notAccessedSince, includeDone }) =>
       guarded(async () => {
         if (hooks.redactAccess && notAccessedSince !== undefined) return fail(NO_ACCESS_FILTER);
+        const hideDone = !showsDone({ includeDone });
         const [{ hits }, notice] = await Promise.all([
-          vault.search({ query, mode, product, tags, type, limit, notAccessedSince }),
+          vault.search({ query, mode, product, tags, type, limit, notAccessedSince, hideDone }),
           nudgeNotice(),
         ]);
         // Nudge, not a wall: un-onboarded → onboarding nudge; stale → sync nudge.
@@ -266,7 +269,7 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
         }
       }),
 
-    get_context: async ({ query, ids, product, depth, tokenBudget, accessedBy }) =>
+    get_context: async ({ query, ids, product, depth, tokenBudget, accessedBy, includeDone }) =>
       guarded(async () => {
         if (!query && (!ids || ids.length === 0)) {
           return fail("get_context requires at least one of `query` or `ids`");
@@ -279,6 +282,7 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
             product,
             depth,
             tokenBudget,
+            hideDone: !showsDone({ includeDone }),
             ...(by === undefined ? {} : { accessedBy: by }),
           }),
           nudgeNotice(),
@@ -321,7 +325,7 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
       relations,
     }) =>
       guarded(async () => {
-        const { concept, warning, suggestedScopes } = await vault.upsertConcept({
+        const { concept, warning, suggestedScopes, suggestedLinks, autoLinked } = await vault.upsertConcept({
           id,
           title,
           body,
@@ -356,16 +360,20 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
           ...(concept.estimate !== undefined ? { estimate: concept.estimate } : {}),
           filePath: syntheticFilePath(concept.id),
           // A decision linked to nothing (SPEC.md "Decision flow").
-          ...(warning !== undefined ? { warning, suggestedScopes: suggestedScopes ?? [] } : {}),
+          ...(warning !== undefined
+            ? { warning, ...(suggestedLinks ? { suggestedLinks } : { suggestedScopes: suggestedScopes ?? [] }) }
+            : {}),
+          ...(autoLinked ? { autoLinked } : {}),
         });
       }),
 
-    delete_concept: async ({ id }) =>
+    delete_concept: async ({ id, reparentTo }) =>
       guarded(async () => {
         // Idempotent: the DO returns deleted:false for a missing id (no throw),
-        // so a repeat/typo delete is a clean no-op success, not an error.
-        const { deleted } = await vault.deleteConcept(id);
-        return ok({ deleted, id });
+        // so a repeat/typo delete is a clean no-op success, not an error. A
+        // delete that would orphan a neighbour is refused (orphan invariant).
+        const { deleted, reparented } = await vault.deleteConcept(id, reparentTo ? { reparentTo } : {});
+        return ok({ deleted, id, ...(reparented ? { reparented } : {}) });
       }),
 
     link_concepts: async ({ from, to, relation }) =>
@@ -379,16 +387,17 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
         }
       }),
 
-    list_concepts: async ({ product, type, tag, notAccessedSince }) =>
+    list_concepts: async ({ product, type, tag, notAccessedSince, taskStatus, includeDone }) =>
       guarded(async () => {
         if (hooks.redactAccess && notAccessedSince !== undefined) return fail(NO_ACCESS_FILTER);
-        const result = await vault.list({ product, type, tag, notAccessedSince });
+        const hideDone = !showsDone({ includeDone, taskStatus });
+        const result = await vault.list({ product, type, tag, notAccessedSince, taskStatus, hideDone });
         return ok(result);
       }),
 
     vault_stats: async () =>
       guarded(async () => {
-        const { concepts, edges, products, tags, byType, onboarded, openTasks, embeddings, lastDreamAt } =
+        const { concepts, edges, products, tags, byType, onboarded, openTasks, orphans, orphanIds, embeddings, lastDreamAt } =
           await vault.stats();
         // keywordIndex is intentionally dropped: vault_stats' contract shape is strict.
         return ok({
@@ -399,6 +408,8 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
           byType,
           onboarded,
           openTasks,
+          orphans,
+          orphanIds,
           embeddings,
           ...(lastDreamAt !== undefined ? { lastDreamAt } : {}),
         });
@@ -664,9 +675,9 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
         return ok(await vault.dreamStatus());
       }),
 
-    list_tasks: async ({ taskStatus, domain }) =>
+    list_tasks: async ({ taskStatus, domain, includeDone }) =>
       guarded(async () => {
-        const result = await vault.listTasks({ taskStatus, domain });
+        const result = await vault.listTasks({ taskStatus, domain, includeDone: includeDone === true });
         return ok(result);
       }),
 
@@ -774,9 +785,7 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
           ...(concept.createdAt !== undefined ? { createdAt: concept.createdAt } : {}),
           ...(concept.updatedAt !== undefined ? { updatedAt: concept.updatedAt } : {}),
           filePath: syntheticFilePath(concept.id),
-          resolution: outcome.resolution,
-          ...(outcome.reopened !== undefined ? { reopened: outcome.reopened } : {}),
-          ...(outcome.relatedTo !== undefined ? { relatedTo: outcome.relatedTo } : {}),
+          ...createTaskResultFields(outcome),
         });
       }),
   };

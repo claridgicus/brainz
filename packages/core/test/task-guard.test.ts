@@ -46,14 +46,14 @@ describe("local create_task: exclusive creates", () => {
   it("never truncates a file whose name matches but whose frontmatter id differs", async () => {
     const original = note({ id: "payments", title: "Payments", type: "domain" }, "The payments domain.\n");
     const { vault, dir } = await makeVault({ "billing.md": original });
-    const out = await vault.createTask({ title: "Billing", body: "x" });
+    const out = await vault.createTask({ domain: "payments", title: "Billing", body: "x" });
     if (out.ok || !("conflict" in out)) throw new Error(`expected exists, got ${JSON.stringify(out)}`);
     expect(out.conflict).toMatchObject({ conflict: "exists", existing: { id: "payments", type: "domain" } });
     expect(await readFile(path.join(dir, "concepts", "billing.md"), "utf8")).toBe(original);
     expect(vault.getConcept("payments")).not.toBeNull();
 
     // force moves on to a free filename instead.
-    expect(await createdId(vault, { title: "Billing", body: "x", force: true })).toBe("billing-2");
+    expect(await createdId(vault, { domain: "payments", title: "Billing", body: "x", force: true })).toBe("billing-2");
     expect(await readFile(path.join(dir, "concepts", "billing.md"), "utf8")).toBe(original);
   });
 
@@ -61,8 +61,8 @@ describe("local create_task: exclusive creates", () => {
     const { vault, dir } = await makeVault();
     await vault.configureTaskGuard({ similarity: false });
     const [a, b] = await Promise.all([
-      vault.createTask({ title: "Rotate keys", body: "body A" }),
-      vault.createTask({ title: "Rotate keys", body: "body B" }),
+      vault.createTask({ domain: "ops", title: "Rotate keys", body: "body A" }),
+      vault.createTask({ domain: "ops", title: "Rotate keys", body: "body B" }),
     ]);
     const outcomes = [a, b];
     const won = outcomes.filter((o) => o.ok);
@@ -76,9 +76,9 @@ describe("local create_task: exclusive creates", () => {
 
   it("overlapping forced creates land under distinct ids", async () => {
     const { vault } = await makeVault();
-    await createdId(vault, { title: "Rotate keys", body: "original" });
+    await createdId(vault, { domain: "ops", title: "Rotate keys", body: "original" });
     const ids = await Promise.all(
-      ["one", "two", "three"].map((b) => createdId(vault, { title: "Rotate keys", body: b, force: true })),
+      ["one", "two", "three"].map((b) => createdId(vault, { domain: "ops", title: "Rotate keys", body: b, force: true })),
     );
     expect(new Set(ids)).toEqual(new Set(["rotate-keys-2", "rotate-keys-3", "rotate-keys-4"]));
     expect(vault.getConcept("rotate-keys")!.body).toBe("original\n");
@@ -88,9 +88,9 @@ describe("local create_task: exclusive creates", () => {
 describe("local create_task: merges apply to the current file", () => {
   it("overlapping duplicateOf merges keep every Also reported section", async () => {
     const { vault } = await makeVault();
-    const id = await createdId(vault, { title: "Graph zoom resets", body: "Original." });
+    const id = await createdId(vault, { domain: "ops", title: "Graph zoom resets", body: "Original." });
     await Promise.all(
-      ["A", "B", "C"].map((r) => vault.createTask({ title: `Report ${r}`, body: `From ${r}.`, duplicateOf: id })),
+      ["A", "B", "C"].map((r) => vault.createTask({ domain: "ops", title: `Report ${r}`, body: `From ${r}.`, duplicateOf: id })),
     );
     const body = vault.getConcept(id)!.body;
     for (const r of ["A", "B", "C"]) expect(body).toContain(`**Report ${r}**\n\nFrom ${r}.`);
@@ -99,12 +99,12 @@ describe("local create_task: merges apply to the current file", () => {
 
   it("a merge reads title, body and tags from the file, not the index (a manual edit survives)", async () => {
     const { vault, dir } = await makeVault();
-    const id = await createdId(vault, { title: "Flaky deploy", body: "First.", tags: ["ops"] });
+    const id = await createdId(vault, { domain: "ops", title: "Flaky deploy", body: "First.", tags: ["ops"] });
     const file = path.join(dir, "concepts", `${id}.md`);
     // Edited outside the vault (no reindex): an outcome and a tag.
     const parsed = matter(await readFile(file, "utf8"));
     await writeFile(file, matter.stringify(`${parsed.content.trimEnd()}\n\n## Outcome\n\nFixed by hand.\n`, { ...parsed.data, tags: ["ops", "manual"] }));
-    const out = await vault.createTask({ title: "Deploy flaked again", body: "Again.", tags: ["ci"], duplicateOf: id });
+    const out = await vault.createTask({ domain: "ops", title: "Deploy flaked again", body: "Again.", tags: ["ci"], duplicateOf: id });
     expect(out).toMatchObject({ ok: true, resolution: "merged" });
     const saved = vault.getConcept(id)!;
     expect(saved.body).toContain("## Outcome\n\nFixed by hand.");
@@ -114,18 +114,18 @@ describe("local create_task: merges apply to the current file", () => {
 
   it("reopen is decided from the current file: a task taken since the index was built stays taken", async () => {
     const { vault, dir } = await makeVault();
-    const id = await createdId(vault, { title: "Flaky deploy", body: "x" });
+    const id = await createdId(vault, { domain: "ops", title: "Flaky deploy", body: "x" });
     const file = path.join(dir, "concepts", `${id}.md`);
     const parsed = matter(await readFile(file, "utf8"));
     // The index still says open/done-agnostic; the file now says taken by alice.
     await writeFile(file, matter.stringify(parsed.content, { ...parsed.data, task_status: "taken", taken_by: "alice" }));
-    const out = await vault.createTask({ title: "Again", body: "y", duplicateOf: id, reopen: true });
+    const out = await vault.createTask({ domain: "ops", title: "Again", body: "y", duplicateOf: id, reopen: true });
     expect(out).toMatchObject({ ok: true, resolution: "merged", reopened: false });
     expect(vault.getConcept(id)).toMatchObject({ taskStatus: "taken", takenBy: "alice" });
 
     // From done, reopen clears the claim fields in the same write.
     await vault.upsertConcept({ id, title: "Flaky deploy", body: vault.getConcept(id)!.body, taskStatus: "done", doneAt: "2026-11-20T00:00:00.000Z" });
-    const again = await vault.createTask({ title: "Again", body: "z", duplicateOf: id, reopen: true });
+    const again = await vault.createTask({ domain: "ops", title: "Again", body: "z", duplicateOf: id, reopen: true });
     expect(again).toMatchObject({ ok: true, reopened: true, task: { taskStatus: "open" } });
     const fm = matter(await readFile(file, "utf8")).data;
     expect(fm.task_status).toBe("open");

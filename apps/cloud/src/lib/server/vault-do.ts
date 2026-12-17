@@ -102,6 +102,9 @@ import {
   dreamOptionsFromSettings,
   extractWikiLinks,
   isEmptySweep,
+  hasAttachProposals,
+  markSkippedDeletes,
+  DREAM_DEFAULTS,
   nextDreamDue,
   firstFreeTaskId,
   normalizeDreamSettings,
@@ -118,11 +121,29 @@ import {
   startSweep,
   TASK_COMPLETE_REMINDER,
   unpackVector,
+  ORPHAN_LIST_LIMIT,
+  findOrphansFromEdges,
+  isDoneTask,
+  isOrphanExempt,
+  ORPHAN_EXEMPT_IDS,
+  checkOrphanWrite,
+  linkTargetsOf,
+  orphanConflictMessage,
+  pickAutoLink,
+  orphanAttachReport,
+  orphanWarning,
+  planOrphanAttach,
+  rankLinkSuggestions,
 } from "@brainz/engine";
 import type {
   AnyConceptType,
   CreateTaskOutcome,
   CreateTaskRequest,
+  LinkSuggestion,
+  OrphanAttachReport,
+  OrphanGuardResult,
+  OrphanGuardView,
+  OrphanGuardWrite,
   TaskGuardRecord,
   TaskGuardSettings,
   Concept,
@@ -148,6 +169,7 @@ import { BUILTIN_CONCEPT_TYPES, slugifyTypeKey } from "@brainz/contracts";
 import {
   buildGraphPayload,
   compactMeta,
+  graphPayloadFor,
   isClaimStale,
   isEmbedRateLimited,
   keywordScore,
@@ -324,6 +346,8 @@ export interface TaskDecisionFields {
 export interface DecisionNudge {
   warning?: string;
   suggestedScopes?: ScopeSuggestion[];
+  /** upsert_concept on an orphan that isn't a decision: links to add. */
+  suggestedLinks?: LinkSuggestion[];
 }
 
 async function sha256Hex(text: string): Promise<string> {
@@ -842,7 +866,9 @@ export class VaultDO {
         case "upsertConcept":
           return json(await this.upsertConcept(args as unknown as UpsertInput));
         case "deleteConcept":
-          return json(this.deleteConcept(String(args.id ?? "")));
+          return json(
+            this.deleteConcept(String(args.id ?? ""), typeof args.reparentTo === "string" ? { reparentTo: args.reparentTo } : {}),
+          );
         case "getConcept":
           return json(
             this.getConcept(String(args.id ?? ""), {
@@ -853,7 +879,7 @@ export class VaultDO {
         case "list":
           return json(this.list(args as ListArgs));
         case "listTasks":
-          return json(this.listTasks(args as { taskStatus?: TaskStatus; domain?: string }));
+          return json(this.listTasks(args as { taskStatus?: TaskStatus; domain?: string; includeDone?: boolean }));
         case "takeTask":
           return json(await this.takeTask(args as { id?: string; takenBy?: string }));
         case "completeTask":
@@ -866,6 +892,10 @@ export class VaultDO {
           return json(this.taskGuardSettings());
         case "configureTaskGuard":
           return json(this.configureTaskGuard(args as Partial<TaskGuardSettings>));
+        case "ensureSystemConcept":
+          return json(await this.ensureSystemConcept(args as { id: string; title: string; type: string; body: string }));
+        case "attachOrphans":
+          return json(await this.attachOrphans({ dryRun: args.dryRun === true }));
         case "setMembership":
           return json(
             this.setMembership(
@@ -877,7 +907,7 @@ export class VaultDO {
         case "related":
           return json(this.related(args as unknown as RelatedArgs));
         case "graph":
-          return json(this.graph());
+          return json(this.graph({ includeDone: args.includeDone === true }));
         case "context":
           return json(await this.context(args as ContextArgs));
         case "stats":
@@ -966,19 +996,45 @@ export class VaultDO {
 
   // ------------------------------------------------------------------ writes
 
-  async upsertConcept(input: UpsertInput): Promise<{ concept: WireConcept } & DecisionNudge> {
+  async upsertConcept(
+    input: UpsertInput,
+    opts: { allowOrphan?: boolean } = {},
+  ): Promise<{ concept: WireConcept; autoLinked?: { id: string; relation: string } } & DecisionNudge> {
     const title = input.title?.trim();
     if (!title) throw new Error("upsertConcept requires a non-empty title");
     const id = input.id?.trim() || slugify(title);
     if (!id) throw new Error(`could not derive an id from title: ${JSON.stringify(input.title)}`);
     const body = input.body.endsWith("\n") ? input.body : `${input.body}\n`;
+    // The orphan invariant (SPEC.md "Orphan guard"). A new concept with no
+    // link gets suggestions; one clear match is linked for it (autoLinked).
+    const targetsOf = (inp: UpsertInput): string[] => {
+      const row = this.#getRow(id);
+      const relations = inp.relations ?? (row ? (JSON.parse(row.relations_json) as Record<string, string[]>) : {});
+      return linkTargetsOf(relations, body);
+    };
+    let autoLinked: { id: string; relation: string } | undefined;
+    const first = checkOrphanWrite(this.#orphanView(), { kind: "upsert", id, targets: targetsOf(input) });
+    if (!first.ok && first.conflict === "unlinked" && !opts.allowOrphan) {
+      const suggestions = await this.#linkSuggestions({ id, title, type: input.type ?? "concept", body });
+      const pick = pickAutoLink(suggestions, this.taskGuardSettings());
+      if (!pick) throw new ConflictError(orphanConflictMessage(first, suggestions));
+      autoLinked = { id: pick.id, relation: pick.relation };
+      input = { ...input, relations: { ...(input.relations ?? {}), [pick.relation]: [...(input.relations?.[pick.relation] ?? []), pick.id] } };
+    }
     // The only await before the write. Everything after it (reading the
     // stored row, merging the fields the input leaves out, writing, history)
     // is one synchronous section: a concurrent take_task, set_lane or edit
     // that lands during the await is read here, never overwritten by a
-    // snapshot taken before it.
+    // snapshot taken before it. The invariant is re-checked there.
     const hash = await sha256Hex(`${title}\n\n${body}`);
-    this.#writeConcept(id, title, body, hash, input);
+    this.#atomic(() => {
+      if (opts.allowOrphan) {
+        console.warn(`brainz: upsert_concept wrote "${id}" past the orphan guard (allowOrphan)`);
+      } else {
+        this.#assertOrphanWrite({ kind: "upsert", id, targets: targetsOf(input) });
+      }
+      this.#writeConceptNow(id, title, body, hash, input);
+    });
 
     // Re-embed only when content changed; failures never fail the write.
     const prev = this.#sql
@@ -990,7 +1046,12 @@ export class VaultDO {
 
     const saved = this.#getRow(id);
     if (!saved) throw new Error(`failed to store concept: ${id}`);
-    return { concept: this.#rowToWire(saved), ...(await this.#unlinkedDecisionNudge(saved)) };
+    return {
+      concept: this.#rowToWire(saved),
+      ...(autoLinked ? { autoLinked } : {}),
+      // Warns while the concept is still an orphan (an existing one being fixed).
+      ...(await this.#unlinkedDecisionNudge(saved)),
+    };
   }
 
   /**
@@ -1141,8 +1202,18 @@ export class VaultDO {
     return true;
   }
 
-  deleteConcept(id: string): { ok: true; deleted: boolean } {
-    return this.#atomic(() => this.#deleteConceptNow(id));
+  /**
+   * Delete a concept. Refused (409) when a neighbour would be left with no
+   * edge, unless `reparentTo` names a concept they are linked to
+   * (`related_to`) in the same transaction (SPEC.md "Orphan guard").
+   */
+  deleteConcept(id: string, opts: { reparentTo?: string } = {}): { ok: true; deleted: boolean; reparented?: string[] } {
+    return this.#atomic(() => {
+      const verdict = this.#assertOrphanWrite({ kind: "delete", id, ...(opts.reparentTo !== undefined ? { reparentTo: opts.reparentTo } : {}) });
+      for (const n of verdict.reparent ?? []) this.#linkNow(n, opts.reparentTo!, "related_to");
+      const out = this.#deleteConceptNow(id);
+      return verdict.reparent && verdict.reparent.length > 0 ? { ...out, reparented: verdict.reparent } : out;
+    });
   }
 
   #deleteConceptNow(id: string): { ok: true; deleted: boolean } {
@@ -1171,25 +1242,76 @@ export class VaultDO {
     relation: string;
   }> {
     const relation = args.relation || "related_to";
-    const row = this.#getRow(args.from);
-    if (!row) throw new NotFoundError(`unknown concept: ${args.from}`);
+    if (!this.#getRow(args.from)) throw new NotFoundError(`unknown concept: ${args.from}`);
+    this.#atomic(() => this.#linkNow(args.from, args.to, relation));
+    return { ok: true, from: args.from, to: args.to, relation };
+  }
+
+  /** Add one relation edge (inside the caller's synchronous section). Adding never orphans anything. */
+  #linkNow(from: string, to: string, relation: string): void {
+    const row = this.#getRow(from);
+    if (!row) throw new NotFoundError(`unknown concept: ${from}`);
     const relations = JSON.parse(row.relations_json) as Record<string, string[]>;
     const list = relations[relation] ?? [];
-    if (!list.includes(args.to)) list.push(args.to);
+    if (!list.includes(to)) list.push(to);
     relations[relation] = list;
-    this.#atomic(() => {
-      const before = this.#taskState(args.from);
-      const at = new Date().toISOString();
-      this.#sql.exec(
-        `UPDATE concept SET relations_json = ?, updated_at = ? WHERE id = ?`,
-        JSON.stringify(relations),
-        at,
-        args.from,
-      );
-      this.#rebuildEdges(args.from, relations, row.body);
-      this.#recordTaskDiff(before, this.#taskState(args.from), at);
-    });
-    return { ok: true, from: args.from, to: args.to, relation };
+    const before = this.#taskState(from);
+    const at = new Date().toISOString();
+    this.#sql.exec(
+      `UPDATE concept SET relations_json = ?, updated_at = ? WHERE id = ?`,
+      JSON.stringify(relations),
+      at,
+      from,
+    );
+    this.#rebuildEdges(from, relations, row.body);
+    this.#recordTaskDiff(before, this.#taskState(from), at);
+  }
+
+  // ------------------------------------------------------- orphan invariant
+
+  /** The store as the orphan invariant reads it (engine checkOrphanWrite), synchronous. */
+  #orphanView(): OrphanGuardView {
+    return {
+      exists: (id) => this.#sql.exec(`SELECT 1 FROM concept WHERE id = ?`, id).toArray().length > 0,
+      edgesOf: (id) =>
+        this.#sql
+          .exec<{ from_id: string; to_id: string }>(`SELECT from_id, to_id FROM edge WHERE from_id = ? OR to_id = ?`, id, id)
+          .toArray()
+          .map((e) => ({ from: e.from_id, to: e.to_id })),
+      conceptCount: () =>
+        Number(
+          this.#sql
+            .exec<{ n: number }>(
+              `SELECT COUNT(*) AS n FROM concept WHERE id NOT IN (${ORPHAN_EXEMPT_IDS.map(() => "?").join(", ")})`,
+              ...ORPHAN_EXEMPT_IDS,
+            )
+            .one().n,
+        ),
+    };
+  }
+
+  /**
+   * Refuse a write that would raise the orphan count (SPEC.md "Orphan
+   * guard"): throws a 409 whose message is the error line plus the conflict
+   * JSON. Returns the verdict for the caller (stillOrphan, reparent).
+   */
+  #assertOrphanWrite(write: OrphanGuardWrite, suggestions: LinkSuggestion[] = []): OrphanGuardResult & { ok: true } {
+    const r = checkOrphanWrite(this.#orphanView(), write);
+    if (r.ok) return r;
+    // A bad reparentTo is the caller's mistake (400); an orphan refusal is a 409.
+    if (r.conflict === "invalid") throw new Error(r.error);
+    throw new ConflictError(orphanConflictMessage(r, suggestions));
+  }
+
+  /** Link suggestions for a concept about to be written (keyword search only: never the embed budget). */
+  async #linkSuggestions(subject: { id: string; title: string; type: string; body: string }): Promise<LinkSuggestion[]> {
+    try {
+      const { hits } = await this.search({ query: `${subject.title}\n\n${subject.body.slice(0, 400)}`, mode: "keyword", limit: 30 });
+      const pool = hits.map((h) => this.#guardRecord(h.id)).filter((r): r is TaskGuardRecord => r !== null);
+      return rankLinkSuggestions(subject, pool);
+    } catch {
+      return [];
+    }
   }
 
   async destroy(): Promise<{ ok: true }> {
@@ -1421,6 +1543,8 @@ export class VaultDO {
         if (filter.type && m.type !== filter.type) return false;
         if (filter.tag && !m.tags.includes(filter.tag)) return false;
         if (cutoff !== undefined && !isNotAccessedSince(m, cutoff)) return false;
+        if (filter.hideDone && isDoneTask(m)) return false;
+        if (filter.taskStatus && (m.type !== "task" || (m.taskStatus ?? "open") !== filter.taskStatus)) return false;
         return true;
       })
       .map(compactMeta);
@@ -1432,7 +1556,7 @@ export class VaultDO {
   /** Task-type concepts, oldest-first (createdAt then id). A task with no
    * task_status is treated as "open". Optionally filtered by status / part_of domain.
    * Each `taken` task carries a computed `staleClaim` flag (claim past the TTL). */
-  listTasks(filter: { taskStatus?: TaskStatus; domain?: string } = {}): {
+  listTasks(filter: { taskStatus?: TaskStatus; domain?: string; includeDone?: boolean } = {}): {
     count: number;
     tasks: (ReturnType<typeof compactMeta> & { staleClaim?: boolean; decisionCount?: number; newDecisionCount?: number })[];
   } {
@@ -1440,9 +1564,12 @@ export class VaultDO {
     // Only the metadata columns (never body, relations or hash), and only the
     // rows of the asked status: the dashboard asks every vault for its taken
     // tasks, which must not read every done task's body to find them.
+    // No status asked: open and taken only, unless includeDone (SPEC.md "Done tasks are hidden").
     const status =
       filter.taskStatus === undefined
-        ? { sql: "", args: [] as string[] }
+        ? filter.includeDone === true
+          ? { sql: "", args: [] as string[] }
+          : { sql: " AND (task_status IS NULL OR task_status <> 'done')", args: [] as string[] }
         : filter.taskStatus === "open"
           ? { sql: " AND (task_status IS NULL OR task_status = 'open')", args: [] as string[] }
           : { sql: " AND task_status = ?", args: [filter.taskStatus] };
@@ -1807,9 +1934,15 @@ export class VaultDO {
     return out;
   }
 
-  /** The upsert_concept nudge: a decision/constraint linked to no existing concept. */
+  /**
+   * The upsert_concept nudge: a decision/constraint linked to no existing
+   * concept (suggestedScopes), or any other concept linked to nothing in the
+   * graph (suggestedLinks; SPEC.md "Orphan guard").
+   */
   async #unlinkedDecisionNudge(row: ConceptRow): Promise<DecisionNudge> {
-    if (!isDecisionType(row.type)) return {};
+    if (!isDecisionType(row.type) && isOrphanExempt({ id: row.id, type: row.type, taskStatus: (row.task_status ?? undefined) as TaskStatus | undefined })) {
+      return {};
+    }
     const linked = this.#sql
       .exec<{ n: number }>(
         `SELECT COUNT(*) AS n FROM edge e JOIN concept c
@@ -1822,6 +1955,18 @@ export class VaultDO {
       )
       .toArray()[0]?.n;
     if (Number(linked ?? 0) > 0) return {};
+    if (!isDecisionType(row.type)) {
+      let suggestedLinks: LinkSuggestion[] = [];
+      try {
+        // Keyword only: a nudge never spends the embedding budget.
+        const { hits } = await this.search({ query: `${row.title}\n\n${row.body.slice(0, 400)}`, mode: "keyword", limit: 30 });
+        const pool = hits.map((h) => this.#guardRecord(h.id)).filter((r): r is TaskGuardRecord => r !== null);
+        suggestedLinks = rankLinkSuggestions({ id: row.id, title: row.title, type: row.type, body: row.body }, pool);
+      } catch {
+        /* suggestions are best-effort */
+      }
+      return { warning: orphanWarning(row.id, row.type, suggestedLinks), suggestedLinks };
+    }
     let suggestedScopes: ScopeSuggestion[] = [];
     try {
       // Keyword only: a nudge never spends the embedding budget.
@@ -1919,6 +2064,8 @@ export class VaultDO {
       if (kept.length > 0) relations[rel] = kept;
       else delete relations[rel];
     }
+    // The orphan invariant: dropping a container may not leave anything unlinked.
+    this.#assertOrphanWrite({ kind: "upsert", id: row.id, targets: linkTargetsOf(relations, row.body) });
     const before = this.#taskState(row.id);
     const at = new Date().toISOString();
     this.#sql.exec(
@@ -1970,10 +2117,11 @@ export class VaultDO {
   async createTask(req: CreateTaskRequest): Promise<CreateTaskOutcome<WireConcept>> {
     // Request-local: search and the cosine rescoring share one query embed.
     const memo = new Map<string, Float32Array | null>();
-    return runCreateTask<WireConcept>(
+    const outcome = await runCreateTask<WireConcept>(
       req,
       {
         get: (id) => this.#guardRecord(id),
+        isEmpty: () => this.#orphanView().conceptCount() === 0,
         search: async (query, limit) =>
           (await this.#searchWith({ query, limit }, memo)).hits.map((h) => ({ id: h.id })),
         cosine: (text, ids) => this.#cosineTo(text, ids, memo),
@@ -1982,14 +2130,23 @@ export class VaultDO {
           const body = fields.body.endsWith("\n") ? fields.body : `${fields.body}\n`;
           const hash = await sha256Hex(`${title}\n\n${body}`);
           await this.beforeTaskCommit?.("create", base);
-          const committed = this.#atomic((): { id: string } | { existing: TaskGuardRecord } => {
+          const committed = this.#atomic((): { id: string } | { existing: TaskGuardRecord } | { unlinked: true } => {
             const id = unique ? firstFreeTaskId(base, (x) => this.#getRow(x) !== null) : base;
+            // The orphan invariant, re-checked in the same synchronous section
+            // as the insert: a link target deleted since the guard checked
+            // (during the hash / beforeTaskCommit awaits) must not leave the
+            // new task an orphan. The engine turns this into the usual
+            // `unlinked` refusal, with fresh suggestions.
+            if (!this.#getRow(id)) {
+              const verdict = checkOrphanWrite(this.#orphanView(), { kind: "upsert", id, targets: linkTargetsOf(fields.relations, body) });
+              if (!verdict.ok) return { unlinked: true as const };
+            }
             if (!this.#writeConceptNow(id, title, body, hash, { ...fields, id }, { insertOnly: true })) {
               return { existing: this.#guardRecord(id)! };
             }
             return { id };
           });
-          if ("existing" in committed) return committed;
+          if ("existing" in committed || "unlinked" in committed) return committed;
           await this.#embedIfChanged(committed.id);
           const row = this.#getRow(committed.id);
           if (!row) throw new Error(`failed to store task: ${committed.id}`);
@@ -2033,6 +2190,9 @@ export class VaultDO {
       },
       { settings: this.taskGuardSettings() },
     );
+    // The orphan guard's escape hatch is logged (SPEC.md "Orphan guard").
+    if (outcome.ok && outcome.unlinked) console.warn(`brainz: create_task forced an unlinked task: ${outcome.task.id}`);
+    return outcome;
   }
 
   /** Re-embed a stored concept when its content changed; failures never fail the write. */
@@ -2183,6 +2343,7 @@ export class VaultDO {
         if (cutoff !== undefined && !isNotAccessedSince(h.meta, cutoff)) return false;
         if (opts.product && h.meta.product !== opts.product) return false;
         if (opts.type && h.meta.type !== opts.type) return false;
+        if (opts.hideDone && isDoneTask(h.meta)) return false;
         if (opts.tags && opts.tags.length > 0) {
           const have = new Set(h.meta.tags);
           if (!opts.tags.every((t) => have.has(t))) return false;
@@ -2300,15 +2461,21 @@ export class VaultDO {
     };
   }
 
-  graph(): ReturnType<typeof buildGraphPayload> & { types: ConceptTypeEntry[] } {
+  /**
+   * The graph payload. Done tasks and their edges are left out unless
+   * `includeDone` (SPEC.md "Done tasks are hidden"); orphans are flagged from
+   * the full graph, so a concept linked only to a done task isn't one.
+   */
+  graph(opts: { includeDone?: boolean } = {}): ReturnType<typeof buildGraphPayload> & { types: ConceptTypeEntry[] } {
     const access = this.#accessMap();
     const metas = this.#sql
       .exec<ConceptRow>(`SELECT * FROM concept ORDER BY id`)
       .toArray()
       .map((r) => this.#rowToMeta(r, access));
+    const edges = this.#edges();
     // Carry the vault's type registry so the client renders custom types' chips/
     // colors and drives the semantic-zoom LOD + node sizing from vault weights.
-    return { ...buildGraphPayload(metas, this.#edges()), types: this.#typeEntries() };
+    return { ...graphPayloadFor(metas, edges, opts.includeDone === true), types: this.#typeEntries() };
   }
 
   async context(args: ContextArgs): Promise<{
@@ -2322,7 +2489,7 @@ export class VaultDO {
     }
     const seedIds = [...(args.ids ?? [])];
     if (args.query) {
-      const { hits } = await this.search({ query: args.query, product: args.product, limit: 10 });
+      const { hits } = await this.search({ query: args.query, product: args.product, limit: 10, hideDone: args.hideDone });
       seedIds.push(...hits.map((h) => h.id));
     }
 
@@ -2362,7 +2529,7 @@ export class VaultDO {
         },
         getConcept: (id) => concepts.get(id) ?? null,
       },
-      { depth: args.depth, tokenBudget: fit.remaining, product: args.product },
+      { depth: args.depth, tokenBudget: fit.remaining, product: args.product, hideDone: args.hideDone },
     );
     // Every concept the briefing returned counts as accessed (after the read).
     if (args.accessedBy !== undefined) {
@@ -2419,6 +2586,8 @@ export class VaultDO {
     byType: Record<string, number>;
     onboarded: boolean;
     openTasks: number;
+    orphans: number;
+    orphanIds: string[];
     embeddings: EmbeddingsMeta;
     keywordIndex: "fts5" | "like";
     lastDreamAt: string | null;
@@ -2452,6 +2621,7 @@ export class VaultDO {
         )
         .one().n,
     );
+    const orphanIds = this.orphans();
     return {
       concepts,
       edges,
@@ -2460,10 +2630,74 @@ export class VaultDO {
       byType,
       onboarded: this.#metaGet("onboarded_at") !== null,
       openTasks,
+      orphans: orphanIds.length,
+      orphanIds: orphanIds.slice(0, ORPHAN_LIST_LIMIT),
       embeddings: this.#embeddingsMeta(),
       keywordIndex: this.#fts ? "fts5" : "like",
       lastDreamAt: this.#metaGet("last_dream_at"),
     };
+  }
+
+  /**
+   * The one-off orphan backfill (SPEC.md "Orphan guard"; REST `POST
+   * …/orphans/attach`): link each orphan to its one clear match (the
+   * create_task auto-link thresholds), list the ambiguous and unmatched ones.
+   * `dryRun` writes nothing. Each link is `link()` (re-reads the row).
+   */
+  async attachOrphans(opts: { dryRun?: boolean } = {}): Promise<OrphanAttachReport> {
+    const snapshot = this.#dreamSnapshot();
+    const vector = snapshot.vector;
+    const plan = planOrphanAttach(snapshot.concepts, {
+      settings: this.taskGuardSettings(),
+      cosine: vector
+        ? (a, b) => {
+            const va = vector(a);
+            const vb = vector(b);
+            return va && vb && va.length === vb.length ? cosineSim(va, vb) : null;
+          }
+        : undefined,
+    });
+    const dryRun = opts.dryRun === true;
+    if (!dryRun) {
+      const linked: typeof plan.links = [];
+      for (const l of plan.links) {
+        try {
+          // A target deleted since the plan would be a pending link (still an orphan): skip it.
+          if (!this.#getRow(l.to)) continue;
+          await this.link({ from: l.from, to: l.to, relation: l.relation });
+          linked.push(l);
+        } catch (err) {
+          // Gone since the plan (deleted mid-run): skip it, report the rest. Logged, never silent.
+          console.warn(`brainz: orphan backfill could not link ${l.from} → ${l.to}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      plan.links = linked;
+    }
+    return orphanAttachReport(plan, snapshot.concepts, dryRun);
+  }
+
+  /**
+   * Create a server-side system concept (e.g. the support inbox's domain) if
+   * it is missing. It may have no link yet (its first child links to it), so
+   * it goes past the orphan guard, logged. Never reachable from REST or MCP.
+   */
+  async ensureSystemConcept(input: { id: string; title: string; type: string; body: string }): Promise<{ created: boolean }> {
+    if (this.#getRow(input.id)) return { created: false };
+    await this.upsertConcept({ id: input.id, title: input.title, type: input.type, body: input.body }, { allowOrphan: true });
+    return { created: true };
+  }
+
+  /** Ids of concepts with no edge to or from another existing concept, sorted. */
+  orphans(): string[] {
+    const metas = this.#sql
+      .exec<{ id: string; type: string; task_status: string | null }>(`SELECT id, type, task_status FROM concept`)
+      .toArray()
+      .map((m) => ({ id: m.id, type: m.type, taskStatus: (m.task_status ?? undefined) as TaskStatus | undefined }));
+    const edges = this.#sql
+      .exec<{ from_id: string; to_id: string }>(`SELECT from_id, to_id FROM edge`)
+      .toArray()
+      .map((e) => ({ from: e.from_id, to: e.to_id }));
+    return findOrphansFromEdges(metas, edges);
   }
 
   // ----------------------------------------------------------------- dreaming
@@ -2631,7 +2865,13 @@ export class VaultDO {
       // REM owed from a budget/disabled skip: re-stage the same material.
       const backlog = this.#metaGet("dream_backlog_since");
       const since = backlog === null ? this.#metaGet("last_dream_at") : backlog === "*" ? null : backlog;
-      state = startSweep({ id, trigger, now, since, snapshot });
+      // Light-only never runs deep, so attach proposals would only repeat every sweep.
+      const sweepSettings = this.#dreamSettings();
+      const sweepOptions = this.#dreamEngineOptions(sweepSettings);
+      if (sweepSettings.mode === "light-only") {
+        sweepOptions.phases = { ...DREAM_DEFAULTS.phases, ...sweepOptions.phases, attach: false };
+      }
+      state = startSweep({ id, trigger, now, since, snapshot, options: sweepOptions });
       if (isEmptySweep(state)) {
         this.#metaSet("last_dream_at", now);
         return { status: "idle", id: null };
@@ -2658,18 +2898,35 @@ export class VaultDO {
       this.#metaSet("dream_checkpoint", JSON.stringify(state));
       return { status: "in-progress", id: state.id, phase: state.phase };
     }
-    return { status: "done", id: state.id, entry: await this.#finishDream(state, snapshot, settings) };
+    return { status: "done", id: state.id, entry: await this.#finishDream(state, settings) };
   }
 
   /** Apply a plan's ops, returning the preimage of each touched concept. */
-  async #applyDreamPlan(plan: DreamPlan): Promise<DreamPreimage[]> {
+  async #applyDreamPlan(plan: DreamPlan): Promise<{ preimages: DreamPreimage[]; skipped: string[] }> {
     const preimages: DreamPreimage[] = [];
-    for (const op of plan.ops) {
+    const skipped: string[] = [];
+    // Writes first (a merge's survivor and its redirected referrers), then the
+    // deletes, each re-checked against the LIVE store in the same synchronous
+    // section: planDeep judged a snapshot taken before awaits (REM, hashing),
+    // so a concept written since, linked only to the dropped one, must not be
+    // orphaned. Such a delete is skipped (the merged survivor stays; logged).
+    const ordered = [...plan.ops.filter((op) => op.after), ...plan.ops.filter((op) => !op.after)];
+    for (const op of ordered) {
       let before: ConceptRow | null;
       if (op.after) before = await this.#writeDreamConcept(op.before, op.after);
       else {
         before = this.#getRow(op.id);
-        this.deleteConcept(op.id);
+        const deleted = this.#atomic(() => {
+          const verdict = checkOrphanWrite(this.#orphanView(), { kind: "delete", id: op.id });
+          if (!verdict.ok) return false;
+          this.#deleteConceptNow(op.id);
+          return true;
+        });
+        if (!deleted) {
+          console.warn(`brainz: dream kept "${op.id}": deleting it now would orphan a concept written during the sweep`);
+          skipped.push(op.id);
+          continue;
+        }
       }
       const after = this.#getRow(op.id);
       preimages.push({
@@ -2679,23 +2936,29 @@ export class VaultDO {
         afterHash: after?.hash ?? null,
       });
     }
-    return preimages;
+    return { preimages, skipped };
   }
 
   async #finishDream(
     state: DreamSweepState,
-    snapshot: DreamSnapshot,
     settings: DreamSettings,
   ): Promise<DreamDiaryEntry> {
     const now = new Date().toISOString();
+    // Deep runs after REM, or on light's staged orphan links alone (they need
+    // no LLM); light-only mode only reports them.
     const plan =
-      state.rem.status === "ok"
-        ? planDeep(state, snapshot, { now, options: this.#dreamEngineOptions(settings) })
+      state.rem.status === "ok" || (settings.mode !== "light-only" && hasAttachProposals(state))
+        ? // Planned on the store as it is NOW (REM awaited a model): a fresh snapshot.
+          planDeep(state, this.#dreamSnapshot(), { now, options: this.#dreamEngineOptions(settings) })
         : null;
     // Propose mode writes nothing: it keeps the staged material + accepted proposals.
     const proposing = settings.mode === "propose" && plan?.status === "apply";
-    const preimages = plan?.status === "apply" && !proposing ? await this.#applyDreamPlan(plan) : [];
-    const entry = diaryEntry(state, plan, new Date().toISOString(), { mode: settings.mode });
+    const result = plan?.status === "apply" && !proposing ? await this.#applyDreamPlan(plan) : null;
+    const preimages = result?.preimages ?? [];
+    // A merge whose delete was skipped (it would orphan a concept written meanwhile) reports so.
+    const entry = diaryEntry(state, plan && result ? markSkippedDeletes(plan, result.skipped) : plan, new Date().toISOString(), {
+      mode: settings.mode,
+    });
     const pending = proposing ? { ...state, rem: { ...state.rem, proposals: plan.accepted } } : null;
     this.#sql.exec(
       `INSERT INTO dream (id, started_at, finished_at, trigger, status, diary_json, preimage_json, reverted_at, pending_json)
@@ -2925,7 +3188,8 @@ export class VaultDO {
     }
     if (conflicts.length > 0) return { id, reverted: false, restored: 0, conflicts };
     for (const p of [...preimages].reverse()) {
-      if (p.before === null) this.deleteConcept(p.id);
+      // A revert restores the preimages as they were: never refused by the orphan guard.
+      if (p.before === null) this.#atomic(() => this.#deleteConceptNow(p.id));
       else {
         this.#putRow(p.before);
         await this.#reembedIfStale(p.id);
@@ -2965,7 +3229,11 @@ export class VaultDO {
     if (selected.length > 0) {
       const state = { ...pending, rem: { ...pending.rem, proposals: selectProposals(pending.rem.proposals, selected) } };
       plan = planDeep(state, this.#dreamSnapshot(), { now, options: this.#dreamEngineOptions() });
-      if (plan.status === "apply") preimages = await this.#applyDreamPlan(plan);
+      if (plan.status === "apply") {
+        const result = await this.#applyDreamPlan(plan);
+        preimages = result.preimages;
+        plan = markSkippedDeletes(plan, result.skipped);
+      }
     }
     const decided = decideEntry(entry, plan, selected, now);
     this.#sql.exec(
@@ -3492,6 +3760,8 @@ export interface SearchArgs {
   limit?: number;
   /** ISO day/date-time or "30d" (engine parseNotAccessedSince). */
   notAccessedSince?: string;
+  /** Leave done tasks out (read surfaces set it unless asked; SPEC.md "Done tasks are hidden"). */
+  hideDone?: boolean;
 }
 
 export interface ListArgs {
@@ -3500,6 +3770,10 @@ export interface ListArgs {
   tag?: string;
   /** ISO day/date-time or "30d" (engine parseNotAccessedSince). */
   notAccessedSince?: string;
+  /** Only tasks in this state (`open` includes tasks with no status). */
+  taskStatus?: TaskStatus;
+  /** Leave done tasks out. */
+  hideDone?: boolean;
 }
 
 export interface RelatedArgs {
@@ -3517,6 +3791,8 @@ export interface ContextArgs {
   tokenBudget?: number;
   /** Record the returned concepts as accessed by this label (omit: no record, e.g. public reads). */
   accessedBy?: string;
+  /** Leave done tasks out of the search seeds and the expansion (explicit `ids` are kept). */
+  hideDone?: boolean;
 }
 
 /** The decision fields of a stored `decision` event's data column. */

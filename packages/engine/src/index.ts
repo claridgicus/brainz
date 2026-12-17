@@ -59,14 +59,59 @@ export {
 } from "./sync.js";
 export type { SyncPlaybookOptions } from "./sync.js";
 
-export { TASK_COMPLETE_NOTICE, TASK_COMPLETE_REMINDER, createTaskRelations } from "./tasks.js";
+export { TASK_COMPLETE_NOTICE, TASK_COMPLETE_REMINDER, createTaskRelations, isDoneTask, showsDone } from "./tasks.js";
 export type { CreateTaskLinks } from "./tasks.js";
+
+export {
+  DEFAULT_LINK_SUGGEST_SETTINGS,
+  LINK_BODY_HEAD,
+  MAX_SUGGESTIONS,
+  MIN_SUGGESTION_SCORE,
+  ORPHAN_EXEMPT_IDS,
+  ORPHAN_LIST_LIMIT,
+  TASK_LINK_TARGET_TYPES,
+  findOrphans,
+  findOrphansFromEdges,
+  isLinkTargetType,
+  isOrphanExempt,
+  linkTokens,
+  checkOrphanWrite,
+  linkTargetsOf,
+  normalizeRelations,
+  orphanConflict,
+  orphanConflictMessage,
+  memoryOrphanView,
+  namesId,
+  orphanAttachReport,
+  orphanWarning,
+  pickAutoLink,
+  planOrphanAttach,
+  proposedRelation,
+  rankLinkSuggestions,
+  scoreLink,
+} from "./orphans.js";
+export type {
+  LinkCandidate,
+  LinkSubject,
+  LinkSuggestSettings,
+  LinkSuggestion,
+  OrphanAttachLink,
+  OrphanAttachPlan,
+  OrphanAttachReport,
+  OrphanConflict,
+  OrphanGuardResult,
+  OrphanGuardView,
+  OrphanGuardWrite,
+  OrphanScanConcept,
+  SuggestedRelation,
+} from "./orphans.js";
 
 export {
   DEFAULT_TASK_GUARD_SETTINGS,
   TASK_GUARD_BODY_HEAD,
   TASK_GUARD_BOUNDS,
   alsoReportedSection,
+  createTaskResultFields,
   existsConflict,
   findSimilarTasks,
   firstFreeTaskId,
@@ -75,6 +120,7 @@ export {
   patchTaskGuardSettings,
   planDuplicateReport,
   runCreateTask,
+  suggestTaskLinks,
   taskGuardQuery,
   taskIdCandidate,
   taskSimilarity,
@@ -208,6 +254,8 @@ export {
   dreamOptionsFromSettings,
   extractOutcome,
   isEmptySweep,
+  hasAttachProposals,
+  markSkippedDeletes,
   lexicalSimilarity,
   nextDreamDue,
   normalizeDreamSettings,

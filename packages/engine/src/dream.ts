@@ -3,7 +3,9 @@
  * "Dreaming"). A sweep runs three phases:
  *
  *   light → stage what changed since the last sweep (duplicate candidates,
- *           task outcomes worth promoting, hygiene counts). No durable write.
+ *           task outcomes worth promoting, hygiene counts) and plan
+ *           "attach orphans": a link for each orphan with one clear match
+ *           (SPEC.md "Orphan guard"). No durable write.
  *   REM   → an LLM pass over the staged material that returns JSON PROPOSALS
  *           (merges, promotions, links, contradictions, themes). No durable write.
  *   deep  → gate every proposal, build the exact after-state of each touched
@@ -17,6 +19,7 @@
  * per step).
  */
 import { extractWikiLinks } from "./note.js";
+import { findOrphans, planOrphanAttach } from "./orphans.js";
 import { cosineSim } from "./search.js";
 import { slugify } from "./slugify.js";
 import type { TaskStatus } from "./types.js";
@@ -43,11 +46,15 @@ export interface DreamOptions {
   minPromoteConfidence: number;
   minLinkConfidence: number;
   minContradictionConfidence: number;
+  /** Attach orphans: the score a link suggestion needs to be applied, and its lead over the runner-up. */
+  minAttachConfidence: number;
+  attachMargin: number;
   /** Per-sweep caps per proposal kind. */
   maxMerges: number;
   maxPromotions: number;
   maxLinks: number;
   maxContradictions: number;
+  maxAttach: number;
   /** Loss rail: touched existing concepts may not exceed max(allowance, floor(fraction × prior)). */
   maxTouchFraction: number;
   minTouchAllowance: number;
@@ -61,6 +68,8 @@ export interface DreamPhaseToggles {
   promotions: boolean;
   links: boolean;
   contradictions: boolean;
+  /** Attach orphans (deterministic, no LLM): link concepts with no edges to their one clear match. */
+  attach: boolean;
 }
 
 export const DREAM_DEFAULTS: Readonly<DreamOptions> = Object.freeze({
@@ -76,13 +85,16 @@ export const DREAM_DEFAULTS: Readonly<DreamOptions> = Object.freeze({
   minPromoteConfidence: 0.7,
   minLinkConfidence: 0.7,
   minContradictionConfidence: 0.6,
+  minAttachConfidence: 0.75,
+  attachMargin: 0.15,
   maxMerges: 5,
   maxPromotions: 5,
   maxLinks: 10,
   maxContradictions: 3,
+  maxAttach: 20,
   maxTouchFraction: 0.2,
   minTouchAllowance: 3,
-  phases: Object.freeze({ merges: true, promotions: true, links: true, contradictions: true }),
+  phases: Object.freeze({ merges: true, promotions: true, links: true, contradictions: true, attach: true }),
 });
 
 /** Concept types an outcome may be promoted into. */
@@ -180,7 +192,15 @@ export interface RemProposals {
   promotions: PromoteProposal[];
   links: LinkProposal[];
   contradictions: ContradictionProposal[];
+  /** Attach orphans: staged by light (not the model); absent on sweeps from before the phase. */
+  attach?: LinkProposal[];
   themes: string[];
+}
+
+/** An orphan light found no clear match for: its best suggestions, for a human/agent to pick. */
+export interface OrphanSuggestionEntry {
+  id: string;
+  suggestions: { id: string; relation: string; score: number }[];
 }
 
 export type DreamPhase = "light" | "rem" | "deep";
@@ -201,6 +221,8 @@ export interface DreamSweepState {
     orphans: number;
     pendingLinks: number;
     missingCodeAreas: number;
+    /** Orphans with suggestions but no clear match (absent on older sweeps). */
+    orphanSuggestions?: OrphanSuggestionEntry[];
   };
   rem: {
     status: "pending" | "ok" | "skipped";
@@ -213,7 +235,7 @@ export interface DreamSweepState {
   };
 }
 
-export type DreamChangeKind = "merge" | "promote" | "link" | "contradiction";
+export type DreamChangeKind = "merge" | "promote" | "link" | "contradiction" | "attach";
 
 export interface DreamAppliedChange {
   kind: DreamChangeKind;
@@ -238,6 +260,8 @@ export type DreamRejectReason =
   | "cap"
   | "protected"
   | "phase-off"
+  | "orphans"
+  | "changed"
   | "unparseable";
 
 export interface DreamPlan {
@@ -304,9 +328,13 @@ export interface DreamDiaryEntry {
     promoted: number;
     linked: number;
     contradictions: number;
+    /** Orphans linked by the attach phase (absent on older entries). */
+    attached?: number;
   };
   applied: DreamAppliedChange[];
   rejected: Partial<Record<DreamRejectReason, number>>;
+  /** Orphans the attach phase found no clear match for, with their best suggestions. */
+  orphanSuggestions?: OrphanSuggestionEntry[];
   /** Propose mode: the held-back changes and what was decided for each. */
   proposals?: DreamProposal[];
   /** When the proposals were applied or dismissed. */
@@ -430,8 +458,12 @@ function clone(c: DreamConcept): DreamConcept {
 }
 
 function emptyProposals(): RemProposals {
-  return { merges: [], promotions: [], links: [], contradictions: [], themes: [] };
+  return { merges: [], promotions: [], links: [], contradictions: [], attach: [], themes: [] };
 }
+
+/** Most orphans without a clear match a sweep lists, and suggestions per orphan. */
+const MAX_ORPHAN_SUGGESTIONS = 20;
+const SUGGESTIONS_PER_ORPHAN = 3;
 
 function pairKey(a: string, b: string): string {
   return a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
@@ -450,7 +482,9 @@ export function startSweep(args: {
   now: string;
   since: string | null;
   snapshot: DreamSnapshot;
+  options?: Partial<DreamOptions>;
 }): DreamSweepState {
+  const o = opts(args.options);
   const { concepts } = args.snapshot;
   const ids = new Set(concepts.map((c) => c.id));
   const changed = concepts
@@ -469,18 +503,43 @@ export function startSweep(args: {
   }
   outcomes.sort((a, b) => a.task.localeCompare(b.task));
 
-  const inbound = new Set<string>();
   const pending = new Set<string>();
-  const hasOut = new Set<string>();
   for (const c of concepts) {
-    const targets = linkTargets(c);
-    if (targets.length > 0) hasOut.add(c.id);
-    for (const t of targets) {
-      inbound.add(t);
-      if (!ids.has(t)) pending.add(t);
-    }
+    for (const t of linkTargets(c)) if (!ids.has(t)) pending.add(t);
   }
-  const orphans = concepts.filter((c) => !hasOut.has(c.id) && !inbound.has(c.id)).length;
+  // Attach orphans (SPEC.md "Orphan guard"): each orphan that changed since
+  // the last sweep gets its one clear match staged as a proposal; the rest
+  // are listed for a human/agent. Like the rest of light, only what changed
+  // is staged, so an unchanged vault goes idle, a declined proposal isn't
+  // re-proposed, and a revert (which restores updatedAt) holds. The backlog
+  // of older orphans is the one-off backfill's job.
+  const changedAt = new Map(concepts.map((c) => [c.id, c.updatedAt ?? c.createdAt]));
+  const vector = args.snapshot.vector;
+  const attachPlan = planOrphanAttach(concepts, {
+    only: (id) => isAfter(changedAt.get(id), args.since),
+    settings: { autoLinkThreshold: o.minAttachConfidence, autoLinkMargin: o.attachMargin },
+    cosine: vector
+      ? (a, b) => {
+          const va = vector(a);
+          const vb = vector(b);
+          return va && vb && va.length === vb.length ? cosineSim(va, vb) : null;
+        }
+      : undefined,
+  });
+  const orphans = attachPlan.orphans.length;
+  const attach: LinkProposal[] = o.phases.attach
+    ? attachPlan.links
+        .filter((l) => !DREAM_PROTECTED_IDS.includes(l.from))
+        .map((l) => ({ from: l.from, to: l.to, relation: l.relation, confidence: l.score }))
+    : [];
+  const orphanSuggestions: OrphanSuggestionEntry[] = o.phases.attach
+    ? attachPlan.ambiguous.slice(0, MAX_ORPHAN_SUGGESTIONS).map((a) => ({
+        id: a.id,
+        suggestions: a.suggestions
+          .slice(0, SUGGESTIONS_PER_ORPHAN)
+          .map((x) => ({ id: x.id, relation: x.relation, score: x.score })),
+      }))
+    : [];
   const missingCodeAreas = concepts.filter(
     (c) => c.type !== "task" && c.codeAreas.length === 0,
   ).length;
@@ -499,6 +558,7 @@ export function startSweep(args: {
       orphans,
       pendingLinks: pending.size,
       missingCodeAreas,
+      orphanSuggestions,
     },
     rem: {
       status: "pending",
@@ -506,14 +566,19 @@ export function startSweep(args: {
       chunks: 0,
       calls: 0,
       unparseable: 0,
-      proposals: emptyProposals(),
+      proposals: { ...emptyProposals(), attach },
     },
   };
 }
 
+/** Whether light staged orphan links — deep then runs even when REM was skipped. */
+export function hasAttachProposals(state: DreamSweepState): boolean {
+  return (state.rem.proposals.attach ?? []).length > 0;
+}
+
 /** True when nothing changed since the last sweep — hosts record the time and skip the diary. */
 export function isEmptySweep(state: DreamSweepState): boolean {
-  return state.light.changed.length === 0 && state.light.outcomes.length === 0;
+  return state.light.changed.length === 0 && state.light.outcomes.length === 0 && !hasAttachProposals(state);
 }
 
 function scanDuplicates(state: DreamSweepState, snapshot: DreamSnapshot, o: DreamOptions): void {
@@ -680,6 +745,8 @@ export function parseRemResponse(text: string): RemProposals | null {
         confidence: num(c.confidence),
       }))
       .filter((c) => c.ids.length >= 2 && c.summary),
+    // Attach proposals come from light, never from the model.
+    attach: [],
     themes: (Array.isArray(r.themes) ? r.themes : [])
       .map((t) => str(t, 120))
       .filter(Boolean)
@@ -869,6 +936,11 @@ export function planDeep(
       reject("cap");
       continue;
     }
+    // The orphan invariant (SPEC.md "Orphan guard"): a merge may not leave
+    // any concept with no edge. Applied to a copy first; undone if it would.
+    const savedWork = new Map([...work].map(([k, v]) => [k, clone(v)]));
+    const savedTouched = new Set(touched);
+    const orphansBefore = new Set(findOrphans([...work.values()]));
     merges++;
     accepted.merges.push(m);
     keep.tags = union(keep.tags, drop.tags);
@@ -893,6 +965,17 @@ export function planDeep(
         redirected++;
         markTouched(c.id);
       }
+    }
+    const newOrphans = findOrphans([...work.values()]).filter((id) => !orphansBefore.has(id));
+    if (newOrphans.length > 0) {
+      work.clear();
+      for (const [k, v] of savedWork) work.set(k, v);
+      touched.clear();
+      for (const id of savedTouched) touched.add(id);
+      merges--;
+      accepted.merges.pop();
+      reject("orphans");
+      continue;
     }
     applied.push({
       kind: "merge",
@@ -935,6 +1018,56 @@ export function planDeep(
     from.relations[relation] = [...(from.relations[relation] ?? []), l.to];
     markTouched(from.id);
     applied.push({ kind: "link", id: from.id, summary: `linked "${from.id}" ${relation} "${l.to}"` });
+  }
+
+  // attach orphans (staged by light; deterministic). Attach fills only the
+  // loss-rail allowance left after the changes above, so a backlog of
+  // orphans never trips the rail (which would reject the whole plan).
+  const allowanceSoFar = Math.max(o.minTouchAllowance, Math.floor(o.maxTouchFraction * snapshot.concepts.length));
+  let attached = 0;
+  const connected = (id: string): boolean => {
+    const c = work.get(id);
+    if (c && linkTargets(c).some((t) => work.has(t))) return true;
+    for (const x of work.values()) if (x.id !== id && linkTargets(x).includes(id)) return true;
+    return false;
+  };
+  for (const l of p.attach ?? []) {
+    const relation = RELATION_RE.test(l.relation) ? l.relation : "related_to";
+    if (!o.phases.attach) {
+      reject("phase-off");
+      continue;
+    }
+    if (l.confidence < o.minAttachConfidence) {
+      reject("below-threshold");
+      continue;
+    }
+    const from = work.get(l.from);
+    if (!from || !work.has(l.to) || l.from === l.to) {
+      reject("missing");
+      continue;
+    }
+    if (DREAM_PROTECTED_IDS.includes(from.id)) {
+      reject("protected");
+      continue;
+    }
+    // Linked since light staged it (by a merge/link above, or by a writer): nothing to do.
+    if (connected(from.id)) {
+      reject("exists");
+      continue;
+    }
+    if (attached >= o.maxAttach || (!touched.has(from.id) && touched.size >= allowanceSoFar)) {
+      reject("cap");
+      continue;
+    }
+    attached++;
+    accepted.attach!.push(l);
+    from.relations[relation] = [...(from.relations[relation] ?? []), l.to];
+    markTouched(from.id);
+    applied.push({
+      kind: "attach",
+      id: from.id,
+      summary: `attached orphan "${from.id}" ${relation} "${l.to}" (score ${l.confidence})`,
+    });
   }
 
   // promotions
@@ -1064,6 +1197,31 @@ export function planDeep(
   };
 }
 
+/**
+ * The plan as it was actually applied, when the host skipped some of its
+ * deletes (a merged-away concept that, deleted now, would orphan a concept
+ * written during the sweep): each such merge's summary says it was kept, and
+ * `rejected.orphans` counts it.
+ */
+export function markSkippedDeletes(
+  plan: DreamPlan,
+  skipped: readonly string[],
+  skippedWrites: readonly string[] = [],
+): DreamPlan {
+  if (skipped.length === 0 && skippedWrites.length === 0) return plan;
+  const rejected: Partial<Record<DreamRejectReason, number>> = { ...plan.rejected };
+  if (skipped.length > 0) rejected.orphans = (rejected.orphans ?? 0) + skipped.length;
+  // Writes the host left alone because the concept changed since the plan.
+  if (skippedWrites.length > 0) rejected.changed = (rejected.changed ?? 0) + skippedWrites.length;
+  const applied = plan.applied.map((a) => {
+    const id = skipped.find((s) => a.kind === "merge" && a.summary.startsWith(`merged "${s}" into`));
+    return id
+      ? { ...a, summary: `${a.summary}; "${id}" was kept, not deleted (the vault changed during the sweep and deleting it could orphan a concept)` }
+      : a;
+  });
+  return { ...plan, applied, rejected };
+}
+
 // -------------------------------------------------------------------- diary
 
 /**
@@ -1135,9 +1293,13 @@ export function diaryEntry(
       promoted: count("promote"),
       linked: count("link"),
       contradictions: count("contradiction"),
+      attached: count("attach"),
     },
     applied: proposing ? [] : (plan?.applied ?? []),
     rejected: plan?.rejected ?? {},
+    ...((state.light.orphanSuggestions ?? []).length > 0
+      ? { orphanSuggestions: state.light.orphanSuggestions!.map((x) => ({ ...x, suggestions: [...x.suggestions] })) }
+      : {}),
     ...(proposing
       ? {
           proposals: plan.applied.map((a, n) => ({
@@ -1155,11 +1317,12 @@ export function diaryEntry(
   return entry;
 }
 
-/** Flatten proposals in planDeep's order (merges, links, promotions, contradictions). */
+/** Flatten proposals in planDeep's order (merges, links, attach, promotions, contradictions). */
 function flattenProposals(p: RemProposals): { kind: keyof RemProposals; item: unknown }[] {
   return [
     ...p.merges.map((item) => ({ kind: "merges" as const, item })),
     ...p.links.map((item) => ({ kind: "links" as const, item })),
+    ...(p.attach ?? []).map((item) => ({ kind: "attach" as const, item })),
     ...p.promotions.map((item) => ({ kind: "promotions" as const, item })),
     ...p.contradictions.map((item) => ({ kind: "contradictions" as const, item })),
   ];
@@ -1174,7 +1337,7 @@ export function selectProposals(accepted: RemProposals, ns?: readonly number[]):
   const keep = ns === undefined ? null : new Set(ns);
   flattenProposals(accepted).forEach(({ kind, item }, n) => {
     if (keep && !keep.has(n)) return;
-    (out[kind] as unknown[]).push(item);
+    ((out[kind] ??= []) as unknown[]).push(item);
   });
   return out;
 }
@@ -1228,6 +1391,7 @@ export function decideEntry(
       promoted: count("promote"),
       linked: count("link"),
       contradictions: count("contradiction"),
+      attached: count("attach"),
     },
     applied: plan?.applied ?? [],
     rejected,
@@ -1269,7 +1433,9 @@ export function renderDiaryEntry(e: DreamDiaryEntry): string {
   else if (d.status === "rejected") lines.push(`- **Deep:** rejected — ${d.reason}. Nothing was written.`);
   else
     lines.push(
-      `- **Deep:** ${d.merged} merged, ${d.promoted} promoted, ${d.linked} linked, ${d.contradictions} contradiction task${d.contradictions === 1 ? "" : "s"} ` +
+      `- **Deep:** ${d.merged} merged, ${d.promoted} promoted, ${d.linked} linked, ` +
+        `${d.attached ? `${d.attached} orphan${d.attached === 1 ? "" : "s"} attached, ` : ""}` +
+        `${d.contradictions} contradiction task${d.contradictions === 1 ? "" : "s"} ` +
         `(${d.touched}/${d.allowance} existing concepts touched).`,
     );
   const rejected = Object.entries(e.rejected).filter(([, n]) => (n ?? 0) > 0);
@@ -1277,6 +1443,15 @@ export function renderDiaryEntry(e: DreamDiaryEntry): string {
     lines.push(`- **Rejected proposals:** ${rejected.map(([r, n]) => `${n} ${r}`).join(", ")}.`);
   }
   if (e.decidedAt) lines.push(`- **Decided:** ${e.decidedAt}.`);
+  if (e.orphanSuggestions && e.orphanSuggestions.length > 0) {
+    lines.push(
+      `- **Orphans without a clear match (link one by hand):** ` +
+        e.orphanSuggestions
+          .map((x) => `${x.id} → ${x.suggestions.map((s) => `${s.relation} ${s.id} (${s.score})`).join(" / ")}`)
+          .join("; ") +
+        ".",
+    );
+  }
   if (e.applied.length > 0) {
     lines.push("");
     for (const a of e.applied) lines.push(`- ${a.kind}: ${a.summary}`);
@@ -1317,8 +1492,8 @@ export interface DreamSettings {
   runHourUtc: number | null;
   mode: DreamMode;
   phases: DreamPhaseToggles;
-  thresholds: { merge: number; promote: number; link: number; contradiction: number };
-  caps: { maxMerges: number; maxPromotions: number; maxLinks: number; maxContradictions: number };
+  thresholds: { merge: number; promote: number; link: number; contradiction: number; attach: number };
+  caps: { maxMerges: number; maxPromotions: number; maxLinks: number; maxContradictions: number; maxAttach: number };
   /** May only be stricter than the defaults (the rail is a hard floor). */
   lossRail: { maxTouchFraction: number; minTouchAllowance: number };
   /** Cloud only: provider preference and a BYOK model override. */
@@ -1343,18 +1518,20 @@ export const DREAM_SETTINGS_DEFAULTS: Readonly<DreamSettings> = Object.freeze({
   cadenceHours: DREAM_DEFAULT_CADENCE_HOURS,
   runHourUtc: null,
   mode: "apply",
-  phases: { merges: true, promotions: true, links: true, contradictions: true },
+  phases: { merges: true, promotions: true, links: true, contradictions: true, attach: true },
   thresholds: {
     merge: DREAM_DEFAULTS.minMergeConfidence,
     promote: DREAM_DEFAULTS.minPromoteConfidence,
     link: DREAM_DEFAULTS.minLinkConfidence,
     contradiction: DREAM_DEFAULTS.minContradictionConfidence,
+    attach: DREAM_DEFAULTS.minAttachConfidence,
   },
   caps: {
     maxMerges: DREAM_DEFAULTS.maxMerges,
     maxPromotions: DREAM_DEFAULTS.maxPromotions,
     maxLinks: DREAM_DEFAULTS.maxLinks,
     maxContradictions: DREAM_DEFAULTS.maxContradictions,
+    maxAttach: DREAM_DEFAULTS.maxAttach,
   },
   lossRail: {
     maxTouchFraction: DREAM_DEFAULTS.maxTouchFraction,
@@ -1372,6 +1549,7 @@ export const DREAM_SETTINGS_BOUNDS = Object.freeze({
   maxPromotions: [1, 20],
   maxLinks: [1, 50],
   maxContradictions: [1, 10],
+  maxAttach: [1, 50],
   // The loss rail can only be tightened: the defaults are the upper bounds.
   maxTouchFraction: [0.01, DREAM_DEFAULTS.maxTouchFraction],
   minTouchAllowance: [0, DREAM_DEFAULTS.minTouchAllowance],
@@ -1428,18 +1606,21 @@ export function normalizeDreamSettings(input?: unknown): DreamSettings {
       promotions: bool(ph.promotions, d.phases.promotions),
       links: bool(ph.links, d.phases.links),
       contradictions: bool(ph.contradictions, d.phases.contradictions),
+      attach: bool(ph.attach, d.phases.attach),
     },
     thresholds: {
       merge: clampNum(th.merge, B.threshold, d.thresholds.merge),
       promote: clampNum(th.promote, B.threshold, d.thresholds.promote),
       link: clampNum(th.link, B.threshold, d.thresholds.link),
       contradiction: clampNum(th.contradiction, B.threshold, d.thresholds.contradiction),
+      attach: clampNum(th.attach, B.threshold, d.thresholds.attach),
     },
     caps: {
       maxMerges: clampNum(cp.maxMerges, B.maxMerges, d.caps.maxMerges, true),
       maxPromotions: clampNum(cp.maxPromotions, B.maxPromotions, d.caps.maxPromotions, true),
       maxLinks: clampNum(cp.maxLinks, B.maxLinks, d.caps.maxLinks, true),
       maxContradictions: clampNum(cp.maxContradictions, B.maxContradictions, d.caps.maxContradictions, true),
+      maxAttach: clampNum(cp.maxAttach, B.maxAttach, d.caps.maxAttach, true),
     },
     lossRail: {
       maxTouchFraction: clampNum(lr.maxTouchFraction, B.maxTouchFraction, d.lossRail.maxTouchFraction),
@@ -1479,6 +1660,8 @@ export function dreamOptionsFromSettings(s: DreamSettings): Partial<DreamOptions
     minPromoteConfidence: s.thresholds.promote,
     minLinkConfidence: s.thresholds.link,
     minContradictionConfidence: s.thresholds.contradiction,
+    minAttachConfidence: s.thresholds.attach,
+    maxAttach: s.caps.maxAttach,
     maxMerges: s.caps.maxMerges,
     maxPromotions: s.caps.maxPromotions,
     maxLinks: s.caps.maxLinks,

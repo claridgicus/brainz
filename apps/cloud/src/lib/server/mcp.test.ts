@@ -166,7 +166,11 @@ function fakeVault(): FakeVault {
       return runCreateTask<Awaited<ReturnType<VaultClient["upsertConcept"]>>["concept"]>(req, {
         get: (id) => {
           const t = state.tasks.find((x) => x.id === id);
-          return t ? record(t) : null;
+          if (t) return record(t);
+          // The containers the tests link tasks to exist in the fake vault.
+          return ["auth", "checkout-v2"].includes(id)
+            ? { id, title: id, type: id === "auth" ? "domain" : "epic", body: "", tags: [], codeAreas: [], relations: {} }
+            : null;
         },
         search: async () => state.tasks.map((t) => ({ id: t.id })),
         commitCreate: async (base, fields, { unique }) => {
@@ -203,6 +207,8 @@ function fakeVault(): FakeVault {
     },
     taskGuard: async () => normalizeTaskGuardSettings({}),
     configureTaskGuard: async (patch) => normalizeTaskGuardSettings(patch),
+    attachOrphans: async ({ dryRun }) => ({ dryRun: dryRun === true, orphans: 0, linked: [], ambiguous: [], unmatched: [] }),
+    ensureSystemConcept: async () => ({ created: false }),
     deleteConcept: async (id) => {
       state.deletes.push(id);
       // Idempotent, exactly like VaultDO.deleteConcept: removing the concept and
@@ -284,6 +290,8 @@ function fakeVault(): FakeVault {
       byType: { feature: 1 },
       onboarded: state.onboardedAt !== null,
       openTasks: state.tasks.filter((t) => t.taskStatus === "open").length,
+      orphans: 0,
+      orphanIds: [],
       embeddings: "unavailable",
       keywordIndex: "like",
     }),
@@ -758,6 +766,24 @@ describe("task tools", () => {
     await client.callTool({ name: "create_task", arguments: { title: "Epic only", body: "x", epic: "checkout-v2" } });
     expect((vault.state.upserts.at(-1) as { relations?: unknown }).relations).toEqual({ part_of: ["checkout-v2"] });
   });
+
+  it("create_task refuses a task linked to no existing concept (unlinked), even with force", async () => {
+    const vault = fakeVault();
+    const client = await connect(vault);
+    const refused = await client.callTool({ name: "create_task", arguments: { title: "Lonely chore", body: "x" } });
+    expect(refused.isError).toBe(true);
+    const text = textBlocks(refused)[0];
+    expect(text).toMatch(/^Error: a task must link to the graph/);
+    const conflict = createTaskConflictSchema.parse(JSON.parse(text.slice(text.indexOf("\n") + 1)));
+    expect(conflict).toMatchObject({ conflict: "unlinked", suggestions: [] });
+    expect(vault.state.upserts).toHaveLength(0);
+
+    const forced = await client.callTool({ name: "create_task", arguments: { title: "Lonely chore", body: "x", force: true } });
+    expect(forced.isError).toBe(true);
+    const pending = await client.callTool({ name: "create_task", arguments: { title: "Lonely chore", body: "x", domain: "nowhere" } });
+    expect(pending.isError).toBe(true);
+    expect(vault.state.upserts).toHaveLength(0);
+  });
 });
 
 describe("delete_concept tool", () => {
@@ -898,6 +924,8 @@ describe("onboard tool + nudge", () => {
       byType: {},
       onboarded: false,
       openTasks: 0,
+      orphans: 0,
+      orphanIds: [],
       embeddings: "unavailable",
       keywordIndex: "like",
     });
@@ -975,6 +1003,8 @@ describe("onboard tool + nudge", () => {
       byType: {},
       onboarded: false,
       openTasks: 0,
+      orphans: 0,
+      orphanIds: [],
       embeddings: "unavailable",
       keywordIndex: "like",
     });
@@ -1174,7 +1204,7 @@ describe("sync tool", () => {
   it("complete over an empty vault is rejected", async () => {
     vault.stats = async () => ({
       concepts: 0, edges: 0, products: [], tags: [], byType: {},
-      onboarded: true, openTasks: 0, embeddings: "unavailable", keywordIndex: "like",
+      onboarded: true, openTasks: 0, orphans: 0, orphanIds: [], embeddings: "unavailable", keywordIndex: "like",
     });
     vault.list = async () => ({ count: 0, concepts: [] });
     const result = await client.callTool({

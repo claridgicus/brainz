@@ -79,6 +79,48 @@ async function snapshotFiles(dir: string): Promise<Record<string, string>> {
 }
 
 describe("Vault.dream (local)", () => {
+  it("a concept written between planning and apply, linked only to the merged-away one, is never orphaned", async () => {
+    const { vault } = await makeVault();
+    const before = vault.stats().orphans;
+    vault.beforeDreamApply = async () => {
+      await vault.upsertConcept({
+        id: "late-flow",
+        title: "Late flow",
+        type: "workflow",
+        body: "Written after the dream planned.",
+        relations: { depends_on: ["session-refreshing"] },
+      });
+    };
+    const run = await vault.dream({ llm });
+    expect(run.status).toBe("done");
+    // The merge's delete was skipped: deleting it would have orphaned late-flow.
+    expect(vault.getConcept("session-refreshing")).not.toBeNull();
+    expect(vault.edges()).toContainEqual({ from: "late-flow", to: "session-refreshing", relation: "depends_on" });
+    expect(run.entry?.rejected).toMatchObject({ orphans: 1 });
+    expect(run.entry?.applied.find((a) => a.kind === "merge")?.summary).toMatch(/"session-refreshing" was kept/);
+    expect(vault.stats().orphans).toBeLessThanOrEqual(before);
+  });
+
+  it("a dream whose files changed since the plan writes nothing at all (no half-applied merge)", async () => {
+    const { vault } = await makeVault();
+    vault.beforeDreamApply = async () => {
+      // The merge's survivor is edited between planning and apply.
+      await vault.upsertConcept({ id: "session-refresh", title: "Session refresh", type: "feature", body: "Edited meanwhile.", relations: { part_of: ["auth"] } });
+    };
+    const run = await vault.dream({ llm });
+    expect(run.status).toBe("done");
+    expect(vault.getConcept("session-refresh")!.body).toContain("Edited meanwhile.");
+    expect(vault.getConcept("session-refreshing")).not.toBeNull();
+    // login-flow was not redirected either: it still links the duplicate.
+    expect(vault.edges()).toContainEqual({ from: "login-flow", to: "session-refreshing", relation: "depends_on" });
+    // Reported as nothing applied, not "applied".
+    expect(run.entry?.status).toBe("nothing-applied");
+    expect(run.entry?.applied).toEqual([]);
+    expect(run.entry?.rejected).toMatchObject({ changed: 1 });
+    // The baseline didn't move: the next sweep plans again.
+    expect(vault.lastDreamAt).toBeNull();
+  });
+
   it("merges duplicates, redirects edges, promotes outcomes, and reverts exactly", async () => {
     const { vault, dir } = await makeVault();
     const before = await snapshotFiles(dir);

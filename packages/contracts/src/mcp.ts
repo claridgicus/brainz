@@ -24,6 +24,7 @@ import {
   ackDecisionsOutputSchema,
   decisionFlowFields,
   decisionNudgeFields,
+  suggestedLinkSchema,
 } from "./decisions.js";
 import {
   CONCEPT_STATUSES,
@@ -92,6 +93,10 @@ export const searchConceptsInputSchema = z.object({
       "Only concepts not accessed since this point (never-accessed ones included): an ISO date " +
         "(\"2026-11-01\"), an ISO date-time, or a day count like \"30d\". Finds stale knowledge.",
     ),
+  includeDone: z
+    .boolean()
+    .optional()
+    .describe("Include tasks that are done (hidden by default)."),
 });
 
 export const getConceptInputSchema = z.object({
@@ -131,6 +136,10 @@ export const getContextInputSchema = z.object({
     .describe(
       "Label recorded as this read's accessor (lastAccessedBy), e.g. your agent name. Defaults to the connection's identity.",
     ),
+  includeDone: z
+    .boolean()
+    .optional()
+    .describe("Include tasks that are done (hidden by default; a done task named in `ids` is always included)."),
 });
 
 export const upsertConceptInputSchema = z.object({
@@ -199,6 +208,12 @@ export const linkConceptsInputSchema = z.object({
 
 export const deleteConceptInputSchema = z.object({
   id: z.string().describe("Exact concept id (slug) to delete, e.g. \"lead-scoring\"."),
+  reparentTo: z
+    .string()
+    .optional()
+    .describe(
+      "When the delete would leave neighbours linked to nothing: an existing concept to link them to (related_to) in the same write.",
+    ),
 });
 
 export const listConceptsInputSchema = z.object({
@@ -212,6 +227,13 @@ export const listConceptsInputSchema = z.object({
       "Only concepts not accessed since this point (never-accessed ones included): an ISO date " +
         "(\"2026-11-01\"), an ISO date-time, or a day count like \"30d\". Finds stale knowledge.",
     ),
+  taskStatus: taskStatusSchema
+    .optional()
+    .describe("Only tasks in this lifecycle state (\"done\" lists the done tasks, which are hidden otherwise)."),
+  includeDone: z
+    .boolean()
+    .optional()
+    .describe("Include tasks that are done (hidden by default)."),
 });
 
 export const vaultStatsInputSchema = z.object({});
@@ -307,18 +329,22 @@ const dreamPhasesShape = {
   promotions: z.boolean(),
   links: z.boolean(),
   contradictions: z.boolean(),
+  /** Attach orphans: link concepts with no edges to their one clear match (no LLM). */
+  attach: z.boolean(),
 };
 const dreamThresholdsShape = {
   merge: dreamThreshold,
   promote: dreamThreshold,
   link: dreamThreshold,
   contradiction: dreamThreshold,
+  attach: dreamThreshold,
 };
 const dreamCapsShape = {
   maxMerges: z.number().int().min(1).max(20),
   maxPromotions: z.number().int().min(1).max(20),
   maxLinks: z.number().int().min(1).max(50),
   maxContradictions: z.number().int().min(1).max(10),
+  maxAttach: z.number().int().min(1).max(50),
 };
 const dreamLossRailShape = {
   maxTouchFraction: z.number().min(0.01).max(0.2),
@@ -363,19 +389,23 @@ const dreamSettingsPatchShape = {
     .partial()
     .strict()
     .optional()
-    .describe("Turn individual kinds of change on or off: merges, promotions, links, contradictions."),
+    .describe("Turn individual kinds of change on or off: merges, promotions, links, contradictions, attach (orphans)."),
   thresholds: z
     .object(dreamThresholdsShape)
     .partial()
     .strict()
     .optional()
-    .describe("Minimum confidence (0.5-1) per kind: merge 0.8, promote 0.7, link 0.7, contradiction 0.6 by default."),
+    .describe(
+      "Minimum confidence (0.5-1) per kind: merge 0.8, promote 0.7, link 0.7, contradiction 0.6, attach 0.75 by default.",
+    ),
   caps: z
     .object(dreamCapsShape)
     .partial()
     .strict()
     .optional()
-    .describe("Most changes per dream: maxMerges 5 (1-20), maxPromotions 5 (1-20), maxLinks 10 (1-50), maxContradictions 3 (1-10)."),
+    .describe(
+      "Most changes per dream: maxMerges 5 (1-20), maxPromotions 5 (1-20), maxLinks 10 (1-50), maxContradictions 3 (1-10), maxAttach 20 (1-50).",
+    ),
   lossRail: z
     .object(dreamLossRailShape)
     .partial()
@@ -440,11 +470,17 @@ export const dreamInputSchema = z.object({
 export const listTasksInputSchema = z.object({
   taskStatus: taskStatusSchema
     .optional()
-    .describe("Only tasks in this lifecycle state (\"open\" | \"taken\" | \"done\"). Omit for all."),
+    .describe(
+      "Only tasks in this lifecycle state (\"open\" | \"taken\" | \"done\"). Omit for open and taken (done is hidden unless includeDone).",
+    ),
   domain: z
     .string()
     .optional()
     .describe("Only tasks that are part_of this domain concept id."),
+  includeDone: z
+    .boolean()
+    .optional()
+    .describe("Include tasks that are done (hidden by default)."),
 });
 
 export const takeTaskInputSchema = z.object({
@@ -580,13 +616,27 @@ export const getContextOutputSchema = z
 export const upsertConceptOutputSchema = toolConceptMetaSchema.extend({
   filePath: z.string(),
   ...decisionNudgeFields,
+  /** A new concept with no link: its one clear link suggestion was added for it (SPEC.md "Orphan guard"). */
+  autoLinked: z.object({ id: z.string(), relation: z.string() }).strict().optional(),
 });
+
+/**
+ * A write refused by the orphan invariant (upsert_concept, delete_concept,
+ * REST): the MCP `isError` text / 409 error is `<error>` then this as JSON.
+ */
+export const orphanConflictSchema = z.discriminatedUnion("conflict", [
+  z.object({ conflict: z.literal("unlinked"), error: z.string(), suggestions: z.array(suggestedLinkSchema) }).strict(),
+  z.object({ conflict: z.literal("orphans"), error: z.string(), orphaned: z.array(z.string()).min(1) }).strict(),
+]);
+export type OrphanConflictWire = z.infer<typeof orphanConflictSchema>;
 
 export const deleteConceptOutputSchema = z
   .object({
     /** True if a concept was removed; false if the id didn't exist (idempotent no-op). */
     deleted: z.boolean(),
     id: z.string(),
+    /** With reparentTo: the neighbours linked to it so they don't become orphans. */
+    reparented: z.array(z.string()).optional(),
   })
   .strict();
 
@@ -726,7 +776,7 @@ export const sessionHookOutputSchema = z.string().min(1);
 
 const dreamAppliedChangeSchema = z
   .object({
-    kind: z.enum(["merge", "promote", "link", "contradiction"]),
+    kind: z.enum(["merge", "promote", "link", "contradiction", "attach"]),
     id: z.string(),
     summary: z.string(),
   })
@@ -736,7 +786,7 @@ const dreamAppliedChangeSchema = z
 export const dreamProposalSchema = z
   .object({
     n: z.number().int().min(0),
-    kind: z.enum(["merge", "promote", "link", "contradiction"]),
+    kind: z.enum(["merge", "promote", "link", "contradiction", "attach"]),
     id: z.string(),
     summary: z.string(),
     decision: z.enum(["pending", "approved", "rejected"]),
@@ -790,10 +840,23 @@ export const dreamDiaryEntrySchema = z
         promoted: z.number().int(),
         linked: z.number().int(),
         contradictions: z.number().int(),
+        /** Orphans linked by the attach phase (absent on older entries). */
+        attached: z.number().int().optional(),
       })
       .strict(),
     applied: z.array(dreamAppliedChangeSchema),
     rejected: z.record(z.string(), z.number().int()),
+    /** Orphans the attach phase found no clear match for, with their best suggestions. */
+    orphanSuggestions: z
+      .array(
+        z
+          .object({
+            id: z.string(),
+            suggestions: z.array(z.object({ id: z.string(), relation: z.string(), score: z.number() }).strict()),
+          })
+          .strict(),
+      )
+      .optional(),
     /** Propose mode: the held-back changes (numbered `n`) and the decision on each. */
     proposals: z.array(dreamProposalSchema).optional(),
     decidedAt: z.string().optional(),
@@ -970,6 +1033,10 @@ export const createTaskResolutionFields = {
   reopened: z.boolean().optional(),
   /** forced only: the conflicting concepts the new task is `related_to`. */
   relatedTo: z.array(z.string()).optional(),
+  /** The task had no relation; its one clear link suggestion was linked for it (SPEC.md "Orphan guard"). */
+  autoLinked: z.object({ id: z.string(), relation: z.string() }).strict().optional(),
+  /** forced only: created with no relation at all (the host logs it). */
+  unlinked: z.literal(true).optional(),
 };
 
 export const createTaskOutputSchema = taskMetaSchema.extend({
@@ -994,6 +1061,10 @@ export const createTaskCandidateSchema = z
  * A refused create_task: the MCP `isError` result's text is `Error: <error>`
  * followed by this object as JSON; REST answers 409 with it as the body.
  */
+/** A concept suggested as a link target, with the relation the link would use. */
+export const linkSuggestionSchema = suggestedLinkSchema;
+export type LinkSuggestionWire = z.infer<typeof linkSuggestionSchema>;
+
 export const createTaskConflictSchema = z.discriminatedUnion("conflict", [
   z
     .object({
@@ -1011,6 +1082,14 @@ export const createTaskConflictSchema = z.discriminatedUnion("conflict", [
       candidates: z.array(createTaskCandidateSchema).min(1),
       /** Similar features/stories, for context only (they never cause a refusal). */
       context: z.array(createTaskCandidateSchema),
+    })
+    .strict(),
+  z
+    .object({
+      conflict: z.literal("unlinked"),
+      error: z.string(),
+      /** Concepts the task could link to (domains, epics, features, stories, specs), best first. */
+      suggestions: z.array(linkSuggestionSchema),
     })
     .strict(),
 ]);
@@ -1072,7 +1151,7 @@ export const MCP_TOOLS = [
       "Search the product knowledge vault by free-text query. Useful when you need product knowledge " +
       "but don't yet know which concept ids exist. Returns ranked hits (id, title, type, score, snippet) " +
       "only; get_concept returns one full note and get_context an assembled briefing. An empty hit " +
-      "list means nothing matched.",
+      "list means nothing matched. Done tasks are left out unless `includeDone: true`.",
     inputSchema: searchConceptsInputSchema,
     outputSchema: searchConceptsOutputSchema,
     annotations: READ_ONLY_TOOL,
@@ -1114,7 +1193,8 @@ export const MCP_TOOLS = [
       "can be handed to another agent or pasted into a prompt as-is. The final JSON line reports which " +
       "concept ids were included, whether the bundle was truncated, and its approximate token count. " +
       "Provide at least one of `query` or `ids`. Every included concept records a last access. A task " +
-      "passed in `ids` gets a Decisions section listing the decisions it inherits from its ancestors.",
+      "passed in `ids` gets a Decisions section listing the decisions it inherits from its ancestors. " +
+      "Done tasks are left out unless named in `ids` or `includeDone: true`.",
     inputSchema: getContextInputSchema,
     outputSchema: getContextOutputSchema,
     annotations: READ_ONLY_TOOL,
@@ -1129,7 +1209,11 @@ export const MCP_TOOLS = [
       "an existing id to update that note. Body is markdown; [[wiki-links]] to other concept ids create " +
       "graph edges. Returns the saved concept's metadata. A decision or constraint linked to nothing " +
       "comes back with a `warning` and `suggestedScopes`: tasks inherit decisions only through links to " +
-      "themselves or their feature, epic or domain.",
+      "themselves or their feature, epic or domain. Orphans are not allowed: a NEW concept must relate to " +
+      "(or wiki-link) an existing concept, else the call is refused with `unlinked` and suggested links (one " +
+      "clear match is linked for it and reported as `autoLinked`); an edit that would leave any concept " +
+      "linked to nothing is refused with `orphans`, naming it. An existing orphan can still be edited, " +
+      "and comes back with a `warning` and `suggestedLinks` while it stays unlinked.",
     inputSchema: upsertConceptInputSchema,
     outputSchema: upsertConceptOutputSchema,
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
@@ -1141,7 +1225,9 @@ export const MCP_TOOLS = [
       "Remove a concept from the vault and all of its outgoing edges. Use to clear a note that is wrong, " +
       "obsolete, or junk (e.g. a probe or test node that shouldn't be in the graph). Idempotent: deleting " +
       "an id that doesn't exist is a no-op success (deleted:false), not an error. Deletion is permanent — " +
-      "prefer upsert_concept to correct a note you want to keep. Returns { deleted, id }.",
+      "prefer upsert_concept to correct a note you want to keep. A delete that would leave a neighbour " +
+      "linked to nothing is refused with `orphans`, naming them; pass `reparentTo: <id>` to link them to " +
+      "that concept in the same write. Returns { deleted, id, reparented? }.",
     inputSchema: deleteConceptInputSchema,
     outputSchema: deleteConceptOutputSchema,
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
@@ -1164,7 +1250,8 @@ export const MCP_TOOLS = [
       "Enumerate concept metadata (no bodies), optionally filtered by product, type, or a single tag. " +
       "Use to get the lay of the land in an unfamiliar vault, to audit what exists (e.g. all decisions " +
       "for a product), or when search vocabulary isn't matching. For content, follow up with get_concept " +
-      "or get_context. `notAccessedSince` keeps only concepts nobody has read since then (stale knowledge).",
+      "or get_context. `notAccessedSince` keeps only concepts nobody has read since then (stale knowledge). " +
+      "Done tasks are left out unless `includeDone: true` or `taskStatus: \"done\"`.",
     inputSchema: listConceptsInputSchema,
     outputSchema: listConceptsOutputSchema,
     annotations: READ_ONLY_TOOL,
@@ -1175,7 +1262,8 @@ export const MCP_TOOLS = [
     description:
       "Summarize the vault: counts of concepts and edges, the products and tags in use, a breakdown by " +
       "concept type, and whether semantic search is available. Useful for gauging how much knowledge " +
-      "is here and which product/tag filters exist.",
+      "is here and which product/tag filters exist. `orphans` counts the concepts linked to nothing " +
+      "(no relation or wiki-link to another concept) and `orphanIds` lists them.",
     inputSchema: vaultStatsInputSchema,
     outputSchema: vaultStatsOutputSchema,
     annotations: READ_ONLY_TOOL,
@@ -1250,7 +1338,8 @@ export const MCP_TOOLS = [
     title: "List tasks",
     description:
       "List the vault's work pile: `task`-type concepts with their lifecycle (open/taken/done), oldest " +
-      "first, including who has taken each one (takenBy). Filter by taskStatus or by the domain the " +
+      "first, including who has taken each one (takenBy). Without taskStatus it lists open and taken " +
+      "tasks (done ones only with `includeDone: true`). Filter by taskStatus or by the domain the " +
       "tasks are part_of. Each task carries decisionCount (decisions it inherits) and newDecisionCount " +
       "(new since it was taken or last acknowledged) when non-zero. Read-only; take_task is what claims a task.",
     inputSchema: listTasksInputSchema,
@@ -1349,7 +1438,10 @@ export const MCP_TOOLS = [
       "and on the Kanban board. It never overwrites: when the title's id already exists, or the vault holds " +
       "a similar task, the call is refused with an error listing the existing task or the candidates (id, " +
       "title, taskStatus, score). `duplicateOf: <id>` instead appends the report to that task (`reopen: true` " +
-      "also reopens it if done); `force: true` creates a separate task, linked related_to the candidates.",
+      "also reopens it if done); `force: true` creates a separate task, linked related_to the candidates. " +
+      "A task must link to an existing concept (a relation or a wiki-link): otherwise it is refused with " +
+      "suggested concepts and the relation each would use, unless one suggestion is a clear match, which " +
+      "is linked and reported as `autoLinked`. `force` does not lift this.",
     inputSchema: createTaskInputSchema,
     outputSchema: createTaskOutputSchema,
     annotations: ADDITIVE_WRITE_TOOL,

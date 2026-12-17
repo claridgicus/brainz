@@ -73,7 +73,7 @@ describe("createApi", () => {
   });
 
   it("reads the keyword-index mode from the stats response header", async () => {
-    const stats = { concepts: 2, edges: 1, products: [], tags: [], byType: {}, onboarded: false, openTasks: 0, embeddings: "unavailable" };
+    const stats = { concepts: 2, edges: 1, products: [], tags: [], byType: {}, onboarded: false, openTasks: 0, orphans: 0, orphanIds: [], embeddings: "unavailable" };
     const api = createApi(
       fetchStub(() => jsonResponse(200, stats, { "x-brainz-keyword-index": "like" })),
     );
@@ -94,5 +94,14 @@ describe("autoSlug", () => {
   it("derives the same slug the server would", () => {
     expect(autoSlug("Acme CRM")).toBe("acme-crm");
     expect(autoSlug("  Weird -- Name!! ")).toBe(autoSlug("Weird -- Name!!"));
+  });
+});
+
+describe("ApiError", () => {
+  it("shows a refusal's error line and keeps its conflict JSON as detail", async () => {
+    const e = new ApiError('"zebra" would be linked to nothing\n{"conflict":"unlinked","error":"x","suggestions":[]}', 409);
+    expect(e.message).toBe('"zebra" would be linked to nothing');
+    expect(e.detail).toMatchObject({ conflict: "unlinked" });
+    expect(new ApiError("plain", 400).detail).toBeUndefined();
   });
 });

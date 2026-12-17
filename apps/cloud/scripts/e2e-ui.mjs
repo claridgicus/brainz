@@ -63,7 +63,17 @@ async function burndownJourney(vaultId, task) {
   const today = new Date().toISOString().slice(0, 10);
   const end = new Date(Date.now() + 9 * 86_400_000).toISOString().slice(0, 10);
   const it = await api("POST", `/api/vaults/${vaultId}/concepts`, {
-    body: { id: "sprint-1", title: "Sprint 1", type: "iteration", startDate: today, endDate: end, body: "First sprint." },
+    // Every new concept links to an existing one (the orphan guard); related_to
+    // is no membership, so burndown scopes and the feature tree ignore it.
+    body: {
+      id: "sprint-1",
+      title: "Sprint 1",
+      type: "iteration",
+      startDate: today,
+      endDate: end,
+      body: "First sprint.",
+      relations: { related_to: ["auth-system"] },
+    },
   });
   step(
     "create an iteration with dates → 201",
@@ -79,7 +89,7 @@ async function burndownJourney(vaultId, task) {
   // other part_of (auth-system) must survive even though the request names
   // only the iteration.
   await api("POST", `/api/vaults/${vaultId}/concepts`, {
-    body: { id: "sprint-0", title: "Sprint 0", type: "iteration", startDate: today, endDate: end, body: "" },
+    body: { id: "sprint-0", title: "Sprint 0", type: "iteration", startDate: today, endDate: end, body: "", relations: { related_to: ["auth-system"] } },
   });
   const swap = await api("POST", `/api/vaults/${vaultId}/concepts/${task.id}/membership`, {
     body: { type: "iteration", target: "sprint-0" },
@@ -118,7 +128,7 @@ async function burndownJourney(vaultId, task) {
   // milestone their velocity rows share a start date, which once crashed the
   // panel with a duplicate {#each} key.
   await api("POST", `/api/vaults/${vaultId}/concepts`, {
-    body: { id: "release-1", title: "Release 1", type: "milestone", endDate: end, body: "" },
+    body: { id: "release-1", title: "Release 1", type: "milestone", endDate: end, body: "", relations: { related_to: ["auth-system"] } },
   });
   const parents = await Promise.all(
     ["sprint-0", "sprint-1"].map((id) =>
@@ -225,6 +235,12 @@ async function burndownJourney(vaultId, task) {
     setValue("#bd-title", "Sprint 2");
     setValue("#bd-start", new Date().toISOString().slice(0, 10));
     setValue("#bd-end", new Date(Date.now() + 13 * 86_400_000).toISOString().slice(0, 10));
+    // A new concept must link to the graph (the orphan guard): file it under
+    // the milestone (the form's only link; a select's bind:value reads change).
+    agentBrowser([
+      "eval",
+      `(() => { const el = document.querySelector('#bd-parent'); if (!el) return 'no milestone picker'; el.value = 'release-1'; el.dispatchEvent(new Event('change', { bubbles: true })); return el.value; })()`,
+    ]);
     agentBrowser(["click", ".draft button[type=submit]"]);
     let created = { status: 0, json: null };
     const savedDeadline = Date.now() + BROWSER_DEADLINE_MS;
@@ -242,6 +258,27 @@ async function burndownJourney(vaultId, task) {
       `status ${created.status} ${created.json?.startDate} → ${created.json?.endDate}`,
     );
 
+    // A new milestone (no milestone parent exists for it) relates to a concept
+    // through the form's "Relates to" picker (the orphan guard refuses one linked to nothing).
+    agentBrowser(["click", '[data-testid="new-milestone"]']);
+    const msForm = await browserUntil(`!!document.querySelector('#bd-title') && !!document.querySelector('#bd-link')`);
+    step("browser: the milestone form offers a Relates to picker", msForm !== null, msForm === null ? browserDiagnostics() : "");
+    setValue("#bd-title", "Q1 launch");
+    setValue("#bd-end", new Date(Date.now() + 60 * 86_400_000).toISOString().slice(0, 10));
+    agentBrowser([
+      "eval",
+      `(() => { const el = document.querySelector('#bd-link'); el.value = 'auth-system'; el.dispatchEvent(new Event('change', { bubbles: true })); return el.value; })()`,
+    ]);
+    agentBrowser(["click", ".draft button[type=submit]"]);
+    let milestone = { status: 0, json: null };
+    const msDeadline = Date.now() + BROWSER_DEADLINE_MS;
+    while (Date.now() < msDeadline) {
+      milestone = await api("GET", `/api/vaults/${vaultId}/concepts/q1-launch`);
+      if (milestone.status === 200) break;
+      await sleep(500);
+    }
+    step("browser: a new milestone saves linked to the concept it relates to", milestone.status === 200, `status ${milestone.status}`);
+
     // The milestone with two same-day iterations renders both velocity rows
     // after hydration (a duplicate key would throw and leave the page broken).
     agentBrowser(["open", `${BASE}/v/ui-vault/burndown?scope=release-1`]);
@@ -257,8 +294,10 @@ async function burndownJourney(vaultId, task) {
 
 async function epicJourney(vaultId) {
   const mk = (body) => api("POST", `/api/vaults/${vaultId}/concepts`, { body });
-  const e1 = await mk({ id: "checkout-epic", title: "Checkout v2", type: "epic", body: "An epic." });
-  await mk({ id: "platform-epic", title: "Platform", type: "epic", body: "Another epic." });
+  // Each new concept links to an existing one (the orphan guard); related_to
+  // is no membership, so the epics stay roots of the feature tree.
+  const e1 = await mk({ id: "checkout-epic", title: "Checkout v2", type: "epic", body: "An epic.", relations: { related_to: ["auth-system"] } });
+  await mk({ id: "platform-epic", title: "Platform", type: "epic", body: "Another epic.", relations: { related_to: ["auth-system"] } });
   await mk({ id: "pay-button", title: "Pay button", type: "feature", body: "", relations: { part_of: ["checkout-epic"] } });
   step("create an epic → 201 typed epic", e1.status === 201 && e1.json?.type === "epic", `status ${e1.status} ${e1.json?.type}`);
   const direct = await api("POST", `/api/vaults/${vaultId}/tasks`, {
@@ -293,8 +332,11 @@ async function epicJourney(vaultId) {
     h.includes('aria-label="Epic: Checkout v2"') && h.includes('aria-label="Epic: Platform"') && h.includes('aria-label="Epic: No epic"'),
   );
   step(
-    "epic board SSR: each lane keeps its open/taken/done columns",
-    h.includes('aria-label="Checkout v2 · open"') && h.includes('aria-label="Checkout v2 · taken"') && h.includes('aria-label="Checkout v2 · done"'),
+    "epic board SSR: each lane keeps its open/taken columns; done is hidden until Show done",
+    h.includes('aria-label="Checkout v2 · open"') &&
+      h.includes('aria-label="Checkout v2 · taken"') &&
+      !h.includes('aria-label="Checkout v2 · done"') &&
+      h.includes('data-testid="show-done-toggle"'),
   );
   // Both the direct task and the one under the epic's feature count (closure).
   step("epic board SSR: the lane roll-up counts inherited tasks (0/2 done)", /0\/2<\/strong>/.test(h));
@@ -723,7 +765,7 @@ async function featuresEmptyStartSteps() {
     );
     step("browser: an empty vault's features tab hydrates with the empty state", ready !== null, ready === null ? browserDiagnostics() : "");
     if (ready === null) return;
-    const task = await api("POST", `/api/vaults/${vaultId}/tasks`, { body: { title: "First task", body: "x" } });
+    const task = await api("POST", `/api/vaults/${vaultId}/tasks`, { body: { title: "First task", body: "x", force: true } });
     step("create the first task → 201", task.status === 201, `status ${task.status}`);
     const appeared = await browserUntil(`!!document.querySelector('svg.tree [data-id]')`);
     step("browser: polling renders the tree once the first task exists", appeared !== null, appeared === null ? browserDiagnostics() : "");
@@ -1303,6 +1345,7 @@ async function main() {
         title: "Ship the board",
         body: "Build the Kanban view.",
         tags: ["high"],
+        domain: "auth-system",
         codeAreas: ["apps/cloud/src/routes/(app)/v/[slug]/board/**"],
       },
     });
@@ -1310,8 +1353,11 @@ async function main() {
     const board = await page("/v/ui-vault/board");
     step("/v/ui-vault/board → 200", board.status === 200, `status ${board.status}`);
     step(
-      "board SSR renders the Open · Taken · Done columns",
-      board.html.includes(">open<") && board.html.includes(">taken<") && board.html.includes(">done<"),
+      "board SSR renders the Open · Taken columns (Done hidden until Show done) and the orphan/done toggles",
+      board.html.includes(">open<") &&
+        board.html.includes(">taken<") &&
+        board.html.includes('data-testid="show-done-toggle"') &&
+        board.html.includes('data-testid="orphans-toggle"'),
     );
     step("board SSR renders the task card", board.html.includes("Ship the board"));
     step("board SSR carries the group-by control", board.html.includes("Group by"));

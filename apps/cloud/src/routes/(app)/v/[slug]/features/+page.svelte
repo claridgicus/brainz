@@ -19,11 +19,13 @@
 		cullLayout,
 		defaultExpanded,
 		expandableIds,
+		hideDoneTasks,
 		layoutTree,
 		linkPath,
 	} from "$lib/feature-tree";
 	import ConceptPanel from "$lib/components/ConceptPanel.svelte";
 	import Mark from "$lib/components/Mark.svelte";
+	import { usePrefs } from "$lib/prefs";
 	import { onMount } from "svelte";
 	import { hasTaskMiss, titleForIn } from "../board/board-lanes";
 
@@ -42,7 +44,22 @@
 	const titleFor = (id: string): string => titleForIn(graph, id);
 
 	// ------------------------------------------------------------ the tree
-	const tree = $derived(buildFeatureTree(graph, tasks));
+	// The roll-ups ("done/total") need every task, so the pile and the graph are
+	// always loaded with done tasks; done task leaves are only drawn with
+	// "Show done" on (an account view preference, per vault).
+	const prefs = usePrefs();
+	// svelte-ignore state_referenced_locally
+	let showDone = $state(prefs.get("features.showDone", vault.id) === true);
+	$effect.pre(() => {
+		showDone = prefs.get("features.showDone", vault.id) === true;
+	});
+	function toggleDone() {
+		showDone = !showDone;
+		if (showDone) prefs.set("features.showDone", true, vault.id);
+		else prefs.remove("features.showDone", vault.id);
+	}
+	const fullTree = $derived(buildFeatureTree(graph, tasks));
+	const tree = $derived(showDone ? fullTree : hideDoneTasks(fullTree));
 	let orientation = $state<Orientation>("tb");
 	// Deep levels start collapsed so a big vault opens small; nodes that
 	// appear later start collapsed too.
@@ -157,7 +174,7 @@
 		if (graphInFlight) return;
 		graphInFlight = true;
 		try {
-			const next = await api.graph(vault.id);
+			const next = await api.graph(vault.id, { includeDone: true });
 			if (JSON.stringify(next) !== JSON.stringify(graph)) graph = next;
 		} catch {
 			/* keep the last good graph */
@@ -167,7 +184,7 @@
 	}
 	async function poll() {
 		try {
-			const next = await api.listTasks(vault.id);
+			const next = await api.listTasks(vault.id, { includeDone: true });
 			if (JSON.stringify(next) !== JSON.stringify(tasks)) tasks = next;
 		} catch {
 			/* keep the last good pile */
@@ -321,6 +338,16 @@
 			<button type="button" class="chip" disabled={!hydrated} onclick={expandAll}>Expand all</button>
 			<button type="button" class="chip" disabled={!hydrated} onclick={collapseAll}>Collapse all</button>
 			<button type="button" class="chip" disabled={!hydrated} onclick={() => fit()}>Fit</button>
+			<button
+				type="button"
+				class="chip"
+				class:on={showDone}
+				aria-pressed={showDone}
+				disabled={!hydrated}
+				onclick={toggleDone}
+				title="Show done tasks in the tree (progress always counts them)"
+				data-testid="show-done-toggle">Show done</button
+			>
 		</div>
 		<ul class="legend" aria-label="Node states">
 			{#each LEGEND as st (st)}

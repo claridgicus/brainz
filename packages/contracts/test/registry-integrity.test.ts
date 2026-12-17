@@ -125,6 +125,8 @@ const OUTPUT_SAMPLES: Record<AnyToolName, unknown> = {
     byType: { feature: 2 },
     onboarded: true,
     openTasks: 1,
+    orphans: 0,
+    orphanIds: [],
     embeddings: "ready",
   },
   onboard: { onboarded: false, conceptCount: 4, byType: { feature: 2 } },
@@ -612,6 +614,8 @@ describe("CLI --json schemas round-trip", () => {
       byType: { decision: 3 },
       onboarded: false,
       openTasks: 0,
+      orphans: 0,
+      orphanIds: [],
       embeddingStatus: "unavailable",
     };
     expect(cliReindexJsonSchema.parse(payload)).toEqual(payload);

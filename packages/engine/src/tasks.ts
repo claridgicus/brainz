@@ -40,3 +40,19 @@ export function createTaskRelations(links: CreateTaskLinks): Record<string, stri
   if (links.governedBy && links.governedBy.length > 0) relations.governed_by = links.governedBy;
   return Object.keys(relations).length > 0 ? relations : undefined;
 }
+
+/**
+ * Done tasks are hidden by default (SPEC.md "Done tasks are hidden"): whether
+ * a concept is one.
+ */
+export function isDoneTask(c: { type: string; taskStatus?: string | null }): boolean {
+  return c.type === "task" && c.taskStatus === "done";
+}
+
+/**
+ * Whether a read surface shows done tasks: only when the caller asks, with
+ * `includeDone: true` or by filtering on `taskStatus: "done"`.
+ */
+export function showsDone(args: { includeDone?: boolean; taskStatus?: string }): boolean {
+  return args.includeDone === true || args.taskStatus === "done";
+}

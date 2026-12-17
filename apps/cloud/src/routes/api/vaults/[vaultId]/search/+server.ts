@@ -16,6 +16,8 @@ export const GET = guarded(async (event) => {
     product: q.product,
     limit: q.limit,
     notAccessedSince: q.notAccessedSince,
+    // Done tasks are hidden unless asked for (SPEC.md "Done tasks are hidden").
+    hideDone: q.includeDone !== true,
   });
   return json(result);
 });

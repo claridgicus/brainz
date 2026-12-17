@@ -19,6 +19,8 @@ import {
   sessionInstructions,
   syncPlaybook,
   TASK_COMPLETE_REMINDER,
+  createTaskResultFields,
+  showsDone,
   BurndownInputError,
   UnknownScopeError,
   DECISION_FLOW_CONTEXT_TASKS,
@@ -181,9 +183,10 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
     accessedBy?.trim() || server.server.getClientVersion()?.name?.trim() || "local";
 
   const handlers: ToolHandlers = {
-    search_concepts: async ({ query, mode, product, tags, type, limit, notAccessedSince }) =>
+    search_concepts: async ({ query, mode, product, tags, type, limit, notAccessedSince, includeDone }) =>
       guarded(async () => {
-        const hits = await vault.search({ query, mode, product, tags, type, limit, notAccessedSince });
+        const hideDone = !showsDone({ includeDone });
+        const hits = await vault.search({ query, mode, product, tags, type, limit, notAccessedSince, hideDone });
         const notice = nudgeNotice();
         return ok({
           // Nudge, not a wall: un-onboarded → onboarding nudge; stale → sync nudge.
@@ -248,7 +251,7 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
         });
       }),
 
-    get_context: async ({ query, ids, product, depth, tokenBudget, accessedBy }) =>
+    get_context: async ({ query, ids, product, depth, tokenBudget, accessedBy, includeDone }) =>
       guarded(async () => {
         if (!query && (!ids || ids.length === 0)) {
           return fail("get_context requires at least one of `query` or `ids`");
@@ -269,7 +272,14 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
           (cid) => vault.getConcept(cid)?.title,
           tokenBudget ?? 4000,
         );
-        const bundle = await vault.assembleContext({ query, ids, product, depth, tokenBudget: fit.remaining });
+        const bundle = await vault.assembleContext({
+          query,
+          ids,
+          product,
+          depth,
+          tokenBudget: fit.remaining,
+          hideDone: !showsDone({ includeDone }),
+        });
         // Every concept the briefing actually returned counts as accessed.
         vault.recordAccess(
           bundle.included.map((c) => c.id),
@@ -337,15 +347,24 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
         return ok({
           ...compactMeta(saved),
           filePath: saved.filePath,
-          ...(nudge.warning !== undefined ? { warning: nudge.warning, suggestedScopes: nudge.suggestedScopes ?? [] } : {}),
+          ...(nudge.warning !== undefined
+            ? {
+                warning: nudge.warning,
+                ...(nudge.suggestedLinks
+                  ? { suggestedLinks: nudge.suggestedLinks }
+                  : { suggestedScopes: nudge.suggestedScopes ?? [] }),
+              }
+            : {}),
+          ...(saved.autoLinked ? { autoLinked: saved.autoLinked } : {}),
         });
       }),
 
-    delete_concept: async ({ id }) =>
+    delete_concept: async ({ id, reparentTo }) =>
       guarded(async () => {
         // Idempotent: deleting a missing id is a no-op success (deleted:false).
-        const { deleted } = await vault.deleteConcept(id);
-        return ok({ deleted, id });
+        // A delete that would orphan a neighbour is refused unless reparentTo.
+        const { deleted, reparented } = await vault.deleteConcept(id, reparentTo ? { reparentTo } : {});
+        return ok({ deleted, id, ...(reparented ? { reparented } : {}) });
       }),
 
     link_concepts: async ({ from, to, relation }) =>
@@ -354,9 +373,10 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
         return ok({ ok: true, from, to, relation });
       }),
 
-    list_concepts: async ({ product, type, tag, notAccessedSince }) =>
+    list_concepts: async ({ product, type, tag, notAccessedSince, taskStatus, includeDone }) =>
       guarded(() => {
-        const concepts = vault.listConcepts({ product, type, tag, notAccessedSince });
+        const hideDone = !showsDone({ includeDone, taskStatus });
+        const concepts = vault.listConcepts({ product, type, tag, notAccessedSince, taskStatus, hideDone });
         return ok({ count: concepts.length, concepts: concepts.map(compactMeta) });
       }),
 
@@ -606,7 +626,7 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
         return ok(await status());
       }),
 
-    list_tasks: async ({ taskStatus, domain }) =>
+    list_tasks: async ({ taskStatus, domain, includeDone }) =>
       guarded(() => {
         const edges = vault.edges();
         const domainOf = (id: string): string[] =>
@@ -616,6 +636,8 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
           .filter((m) => {
             const status = m.taskStatus ?? "open";
             if (taskStatus && status !== taskStatus) return false;
+            // No status asked: open and taken only, unless includeDone (SPEC.md "Done tasks are hidden").
+            if (!taskStatus && status === "done" && includeDone !== true) return false;
             if (domain && !domainOf(m.id).includes(domain)) return false;
             return true;
           })
@@ -779,9 +801,7 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
           ...(saved.createdAt !== undefined ? { createdAt: saved.createdAt } : {}),
           ...(saved.updatedAt !== undefined ? { updatedAt: saved.updatedAt } : {}),
           filePath: saved.filePath,
-          resolution: outcome.resolution,
-          ...(outcome.reopened !== undefined ? { reopened: outcome.reopened } : {}),
-          ...(outcome.relatedTo !== undefined ? { relatedTo: outcome.relatedTo } : {}),
+          ...createTaskResultFields(outcome),
         });
       }),
   };

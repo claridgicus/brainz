@@ -70,9 +70,15 @@ export interface SupportVault {
     type: "task";
     tags: string[];
     taskStatus?: "open";
+    relations?: Record<string, string[]>;
   }): Promise<unknown>;
   reopenTask(args: { id: string }): Promise<unknown>;
+  /** Create a system concept if it is missing (past the orphan guard, logged; server-side only). */
+  ensureSystemConcept(input: { id: string; title: string; type: string; body: string }): Promise<unknown>;
 }
+
+/** The domain every support task is part_of, so none is an orphan (SPEC.md "Orphan guard"). */
+export const SUPPORT_INBOX_ID = "support-inbox";
 
 export type SupportEnv = Pick<CloudEnv, "SUPPORT_VAULT_ID" | "SUPPORT_ESCALATE_TO" | "SUPPORT_MAIL"> & {
   DB: D1Like;
@@ -256,6 +262,12 @@ async function writeTask(
     }
   }
   const id = supportTaskId(msg.subject, msg.messageId, now);
+  await vault.ensureSystemConcept({
+    id: SUPPORT_INBOX_ID,
+    title: "Support inbox",
+    type: "domain",
+    body: "Inbound support email. Each thread is a task part_of this domain.",
+  });
   await vault.upsertConcept({
     id,
     title: oneLine(msg.subject || `Message from ${msg.from}`, 200),
@@ -263,6 +275,7 @@ async function writeTask(
     taskStatus: "open",
     body: newTaskBody(msg, classification, now, opts),
     tags: taskTags([], classification, opts.escalated),
+    relations: { part_of: [SUPPORT_INBOX_ID] },
   });
   return id;
 }

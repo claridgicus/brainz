@@ -13,5 +13,8 @@ export const POST = guarded(async (event) => {
   }
   const client = vaultClient(requirePlatform(event).env.VAULT_DO, vault.id);
   // The returned concepts record an access (SPEC.md "Last accessed").
-  return json(await client.context({ ...input, accessedBy: input.accessedBy?.trim() || accessor }));
+  const { includeDone, ...rest } = input;
+  return json(
+    await client.context({ ...rest, hideDone: includeDone !== true, accessedBy: input.accessedBy?.trim() || accessor }),
+  );
 });

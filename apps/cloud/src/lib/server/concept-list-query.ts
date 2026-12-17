@@ -6,7 +6,7 @@
  * concept-list-query.test.ts. Uses the full 10-type ontology via
  * conceptTypeSchema, matching upsert / MCP list_concepts / REST search.
  */
-import { conceptTypeSchema } from "@brainz/contracts";
+import { conceptTypeSchema, queryBoolSchema, taskStatusSchema } from "@brainz/contracts";
 import { z } from "zod";
 
 export const listQuerySchema = z.object({
@@ -17,4 +17,8 @@ export const listQuerySchema = z.object({
   tag: z.string().optional(),
   /** Only concepts not accessed since then (ISO day/date-time or "30d"; SPEC.md "Last accessed"). */
   notAccessedSince: z.string().optional(),
+  /** Only tasks in this state ("done" lists the done tasks, hidden otherwise). */
+  taskStatus: taskStatusSchema.optional(),
+  /** Include done tasks (hidden by default; SPEC.md "Done tasks are hidden"). */
+  includeDone: queryBoolSchema.optional(),
 });

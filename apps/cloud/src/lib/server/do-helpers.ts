@@ -7,6 +7,7 @@
  */
 import type { GraphNode, GraphPayload, ToolConceptMeta } from "@brainz/contracts";
 import type { ConceptMeta, Edge } from "@brainz/engine";
+import { findOrphansFromEdges, isDoneTask } from "@brainz/engine";
 
 /** Synthetic filePath for engine types / MCP outputs — the cloud has no files. */
 export function syntheticFilePath(id: string): string {
@@ -227,3 +228,26 @@ export function buildGraphPayload(concepts: ConceptMeta[], edges: Edge[]): Graph
 
 /** Header every Worker → DO call carries, so the DO knows which vault (and owner) it is. */
 export const VAULT_ID_HEADER = "x-brainz-vault-id";
+
+/**
+ * The graph payload as GET …/graph serves it: done tasks and every edge
+ * touching one are left out unless `includeDone` (SPEC.md "Done tasks are
+ * hidden"), and each orphan (no edge to another existing concept in the FULL
+ * graph) carries `orphan: true` for the "Show orphans"
+ * filter (SPEC.md "Orphan guard").
+ */
+export function graphPayloadFor(concepts: ConceptMeta[], edges: Edge[], includeDone: boolean): GraphPayload {
+  const orphans = new Set(findOrphansFromEdges(concepts, edges));
+  let shown = concepts;
+  let shownEdges = edges;
+  if (!includeDone) {
+    const done = new Set(concepts.filter(isDoneTask).map((c) => c.id));
+    if (done.size > 0) {
+      shown = concepts.filter((c) => !done.has(c.id));
+      shownEdges = edges.filter((e) => !done.has(e.from) && !done.has(e.to));
+    }
+  }
+  const payload = buildGraphPayload(shown, shownEdges);
+  if (orphans.size === 0) return payload;
+  return { ...payload, nodes: payload.nodes.map((n) => (orphans.has(n.id) ? { ...n, orphan: true as const } : n)) };
+}

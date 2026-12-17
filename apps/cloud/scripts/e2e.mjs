@@ -45,6 +45,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import {
   createTaskConflictSchema,
+  orphanAttachReportSchema,
   BUILTIN_CONCEPT_TYPES,
   apiKeyCreateResponseSchema,
   oauthAuthorizationServerMetadataSchema,
@@ -499,7 +500,8 @@ async function main() {
       JSON.stringify(leadScoring.json?.codeAreas),
     );
     const domainRes = await api("POST", `/api/vaults/${vaultId}/concepts`, {
-      body: { id: "crm-domain", title: "CRM", type: "domain", body: "The CRM product area." },
+      // Linked to an existing concept: the orphan guard refuses a new concept linked to nothing.
+      body: { id: "crm-domain", title: "CRM", type: "domain", body: "The CRM product area.", relations: { related_to: ["lead-scoring"] } },
     });
     step("new ontology type `domain` accepted", domainRes.status === 201, `status ${domainRes.status}`);
 
@@ -515,7 +517,7 @@ async function main() {
 
     const stats = await api("GET", `/api/vaults/${vaultId}/stats`);
     assertParse(statsResponseSchema, stats.json, "stats parses with contract schema");
-    step("stats counts 4 concepts / 4 edges", stats.json?.concepts === 4 && stats.json?.edges === 4,
+    step("stats counts 4 concepts / 5 edges", stats.json?.concepts === 4 && stats.json?.edges === 5,
       `concepts=${stats.json?.concepts} edges=${stats.json?.edges}`);
     step("stats reports onboarded: false pre-onboarding", stats.json?.onboarded === false);
     const keywordIndex = stats.headers.get("x-brainz-keyword-index");
@@ -605,7 +607,7 @@ async function main() {
 
     // upsert a concept with the custom type → it survives (registry-valid)
     const customConcept = await api("POST", `/api/vaults/${vaultId}/concepts`, {
-      body: { id: "risky-thing", title: "Risky thing", body: "A risk.\n", type: "risk-item" },
+      body: { id: "risky-thing", title: "Risky thing", body: "A risk.\n", type: "risk-item", relations: { related_to: ["auth-system"] } },
     });
     step(
       "concept with custom type keeps type 'risk-item'",
@@ -614,7 +616,7 @@ async function main() {
     );
     // unknown type → falls back to concept
     const unknownConcept = await api("POST", `/api/vaults/${vaultId}/concepts`, {
-      body: { id: "mystery-thing", title: "Mystery", body: "Unknown.\n", type: "totally-made-up" },
+      body: { id: "mystery-thing", title: "Mystery", body: "Unknown.\n", type: "totally-made-up", relations: { related_to: ["auth-system"] } },
     });
     step(
       "unknown type falls back to 'concept'",
@@ -1025,6 +1027,7 @@ async function main() {
       arguments: {
         title: "E2E task: wire billing",
         body: "Handle Stripe events. Relates to [[lead-scoring]].",
+        domain: "billing",
         tags: ["high"],
         codeAreas: ["apps/billing/src/**"],
       },
@@ -1093,7 +1096,7 @@ async function main() {
       `status ${feedHead.status}`,
     );
     const laneTask = JSON.parse(
-      (await mcp.callTool({ name: "create_task", arguments: { title: "E2E lane task", body: "x", tags: ["ready"] } })).content[0].text,
+      (await mcp.callTool({ name: "create_task", arguments: { title: "E2E lane task", body: "x", tags: ["ready"], domain: "crm-domain" } })).content[0].text,
     );
     await mcp.callTool({ name: "take_task", arguments: { id: laneTask.id, takenBy: "e2e:lane" } });
     const lanePut = await api("PUT", `/api/vaults/${vaultId}/tasks/${laneTask.id}/lane`, {
@@ -1214,14 +1217,51 @@ async function main() {
       `status ${guard.status}`,
     );
 
-    // task REST surface: GET /tasks lists task metas (session cookie)
-    const tasksRest = await api("GET", `/api/vaults/${vaultId}/tasks`);
+    // Orphan guard (SPEC.md "Orphan guard"): an unlinked task is refused with suggestions.
+    const restUnlinked = await api("POST", `/api/vaults/${vaultId}/tasks`, {
+      body: { title: "E2E zebra quokka chore", body: "Nothing links this." },
+    });
     step(
-      "REST GET /tasks lists the task (now done) with its task fields",
+      "REST POST /tasks with no relation → 409 with the unlinked conflict",
+      restUnlinked.status === 409 &&
+        createTaskConflictSchema.safeParse(restUnlinked.json).success &&
+        restUnlinked.json.conflict === "unlinked",
+      `status ${restUnlinked.status} ${restUnlinked.text?.slice(0, 200)}`,
+    );
+    const restUnlinkedConcept = await api("POST", `/api/vaults/${vaultId}/concepts`, {
+      body: { id: "zebra-quokka-note", title: "Zebra quokka note", body: "Nothing links this either." },
+    });
+    step(
+      "REST POST /concepts of a new concept linked to nothing → 409 \"would be linked to nothing\"",
+      restUnlinkedConcept.status === 409 &&
+        typeof restUnlinkedConcept.json?.error === "string" &&
+        restUnlinkedConcept.json.error.includes("would be linked to nothing"),
+      `status ${restUnlinkedConcept.status} ${restUnlinkedConcept.text?.slice(0, 200)}`,
+    );
+    const orphanPreview = await api("POST", `/api/vaults/${vaultId}/orphans/attach`, { body: { dryRun: true } });
+    step(
+      "REST POST /orphans/attach {dryRun} previews the backfill (parses w/ contract schema)",
+      orphanPreview.status === 200 &&
+        orphanAttachReportSchema.safeParse(orphanPreview.json).success &&
+        orphanPreview.json.dryRun === true,
+      `status ${orphanPreview.status} ${orphanPreview.text?.slice(0, 200)}`,
+    );
+
+    // task REST surface: GET /tasks lists task metas (session cookie); done
+    // tasks only with includeDone (SPEC.md "Done tasks are hidden").
+    const tasksRest = await api("GET", `/api/vaults/${vaultId}/tasks?includeDone=true`);
+    step(
+      "REST GET /tasks?includeDone=true lists the task (now done) with its task fields",
       tasksRest.status === 200 &&
         Array.isArray(tasksRest.json?.tasks) &&
         tasksRest.json.tasks.some((t) => t.id === taskId && t.taskStatus === "done"),
       `status ${tasksRest.status}`,
+    );
+    const tasksDefault = await api("GET", `/api/vaults/${vaultId}/tasks`);
+    step(
+      "REST GET /tasks hides done tasks by default",
+      tasksDefault.status === 200 && !tasksDefault.json.tasks.some((t) => t.taskStatus === "done"),
+      `status ${tasksDefault.status}`,
     );
     const openTasksRest = await api("GET", `/api/vaults/${vaultId}/tasks?taskStatus=open`);
     step(
@@ -2318,7 +2358,7 @@ async function main() {
     );
     const editorUpsert = await api("POST", `/api/vaults/${vaultId}/concepts`, {
       jar: editor2Jar,
-      body: { id: "editor-written-note", title: "Editor note", body: "written by the invited editor" },
+      body: { id: "editor-written-note", title: "Editor note", body: "written by the invited editor", relations: { related_to: ["auth-system"] } },
     });
     step("editor CAN upsert concepts via session → 201", editorUpsert.status === 201, `status ${editorUpsert.status}`);
     for (const [method, p, body, label] of [
@@ -2360,7 +2400,7 @@ async function main() {
     const promotedWrite = await fetch(`${BASE}/api/vaults/${vaultId}/concepts`, {
       method: "POST",
       headers: { origin: BASE, "content-type": "application/json", cookie: cookieHeader(colleagueJar) },
-      body: JSON.stringify({ title: "Promoted note", body: "the promoted member can write now" }),
+      body: JSON.stringify({ title: "Promoted note", body: "the promoted member can write now", relations: { related_to: ["auth-system"] } }),
     });
     step("the promoted member can write immediately → 201", promotedWrite.status === 201, `status ${promotedWrite.status}`);
     const demoteColleague = await api("PATCH", `/api/vaults/${vaultId}/members/${colleagueUserId}`, {

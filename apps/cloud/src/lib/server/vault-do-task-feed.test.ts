@@ -99,7 +99,8 @@ describe("VaultDO task feed", () => {
     await vault.upsertConcept({ id: "e1", title: "E1", body: "", type: "epic" });
     await vault.upsertConcept({ id: "f1", title: "F1", body: "", type: "feature", relations: { part_of: ["e1"] } });
     await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task", relations: { realizes: ["f1"] } });
-    await vault.upsertConcept({ id: "t2", title: "T2", body: "", type: "task", tags: ["ready"] });
+    // Orphan guard: t2 needs an edge, but not one that puts it in e1.
+    await vault.upsertConcept({ id: "t2", title: "T2", body: "", type: "task", tags: ["ready"], relations: { related_to: ["t1"] } });
     expect(new Set(vault.taskFeed({ epic: "e1" }).events.map((e) => e.task))).toEqual(new Set(["t1"]));
     expect(new Set(vault.taskFeed({ tags: ["ready"] }).events.map((e) => e.task))).toEqual(new Set(["t2"]));
     // Dropping the tag still reaches a tag-filtered reader.
@@ -112,7 +113,8 @@ describe("VaultDO task feed", () => {
   it("fans decision edits out to the linked tasks", async () => {
     const { vault } = await freshVault();
     await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task" });
-    await vault.upsertConcept({ id: "t2", title: "T2", body: "", type: "task" });
+    // Orphan guard: t2 needs an edge to an existing concept.
+    await vault.upsertConcept({ id: "t2", title: "T2", body: "", type: "task", relations: { related_to: ["t1"] } });
     const c = vault.taskFeed({ since: "now" }).cursor;
     await vault.upsertConcept({ id: "d1", title: "D1", body: "", type: "decision", relations: { governs: ["t1"] } });
     await vault.link({ from: "t2", to: "d1", relation: "governed_by" });
@@ -154,7 +156,7 @@ describe("VaultDO set_lane / clear_lane", () => {
     const lanes = vault.taskFeed({ since: c }).events.filter((e) => e.kind === "lane");
     expect(lanes.map((e) => e.lane?.branch ?? null)).toEqual(["feat", "feat", null]);
     expect(() => vault.setLane({ id: "ghost" })).toThrow(/unknown task/);
-    await vault.upsertConcept({ id: "f1", title: "F1", body: "", type: "feature" });
+    await vault.upsertConcept({ id: "f1", title: "F1", body: "", type: "feature", relations: { related_to: ["t1"] } });
     expect(() => vault.setLane({ id: "f1" })).toThrow(/not a task/);
   });
 });
@@ -235,6 +237,8 @@ describe("VaultDO embedding guard", () => {
       .prepare("SELECT e.hash AS eh, c.hash AS ch FROM embedding e JOIN concept c ON c.id = e.concept_id WHERE e.concept_id = 'a'")
       .get() as { eh: string; ch: string };
     expect(row.eh).toBe(row.ch);
+    // "a" gets a second link, so deleting "b" below leaves it linked (orphan guard).
+    await vault.upsertConcept({ id: "anchor", title: "Anchor", body: "x", relations: { related_to: ["a"] } });
     // And a held embed for a concept deleted meanwhile doesn't recreate its row.
     let releaseGone!: () => void;
     const goneHeld = new Promise<void>((r) => (releaseGone = r));
@@ -242,7 +246,9 @@ describe("VaultDO embedding guard", () => {
       await goneHeld;
       return { data: [[input.text[0]!.length, 1, 0, 0]] };
     };
-    const gone = vault.upsertConcept({ id: "b", title: "B", body: "soon gone" });
+    // Linked to "a" so it isn't an orphan, and "a" keeps another link once
+    // "b" is deleted (SPEC.md "Orphan guard").
+    const gone = vault.upsertConcept({ id: "b", title: "B", body: "soon gone", relations: { related_to: ["a"] } });
     await new Promise((r) => setTimeout(r, 20));
     vault.deleteConcept("b");
     releaseGone();
@@ -276,7 +282,7 @@ describe("VaultDO writes are one transaction with their history", () => {
     await vault.upsertConcept({ id: "old", title: "Old", body: "", type: "task", taskStatus: "done", doneAt: "2026-01-01T00:00:00.000Z" });
     fake.db.exec(`DELETE FROM task_event`); // a task from before the history table
     // A later event, so the head isn't an emptied (pruned-looking) table.
-    await vault.upsertConcept({ id: "other", title: "Other", body: "", type: "task" });
+    await vault.upsertConcept({ id: "other", title: "Other", body: "", type: "task", relations: { related_to: ["old"] } });
     const c = vault.taskFeed({ since: "now" }).cursor;
     vault.reopenTask({ id: "old" });
     expect(kinds(vault.taskFeed({ since: c }))).toEqual(["old:reopened"]);
@@ -286,8 +292,10 @@ describe("VaultDO writes are one transaction with their history", () => {
 
   it("clearing a lane or deleting its task drops machine, worktree and terminal from its lane history", async () => {
     const { vault } = await freshVault();
-    await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task" });
-    await vault.upsertConcept({ id: "t2", title: "T2", body: "", type: "task" });
+    // Orphan guard: both tasks hang off a domain, so deleting t2 leaves nothing edgeless.
+    await vault.upsertConcept({ id: "dom", title: "Dom", body: "", type: "domain" });
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task", relations: { part_of: ["dom"] } });
+    await vault.upsertConcept({ id: "t2", title: "T2", body: "", type: "task", relations: { part_of: ["dom"] } });
     const where = { branch: "b", machine: "james-box", worktree: "/home/james/code/x", terminal: "%3", runner: "herdr" };
     vault.setLane({ id: "t1", lane: where });
     vault.setLane({ id: "t2", lane: where });

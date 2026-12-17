@@ -72,6 +72,9 @@ describe("handleInbound", () => {
     expect(task.title).toBe("How do I connect Claude Code?");
     expect(task.taskStatus).toBe("open");
     expect(task.tags.sort()).toEqual(["cat-howto", "inbox", "support"]);
+    // Linked to the support-inbox domain (bootstrapped once), so it is never an orphan.
+    expect((task as { relations?: unknown }).relations).toEqual({ part_of: ["support-inbox"] });
+    expect(vault.system.has("support-inbox")).toBe(true);
     expect(task.body).toContain("ada@example.com");
     expect(forwards).toHaveLength(0);
     const [row] = rows();

@@ -123,6 +123,8 @@ export interface SearchOptions {
   limit?: number; // default 10
   /** Only concepts not accessed since this point (parseNotAccessedSince: ISO day/date-time or "30d"). */
   notAccessedSince?: string;
+  /** Leave done tasks out (read surfaces set it unless the caller asks for them; SPEC.md "Done tasks are hidden"). */
+  hideDone?: boolean;
 }
 
 export interface SearchHit {
@@ -149,6 +151,8 @@ export interface ContextOptions {
   product?: string;
   depth?: number; // default 1
   tokenBudget?: number; // default 4000; approx tokens = chars/4
+  /** Leave done tasks out of the search seeds and the expansion (explicit `ids` are kept). */
+  hideDone?: boolean;
 }
 
 export interface ContextBundle {
@@ -197,4 +201,8 @@ export interface VaultStats {
   onboarded: boolean;
   /** Count of open (untaken) `task`-type concepts. */
   openTasks: number;
+  /** Concepts with no edge to or from another existing concept (SPEC.md "Orphan guard"). */
+  orphans: number;
+  /** Their ids, sorted (at most ORPHAN_LIST_LIMIT). */
+  orphanIds: string[];
 }

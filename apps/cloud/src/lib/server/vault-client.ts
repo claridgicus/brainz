@@ -9,6 +9,7 @@ import type {
   BurndownResult,
   CreateTaskOutcome,
   CreateTaskRequest,
+  OrphanAttachReport,
   TaskGuardSettings,
   DreamDiaryEntry,
   DreamSettingsPatch,
@@ -60,6 +61,9 @@ export interface VaultStatsResult {
   byType: Record<string, number>;
   onboarded: boolean;
   openTasks: number;
+  /** Concepts linked to nothing and their ids (capped). */
+  orphans: number;
+  orphanIds: string[];
   embeddings: "ready" | "unavailable" | "rate-limited";
   keywordIndex: "fts5" | "like";
   /** Start of the last completed dream sweep (null if never). */
@@ -86,8 +90,10 @@ export interface CompleteTaskResult extends DecisionNudge {
 }
 
 export interface VaultClient {
-  upsertConcept(input: UpsertInput): Promise<{ concept: WireConcept } & DecisionNudge>;
-  deleteConcept(id: string): Promise<{ ok: true; deleted: boolean }>;
+  /** Refused (VaultDoError 409, conflict JSON in the message) when it would raise the orphan count. */
+  upsertConcept(input: UpsertInput): Promise<{ concept: WireConcept; autoLinked?: { id: string; relation: string } } & DecisionNudge>;
+  /** Refused (VaultDoError 409) when it would orphan a neighbour, unless `reparentTo`. */
+  deleteConcept(id: string, opts?: { reparentTo?: string }): Promise<{ ok: true; deleted: boolean; reparented?: string[] }>;
   /** With `accessedBy` the read is recorded as an access (SPEC.md "Last accessed"). */
   getConcept(
     id: string,
@@ -97,7 +103,7 @@ export interface VaultClient {
     count: number;
     concepts: ToolConceptMeta[];
   }>;
-  listTasks(filter?: { taskStatus?: TaskStatus; domain?: string }): Promise<{
+  listTasks(filter?: { taskStatus?: TaskStatus; domain?: string; includeDone?: boolean }): Promise<{
     count: number;
     tasks: (ToolConceptMeta & {
       createdAt?: string;
@@ -116,6 +122,10 @@ export interface VaultClient {
   createTask(req: CreateTaskRequest): Promise<CreateTaskOutcome<WireConcept>>;
   taskGuard(): Promise<TaskGuardSettings>;
   configureTaskGuard(patch: Partial<TaskGuardSettings>): Promise<TaskGuardSettings>;
+  /** Server-side only: create a system concept if missing, past the orphan guard (logged). */
+  ensureSystemConcept(input: { id: string; title: string; type: string; body: string }): Promise<{ created: boolean }>;
+  /** The one-off orphan backfill (dryRun writes nothing). */
+  attachOrphans(args: { dryRun?: boolean }): Promise<OrphanAttachReport>;
   setMembership(args: {
     id: string;
     relation?: "part_of" | "realizes" | "any";
@@ -124,7 +134,8 @@ export interface VaultClient {
   }): Promise<{ concept: WireConcept }>;
   search(args: SearchArgs): Promise<{ hits: WireHit[] }>;
   related(args: RelatedArgs): Promise<{ id: string; related: WireRelated[] }>;
-  graph(): Promise<GraphPayload>;
+  /** Done tasks are left out unless includeDone. */
+  graph(opts?: { includeDone?: boolean }): Promise<GraphPayload>;
   listTypes(): Promise<{ types: ConceptTypeEntry[] }>;
   createType(input: ConceptTypeCreateRequest): Promise<{ type: ConceptTypeEntry }>;
   updateType(key: string, patch: ConceptTypeUpdateRequest): Promise<{ type: ConceptTypeEntry }>;
@@ -183,7 +194,7 @@ export function vaultClient(ns: DurableObjectNamespace, vaultId: string): VaultC
 
   return {
     upsertConcept: (input) => call("upsertConcept", input),
-    deleteConcept: (id) => call("deleteConcept", { id }),
+    deleteConcept: (id, opts = {}) => call("deleteConcept", { id, ...opts }),
     getConcept: (id, opts = {}) => call("getConcept", { id, ...opts }),
     list: (filter = {}) => call("list", filter),
     listTasks: (filter = {}) => call("listTasks", filter),
@@ -193,10 +204,12 @@ export function vaultClient(ns: DurableObjectNamespace, vaultId: string): VaultC
     createTask: (req) => call("createTask", req),
     taskGuard: () => call("taskGuard"),
     configureTaskGuard: (patch) => call("configureTaskGuard", patch),
+    attachOrphans: (args) => call("attachOrphans", args),
+    ensureSystemConcept: (input) => call("ensureSystemConcept", input),
     setMembership: (args) => call("setMembership", args),
     search: (args) => call("search", args),
     related: (args) => call("related", args),
-    graph: () => call("graph"),
+    graph: (opts = {}) => call("graph", opts),
     listTypes: () => call("listTypes"),
     createType: (input) => call("createType", input),
     updateType: (key, patch) => call("updateType", { ...patch, key }),
@@ -221,5 +234,20 @@ export function vaultClient(ns: DurableObjectNamespace, vaultId: string): VaultC
     dreamRevert: (id) => call("dreamRevert", { id }),
     dreamConfigure: (patch) => call("dreamConfigure", patch),
     dreamApply: (id, proposals) => call("dreamApply", proposals === undefined ? { id } : { id, proposals }),
+  };
+}
+
+/** The orphan guard's notes on an upsert result, for a REST response (only the ones present). */
+export function guardNotes(n: {
+  autoLinked?: { id: string; relation: string };
+  warning?: string;
+  suggestedLinks?: unknown[];
+  suggestedScopes?: unknown[];
+}): Record<string, unknown> {
+  return {
+    ...(n.autoLinked ? { autoLinked: n.autoLinked } : {}),
+    ...(n.warning !== undefined ? { warning: n.warning } : {}),
+    ...(n.suggestedLinks ? { suggestedLinks: n.suggestedLinks } : {}),
+    ...(n.suggestedScopes ? { suggestedScopes: n.suggestedScopes } : {}),
   };
 }

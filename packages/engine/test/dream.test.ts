@@ -21,7 +21,9 @@ import {
   type DreamLlm,
   type DreamSnapshot,
   type DreamSweepState,
+  hasAttachProposals,
 } from "../src/dream.js";
+import { findOrphans } from "../src/orphans.js";
 
 const T0 = "2026-10-01T00:00:00.000Z";
 const NOW = "2026-10-27T03:00:00.000Z";
@@ -121,7 +123,7 @@ describe("light phase", () => {
     ]);
     expect(state.light.outcomes.map((o) => o.task)).toEqual(["task-rate-limit"]);
     expect(state.light.outcomes[0].outcome).toBe("Signups are capped at 5 per IP per hour.");
-    expect(state.light.orphans).toBe(1); // the task
+    expect(state.light.orphans).toBe(1); // the done task: done tasks count like any concept
     expect(state.light.missingCodeAreas).toBe(3);
   });
 
@@ -355,9 +357,9 @@ describe("per-vault settings", () => {
     expect(s.cadenceHours).toBe(168);
     expect(s.runHourUtc).toBe(23);
     expect(s.mode).toBe("apply");
-    expect(s.phases).toEqual({ merges: true, promotions: true, links: false, contradictions: true });
-    expect(s.thresholds).toEqual({ merge: 0.5, promote: 1, link: 0.75, contradiction: 0.6 });
-    expect(s.caps).toEqual({ maxMerges: 1, maxPromotions: 5, maxLinks: 50, maxContradictions: 3 });
+    expect(s.phases).toEqual({ merges: true, promotions: true, links: false, contradictions: true, attach: true });
+    expect(s.thresholds).toEqual({ merge: 0.5, promote: 1, link: 0.75, contradiction: 0.6, attach: 0.75 });
+    expect(s.caps).toEqual({ maxMerges: 1, maxPromotions: 5, maxLinks: 50, maxContradictions: 3, maxAttach: 20 });
     expect(s.lossRail).toEqual({ maxTouchFraction: 0.2, minTouchAllowance: 3 });
     expect(s.llm).toEqual({ provider: "auto", model: null });
   });
@@ -487,5 +489,174 @@ describe("mergeDreamConcept", () => {
   it("drops an optional field the dream cleared", () => {
     const after = { ...base, takenBy: undefined };
     expect(mergeDreamConcept(base, after, base)).not.toHaveProperty("takenBy");
+  });
+});
+
+describe("attach orphans", () => {
+  /** A vault with a domain, a feature in it, and orphans: one clear match, one ambiguous, one unmatched. */
+  function orphaned(): DreamSnapshot {
+    return {
+      concepts: [
+        concept("billing", { type: "domain", title: "Billing", body: "Invoices and payments.\n" }),
+        concept("auth", { type: "domain", title: "Authentication", body: "Sign-in.\n", relations: { related_to: ["billing"] } }),
+        concept("invoice-pdf", { title: "Invoice PDF", relations: { part_of: ["billing"] } }),
+        concept("billing-retries", { title: "Billing retries", body: "Retry failed billing charges.\n" }),
+        concept("checkout-auth", { title: "Checkout auth", body: "Billing authentication at checkout.\n" }),
+        concept("zebra", { type: "glossary", title: "Zebra", body: "Stripes.\n" }),
+        concept("old-task", { type: "task", taskStatus: "done", title: "Billing retries", body: "Done.\n", relations: { part_of: ["billing"] } }),
+      ],
+    };
+  }
+
+  it("light stages each orphan's one clear match and lists the ambiguous ones", () => {
+    const state = startSweep({ id: "d", trigger: "manual", now: NOW, since: null, snapshot: orphaned() });
+    expect(state.light.orphans).toBe(3);
+    expect(state.rem.proposals.attach).toEqual([
+      { from: "billing-retries", to: "billing", relation: "part_of", confidence: expect.any(Number) },
+    ]);
+    expect(state.light.orphanSuggestions?.map((x) => x.id)).toEqual(["checkout-auth"]);
+    expect(hasAttachProposals(state)).toBe(true);
+  });
+
+  it("only orphans changed since the last sweep are staged: an unchanged vault goes idle", () => {
+    const snap = orphaned();
+    const idle = startSweep({ id: "d", trigger: "manual", now: NOW, since: NOW, snapshot: snap });
+    expect(idle.light.orphans).toBe(3);
+    expect(idle.rem.proposals.attach).toEqual([]);
+    expect(idle.light.orphanSuggestions).toEqual([]);
+    expect(isEmptySweep(idle)).toBe(true);
+    // An orphan written after the last sweep is staged (and makes the sweep non-empty).
+    const later = "2026-10-28T00:00:00.000Z";
+    const touched = {
+      concepts: snap.concepts.map((c) => (c.id === "billing-retries" ? { ...c, updatedAt: later } : c)),
+    };
+    const next = startSweep({ id: "d", trigger: "manual", now: later, since: NOW, snapshot: touched });
+    expect(next.rem.proposals.attach?.map((l) => l.from)).toEqual(["billing-retries"]);
+    expect(isEmptySweep(next)).toBe(false);
+  });
+
+  it("deep applies attach links with REM skipped, counted in the diary", async () => {
+    const snap = orphaned();
+    const state = await runToDeep(snap, null, null);
+    expect(state.rem.status).toBe("skipped");
+    const plan = planDeep(state, snap, { now: NOW });
+    expect(plan.status).toBe("apply");
+    expect(plan.applied).toEqual([expect.objectContaining({ kind: "attach", id: "billing-retries" })]);
+    expect(plan.ops[0].after?.relations).toEqual({ part_of: ["billing"] });
+    const entry = diaryEntry(state, plan, NOW);
+    expect(entry.deep.attached).toBe(1);
+    expect(entry.orphanSuggestions?.[0].id).toBe("checkout-auth");
+    expect(entry.markdown).toContain("1 orphan attached");
+    expect(entry.markdown).toContain("Orphans without a clear match");
+  });
+
+  it("respects the phase toggle, the threshold, the cap and an orphan linked since", async () => {
+    const snap = orphaned();
+    const off = startSweep({ id: "d", trigger: "manual", now: NOW, since: null, snapshot: snap, options: { phases: { ...DREAM_DEFAULTS.phases, attach: false } } });
+    expect(off.rem.proposals.attach).toEqual([]);
+    expect(off.light.orphanSuggestions).toEqual([]);
+
+    const state = startSweep({ id: "d", trigger: "manual", now: NOW, since: null, snapshot: snap });
+    expect(planDeep(state, snap, { now: NOW, options: { minAttachConfidence: 1 } }).rejected).toEqual({ "below-threshold": 1 });
+    expect(planDeep(state, snap, { now: NOW, options: { maxAttach: 1 } }).applied).toHaveLength(1);
+    expect(
+      planDeep(state, snap, { now: NOW, options: { phases: { ...DREAM_DEFAULTS.phases, attach: false } } }).rejected,
+    ).toEqual({ "phase-off": 1 });
+    // Linked by someone between light and deep: nothing to do.
+    const moved = {
+      concepts: snap.concepts.map((c) => (c.id === "billing-retries" ? { ...c, relations: { related_to: ["auth"] } } : c)),
+    };
+    expect(planDeep(state, moved, { now: NOW }).rejected).toEqual({ exists: 1 });
+  });
+
+  it("propose mode holds attach links as proposals; apply re-plans the chosen ones", async () => {
+    const snap = orphaned();
+    const state = await runToDeep(snap, null, null);
+    const plan = planDeep(state, snap, { now: NOW });
+    const entry = diaryEntry(state, plan, NOW, { mode: "propose" });
+    expect(entry.status).toBe("proposed");
+    expect(entry.proposals).toEqual([expect.objectContaining({ n: 0, kind: "attach", id: "billing-retries" })]);
+    const pending = { ...state, rem: { ...state.rem, proposals: plan.accepted } };
+    const chosen = { ...pending, rem: { ...pending.rem, proposals: selectProposals(pending.rem.proposals, [0]) } };
+    const replanned = planDeep(chosen, snap, { now: NOW });
+    expect(replanned.applied.map((a) => a.kind)).toEqual(["attach"]);
+    const none = { ...pending, rem: { ...pending.rem, proposals: selectProposals(pending.rem.proposals, []) } };
+    expect(planDeep(none, snap, { now: NOW }).status).toBe("nothing");
+  });
+
+  it("attach fills only the loss-rail allowance left, so an orphan backlog never rejects the plan", () => {
+    // A linked domain + 12 orphans that each clearly match it: allowance = max(3, floor(0.2 × 14)) = 3.
+    const concepts = [
+      concept("billing", { type: "domain", title: "Billing", body: "Invoices.\n" }),
+      concept("payments", { type: "domain", title: "Payments", relations: { related_to: ["billing"] } }),
+      ...Array.from({ length: 12 }, (_, i) =>
+        concept(`billing-thing-${i}`, { title: `Billing thing ${i}`, body: `Billing chore ${i}.\n` }),
+      ),
+    ];
+    const snap = { concepts };
+    const state = startSweep({ id: "d", trigger: "manual", now: NOW, since: null, snapshot: snap });
+    expect(state.rem.proposals.attach).toHaveLength(12);
+    const plan = planDeep(state, snap, { now: NOW });
+    expect(plan.status).toBe("apply");
+    expect(plan.allowance).toBe(3);
+    expect(plan.touched).toBe(3);
+    expect(plan.applied.filter((a) => a.kind === "attach")).toHaveLength(3);
+    expect(plan.rejected).toEqual({ cap: 9 });
+  });
+
+  it("settings carry the attach toggle, threshold and cap", () => {
+    const s = normalizeDreamSettings({ phases: { attach: false }, thresholds: { attach: 0.2 }, caps: { maxAttach: 999 } });
+    expect(s.phases.attach).toBe(false);
+    expect(s.thresholds.attach).toBe(0.5);
+    expect(s.caps.maxAttach).toBe(50);
+    expect(dreamOptionsFromSettings(s)).toMatchObject({ minAttachConfidence: 0.5, maxAttach: 50, phases: { attach: false } });
+  });
+});
+
+describe("dream merges obey the orphan invariant", () => {
+  it("a merge that would orphan a concept is rejected and undone; the rest of the plan stands", () => {
+    // a ↔ b only link each other; merging b into a would leave a with only a self-link.
+    const snap = {
+      concepts: [
+        concept("a", { title: "Session refresh", relations: { related_to: ["b"] } }),
+        concept("b", { title: "Session refresh" }),
+        concept("c", { type: "domain", relations: { related_to: ["d"] } }),
+        concept("d", { type: "domain" }),
+      ],
+    };
+    let state = startSweep({ id: "d1", trigger: "manual", now: NOW, since: null, snapshot: snap });
+    state = { ...state, phase: "deep", rem: { ...state.rem, status: "ok", proposals: { ...state.rem.proposals, merges: [{ keep: "a", drop: "b", confidence: 0.99 }] } } };
+    state.light.duplicates = [{ a: "a", b: "b", score: 1, basis: "lexical" }];
+    const plan = planDeep(state, snap, { now: NOW });
+    expect(plan.rejected).toMatchObject({ orphans: 1 });
+    expect(plan.applied.filter((x) => x.kind === "merge")).toEqual([]);
+    expect(plan.ops.find((o) => o.id === "b")).toBeUndefined();
+  });
+
+  it("property: random merge proposals never raise the orphan count of the plan's after-state", () => {
+    let seed = 11;
+    const rnd = (n: number) => {
+      seed = (seed * 1103515245 + 12345) % 2 ** 31;
+      return seed % n;
+    };
+    for (let run = 0; run < 150; run++) {
+      const ids = Array.from({ length: 6 }, (_, i) => `c${i}`);
+      const concepts = ids.map((id) =>
+        concept(id, { title: "Same title", relations: rnd(3) ? { related_to: [ids[rnd(ids.length)]] } : {} }),
+      );
+      const snap = { concepts };
+      const before = findOrphans(concepts).length;
+      let state = startSweep({ id: "d", trigger: "manual", now: NOW, since: null, snapshot: snap, options: { phases: { ...DREAM_DEFAULTS.phases, attach: false } } });
+      const merges = Array.from({ length: 3 }, () => ({ keep: ids[rnd(6)], drop: ids[rnd(6)], confidence: 0.99 }));
+      state = { ...state, rem: { ...state.rem, status: "ok", proposals: { ...state.rem.proposals, merges } } };
+      state.light.duplicates = merges.map((m) => ({ a: m.keep < m.drop ? m.keep : m.drop, b: m.keep < m.drop ? m.drop : m.keep, score: 1, basis: "lexical" as const }));
+      const plan = planDeep(state, snap, { now: NOW, options: { maxTouchFraction: 0.2, minTouchAllowance: 3 } });
+      const after = new Map(concepts.map((c) => [c.id, c]));
+      for (const op of plan.ops) {
+        if (op.after) after.set(op.id, op.after);
+        else after.delete(op.id);
+      }
+      expect(findOrphans([...after.values()]).length).toBeLessThanOrEqual(before);
+    }
   });
 });

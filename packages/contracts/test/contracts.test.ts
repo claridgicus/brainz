@@ -55,7 +55,13 @@ import {
 } from "../src/index.js";
 
 describe("CONTRACTS_VERSION", () => {
-  it('is "36"', () => {
+  it('is "37"', () => {
+    // 37: the orphan guard (create_task `unlinked` refusal + autoLinked /
+    //     unlinked results, upsert suggestedLinks, vault_stats/validate
+    //     orphans, graph node `orphan`, dream attach phase, POST
+    //     …/orphans/attach) and done tasks hidden by default (includeDone on
+    //     list_tasks / search_concepts / list_concepts / get_context / REST,
+    //     list_concepts taskStatus).
     // 36: vaults gain optional `website` (the project's site; the graph's
     //     centre shows its favicon via GET /api/vaults/:id/icon).
     // 35: graph nodes gain optional createdAt / updatedAt / taskStatus /
@@ -155,7 +161,7 @@ describe("CONTRACTS_VERSION", () => {
     //     MCP tool (remove a concept + its edges; idempotent no-op on missing id).
     // 8: Wave M — vault membership & email invites (role on vault shapes,
     //    member/invite schemas + endpoints).
-    expect(CONTRACTS_VERSION).toBe("36");
+    expect(CONTRACTS_VERSION).toBe("37");
   });
 });
 
@@ -353,6 +359,8 @@ describe("output schemas encode the shipped shapes", () => {
       byType: { decision: 3 },
       onboarded: false,
       openTasks: 2,
+      orphans: 1,
+      orphanIds: ["lonely"],
       embeddings: "unavailable",
     });
     expect(parsed.success).toBe(true);
@@ -473,7 +481,10 @@ describe("product ontology (v3)", () => {
   });
 
   it("task guard settings bound their thresholds", () => {
-    expect(taskGuardSettingsSchema.safeParse({ similarity: true, lexicalThreshold: 0.7, semanticThreshold: 0.9 }).success).toBe(true);
+    const settings = { similarity: true, lexicalThreshold: 0.7, semanticThreshold: 0.9, autoLinkThreshold: 0.75, autoLinkMargin: 0.15 };
+    expect(taskGuardSettingsSchema.safeParse(settings).success).toBe(true);
+    expect(taskGuardSettingsSchema.safeParse({ ...settings, autoLinkThreshold: 0.2 }).success).toBe(false);
+    expect(taskGuardPatchSchema.safeParse({ autoLinkMargin: 0.9 }).success).toBe(false);
     expect(taskGuardPatchSchema.safeParse({ lexicalThreshold: 0.1 }).success).toBe(false);
     expect(taskGuardPatchSchema.safeParse({}).success).toBe(true);
   });
@@ -748,6 +759,8 @@ describe("cli --json schemas", () => {
       warnings: [{ message: "broken link: a —related_to→ b (no such concept; treated as pending)" }],
       concepts: 13,
       edges: 54,
+      orphans: 0,
+      orphanIds: [],
     });
     expect(parsed.success).toBe(true);
   });

@@ -177,6 +177,23 @@ describe("static serving", () => {
     expect(await res.text()).toContain("<svg id=\"graph\"");
   });
 
+  it("GET /api/graph hides done tasks unless ?includeDone=true", async () => {
+    // Done, and linked to a concept of the demo vault so it isn't an orphan.
+    await vault.upsertConcept({
+      id: "web-done-probe",
+      title: "Web done probe",
+      type: "task",
+      taskStatus: "done",
+      body: "x",
+      relations: { related_to: ["lead-scoring"] },
+    });
+    const hidden = (await (await fetch(`${baseUrl}/api/graph`)).json()) as GraphPayload;
+    expect(hidden.nodes.map((n) => n.id)).not.toContain("web-done-probe");
+    const shown = (await (await fetch(`${baseUrl}/api/graph?includeDone=true`)).json()) as GraphPayload;
+    expect(shown.nodes.map((n) => n.id)).toContain("web-done-probe");
+    await vault.deleteConcept("web-done-probe");
+  });
+
   it("returns 404 JSON for unknown API routes and 405 for POST", async () => {
     const res = await fetch(`${baseUrl}/api/nope`);
     expect(res.status).toBe(404);

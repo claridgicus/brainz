@@ -20,6 +20,7 @@ import {
 } from "./domain.js";
 import {
   createTaskInputSchema,
+  linkSuggestionSchema,
   createTaskResolutionFields,
   dreamDiaryEntrySchema,
   dreamKillSwitchSchema,
@@ -195,6 +196,20 @@ export const apiConceptSchema = toolConceptMetaSchema.extend({
 });
 export type ApiConcept = z.infer<typeof apiConceptSchema>;
 
+/**
+ * POST/PUT .../concepts response: the saved concept, plus the orphan guard's
+ * notes (SPEC.md "Orphan guard"): `autoLinked` when a new concept was linked
+ * to its one clear match, `warning` + `suggestedLinks` (or `suggestedScopes`
+ * for a decision) while an edited concept is still linked to nothing.
+ */
+export const conceptUpsertResponseSchema = apiConceptSchema.extend({
+  autoLinked: z.object({ id: z.string(), relation: z.string() }).strict().optional(),
+  warning: z.string().optional(),
+  suggestedLinks: z.array(linkSuggestionSchema).optional(),
+  suggestedScopes: z.array(z.object({ id: z.string(), title: z.string(), type: z.string() }).strict()).optional(),
+});
+export type ConceptUpsertResponse = z.infer<typeof conceptUpsertResponseSchema>;
+
 /** GET .../concepts response body — same shape as the list_concepts tool output. */
 export const conceptListResponseSchema = listConceptsOutputSchema;
 
@@ -225,11 +240,22 @@ export type ConceptMembershipRequest = z.infer<typeof conceptMembershipRequestSc
 
 // -------------------------------------------------------------------- tasks
 
+/**
+ * A boolean query param: "true"/"1" → true, "false"/"0" → false (z.coerce
+ * would read "false" as true). Used by `includeDone` (SPEC.md "Done tasks are
+ * hidden").
+ */
+export const queryBoolSchema = z
+  .enum(["true", "false", "1", "0"])
+  .transform((v) => v === "true" || v === "1");
+
 /** GET .../tasks query params. `groupBy` is a board-layout hint; the server
  * returns the same task list regardless (grouping happens client-side). */
 export const tasksQuerySchema = z.object({
   taskStatus: taskStatusSchema.optional(),
   domain: z.string().optional(),
+  /** Include done tasks when no taskStatus is given (they're hidden by default). */
+  includeDone: queryBoolSchema.optional(),
   groupBy: z.enum(["status", "domain", "priority", "takenBy"]).optional(),
 });
 
@@ -260,10 +286,44 @@ export const taskGuardSettingsSchema = z
     lexicalThreshold: z.number().min(0.3).max(1),
     /** Embedding cosine (0.5..1) at/above which a task is "similar". */
     semanticThreshold: z.number().min(0.5).max(1),
+    /** An unlinked task is auto-linked to its top suggestion at/above this score (0.5..1)… */
+    autoLinkThreshold: z.number().min(0.5).max(1),
+    /** …when it leads the runner-up by at least this much (0..0.5). */
+    autoLinkMargin: z.number().min(0).max(0.5),
   })
   .strict();
 export type TaskGuardSettingsWire = z.infer<typeof taskGuardSettingsSchema>;
 export const taskGuardPatchSchema = taskGuardSettingsSchema.partial();
+
+/** POST .../orphans/attach body — the one-off orphan backfill (editor+ or a bearer key). */
+export const orphanAttachRequestSchema = z
+  .object({
+    /** Preview: report what would be linked, write nothing. */
+    dryRun: z.boolean().optional(),
+  })
+  .strict();
+
+/**
+ * POST .../orphans/attach response, and `brainz orphans --json`: what was
+ * (or, on a dry run, would be) linked, and the orphans left for a person.
+ */
+export const orphanAttachReportSchema = z
+  .object({
+    dryRun: z.boolean(),
+    /** Orphans found before the run. */
+    orphans: z.number().int(),
+    linked: z.array(
+      z
+        .object({ from: z.string(), to: z.string(), relation: linkSuggestionSchema.shape.relation, score: z.number() })
+        .strict(),
+    ),
+    ambiguous: z.array(
+      z.object({ id: z.string(), title: z.string(), suggestions: z.array(linkSuggestionSchema) }).strict(),
+    ),
+    unmatched: z.array(z.object({ id: z.string(), title: z.string() }).strict()),
+  })
+  .strict();
+export type OrphanAttachReportWire = z.infer<typeof orphanAttachReportSchema>;
 
 /**
  * PATCH .../tasks/:id body — a card move on the board. `action` maps to a task
@@ -405,6 +465,8 @@ export const searchQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(50).default(10),
   /** Only concepts not accessed since then (ISO day/date-time or "30d"). */
   notAccessedSince: z.string().optional(),
+  /** Include done tasks (hidden by default). */
+  includeDone: queryBoolSchema.optional(),
 });
 
 /** GET .../search response — same shape as the search_concepts tool output. */
@@ -458,9 +520,16 @@ export const graphNodeSchema = z
     /** Tasks: lifecycle and claimant, so the Gource scene can seed task state and live lanes. */
     taskStatus: taskStatusSchema.optional(),
     takenBy: z.string().optional(),
+    /** Linked to nothing in the full graph: the "Show orphans" filter (SPEC.md "Orphan guard"). */
+    orphan: z.literal(true).optional(),
   })
   .strict();
 export type GraphNode = z.infer<typeof graphNodeSchema>;
+
+/** GET .../graph query params: done tasks (and their edges) are left out unless `includeDone`. */
+export const graphQuerySchema = z.object({
+  includeDone: queryBoolSchema.optional(),
+});
 
 /**
  * Graph payload. `types` carries the vault's concept-type registry (colors +
@@ -563,6 +632,14 @@ export const PREF_REGISTRY = {
   },
   /** Collapsed epic lanes on the board. */
   "board.epicCollapsed": { scope: "vault", value: z.array(prefIdSchema).max(500) },
+  /** Graph workspace: show only orphan concepts (SPEC.md "Orphan guard"); absent = off. */
+  "graph.showOrphans": { scope: "vault", value: z.literal(true) },
+  /** Graph workspace: include done tasks (SPEC.md "Done tasks are hidden"); absent = hidden. */
+  "graph.showDone": { scope: "vault", value: z.literal(true) },
+  /** Board: show done tasks and the Done column; absent = hidden. */
+  "board.showDone": { scope: "vault", value: z.literal(true) },
+  /** Feature tree: draw done task leaves; absent = hidden (roll-ups always count them). */
+  "features.showDone": { scope: "vault", value: z.literal(true) },
 } as const satisfies Record<string, { scope: "account" | "vault"; value: z.ZodTypeAny }>;
 
 export type PrefName = keyof typeof PREF_REGISTRY;
