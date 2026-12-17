@@ -3,7 +3,7 @@
 	import LegalPage from "$lib/components/LegalPage.svelte";
 	import { APP_URL, SUPPORT_EMAIL } from "$lib/links";
 
-	// Approved by James 2026-10-28; "Last access" approved 2026-12-14. Every statement here is drawn from what
+	// Approved by James 2026-10-28; "Last access" approved 2026-12-14; Connected apps approved 2026-12-17. Every statement here is drawn from what
 	// apps/cloud actually stores and sends — change the code, change this page.
 	const title = "Privacy Policy — Brainz";
 	const description =
