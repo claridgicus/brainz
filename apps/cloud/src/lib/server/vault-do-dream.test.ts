@@ -615,31 +615,32 @@ describe("VaultDO dreaming: lane details never outlive the lane (privacy)", () =
   });
 
   it("a dream that deletes a task holding a lane keeps no lane in the preimage; revert restores it without one", async () => {
-    let vaultRef: VaultDO | null = null;
-    let moved = false;
-    const ai = {
-      async run(model: string) {
-        if (model.includes("bge")) throw new Error("no embeddings in tests");
-        if (!moved) {
-          moved = true;
-          // After the snapshot: the duplicate the dream will drop becomes a task with a live lane.
-          await vaultRef!.upsertConcept({ id: "session-refreshing", title: "Session Refresh", type: "task", body: "Tokens rotate on a 15 minute schedule." });
-          vaultRef!.setLane({ id: "session-refreshing", lane: where });
-        }
-        return { response: JSON.stringify(PROPOSALS) };
-      },
+    const { vault, db } = await seededVault(billed({ AI: fakeAi() }).env);
+    // The task and its lane exist before the snapshot; linked to a domain that
+    // keeps other edges, so deleting it orphans nothing.
+    await vault.upsertConcept({
+      id: "lane-task",
+      title: "Lane task",
+      type: "task",
+      body: "Held by a runner.",
+      relations: { part_of: ["auth"] },
+    });
+    vault.setLane({ id: "lane-task", lane: where });
+    // The planner never drops a task (tasks aren't mergeable), so the plan gets the delete.
+    planHook.edit = (plan) => {
+      plan.ops.push({ id: "lane-task", before: null, after: null });
     };
-    const { vault, db } = await seededVault(billed({ AI: ai }).env);
-    vaultRef = vault;
     const run = await vault.dreamRun();
     expect(run.entry?.status).toBe("applied");
-    expect(vault.getConcept("session-refreshing").concept).toBeNull();
-    expectScrubbed(vault, "session-refreshing");
+    expect(vault.getConcept("lane-task").concept).toBeNull();
+    expectScrubbed(vault, "lane-task");
+    expect(preimagesOf(db, run.id!)).toContain('"id":"lane-task"');
     expect(preimagesOf(db, run.id!)).not.toMatch(rawLane);
 
     expect(await vault.dreamRevert(run.id!)).toMatchObject({ reverted: true, conflicts: [] });
-    const back = vault.getConcept("session-refreshing").concept!;
+    const back = vault.getConcept("lane-task").concept!;
     expect(back.type).toBe("task");
+    expect(back.neighbors).toContainEqual(expect.objectContaining({ id: "auth", relation: "part_of" }));
     expect(back).not.toHaveProperty("lane");
   });
 
