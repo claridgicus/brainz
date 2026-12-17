@@ -1,6 +1,6 @@
 <script lang="ts">
 	import Seo from "$lib/components/Seo.svelte";
-	import { AGENT_MCP_URL, MCP_URL, SIGNUP_URL, SITE_URL, SKILL_URL } from "$lib/links";
+	import { AGENT_MCP_URL, APP_URL, MCP_URL, SIGNUP_URL, SITE_URL, SKILL_URL } from "$lib/links";
 
 	const title = "Docs — Get started with Brainz";
 	const description =
@@ -15,6 +15,14 @@
     }
   }
 }`;
+
+	const serviceCurl = `curl -X POST ${APP_URL}/api/service/vaults \\
+  -H "Authorization: Bearer bzs_…" -H "content-type: application/json" \\
+  -d '{"name": "Store 42", "slug": "acme-store-42", "metadata": {"storeId": "42"}}'
+
+curl -X POST ${APP_URL}/api/service/vaults/<vaultId>/keys \\
+  -H "Authorization: Bearer bzs_…" -H "content-type: application/json" \\
+  -d '{"role": "editor", "label": "store-42-agent"}'`;
 
 	const claudeMcpAdd = `claude mcp add --transport http brainz ${MCP_URL} \\
   --header "Authorization: Bearer bz_..."`;
@@ -515,6 +523,25 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
 		<code>editor</code> (read and write concepts and tasks), or <code>viewer</code> (read-only).
 		Roles are enforced on every REST route and MCP call, so a colleague in the dashboard and an
 		agent holding an API key play by the same rules. Humans and agents share one brain.
+	</p>
+
+	<h3 id="service-keys">Provision vaults from your backend</h3>
+	<p>
+		Running a platform with one vault per customer? Create a <strong>service key</strong>
+		(<code>bzs_…</code>) under <a href="{APP_URL}/settings">Account settings</a>.
+		Pick its scopes (<code>vaults:create</code>, <code>keys:mint</code>,
+		<code>vaults:read-meta</code>) and, if you like, a vault prefix such as <code>acme-store-*</code>.
+		Your backend then provisions without anyone signing in:
+	</p>
+	<pre><code>{serviceCurl}</code></pre>
+	<p>
+		The second call returns a <code>bz_</code> key for that one vault, shown once. Hand it to the
+		tenant's agent: a <code>viewer</code> key can only read, an <code>editor</code> key reads and
+		writes, and neither can reach any other vault. The service key itself can <strong>never read
+		vault content</strong>. It only lists, creates and archives vaults made with service keys
+		(<code>GET /api/service/vaults</code>, <code>POST|DELETE …/archive</code>) and mints or revokes
+		their keys. Your personal vaults are out of its reach. Every call is rate-limited and logged in
+		the key's Activity view, and revoking the service key stops it at once.
 	</p>
 
 	<h2 id="onboard">Onboard your product</h2>

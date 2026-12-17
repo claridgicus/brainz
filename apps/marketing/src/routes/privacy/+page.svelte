@@ -48,7 +48,10 @@
 		</li>
 		<li>
 			<strong>API keys:</strong> a SHA-256 hash of each key, its first characters (so you can tell
-			keys apart), its name and when it was last used. We never store the full key.
+			keys apart), its name and when it was last used. We never store the full key. Account service
+			keys (<code>bzs_…</code>) are stored the same way, with their scopes and vault prefix. Every
+			call a service key makes is logged (the action, its outcome, the vault and key it touched, the
+			time and the caller's IP address) so you can review it in Account settings.
 		</li>
 		<li>
 			<strong>Connected apps (OAuth):</strong> when you connect an app such as Claude or
@@ -172,6 +175,9 @@
 		<li>
 			Rate-limit records and request logs: we do not yet delete rate-limit records automatically.
 			Request logs are kept for Cloudflare's Workers Logs retention period.
+		</li>
+		<li>
+			Service-key activity records: not yet deleted automatically; deleted with your account.
 		</li>
 		<li>
 			Connected apps: authorization codes expire after 5 minutes, access tokens after 1 hour

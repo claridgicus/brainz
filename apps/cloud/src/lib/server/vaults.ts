@@ -18,6 +18,10 @@
  * transaction, so concurrent creates can't overshoot either limit. When
  * nothing was inserted, a follow-up read names the reason (409 slug, 403 cap,
  * 429 rate).
+ *
+ * Service provisioning (`opts.provisionedBy`): service vaults have their own
+ * caps (SERVICE_MAX_VAULTS_PER_USER, SERVICE_VAULT_CREATE_RATE_LIMIT) and are
+ * counted apart from personal vaults, so neither kind can starve the other.
  */
 import type { vaultCreateRequestSchema } from "@brainz/contracts";
 import { slugify } from "@brainz/engine";
@@ -78,6 +82,16 @@ export interface CreateVaultOptions {
    * `ifVaultCreated`) so it applies only when the vault was created.
    */
   also?: (vaultId: string) => readonly BoundStatement[];
+  /**
+   * Service provisioning: the creating service key's id. The vault is then a
+   * SERVICE vault, counted against the service caps (`limits` should be
+   * serviceVaultLimitsFromEnv) and apart from the owner's personal vaults
+   * (decision-service-provisioning-limits); personal creates count only
+   * personal vaults.
+   */
+  provisionedBy?: string;
+  /** Tenant metadata stored with a service vault (JSON-encoded). */
+  metadata?: Record<string, string>;
 }
 
 /** SQL suffix for an `also` statement: bind the new vault id once more. */
@@ -98,6 +112,10 @@ export async function createVault(
   const now = opts.now ?? new Date();
   const windowStart = now.getTime() - RATE_WINDOW_MS;
   const { maxVaultsPerUser, createsPerHour } = opts.limits;
+  const provisionedBy = opts.provisionedBy ?? null;
+  // Personal and service vaults are counted apart; the slug namespace is shared.
+  const kind = provisionedBy === null ? "provisioned_by IS NULL" : "provisioned_by IS NOT NULL";
+  const metadataJson = opts.metadata && Object.keys(opts.metadata).length > 0 ? JSON.stringify(opts.metadata) : null;
 
   const vault: VaultRow = {
     id: crypto.randomUUID(),
@@ -112,6 +130,9 @@ export async function createVault(
     publicEnabled: false,
     publicTokenHash: null,
     publicCreatedAt: null,
+    provisionedBy,
+    metadataJson,
+    archivedAt: null,
   };
 
   try {
@@ -119,13 +140,13 @@ export async function createVault(
       // The gate: the vault row exists only if every limit passed.
       db
         .prepare(
-          `INSERT INTO vault (id, owner_id, slug, name, created_at, public_enabled)
-           SELECT ?, ?, ?, ?, ?, 0
-           WHERE (SELECT COUNT(*) FROM vault WHERE owner_id = ? AND created_at > ?) < ?
-             AND (SELECT COUNT(*) FROM vault WHERE owner_id = ?) < ?
+          `INSERT INTO vault (id, owner_id, slug, name, created_at, public_enabled, provisioned_by, metadata_json)
+           SELECT ?, ?, ?, ?, ?, 0, ?, ?
+           WHERE (SELECT COUNT(*) FROM vault WHERE owner_id = ? AND ${kind} AND created_at > ?) < ?
+             AND (SELECT COUNT(*) FROM vault WHERE owner_id = ? AND ${kind}) < ?
              AND NOT EXISTS (SELECT 1 FROM vault WHERE owner_id = ? AND slug = ?)`,
         )
-        .bind(vault.id, ownerId, slug, vault.name, now.getTime(), ownerId, windowStart, createsPerHour, ownerId, maxVaultsPerUser, ownerId, slug),
+        .bind(vault.id, ownerId, slug, vault.name, now.getTime(), provisionedBy, metadataJson, ownerId, windowStart, createsPerHour, ownerId, maxVaultsPerUser, ownerId, slug),
       db
         .prepare(
           `INSERT INTO vault_member (id, vault_id, user_id, role, created_at)
@@ -149,8 +170,8 @@ export async function createVault(
     .prepare(
       `SELECT
          (SELECT COUNT(*) FROM vault WHERE owner_id = ? AND slug = ?) AS clash,
-         (SELECT COUNT(*) FROM vault WHERE owner_id = ?) AS owned,
-         (SELECT COUNT(*) FROM vault WHERE owner_id = ? AND created_at > ?) AS recent`,
+         (SELECT COUNT(*) FROM vault WHERE owner_id = ? AND ${kind}) AS owned,
+         (SELECT COUNT(*) FROM vault WHERE owner_id = ? AND ${kind} AND created_at > ?) AS recent`,
     )
     .bind(ownerId, slug, ownerId, ownerId, windowStart)
     .first<{ clash: number; owned: number; recent: number }>();
@@ -158,7 +179,9 @@ export async function createVault(
   if (why && why.owned >= maxVaultsPerUser) {
     throw new HttpError(
       403,
-      `vault limit reached: an account can own at most ${maxVaultsPerUser} vaults; delete one to create another`,
+      provisionedBy === null
+        ? `vault limit reached: an account can own at most ${maxVaultsPerUser} vaults; delete one to create another`
+        : `service vault limit reached: an account can own at most ${maxVaultsPerUser} service vaults; delete one to create another`,
     );
   }
   throw new HttpError(

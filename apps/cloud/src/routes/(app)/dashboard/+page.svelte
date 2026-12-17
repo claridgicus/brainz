@@ -156,9 +156,16 @@
 			</button>
 		</form>
 	</section>
+	<p class="muted account-link">
+		Provisioning vaults from a backend? <a href="/settings">Account settings</a> has service keys.
+	</p>
 </main>
 
 <style>
+	.account-link {
+		margin-top: 20px;
+		font-size: 13.5px;
+	}
 	.page {
 		max-width: 1120px;
 		margin: 0 auto;

@@ -28,6 +28,9 @@ function vaultRow(over: Partial<VaultRow> = {}): VaultRow {
     publicEnabled: false,
     publicTokenHash: null,
     publicCreatedAt: null,
+    provisionedBy: null,
+    metadataJson: null,
+    archivedAt: null,
     ...over,
   };
 }

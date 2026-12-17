@@ -968,7 +968,7 @@
 					<tbody>
 						{#each keys as k (k.id)}
 							<tr>
-								<td>{k.name}</td>
+								<td>{k.name}{#if k.role === "viewer"} <span class="muted">· read-only</span>{/if}</td>
 								<td><code>{k.keyPrefix}…</code></td>
 								<td>{fmtDate(k.createdAt)}</td>
 								<td>{k.lastUsedAt ? fmtDate(k.lastUsedAt) : "never"}</td>

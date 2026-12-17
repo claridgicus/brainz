@@ -1,0 +1,319 @@
+/**
+ * Service provisioning (SPEC-CLOUD.md "Service provisioning"): the real route
+ * handlers over the migrated control plane (better-sqlite3 via fakeD1).
+ *
+ * Covers minting `bzs_` keys in settings, creating vaults and minting
+ * vault-scoped `bz_` keys with them, the audit log and rate limit, and the
+ * required isolation guarantees:
+ * - a vault-scoped key can't touch another vault;
+ * - a service key can't read vault content (every vault route refuses it);
+ * - a prefix-restricted key can't create or reach vaults outside its prefix;
+ * - a service key never reaches the account's personal vaults, nor another
+ *   account's service vaults.
+ */
+import type { RequestEvent } from "@sveltejs/kit";
+import { beforeEach, describe, expect, it } from "vitest";
+import {
+  serviceKeyCreateResponseSchema,
+  serviceKeyEventListResponseSchema,
+  serviceKeyListResponseSchema,
+  serviceSelfResponseSchema,
+  serviceVaultKeyCreateResponseSchema,
+  serviceVaultKeyListResponseSchema,
+  serviceVaultListResponseSchema,
+  serviceVaultSchema,
+} from "@brainz/contracts";
+import { fakeD1, seedOwner } from "$lib/server/fake-d1.testutil";
+import * as accountKeys from "../account/service-keys/+server";
+import * as accountKey from "../account/service-keys/[keyId]/+server";
+import * as accountKeyEvents from "../account/service-keys/[keyId]/events/+server";
+import * as keySelf from "../keys/self/+server";
+import * as vaultConcepts from "../vaults/[vaultId]/concepts/+server";
+import * as vaultKeysSession from "../vaults/[vaultId]/keys/+server";
+import * as self from "./self/+server";
+import * as vaults from "./vaults/+server";
+import * as vault from "./vaults/[vaultId]/+server";
+import * as archive from "./vaults/[vaultId]/archive/+server";
+import * as keys from "./vaults/[vaultId]/keys/+server";
+import * as key from "./vaults/[vaultId]/keys/[keyId]/+server";
+
+type Handler = (event: RequestEvent) => Promise<Response>;
+
+let d1: ReturnType<typeof fakeD1>;
+let env: Record<string, unknown>;
+
+/** The VaultDO is never reached by these tests: any call fails loudly. */
+const VAULT_DO = {
+  idFromName: (name: string) => name,
+  get: () => ({
+    fetch: async () => {
+      throw new Error("VaultDO must not be reached");
+    },
+  }),
+};
+
+function event(opts: {
+  user?: string;
+  bearer?: string;
+  method?: string;
+  body?: unknown;
+  params?: Record<string, string>;
+}): RequestEvent {
+  const url = new URL("http://localhost/api/test");
+  const headers: Record<string, string> = { "cf-connecting-ip": "203.0.113.9" };
+  if (opts.bearer) headers.authorization = `Bearer ${opts.bearer}`;
+  const init: RequestInit = { method: opts.method ?? "GET", headers };
+  if (opts.body !== undefined) {
+    init.body = JSON.stringify(opts.body);
+    headers["content-type"] = "application/json";
+  }
+  return {
+    locals: { user: opts.user ? { id: opts.user, name: opts.user } : null },
+    platform: { env: { DB: d1, VAULT_DO, ...env }, context: { waitUntil: () => {} } },
+    params: opts.params ?? {},
+    request: new Request(url, init),
+    url,
+  } as unknown as RequestEvent;
+}
+
+async function call(h: Handler, opts: Parameters<typeof event>[0]) {
+  const res = await h(event(opts));
+  const text = await res.text();
+  return { status: res.status, body: text ? (JSON.parse(text) as Record<string, unknown>) : null };
+}
+
+const ALL = ["vaults:create", "keys:mint", "vaults:read-meta"];
+
+async function mintServiceKey(user: string, body: Record<string, unknown> = {}) {
+  const res = await call(accountKeys.POST, {
+    user,
+    method: "POST",
+    body: { name: "new-funneled", scopes: ALL, ...body },
+  });
+  expect(res.status).toBe(201);
+  return serviceKeyCreateResponseSchema.parse(res.body);
+}
+
+async function createServiceVault(bearer: string, body: Record<string, unknown>) {
+  return call(vaults.POST, { bearer, method: "POST", body });
+}
+
+async function mintVaultKey(bearer: string, vaultId: string, role: "viewer" | "editor") {
+  const res = await call(keys.POST, { bearer, method: "POST", params: { vaultId }, body: { role, label: `${role} key` } });
+  expect(res.status).toBe(201);
+  return serviceVaultKeyCreateResponseSchema.parse(res.body);
+}
+
+const rows = (sql: string, ...args: unknown[]) => d1.db.prepare(sql).all(...args) as Record<string, unknown>[];
+
+beforeEach(() => {
+  d1 = fakeD1();
+  env = {};
+  seedOwner(d1, "u1", "personal"); // u1's personal (dashboard) vault
+  seedOwner(d1, "u2", "other-personal");
+});
+
+describe("service keys in settings (session only)", () => {
+  it("mints, lists and revokes; only the hash is stored and the plaintext is shown once", async () => {
+    expect((await call(accountKeys.POST, { method: "POST", body: { name: "x", scopes: ALL } })).status).toBe(401);
+    const created = await mintServiceKey("u1", { vaultPrefix: "nf-store-*" });
+    expect(created.key).toMatch(/^bzs_[A-Za-z0-9]{32}$/);
+    expect(created.vaultPrefix).toBe("nf-store-");
+    expect(created.scopes).toEqual([...ALL].sort());
+    const [row] = rows(`SELECT * FROM service_key WHERE id = ?`, created.id);
+    expect(row.key_hash).not.toContain(created.key);
+    expect(JSON.stringify(row)).not.toContain(created.key);
+
+    const listed = serviceKeyListResponseSchema.parse((await call(accountKeys.GET, { user: "u1" })).body);
+    expect(listed.keys.map((k) => k.id)).toEqual([created.id]);
+    expect(JSON.stringify(listed)).not.toContain(created.key);
+    // Another account sees none of it and can't revoke it.
+    expect(serviceKeyListResponseSchema.parse((await call(accountKeys.GET, { user: "u2" })).body).keys).toEqual([]);
+    expect((await call(accountKey.DELETE, { user: "u2", method: "DELETE", params: { keyId: created.id } })).status).toBe(404);
+
+    expect((await call(accountKey.DELETE, { user: "u1", method: "DELETE", params: { keyId: created.id } })).status).toBe(204);
+    expect((await call(self.GET, { bearer: created.key })).status).toBe(401);
+    const after = serviceKeyListResponseSchema.parse((await call(accountKeys.GET, { user: "u1" })).body);
+    expect(after.keys[0].revokedAt).not.toBeNull();
+  });
+
+  it("refuses bad scopes and prefixes", async () => {
+    expect((await call(accountKeys.POST, { user: "u1", method: "POST", body: { name: "x", scopes: [] } })).status).toBe(400);
+    expect(
+      (await call(accountKeys.POST, { user: "u1", method: "POST", body: { name: "x", scopes: ALL, vaultPrefix: "NF_*" } }))
+        .status,
+    ).toBe(400);
+  });
+});
+
+describe("service vaults", () => {
+  it("creates a vault owned by the account, with metadata, counted as a service vault", async () => {
+    const sk = await mintServiceKey("u1");
+    expect(serviceSelfResponseSchema.parse((await call(self.GET, { bearer: sk.key })).body)).toMatchObject({
+      keyId: sk.id,
+      vaultPrefix: null,
+    });
+    const res = await createServiceVault(sk.key, { name: "Store 42", metadata: { storeId: "42" } });
+    expect(res.status).toBe(201);
+    const v = serviceVaultSchema.parse(res.body);
+    expect(v).toMatchObject({ slug: "store-42", name: "Store 42", metadata: { storeId: "42" }, provisionedBy: sk.id, archivedAt: null });
+    expect(rows(`SELECT owner_id, provisioned_by FROM vault WHERE id = ?`, v.id)).toEqual([
+      { owner_id: "u1", provisioned_by: sk.id },
+    ]);
+    expect(rows(`SELECT role FROM vault_member WHERE vault_id = ? AND user_id = 'u1'`, v.id)).toEqual([{ role: "owner" }]);
+
+    const listed = serviceVaultListResponseSchema.parse((await call(vaults.GET, { bearer: sk.key })).body);
+    // The personal vault is never listed.
+    expect(listed.vaults.map((x) => x.id)).toEqual([v.id]);
+    expect((await call(vault.GET, { bearer: sk.key, params: { vaultId: v.id } })).status).toBe(200);
+  });
+
+  it("a prefix-restricted key can't create, list or reach vaults outside its prefix", async () => {
+    const open = await mintServiceKey("u1");
+    const outside = serviceVaultSchema.parse((await createServiceVault(open.key, { name: "Internal" })).body);
+    const nf = await mintServiceKey("u1", { vaultPrefix: "nf-store-" });
+
+    const refused = await createServiceVault(nf.key, { name: "Store 1" });
+    expect(refused.status).toBe(403);
+    expect(String(refused.body?.error)).toContain("nf-store-");
+    expect((await createServiceVault(nf.key, { name: "x", slug: "other-1" })).status).toBe(403);
+    expect(rows(`SELECT slug FROM vault WHERE owner_id = 'u1' ORDER BY slug`).map((r) => r.slug)).toEqual([
+      "internal",
+      "personal",
+    ]);
+
+    const inside = serviceVaultSchema.parse((await createServiceVault(nf.key, { name: "Store 1", slug: "nf-store-1" })).body);
+    const listed = serviceVaultListResponseSchema.parse((await call(vaults.GET, { bearer: nf.key })).body);
+    expect(listed.vaults.map((x) => x.id)).toEqual([inside.id]);
+    expect((await call(vault.GET, { bearer: nf.key, params: { vaultId: outside.id } })).status).toBe(404);
+    expect((await call(keys.POST, { bearer: nf.key, method: "POST", params: { vaultId: outside.id }, body: { role: "viewer", label: "x" } })).status).toBe(404);
+    expect((await call(archive.POST, { bearer: nf.key, method: "POST", params: { vaultId: outside.id } })).status).toBe(404);
+  });
+
+  it("never reaches a personal vault or another account's service vault", async () => {
+    const sk1 = await mintServiceKey("u1");
+    const sk2 = await mintServiceKey("u2");
+    const theirs = serviceVaultSchema.parse((await createServiceVault(sk2.key, { name: "Theirs" })).body);
+    for (const vaultId of ["personal", "other-personal", theirs.id]) {
+      expect((await call(vault.GET, { bearer: sk1.key, params: { vaultId } })).status).toBe(404);
+      expect((await call(keys.GET, { bearer: sk1.key, params: { vaultId } })).status).toBe(404);
+      expect(
+        (await call(keys.POST, { bearer: sk1.key, method: "POST", params: { vaultId }, body: { role: "editor", label: "x" } })).status,
+      ).toBe(404);
+    }
+    expect(rows(`SELECT id FROM api_key`)).toEqual([]);
+  });
+
+  it("enforces scopes and records every call in the audit log", async () => {
+    const readOnly = await mintServiceKey("u1", { scopes: ["vaults:read-meta"] });
+    const res = await createServiceVault(readOnly.key, { name: "Nope" });
+    expect(res.status).toBe(403);
+    expect(String(res.body?.error)).toContain("vaults:create");
+    expect((await call(vaults.GET, { bearer: readOnly.key })).status).toBe(200);
+
+    const events = serviceKeyEventListResponseSchema.parse(
+      (await call(accountKeyEvents.GET, { user: "u1", params: { keyId: readOnly.id } })).body,
+    ).events;
+    expect(events.map((e) => [e.action, e.outcome, e.status])).toEqual([
+      ["vaults.list", "ok", 200],
+      ["vaults.create", "denied", 403],
+    ]);
+    expect(events[0].ip).toBe("203.0.113.9");
+    expect((await call(accountKeyEvents.GET, { user: "u2", params: { keyId: readOnly.id } })).status).toBe(404);
+  });
+
+  it("rate-limits each key per rolling hour", async () => {
+    env.SERVICE_KEY_RATE_LIMIT = "2";
+    const sk = await mintServiceKey("u1");
+    expect((await call(vaults.GET, { bearer: sk.key })).status).toBe(200);
+    expect((await call(vaults.GET, { bearer: sk.key })).status).toBe(200);
+    expect((await call(vaults.GET, { bearer: sk.key })).status).toBe(429);
+    // Another key of the same account has its own budget.
+    const other = await mintServiceKey("u1");
+    expect((await call(vaults.GET, { bearer: other.key })).status).toBe(200);
+  });
+
+  it("service caps are counted apart from personal vaults", async () => {
+    env.SERVICE_MAX_VAULTS_PER_USER = "2";
+    env.MAX_VAULTS_PER_USER = "1"; // u1 is already at the personal cap
+    const sk = await mintServiceKey("u1");
+    expect((await createServiceVault(sk.key, { name: "a" })).status).toBe(201);
+    expect((await createServiceVault(sk.key, { name: "b" })).status).toBe(201);
+    const third = await createServiceVault(sk.key, { name: "c" });
+    expect(third.status).toBe(403);
+    expect(String(third.body?.error)).toContain("service vault limit");
+  });
+});
+
+describe("vault-scoped keys minted by a service key", () => {
+  it("mints viewer and editor keys bound to one vault; plaintext only at mint", async () => {
+    const sk = await mintServiceKey("u1");
+    const v = serviceVaultSchema.parse((await createServiceVault(sk.key, { name: "Store" })).body);
+    const viewer = await mintVaultKey(sk.key, v.id, "viewer");
+    const editor = await mintVaultKey(sk.key, v.id, "editor");
+    expect(viewer.key).toMatch(/^bz_[A-Za-z0-9]{32}$/);
+    expect(rows(`SELECT role, minted_by FROM api_key WHERE id = ?`, viewer.id)).toEqual([{ role: "viewer", minted_by: sk.id }]);
+    const listed = serviceVaultKeyListResponseSchema.parse((await call(keys.GET, { bearer: sk.key, params: { vaultId: v.id } })).body);
+    expect(listed.keys.map((k) => [k.id, k.role])).toEqual([
+      [viewer.id, "viewer"],
+      [editor.id, "editor"],
+    ]);
+    expect(JSON.stringify(listed)).not.toContain(viewer.key);
+    // The minted key resolves to exactly its vault.
+    expect((await call(keySelf.GET, { bearer: viewer.key })).body).toMatchObject({ vaultId: v.id });
+
+    // Revoke: a key of another vault is a 404; its own is a 204 and stops working.
+    expect((await call(key.DELETE, { bearer: sk.key, method: "DELETE", params: { vaultId: "personal", keyId: viewer.id } })).status).toBe(404);
+    expect((await call(key.DELETE, { bearer: sk.key, method: "DELETE", params: { vaultId: v.id, keyId: viewer.id } })).status).toBe(204);
+    expect((await call(keySelf.GET, { bearer: viewer.key })).status).toBe(401);
+  });
+
+  it("a vault-scoped key can't touch another vault, and a viewer key can't write", async () => {
+    const sk = await mintServiceKey("u1");
+    const a = serviceVaultSchema.parse((await createServiceVault(sk.key, { name: "A" })).body);
+    const b = serviceVaultSchema.parse((await createServiceVault(sk.key, { name: "B" })).body);
+    const keyA = await mintVaultKey(sk.key, a.id, "editor");
+    const viewerA = await mintVaultKey(sk.key, a.id, "viewer");
+    for (const vaultId of [b.id, "personal", "other-personal"]) {
+      expect((await call(vaultConcepts.GET, { bearer: keyA.key, params: { vaultId } })).status).toBe(404);
+      expect(
+        (await call(vaultConcepts.POST, { bearer: keyA.key, method: "POST", params: { vaultId }, body: { title: "x", body: "y" } })).status,
+      ).toBe(404);
+    }
+    const write = await call(vaultConcepts.POST, {
+      bearer: viewerA.key,
+      method: "POST",
+      params: { vaultId: a.id },
+      body: { title: "x", body: "y" },
+    });
+    expect(write.status).toBe(403);
+    // Keys can't mint keys: the session key routes refuse a bearer.
+    expect((await call(vaultKeysSession.POST, { bearer: keyA.key, method: "POST", params: { vaultId: a.id }, body: { name: "x" } })).status).toBe(401);
+  });
+
+  it("a service key can't read vault content: every vault route refuses it", async () => {
+    const sk = await mintServiceKey("u1");
+    const v = serviceVaultSchema.parse((await createServiceVault(sk.key, { name: "Store" })).body);
+    expect((await call(vaultConcepts.GET, { bearer: sk.key, params: { vaultId: v.id } })).status).toBe(401);
+    expect((await call(vaultConcepts.GET, { bearer: sk.key, params: { vaultId: "personal" } })).status).toBe(401);
+    expect((await call(keySelf.GET, { bearer: sk.key })).status).toBe(401);
+    // And a vault key is not a service key.
+    const vk = await mintVaultKey(sk.key, v.id, "editor");
+    expect((await call(vaults.GET, { bearer: vk.key })).status).toBe(401);
+  });
+
+  it("archiving stops the vault's keys and minting; unarchiving restores them", async () => {
+    const sk = await mintServiceKey("u1");
+    const v = serviceVaultSchema.parse((await createServiceVault(sk.key, { name: "Store" })).body);
+    const vk = await mintVaultKey(sk.key, v.id, "editor");
+    const archived = await call(archive.POST, { bearer: sk.key, method: "POST", params: { vaultId: v.id } });
+    expect(archived.status).toBe(200);
+    expect(serviceVaultSchema.parse(archived.body).archivedAt).not.toBeNull();
+    expect((await call(keySelf.GET, { bearer: vk.key })).status).toBe(401);
+    expect((await call(keys.POST, { bearer: sk.key, method: "POST", params: { vaultId: v.id }, body: { role: "viewer", label: "x" } })).status).toBe(409);
+
+    const restored = await call(archive.DELETE, { bearer: sk.key, method: "DELETE", params: { vaultId: v.id } });
+    expect(serviceVaultSchema.parse(restored.body).archivedAt).toBeNull();
+    expect((await call(keySelf.GET, { bearer: vk.key })).status).toBe(200);
+  });
+});

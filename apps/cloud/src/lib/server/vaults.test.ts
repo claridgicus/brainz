@@ -146,3 +146,22 @@ describe("vaultLimitsFromEnv", () => {
     });
   });
 });
+
+describe("createVault: service vaults (decision-service-provisioning-limits)", () => {
+  it("counts service and personal vaults apart, and stores provisioned_by + metadata", async () => {
+    const d1 = setup(); // u1 already owns personal v1
+    const limits = { maxVaultsPerUser: 2, createsPerHour: 100 };
+    const svc = await createVault(d1, "u1", { name: "Store 1" }, { limits, now: NOW, provisionedBy: "sk1", metadata: { store: "1" } });
+    expect(d1.db.prepare(`SELECT provisioned_by, metadata_json FROM vault WHERE id = ?`).get(svc.id)).toEqual({
+      provisioned_by: "sk1",
+      metadata_json: '{"store":"1"}',
+    });
+    await createVault(d1, "u1", { name: "Store 2" }, { limits, now: NOW, provisionedBy: "sk1" });
+    expect(await status(createVault(d1, "u1", { name: "Store 3" }, { limits, now: NOW, provisionedBy: "sk1" }))).toBe(403);
+    // Two service vaults don't use up the personal cap: one more personal vault fits.
+    await createVault(d1, "u1", { name: "Mine" }, { limits, now: NOW });
+    expect(await status(createVault(d1, "u1", { name: "Mine 2" }, { limits, now: NOW }))).toBe(403);
+    // The slug namespace is shared.
+    expect(await status(createVault(d1, "u1", { name: "x", slug: "mine" }, { limits: { maxVaultsPerUser: 9, createsPerHour: 100 }, now: NOW, provisionedBy: "sk1" }))).toBe(409);
+  });
+});

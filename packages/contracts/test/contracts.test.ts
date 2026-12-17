@@ -29,6 +29,10 @@ import {
   fieldsRefusalSchema,
   conceptTypeEntrySchema,
   CONTRACTS_VERSION,
+  serviceKeyCreateRequestSchema,
+  serviceKeyVaultPrefixSchema,
+  serviceVaultCreateRequestSchema,
+  serviceVaultKeyCreateRequestSchema,
   AGENT_MCP_PATH,
   DIRECTORY_HIDDEN_TOOL_NAMES,
   DIRECTORY_MCP_TOOL_NAMES,
@@ -60,7 +64,9 @@ import {
 } from "../src/index.js";
 
 describe("CONTRACTS_VERSION", () => {
-  it('is "41"', () => {
+  it('is "42"', () => {
+    // 42: service provisioning — `bzs_` service keys, /api/service/** shapes,
+    //     and vault keys gain an optional `role` (editor | viewer).
     // 41: typed concept schemas — a type registry entry gains an optional
     //     `schema` ({version, fields, body?}); type create/update accept one and
     //     answer with `violations`; concepts gain optional `fields`
@@ -186,7 +192,7 @@ describe("CONTRACTS_VERSION", () => {
     //     MCP tool (remove a concept + its edges; idempotent no-op on missing id).
     // 8: Wave M — vault membership & email invites (role on vault shapes,
     //    member/invite schemas + endpoints).
-    expect(CONTRACTS_VERSION).toBe("41");
+    expect(CONTRACTS_VERSION).toBe("42");
   });
 });
 
@@ -1100,5 +1106,38 @@ describe("directory surfaces", () => {
     for (const nudge of [ONBOARDING_NUDGE, SYNC_STALENESS_NUDGE, TASK_COMPLETE_REMINDER]) {
       expect(callsATool.some((re) => re.test(nudge))).toBe(true);
     }
+  });
+});
+
+describe("service provisioning shapes (contracts 39)", () => {
+  it("normalizes a vault prefix and refuses bad ones", () => {
+    expect(serviceKeyVaultPrefixSchema.parse("nf-store-*")).toBe("nf-store-");
+    expect(serviceKeyVaultPrefixSchema.parse(" nf-store- ")).toBe("nf-store-");
+    expect(serviceKeyVaultPrefixSchema.safeParse("*").success).toBe(false);
+    expect(serviceKeyVaultPrefixSchema.safeParse("NF_store").success).toBe(false);
+    expect(serviceKeyVaultPrefixSchema.safeParse("-x").success).toBe(false);
+  });
+
+  it("a service key needs at least one known scope", () => {
+    expect(serviceKeyCreateRequestSchema.safeParse({ name: "nf", scopes: [] }).success).toBe(false);
+    expect(serviceKeyCreateRequestSchema.safeParse({ name: "nf", scopes: ["vaults:delete"] }).success).toBe(false);
+    expect(
+      serviceKeyCreateRequestSchema.parse({ name: "nf", scopes: ["vaults:create", "keys:mint"], vaultPrefix: "nf-*" }),
+    ).toEqual({ name: "nf", scopes: ["vaults:create", "keys:mint"], vaultPrefix: "nf-" });
+  });
+
+  it("a vault-scoped key is viewer or editor, never owner", () => {
+    expect(serviceVaultKeyCreateRequestSchema.safeParse({ role: "viewer", label: "store 1" }).success).toBe(true);
+    expect(serviceVaultKeyCreateRequestSchema.safeParse({ role: "owner", label: "store 1" }).success).toBe(false);
+    expect(serviceVaultKeyCreateRequestSchema.safeParse({ role: "editor", label: "" }).success).toBe(false);
+  });
+
+  it("caps vault metadata at 32 string keys", () => {
+    const many = Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`k${i}`, "v"]));
+    expect(serviceVaultCreateRequestSchema.safeParse({ name: "x", metadata: many }).success).toBe(false);
+    expect(serviceVaultCreateRequestSchema.safeParse({ name: "x", metadata: { store: 42 } }).success).toBe(false);
+    expect(serviceVaultCreateRequestSchema.parse({ name: "x", metadata: { store: "42" } })).toMatchObject({
+      metadata: { store: "42" },
+    });
   });
 });

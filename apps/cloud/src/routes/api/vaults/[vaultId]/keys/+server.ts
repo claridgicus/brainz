@@ -19,6 +19,7 @@ function toWire(k: typeof schema.apiKey.$inferSelect) {
     keyPrefix: k.keyPrefix,
     createdAt: k.createdAt.toISOString(),
     lastUsedAt: k.lastUsedAt ? k.lastUsedAt.toISOString() : null,
+    role: k.role === "viewer" ? ("viewer" as const) : ("editor" as const),
   };
 }
 
@@ -53,6 +54,8 @@ export const POST = guarded(async (event) => {
     keyPrefix: keyPrefixOf(key),
     createdAt: new Date(),
     lastUsedAt: null,
+    role: "editor",
+    mintedBy: null,
   };
   await db.insert(schema.apiKey).values(row);
   return json({ ...toWire(row), key }, { status: 201 });

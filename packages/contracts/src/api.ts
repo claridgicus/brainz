@@ -363,6 +363,14 @@ export { burndownQuerySchema, burndownResultSchema as burndownResponseSchema } f
 
 // ----------------------------------------------------------------- api keys
 
+/**
+ * A vault key's data-plane role (contracts 40). Keys minted in the dashboard
+ * are `editor`; a service key may mint `viewer` (read tools only) or `editor`
+ * keys (SPEC-CLOUD.md "Service provisioning").
+ */
+export const apiKeyRoleSchema = z.enum(["editor", "viewer"]);
+export type ApiKeyRole = z.infer<typeof apiKeyRoleSchema>;
+
 export const apiKeySchema = z.object({
   id: z.string(),
   vaultId: z.string(),
@@ -370,6 +378,8 @@ export const apiKeySchema = z.object({
   keyPrefix: z.string(),
   createdAt: z.string(),
   lastUsedAt: z.string().nullable(),
+  /** The key's data-plane role (contracts 40; absent from older servers = editor). */
+  role: apiKeyRoleSchema.optional(),
 });
 export type ApiKey = z.infer<typeof apiKeySchema>;
 
@@ -396,6 +406,134 @@ export const apiKeySelfResponseSchema = z
 
 /** GET .../keys response — never includes plaintext keys. */
 export const apiKeyListResponseSchema = z.object({ keys: z.array(apiKeySchema) });
+
+// ------------------------------------------------ service provisioning (37)
+
+/**
+ * Account-level service keys (`bzs_…`, SPEC-CLOUD.md "Service provisioning"):
+ * minted by a signed-in account in settings, they create vaults and mint
+ * vault-scoped `bz_` keys without a session. A service key never reads vault
+ * content: every service route returns metadata only.
+ *
+ * - `vaults:create`    — create service vaults; archive / unarchive them.
+ * - `keys:mint`        — mint and revoke vault-scoped `bz_` keys.
+ * - `vaults:read-meta` — list service vaults and their keys (metadata only).
+ */
+export const serviceKeyScopeSchema = z.enum(["vaults:create", "keys:mint", "vaults:read-meta"]);
+export type ServiceKeyScope = z.infer<typeof serviceKeyScopeSchema>;
+export const SERVICE_KEY_SCOPES = serviceKeyScopeSchema.options;
+
+/**
+ * A vault-slug prefix a service key is held to, e.g. `nf-store-` (a trailing
+ * `*` is accepted and dropped): lowercase letters, digits and dashes.
+ */
+export const serviceKeyVaultPrefixSchema = z
+  .string()
+  .trim()
+  .transform((p) => p.replace(/\*$/, ""))
+  .pipe(
+    z
+      .string()
+      .min(1, "a vault prefix needs at least one character")
+      .max(64)
+      .regex(/^[a-z0-9][a-z0-9-]*$/, "a vault prefix uses lowercase letters, digits and dashes"),
+  );
+
+/** One service key as listed in settings — never the plaintext. */
+export const serviceKeySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  keyPrefix: z.string(),
+  scopes: z.array(serviceKeyScopeSchema),
+  /** Slug prefix every vault it creates or manages must start with; null = any. */
+  vaultPrefix: z.string().nullable(),
+  createdAt: z.string(),
+  lastUsedAt: z.string().nullable(),
+  /** Set once revoked; a revoked key authenticates nothing. */
+  revokedAt: z.string().nullable(),
+});
+export type ServiceKey = z.infer<typeof serviceKeySchema>;
+
+/** POST /api/account/service-keys (session only). */
+export const serviceKeyCreateRequestSchema = z
+  .object({
+    name: z.string().trim().min(1).max(100),
+    scopes: z.array(serviceKeyScopeSchema).min(1),
+    vaultPrefix: serviceKeyVaultPrefixSchema.nullable().optional(),
+  })
+  .strict();
+
+/** The ONLY place a plaintext `bzs_` key appears: shown once at creation. */
+export const serviceKeyCreateResponseSchema = serviceKeySchema.extend({ key: z.string() });
+export const serviceKeyListResponseSchema = z.object({ keys: z.array(serviceKeySchema) });
+
+/** One audit row: every authenticated service-key call is recorded. */
+export const serviceKeyEventSchema = z.object({
+  id: z.string(),
+  action: z.string(),
+  /** `ok`, or the refusal (`denied`, `rate_limited`, `error`). */
+  outcome: z.string(),
+  status: z.number().int().nullable(),
+  vaultId: z.string().nullable(),
+  apiKeyId: z.string().nullable(),
+  ip: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type ServiceKeyEvent = z.infer<typeof serviceKeyEventSchema>;
+export const serviceKeyEventListResponseSchema = z.object({ events: z.array(serviceKeyEventSchema) });
+
+/** GET /api/service/self (bearer `bzs_`): what the presented service key may do. */
+export const serviceSelfResponseSchema = z
+  .object({
+    keyId: z.string(),
+    name: z.string(),
+    scopes: z.array(serviceKeyScopeSchema),
+    vaultPrefix: z.string().nullable(),
+  })
+  .strict();
+
+/** Free-form tenant metadata a service attaches to a vault (string values, at most 32 keys). */
+export const serviceVaultMetadataSchema = z
+  .record(z.string().min(1).max(64), z.string().max(500))
+  .refine((m) => Object.keys(m).length <= 32, "at most 32 metadata keys");
+
+/** A vault a service key created — metadata only, never content. */
+export const serviceVaultSchema = z.object({
+  id: z.string(),
+  slug: z.string(),
+  name: z.string(),
+  createdAt: z.string(),
+  /** Set while archived: the vault's `bz_` keys stop working and no key can be minted. */
+  archivedAt: z.string().nullable(),
+  metadata: z.record(z.string(), z.string()),
+  /** The service key that created it (it may since be revoked). */
+  provisionedBy: z.string(),
+});
+export type ServiceVault = z.infer<typeof serviceVaultSchema>;
+
+/** POST /api/service/vaults. */
+export const serviceVaultCreateRequestSchema = z
+  .object({
+    name: z.string().trim().min(1).max(200),
+    slug: z.string().min(1).max(100).optional(),
+    metadata: serviceVaultMetadataSchema.optional(),
+  })
+  .strict();
+export const serviceVaultListResponseSchema = z.object({ vaults: z.array(serviceVaultSchema) });
+
+/** POST /api/service/vaults/:vaultId/keys. */
+export const serviceVaultKeyCreateRequestSchema = z
+  .object({
+    role: apiKeyRoleSchema,
+    label: z.string().trim().min(1).max(100),
+  })
+  .strict();
+
+/** A vault-scoped key as a service sees it (always carries its role). */
+export const serviceVaultKeySchema = apiKeySchema.extend({ role: apiKeyRoleSchema });
+/** The minted `bz_` key: plaintext shown exactly once. */
+export const serviceVaultKeyCreateResponseSchema = serviceVaultKeySchema.extend({ key: z.string() });
+export const serviceVaultKeyListResponseSchema = z.object({ keys: z.array(serviceVaultKeySchema) });
 
 // ------------------------------------------- account dreaming (spend + BYOK)
 

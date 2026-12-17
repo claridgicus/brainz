@@ -6,6 +6,12 @@
  */
 import type { z } from "zod";
 import {
+  serviceKeyCreateResponseSchema,
+  serviceKeyEventListResponseSchema,
+  serviceKeyListResponseSchema,
+  type ServiceKey,
+  type ServiceKeyEvent,
+  type ServiceKeyScope,
   accountDreamingSchema,
   connectedAppsResponseSchema,
   prefResponseSchema,
@@ -438,6 +444,21 @@ export function createApi(fetchFn: Fetch) {
     },
     async revokeKey(keyId: string): Promise<void> {
       await expectNoContent(await fetchFn(`/api/keys/${enc(keyId)}`, { method: "DELETE" }));
+    },
+
+    // ------------------------------------- service keys (account, session)
+    async listServiceKeys(): Promise<ServiceKey[]> {
+      return (await request(serviceKeyListResponseSchema, "/api/account/service-keys")).keys;
+    },
+    /** Mint a `bzs_` service key: the response is the ONLY time the plaintext appears. */
+    createServiceKey(body: { name: string; scopes: ServiceKeyScope[]; vaultPrefix?: string | null }) {
+      return request(serviceKeyCreateResponseSchema, "/api/account/service-keys", { method: "POST", body });
+    },
+    async revokeServiceKey(keyId: string): Promise<void> {
+      await expectNoContent(await fetchFn(`/api/account/service-keys/${enc(keyId)}`, { method: "DELETE" }));
+    },
+    async listServiceKeyEvents(keyId: string): Promise<ServiceKeyEvent[]> {
+      return (await request(serviceKeyEventListResponseSchema, `/api/account/service-keys/${enc(keyId)}/events`)).events;
     },
 
     // --------------------------------------------------- view preferences

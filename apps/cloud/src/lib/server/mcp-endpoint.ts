@@ -20,11 +20,13 @@
  *   cloud-only `claim` tool (CLOUD_MCP_TOOLS in @brainz/contracts). On
  *   `/mcp/agent` only, also `create_vault` (AGENT_KEY_MCP_TOOLS), which
  *   returns a new key for the new vault; `/mcp` hands out no keys.
- *   Wave M pinned decision (documented in $lib/server/vault-access): keys
- *   carry EDITOR-equivalent data-plane scope — every vault tool (reads AND
- *   writes) works over any valid key; the viewer role constrains only
- *   session surfaces, and key management stays owner-only, so no key can
- *   ever exist with less-than-editor scope. No per-tool role checks here.
+ *   Keys carry their row's role (pinned decision in $lib/server/vault-access):
+ *   an `editor` key gets every vault tool (reads AND writes); a `viewer` key
+ *   (only a `bzs_` service key mints one) gets the read tools only, by
+ *   absence. A key on a SERVICE vault (`provisioned_by` set) gets no account
+ *   tools (`claim`, `create_vault`): it stays strictly vault-scoped. A key on
+ *   an archived vault is a 401. `bzs_` service keys are not vault keys and
+ *   401 here (SPEC-CLOUD.md "Service provisioning").
  * - Bearer whose provisional owner expired unclaimed → 401 with the
  *   workspace-expired message (Wave G).
  * - Bearer matching an enabled vault's public_token_hash (public vaults) → an
@@ -75,7 +77,7 @@ import { createMailer } from "./mailer";
 import { guardDepsFromDb, guardMagicLinkRequest } from "./magic-link-guard";
 import { magicLinkSender } from "./magic-link";
 import { parseBearer } from "./api-keys";
-import { resolveApiKey, WORKSPACE_EXPIRED_MESSAGE } from "./vault-access";
+import { keyRole, resolveApiKey, WORKSPACE_EXPIRED_MESSAGE } from "./vault-access";
 import { buildMcpServer, buildMultiVaultMcpServer, buildPublicVaultMcpServer, type ExtraTool } from "./mcp";
 import { handleAgentCreateVault, handleOAuthCreateVault, type CreateVaultDeps } from "./mcp-create-vault";
 import {
@@ -374,29 +376,41 @@ export async function handleMcpRequest(event: RequestEvent, surface: McpSurface)
     const ownerId = resolved.vault.ownerId;
     const keyVault = resolved.vault;
     const keyName = resolved.key.name;
-    server = buildMcpServer(vaultClient(platform.env.VAULT_DO, vaultId), {
-      ...mirrorHooks(platform.env.DB, vaultId),
-      // Reads record the key's name as their accessor (SPEC.md "Last accessed").
-      accessor: async () => keyName,
-      extraTools: [
-        // Cloud-only claim tool: attach this workspace to a human's email. The
-        // approval link is EMAILED — never present in the tool result.
-        ...CLOUD_MCP_TOOLS.map((def) => ({
-          def,
-          handler: (args: Record<string, unknown>) =>
-            handleClaimTool(args, { ...claimDeps, ownerId }),
-        })),
-        // create_vault returns a new bz_ key, so /mcp/agent only: /mcp (the
-        // directory endpoint) hands out no API keys.
-        ...(surface === "agent"
-          ? AGENT_KEY_MCP_TOOLS.map((def) => ({
-              def,
-              handler: (args: Record<string, unknown>) =>
-                handleAgentCreateVault(args, createVaultDeps, { vault: keyVault }),
-            }))
-          : []),
-      ],
-    });
+    if (keyRole(resolved.key) === "viewer") {
+      // A viewer key (minted by a service key): the read tools only, enforced by
+      // absence like the public-token surface. No claim, no create_vault.
+      server = buildMcpServer(vaultClient(platform.env.VAULT_DO, vaultId), {
+        ...mirrorHooks(platform.env.DB, vaultId),
+        only: PUBLIC_VAULT_READ_TOOL_NAMES,
+        accessor: async () => keyName,
+      });
+    } else {
+      server = buildMcpServer(vaultClient(platform.env.VAULT_DO, vaultId), {
+        ...mirrorHooks(platform.env.DB, vaultId),
+        // Reads record the key's name as their accessor (SPEC.md "Last accessed").
+        accessor: async () => keyName,
+        // A key on a SERVICE vault stays strictly vault-scoped: no account tools
+        // (claim, create_vault), so a tenant's key can't reach the account.
+        extraTools: keyVault.provisionedBy !== null ? [] : [
+          // Cloud-only claim tool: attach this workspace to a human's email. The
+          // approval link is EMAILED — never present in the tool result.
+          ...CLOUD_MCP_TOOLS.map((def) => ({
+            def,
+            handler: (args: Record<string, unknown>) =>
+              handleClaimTool(args, { ...claimDeps, ownerId }),
+          })),
+          // create_vault returns a new bz_ key, so /mcp/agent only: /mcp (the
+          // directory endpoint) hands out no API keys.
+          ...(surface === "agent"
+            ? AGENT_KEY_MCP_TOOLS.map((def) => ({
+                def,
+                handler: (args: Record<string, unknown>) =>
+                  handleAgentCreateVault(args, createVaultDeps, { vault: keyVault }),
+              }))
+            : []),
+        ],
+      });
+    }
   }
 
   const transport = new StreamableHTTPTransport();
