@@ -429,16 +429,16 @@ export class Vault {
 
     let hits: SearchHit[];
     if (mode === "keyword") {
-      hits = this.#keywordSearch(opts.query, fetchN);
+      hits = this.#keywordSearch(opts.query, fetchN, opts.type);
     } else {
-      const semantic = await this.#semanticSearch(opts.query, fetchN);
+      const semantic = await this.#semanticSearch(opts.query, fetchN, opts.type);
       if (semantic === null) {
         // Embeddings unavailable: hybrid/semantic silently fall back to keyword.
-        hits = this.#keywordSearch(opts.query, fetchN);
+        hits = this.#keywordSearch(opts.query, fetchN, opts.type);
       } else if (mode === "semantic") {
         hits = semantic;
       } else {
-        hits = this.#fuse(this.#keywordSearch(opts.query, fetchN), semantic);
+        hits = this.#fuse(this.#keywordSearch(opts.query, fetchN, opts.type), semantic);
       }
     }
 
@@ -461,20 +461,33 @@ export class Vault {
     return true;
   }
 
-  #keywordSearch(query: string, limit: number): SearchHit[] {
+  /** `type` filters inside the query (not after the top `limit`), so other types can't crowd it out. */
+  #keywordSearch(query: string, limit: number, type?: string): SearchHit[] {
     // Never pass raw user input to MATCH: build an FTS query from tokenized,
     // quoted terms only.
     const terms = (query.match(/[\p{L}\p{N}_]+/gu) ?? []).slice(0, 32);
     if (terms.length === 0) return [];
     const ftsQuery = terms.map((t) => `"${t.replace(/"/g, "")}"`).join(" OR ");
-    const rows = this.#db
-      .prepare(
-        `SELECT rowid, bm25(concepts_fts) AS rank,
-                snippet(concepts_fts, 1, '', '', '…', 16) AS snip
-         FROM concepts_fts WHERE concepts_fts MATCH ?
-         ORDER BY rank LIMIT ?`,
-      )
-      .all(ftsQuery, limit) as { rowid: number; rank: number; snip: string | null }[];
+    const rows = (
+      type
+        ? this.#db
+            .prepare(
+              `SELECT concepts_fts.rowid AS rowid, bm25(concepts_fts) AS rank,
+                      snippet(concepts_fts, 1, '', '', '…', 16) AS snip
+               FROM concepts_fts JOIN concepts ON concepts.rowid = concepts_fts.rowid
+               WHERE concepts_fts MATCH ? AND concepts.type = ?
+               ORDER BY rank LIMIT ?`,
+            )
+            .all(ftsQuery, type, limit)
+        : this.#db
+            .prepare(
+              `SELECT rowid, bm25(concepts_fts) AS rank,
+                      snippet(concepts_fts, 1, '', '', '…', 16) AS snip
+               FROM concepts_fts WHERE concepts_fts MATCH ?
+               ORDER BY rank LIMIT ?`,
+            )
+            .all(ftsQuery, limit)
+    ) as { rowid: number; rank: number; snip: string | null }[];
     const hits: SearchHit[] = [];
     for (const row of rows) {
       const crow = this.#db
@@ -492,7 +505,7 @@ export class Vault {
   }
 
   /** Returns null when embeddings are unavailable (caller falls back to keyword). */
-  async #semanticSearch(query: string, limit: number): Promise<SearchHit[] | null> {
+  async #semanticSearch(query: string, limit: number, type?: string): Promise<SearchHit[] | null> {
     const embedder = await this.#getEmbedder();
     if (!embedder) return null;
     let queryVec: Float32Array;
@@ -502,9 +515,15 @@ export class Vault {
       this.#embeddingStatus = "unavailable";
       return null;
     }
-    const rows = this.#db
-      .prepare("SELECT id, vector FROM embeddings")
-      .all() as { id: string; vector: Buffer }[];
+    const rows = (
+      type
+        ? this.#db
+            .prepare(
+              "SELECT embeddings.id AS id, embeddings.vector AS vector FROM embeddings JOIN concepts ON concepts.id = embeddings.id WHERE concepts.type = ?",
+            )
+            .all(type)
+        : this.#db.prepare("SELECT id, vector FROM embeddings").all()
+    ) as { id: string; vector: Buffer }[];
     const scored: { id: string; score: number }[] = [];
     for (const row of rows) {
       scored.push({ id: row.id, score: cosineSim(queryVec, unpackVector(row.vector)) });
@@ -1339,8 +1358,8 @@ export class Vault {
       {
         get: (id) => this.#guardRecord(id),
         isEmpty: () => this.orphanView().conceptCount() === 0,
-        search: async (query, limit) =>
-          (await this.search({ query, limit })).map((h) => ({ id: h.concept.id })),
+        search: async (query, limit, type) =>
+          (await this.search({ query, limit, ...(type ? { type } : {}) })).map((h) => ({ id: h.concept.id })),
         cosine: (text, ids) => this.#cosineTo(text, ids),
         commitCreate: (base, fields, { unique }) =>
           this.#serialized(() => this.#commitTaskCreate(base, fields, unique, opts.allowOrphan === true)),

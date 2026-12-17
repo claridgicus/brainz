@@ -542,3 +542,19 @@ describe("runCreateTask", () => {
     expect(out).toMatchObject({ ok: false, conflict: { conflict: "similar" } });
   });
 });
+
+describe("near-duplicates and the search window", () => {
+  it("searches tasks in their own window, then all types for context", async () => {
+    const { host } = memHost([task("wire-billing", "Wire billing")]);
+    const calls: (string | undefined)[] = [];
+    const spy: TaskGuardHost<TaskGuardRecord> = {
+      ...host,
+      search: async (q, limit, type) => {
+        calls.push(type);
+        return host.search(q, limit, type);
+      },
+    };
+    await runCreateTask({ title: "Wire billing up", body: "" }, spy);
+    expect(calls).toEqual(["task", undefined]);
+  });
+});

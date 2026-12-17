@@ -202,8 +202,12 @@ export type TaskCreateFields = Omit<UpsertInput, "id">;
  */
 export interface TaskGuardHost<T> {
   get(id: string): TaskGuardRecord | null | Promise<TaskGuardRecord | null>;
-  /** The vault's hybrid search, unfiltered: ranked concept ids. */
-  search(query: string, limit: number): Promise<{ id: string }[]>;
+  /**
+   * The vault's hybrid search: ranked concept ids. With `type`, only that
+   * type, filtered inside the search (before the `limit` window is cut), so
+   * other concepts can't crowd a duplicate task out.
+   */
+  search(query: string, limit: number, type?: string): Promise<{ id: string }[]>;
   /** Whether the vault holds no concepts yet (its first concept may stand alone). Absent ⇒ never empty. */
   isEmpty?(): boolean | Promise<boolean>;
   /** Embedding cosine of `text` against each id's stored vector; null/absent when embeddings are unavailable. */
@@ -302,7 +306,7 @@ export function createTaskResultFields(outcome: Extract<CreateTaskOutcome<unknow
   };
 }
 
-/** How many search hits are rescored, and how many candidates are reported. */
+/** How many search hits (per window: tasks, then all types) are rescored, and how many candidates are reported. */
 const SEARCH_LIMIT = 20;
 const MAX_CANDIDATES = 5;
 const CONTEXT_TYPES = new Set(["feature", "story"]);
@@ -360,7 +364,13 @@ export async function findSimilarTasks<T>(
   exclude: ReadonlySet<string> = new Set(),
 ): Promise<{ candidates: TaskGuardCandidate[]; context: TaskGuardCandidate[] }> {
   const query = taskGuardQuery(req.title, req.body);
-  const hits = await host.search(query, SEARCH_LIMIT);
+  // Tasks get their own window: in a large vault, notes of other types that
+  // share the words would otherwise fill the top hits. The unfiltered window
+  // still supplies the feature/story context.
+  const hits = [
+    ...(await host.search(query, SEARCH_LIMIT, "task")),
+    ...(await host.search(query, SEARCH_LIMIT)),
+  ];
   const records: TaskGuardRecord[] = [];
   const seen = new Set<string>();
   for (const { id } of hits) {

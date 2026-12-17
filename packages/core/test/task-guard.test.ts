@@ -85,6 +85,26 @@ describe("local create_task: exclusive creates", () => {
   });
 });
 
+describe("local create_task: near-duplicates and the search window", () => {
+  it("other concepts that share the words can't crowd the duplicate task out of the window", async () => {
+    const files: Record<string, string> = {};
+    // 30 short notes rank above the task (its long body lowers its keyword score).
+    for (let i = 0; i < 30; i++) {
+      files[`note-${i}.md`] = note({ id: `note-${i}`, title: "Invoice retry drops events", type: "concept" }, "");
+    }
+    files["invoice-retry-drops-events.md"] = note(
+      { id: "invoice-retry-drops-events", title: "Invoice retry drops events", type: "task", task_status: "open" },
+      `${"lorem ".repeat(300)}\n`,
+    );
+    const { vault } = await makeVault(files);
+    const out = await vault.createTask({ title: "Invoice retry drops events on replay", body: "lorem" });
+    expect(out).toMatchObject({
+      ok: false,
+      conflict: { conflict: "similar", candidates: [{ id: "invoice-retry-drops-events" }] },
+    });
+  });
+});
+
 describe("local create_task: merges apply to the current file", () => {
   it("overlapping duplicateOf merges keep every Also reported section", async () => {
     const { vault } = await makeVault();

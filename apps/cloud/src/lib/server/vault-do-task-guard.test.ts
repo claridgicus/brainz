@@ -222,6 +222,26 @@ describe("VaultDO.createTask guard", () => {
     expect(await vault.createTask({ domain: "ops", title: "x", body: "", duplicateOf: "auth" })).toMatchObject({ ok: false, status: 400 });
   });
 
+  it("other concepts that share the words can't crowd the duplicate task out of the search window", async () => {
+    const vault = await freshVault();
+    // 30 short notes rank above the task (its long body lowers its keyword score).
+    for (let i = 0; i < 30; i++) {
+      await vault.upsertConcept({ id: `note-${i}`, title: "Invoice retry drops events", body: "", type: "concept" });
+    }
+    await vault.upsertConcept({
+      id: "invoice-retry-drops-events",
+      title: "Invoice retry drops events",
+      body: "lorem ".repeat(300),
+      type: "task",
+    });
+    const out = await vault.createTask({ title: "Invoice retry drops events on replay", body: "lorem" });
+    if (out.ok || !("conflict" in out)) throw new Error(`expected similar, got ${JSON.stringify(out)}`);
+    expect(createTaskConflictSchema.parse(out.conflict)).toMatchObject({
+      conflict: "similar",
+      candidates: [{ id: "invoice-retry-drops-events" }],
+    });
+  });
+
   it("per-vault settings: similarity can be turned off and thresholds are clamped", async () => {
     const vault = await freshVault();
     expect(vault.taskGuardSettings()).toEqual({

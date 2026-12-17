@@ -2123,8 +2123,8 @@ export class VaultDO {
       {
         get: (id) => this.#guardRecord(id),
         isEmpty: () => this.#orphanView().conceptCount() === 0,
-        search: async (query, limit) =>
-          (await this.#searchWith({ query, limit }, memo)).hits.map((h) => ({ id: h.id })),
+        search: async (query, limit, type) =>
+          (await this.#searchWith({ query, limit, ...(type ? { type: type as ConceptType } : {}) }, memo)).hits.map((h) => ({ id: h.id })),
         cosine: (text, ids) => this.#cosineTo(text, ids, memo),
         commitCreate: async (base, fields, { unique }) => {
           const title = fields.title.trim();
@@ -2322,16 +2322,16 @@ export class VaultDO {
 
     let hits: InternalHit[];
     if (mode === "keyword") {
-      hits = this.#keywordSearch(query, fetchN);
+      hits = this.#keywordSearch(query, fetchN, opts.type);
     } else {
-      const semantic = await this.#semanticSearch(query, fetchN, memo);
+      const semantic = await this.#semanticSearch(query, fetchN, memo, opts.type);
       if (semantic === null) {
         // Embeddings unavailable: hybrid/semantic silently fall back to keyword.
-        hits = this.#keywordSearch(query, fetchN);
+        hits = this.#keywordSearch(query, fetchN, opts.type);
       } else if (mode === "semantic") {
         hits = semantic;
       } else {
-        hits = rrfFuse(this.#keywordSearch(query, fetchN), semantic, (h) => h.meta.id).map(
+        hits = rrfFuse(this.#keywordSearch(query, fetchN, opts.type), semantic, (h) => h.meta.id).map(
           (e) => ({ ...e.item, score: e.score }),
         );
       }
@@ -2364,22 +2364,37 @@ export class VaultDO {
     };
   }
 
-  #keywordSearch(query: string, limit: number): InternalHit[] {
+  /**
+   * `type` filters inside the query (not after the top `limit`), so hits of
+   * other types can't crowd the wanted ones out of the window.
+   */
+  #keywordSearch(query: string, limit: number, type?: string): InternalHit[] {
     const terms = tokenize(query);
     if (terms.length === 0) return [];
     if (this.#fts) {
       const ftsQuery = terms.map((t) => `"${t.replace(/"/g, "")}"`).join(" OR ");
       try {
-        const rows = this.#sql
-          .exec<{ rowid: number; rank: number; snip: string | null }>(
-            `SELECT rowid, bm25(concept_fts) AS rank,
-                    snippet(concept_fts, 1, '', '', '…', 16) AS snip
-             FROM concept_fts WHERE concept_fts MATCH ?
-             ORDER BY rank LIMIT ?`,
-            ftsQuery,
-            limit,
-          )
-          .toArray();
+        const rows = (
+          type
+            ? this.#sql.exec<{ rowid: number; rank: number; snip: string | null }>(
+                `SELECT concept_fts.rowid AS rowid, bm25(concept_fts) AS rank,
+                        snippet(concept_fts, 1, '', '', '…', 16) AS snip
+                 FROM concept_fts JOIN concept ON concept.rowid = concept_fts.rowid
+                 WHERE concept_fts MATCH ? AND concept.type = ?
+                 ORDER BY rank LIMIT ?`,
+                ftsQuery,
+                type,
+                limit,
+              )
+            : this.#sql.exec<{ rowid: number; rank: number; snip: string | null }>(
+                `SELECT rowid, bm25(concept_fts) AS rank,
+                        snippet(concept_fts, 1, '', '', '…', 16) AS snip
+                 FROM concept_fts WHERE concept_fts MATCH ?
+                 ORDER BY rank LIMIT ?`,
+                ftsQuery,
+                limit,
+              )
+        ).toArray();
         const hits: InternalHit[] = [];
         for (const row of rows) {
           const crow = this.#sql
@@ -2397,7 +2412,11 @@ export class VaultDO {
         // Fall through to the token scorer on any FTS error.
       }
     }
-    const rows = this.#sql.exec<ConceptRow>(`SELECT * FROM concept`).toArray();
+    const rows = (
+      type
+        ? this.#sql.exec<ConceptRow>(`SELECT * FROM concept WHERE type = ?`, type)
+        : this.#sql.exec<ConceptRow>(`SELECT * FROM concept`)
+    ).toArray();
     const scored: InternalHit[] = [];
     for (const row of rows) {
       const tags = JSON.parse(row.tags_json) as string[];
@@ -2418,14 +2437,19 @@ export class VaultDO {
     query: string,
     limit: number,
     memo?: Map<string, Float32Array | null>,
+    type?: string,
   ): Promise<InternalHit[] | null> {
     const queryVec = await this.#embedQuery(query, memo);
     if (!queryVec) return null;
-    const rows = this.#sql
-      .exec<{ concept_id: string; vector: ArrayBuffer }>(
-        `SELECT concept_id, vector FROM embedding`,
-      )
-      .toArray();
+    const rows = (
+      type
+        ? this.#sql.exec<{ concept_id: string; vector: ArrayBuffer }>(
+            `SELECT embedding.concept_id AS concept_id, embedding.vector AS vector
+             FROM embedding JOIN concept ON concept.id = embedding.concept_id WHERE concept.type = ?`,
+            type,
+          )
+        : this.#sql.exec<{ concept_id: string; vector: ArrayBuffer }>(`SELECT concept_id, vector FROM embedding`)
+    ).toArray();
     const scored: { id: string; score: number }[] = rows.map((row) => ({
       id: row.concept_id,
       score: cosineSim(queryVec, unpackVector(row.vector)),
