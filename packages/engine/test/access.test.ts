@@ -27,6 +27,17 @@ describe("AccessThrottle", () => {
     expect(t.take(["a"], "herdr:x", ms + ACCESS_THROTTLE_MS)).toEqual(["a"]);
   });
 
+  it("records a reader returning after someone else, so the stored last reader is right", () => {
+    const t = new AccessThrottle();
+    const ms = NOW.getTime();
+    expect(t.take(["a"], "herdr:x", ms)).toEqual(["a"]);
+    expect(t.take(["a"], "herdr:y", ms + 1)).toEqual(["a"]);
+    // x reads again inside its window: y is the stored reader now, so x must write.
+    expect(t.take(["a"], "herdr:x", ms + 2)).toEqual(["a"]);
+    // ...and only then is x's repeat throttled.
+    expect(t.take(["a"], "herdr:x", ms + 3)).toEqual([]);
+  });
+
   it("forgets a concept so a re-created one bumps at once", () => {
     const t = new AccessThrottle();
     t.take(["a"], "x", 0);

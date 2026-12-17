@@ -9,7 +9,8 @@
  *   get_context / take_task briefing returns, take_task's task, the UI panel);
  * - writes are throttled twice: an in-memory {@link AccessThrottle} per host
  *   process, then {@link ACCESS_UPSERT_SQL}'s conditional update, so one
- *   concept bumps at most once per {@link ACCESS_THROTTLE_MS} per accessor;
+ *   concept bumps at most once per {@link ACCESS_THROTTLE_MS} while the same
+ *   accessor keeps reading it (another accessor's read always records);
  * - `notAccessedSince` filters parse with {@link parseNotAccessedSince} and
  *   match with {@link isNotAccessedSince} (never accessed counts as stale).
  *
@@ -74,29 +75,32 @@ export function accessIds(ids: Iterable<string>): string[] {
 }
 
 /**
- * The in-memory half of the throttle: remembers when each (concept, accessor)
- * pair last bumped in this process. Bounded — the oldest entries are dropped
- * past `maxEntries`, which only costs a (still conditional) SQL write.
+ * The in-memory half of the throttle, mirroring {@link ACCESS_UPSERT_SQL}:
+ * remembers each concept's last recorded bump (when, and by whom) in this
+ * process. A read is skipped only when the same accessor bumped it within the
+ * window; a different accessor always writes, so the stored "last reader"
+ * (the table keeps only the latest one) is never left on someone else.
+ * Bounded — the oldest entries are dropped past `maxEntries`, which only
+ * costs a (still conditional) SQL write.
  */
 export class AccessThrottle {
   readonly #windowMs: number;
   readonly #maxEntries: number;
-  readonly #last = new Map<string, number>();
+  readonly #last = new Map<string, { at: number; by: string }>();
 
   constructor(windowMs = ACCESS_THROTTLE_MS, maxEntries = 10_000) {
     this.#windowMs = windowMs;
     this.#maxEntries = maxEntries;
   }
 
-  /** The ids that should be written now; marks them as bumped at `nowMs`. */
+  /** The ids that should be written now; marks them as bumped by `by` at `nowMs`. */
   take(ids: readonly string[], by: string, nowMs: number): string[] {
     const due: string[] = [];
     for (const id of ids) {
-      const key = `${id}\u0000${by}`;
-      const last = this.#last.get(key);
-      if (last !== undefined && nowMs - last < this.#windowMs) continue;
-      this.#last.delete(key); // re-insert so Map order tracks recency
-      this.#last.set(key, nowMs);
+      const last = this.#last.get(id);
+      if (last !== undefined && last.by === by && nowMs - last.at < this.#windowMs) continue;
+      this.#last.delete(id); // re-insert so Map order tracks recency
+      this.#last.set(id, { at: nowMs, by });
       due.push(id);
     }
     while (this.#last.size > this.#maxEntries) {
@@ -109,8 +113,7 @@ export class AccessThrottle {
 
   /** Forget a concept (deleted), so a re-created one bumps at once. */
   forget(id: string): void {
-    const prefix = `${id}\u0000`;
-    for (const key of [...this.#last.keys()]) if (key.startsWith(prefix)) this.#last.delete(key);
+    this.#last.delete(id);
   }
 }
 
