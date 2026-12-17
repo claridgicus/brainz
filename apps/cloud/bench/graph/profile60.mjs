@@ -225,10 +225,13 @@ async function emptyPoint() {
 	})()`);
 }
 
+// ABLATE_CSS (scratch measurements): a stylesheet injected after each Force/Radial load.
+const ablate = () => (process.env.ABLATE_CSS ? page.evaluate(`(() => { const s = document.createElement('style'); s.textContent = ${JSON.stringify(process.env.ABLATE_CSS)}; document.head.append(s); })()`) : null);
 async function svgView(layout) {
 	const rows = [];
 	const url = `${server.url}/?n=${n}&layout=${layout}`;
 	await page.navigate(url);
+	await ablate();
 	await page.evaluate(INSTALL);
 	rows.push(await phase(layout, "load", () => sleep(PH)));
 	await until(`${SVG}?.dataset.settled === '1'`, 150);
@@ -239,6 +242,7 @@ async function svgView(layout) {
 	rows.push(await phase(layout, "zoom-to-cursor", () => wheelLoop(W * 0.55, H * 0.45)));
 	// Zoomed in (the force layout at k≈1; radial at 12x its fit), then pan.
 	await page.navigate(url);
+	await ablate();
 	await until(`${SVG}?.dataset.settled === '1'`, 150);
 	await page.evaluate(`(() => {
 		const svg = ${SVG};

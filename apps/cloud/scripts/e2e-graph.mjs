@@ -349,6 +349,33 @@ try {
 	})()`);
 	step("a refresh that grows a cluster re-settles the map: no discs overlap", grown.R > grownBefore && grown.overlaps === 0, `R ${Math.round(grownBefore)}→${Math.round(grown.R)}, ${grown.overlaps} overlapping pairs of ${grown.discs} discs`);
 
+	console.log("force: a 5k map lays out off the main thread, shows only once it's all in, and survives interruptions");
+	// The closest two cluster discs come (edge to edge, graph units): a settled map keeps them apart.
+	const minGap = `(() => { const ds = window.__bench.discs(); let g = Infinity;
+		for (let i = 0; i < ds.length; i++) for (let j = i + 1; j < ds.length; j++) g = Math.min(g, Math.hypot(ds[i].x - ds[j].x, ds[i].y - ds[j].y) - ds[i].R - ds[j].R);
+		return { gap: Math.round(g), discs: ds.length }; })()`;
+	const shown = `(() => { const s = ${SVG}; return { settled: s?.dataset.settled ?? null, hidden: s?.querySelector('g')?.style.visibility === 'hidden', edges: s?.querySelectorAll('path.edge').length ?? 0, worker: Number(s?.dataset.workerLayouts ?? 0) }; })()`;
+	const settledFresh = () => until(() => page.evaluate(shown), (v) => v.settled === "1" && !v.hidden, 300);
+	await page.navigate(`${server.url}/?n=5000&mode=all`);
+	const clean = await settledFresh();
+	const cleanGap = await page.evaluate(minGap);
+	step("a fresh 5k map shows once settled, with its edges routed (never left hidden)", clean !== null && clean.edges > 0, JSON.stringify(clean));
+	const workerDone = await until(() => page.evaluate(shown), (v) => v.worker > 0, 100);
+	step("the cluster member layouts come from the worker", workerDone !== null, JSON.stringify(workerDone ?? (await page.evaluate(shown))));
+	// A data refresh lands while the fresh map is still settling: it must still end fully spread.
+	await page.navigate(`${server.url}/?n=5000&mode=all`);
+	await page.evaluate(`window.__bench.refresh()`);
+	const refreshed = await settledFresh();
+	const refreshedGap = await page.evaluate(minGap);
+	step("a refresh during the first settle still ends on a settled, spread map", refreshed !== null && refreshedGap.discs === cleanGap.discs && refreshedGap.gap >= Math.min(cleanGap.gap, 0) - 1, `clean ${JSON.stringify(cleanGap)} interrupted ${JSON.stringify(refreshedGap)}`);
+	// Switching to Radial and straight back mid-settle: Force reopens settled, not half spread.
+	await page.navigate(`${server.url}/?n=5000&mode=all`);
+	await page.evaluate(`window.__bench.setLayout("radial")`);
+	await page.evaluate(`window.__bench.setLayout("force")`);
+	const switched = await settledFresh();
+	const switchedGap = await page.evaluate(minGap);
+	step("switching layouts mid-settle reopens Force on a settled, spread map", switched !== null && switchedGap.discs === cleanGap.discs && switchedGap.gap >= Math.min(cleanGap.gap, 0) - 1, `clean ${JSON.stringify(cleanGap)} switched ${JSON.stringify(switchedGap)}`);
+
 	console.log("radial layout: small vault (100 concepts)");
 	await open("n=100&mode=all&layout=radial");
 	s = await stats();
