@@ -1,12 +1,18 @@
 <script lang="ts">
-	// The Gource scene over a synthetic vault and history (bench + e2e + perf).
-	import type { GraphPayload } from "@brainz/contracts";
+	// The Gource scene over a synthetic vault and history (bench + e2e + perf), or
+	// over a real vault's read-only snapshot (the demos film: main.ts `snapshot=`).
+	import type { GraphPayload, TaskFeedResultWire } from "@brainz/contracts";
 	import GourceScene from "$lib/components/GourceScene.svelte";
 	import { taskFeedSource } from "$lib/gource/history";
 	import { DEFAULT_SHARE, type GourceShare } from "$lib/gource/share";
-	import type { SyntheticFeedEvent } from "./synthetic";
 
-	let { graph, events, initial = DEFAULT_SHARE, iconUrl = null }: { graph: GraphPayload; events: SyntheticFeedEvent[]; initial?: GourceShare; iconUrl?: string | null } = $props();
+	let {
+		graph,
+		events,
+		initial = DEFAULT_SHARE,
+		iconUrl = null,
+		vaultName = "Bench vault",
+	}: { graph: GraphPayload; events: TaskFeedResultWire["events"]; initial?: GourceShare; iconUrl?: string | null; vaultName?: string } = $props();
 	let selectedId = $state<string | null>(null);
 	let focusId = $state<string | null>(null);
 	// An in-memory task feed: cursors are `b.<index>`, pages of 500.
@@ -32,7 +38,7 @@
 	<GourceScene
 		{graph}
 		history={source}
-		vaultName="Bench vault"
+		{vaultName}
 		{iconUrl}
 		{selectedId}
 		{initial}
