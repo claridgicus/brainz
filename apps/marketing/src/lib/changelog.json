@@ -1,6 +1,6 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "01091c3965417f96fcdb267ed539d327c1a9d5b3",
+  "mchangelog": "55f334d20761c2d66ba0407f5531aab909d6bf42",
   "days": [
     {
       "date": "2026-12-17",
@@ -25,6 +25,12 @@
         }
       ],
       "fixed": [
+        {
+          "text": "Patch critical and high dependency advisories",
+          "pr": 29,
+          "breaking": false,
+          "sha": "55f334d20761c2d66ba0407f5531aab909d6bf42"
+        },
         {
           "text": "Keep lane details out of dream revert copies",
           "pr": 26,
