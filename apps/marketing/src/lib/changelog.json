@@ -1,10 +1,16 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "7960422b6cd185b7fd73059db9174979e95f7bba",
+  "mchangelog": "467522b4438aa2ec33cdc1a04b4af422186534bd",
   "days": [
     {
       "date": "2026-12-18",
       "added": [
+        {
+          "text": "Count page views first-party, drop the Cloudflare beacon",
+          "pr": 37,
+          "breaking": false,
+          "sha": "467522b4438aa2ec33cdc1a04b4af422186534bd"
+        },
         {
           "text": "Let users list and revoke their connected apps",
           "pr": 28,
