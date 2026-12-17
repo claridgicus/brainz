@@ -436,6 +436,9 @@
 		Object.defineProperty(wrap, "gourceRenderer", { value: renderer, configurable: true });
 		renderer.rootLabel = vaultName;
 		renderer.setScene(sphere.points, palette, inDegree);
+		// Compile the shaders off the main thread where the browser can; the first frame (and
+		// the entry intro's clock) waits for it, so opening Gource doesn't hitch.
+		void renderer.warm();
 		// The centre is the vault's project: its favicon, else the vault name (decision-vault-core-favicon-or-name).
 		if (iconUrl) {
 			const img = new Image();

@@ -6,9 +6,9 @@
 // the exported video's HUD draw on a 2D overlay canvas above the WebGL one.
 
 import * as THREE from "three";
-import { Line2 } from "three/examples/jsm/lines/Line2.js";
-import { LineGeometry } from "three/examples/jsm/lines/LineGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
+import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
+import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { glimmerOf, isSoftwareRenderer } from "./glimmer";
 import { DONE, introFrame, type IntroFrame } from "./intro";
 import { DARK, sceneColor, withAlpha } from "./palette";
@@ -199,6 +199,30 @@ export class SphereRenderer {
 	private edgeOf: Int32Array = new Int32Array(0);
 	private readonly shellWires: THREE.LineSegments[] = [];
 	private readonly arcs = new THREE.Group();
+	/** The click view's arcs: tree links and cross links, one batched draw each, materials made once. */
+	private readonly arcTree: LineSegments2;
+	private readonly arcCross: LineSegments2;
+	/** Per point: when it is born (ms; Infinity never), for the timeline `bornFor`. */
+	private bornAt: Float64Array = new Float64Array(0);
+	private bornFor: unknown = null;
+	/** Point indices of the core shell (domains): the labels the overlay always considers. */
+	private coreIdx: number[] = [];
+	/** Beam buffers, grown as needed (never reallocated per frame). */
+	private beamCap = 0;
+	/** Label widths by font and text: measureText once, not every frame. */
+	private readonly textW = new Map<string, number>();
+	/** Projection scratch: the world → clip matrix. */
+	private readonly mvp = new THREE.Matrix4();
+	/** Shaders compiled (compileAsync) before the first frame, so the entry doesn't hitch. */
+	private ready = true;
+	private introPending = false;
+	/** Did last frame swell any pulses (their attributes then need re-uploading)? */
+	private pulsed = false;
+	private beamsDrawn = 0;
+	private readonly beamTmp = new THREE.Vector3();
+	private readonly beamColor = new THREE.Color();
+	/** Scratch for the overlay's sorted domain labels. */
+	private readonly coreOrder: number[] = [];
 	private arcsFor: string | null = null;
 	private readonly beams: THREE.LineSegments;
 	private readonly beamGeo = new THREE.BufferGeometry();
@@ -267,6 +291,18 @@ export class SphereRenderer {
 			this.shellWires.push(wire);
 			this.world.add(wire);
 		});
+		const arcMat = (hex: string, width: number) =>
+			// LineMaterial encodes its output to sRGB; colour management is off, so hand it the
+			// token in linear space or it comes out one sRGB step too pale.
+			new LineMaterial({ color: new THREE.Color(hex).convertSRGBToLinear(), linewidth: width, transparent: true, opacity: 0.92, depthWrite: false });
+		// Thick, normally blended arcs: saturated pink (tree links) and violet (cross links), as in mock C.
+		this.arcTree = new LineSegments2(new LineSegmentsGeometry(), arcMat(DARK.accent, 2.6));
+		this.arcCross = new LineSegments2(new LineSegmentsGeometry(), arcMat("#a594f9", 2));
+		for (const a of [this.arcTree, this.arcCross]) {
+			a.frustumCulled = false;
+			a.visible = false;
+			this.arcs.add(a);
+		}
 		this.world.add(this.arcs);
 		this.beams = new THREE.LineSegments(
 			this.beamGeo,
@@ -355,7 +391,7 @@ export class SphereRenderer {
 		// gl_PointSize is in device pixels: scale by the DPR so a point is the same size on every screen.
 		this.pointMat.uniforms["scale"]!.value = this.height * 0.42 * dpr;
 		this.pointMat.uniforms["dpr"]!.value = dpr;
-		for (const c of this.arcs.children) ((c as Line2).material as LineMaterial).resolution.set(this.width, this.height);
+		for (const a of [this.arcTree, this.arcCross]) a.material.resolution.set(this.width, this.height);
 		const fit = this.fitDistance();
 		if (this.targetQuat === null && Math.abs(this.targetDistance - fit) > 0.01 && this.distance >= this.targetDistance - 0.01) this.targetDistance = fit;
 	}
@@ -372,10 +408,13 @@ export class SphereRenderer {
 	startIntro(now: number): void {
 		this.introStart = this.reducedMotion ? null : now;
 		this.intro = this.introStart === null ? DONE : introFrame(0);
+		// Shaders still compiling: the intro's clock starts with the first frame drawn.
+		this.introPending = this.introStart !== null && !this.ready;
 	}
 	/** Any input: jump to the intro's end. */
 	skipIntro(): void {
 		this.introStart = null;
+		this.introPending = false;
 		this.intro = DONE;
 	}
 	/** Is the entry intro still playing? */
@@ -449,6 +488,39 @@ export class SphereRenderer {
 		this.lineObj.renderOrder = -1;
 		this.world.add(this.lineObj);
 		this.arcsFor = "\u0000"; // rebuild arcs against the new scene
+		this.coreIdx = [];
+		this.points.forEach((p, i) => p.shell === 0 && this.coreIdx.push(i));
+		this.bornFor = null;
+	}
+
+	/**
+	 * Compile every shader the scene uses (points, edges, wires, arcs, beams)
+	 * without blocking, where the browser can (KHR_parallel_shader_compile);
+	 * draw() holds the first frame, and the entry intro's clock, until then.
+	 */
+	async warm(): Promise<void> {
+		this.ready = false;
+		const shown = [this.arcTree.visible, this.arcCross.visible];
+		this.arcTree.visible = this.arcCross.visible = true;
+		try {
+			await this.renderer.compileAsync(this.scene, this.camera);
+		} catch {
+			/* compile on first draw instead */
+		} finally {
+			[this.arcTree.visible, this.arcCross.visible] = shown as [boolean, boolean];
+			this.ready = true;
+		}
+	}
+
+	/** Is point `i` born at the playhead? (A per-point table, not a map lookup per point per frame.) */
+	private born(i: number, ph: Playhead): boolean {
+		if (this.bornFor !== ph.timeline) {
+			const born = ph.timeline.born;
+			this.bornAt = new Float64Array(this.points.length);
+			for (let k = 0; k < this.points.length; k++) this.bornAt[k] = born.get(this.points[k]!.id) ?? Number.POSITIVE_INFINITY;
+			this.bornFor = ph.timeline;
+		}
+		return this.bornAt[i]! <= ph.t;
 	}
 
 	point(id: string): SpherePoint | null {
@@ -602,9 +674,10 @@ export class SphereRenderer {
 		let bestScore = Number.POSITIVE_INFINITY;
 		// Mid-intro the points aren't where they settle (any input skips it anyway).
 		if (this.introStart !== null) return null;
+		const fade = [this.shellFade(0), this.shellFade(1), this.shellFade(2)];
 		for (let i = 0; i < this.points.length; i++) {
 			const p = this.points[i]!;
-			if (!ph.isBorn(p.id) || this.shellFade(p.shell) < 0.3) continue;
+			if (fade[p.shell]! < 0.3 || !this.born(i, ph)) continue;
 			const x = this.screen[i * 3]!, y = this.screen[i * 3 + 1]!, z = this.screen[i * 3 + 2]!;
 			if (z > 1) continue;
 			const d = Math.hypot(x - sx, y - sy);
@@ -621,35 +694,46 @@ export class SphereRenderer {
 		if (this.arcsFor === focus) return;
 		this.arcsFor = focus;
 		this.arcNeighbours = focus ? neighbours : new Set();
-		for (const child of [...this.arcs.children]) {
-			this.arcs.remove(child);
-			(child as Line2).geometry.dispose();
-			((child as Line2).material as LineMaterial).dispose();
-		}
 		const f = focus ? this.point(focus) : null;
-		if (!f) return;
-		const a = new THREE.Vector3(f.x, f.y, f.z);
-		for (const id of neighbours) {
-			const q = id === "@vault" ? { x: 0, y: 0, z: 0 } : this.point(id);
-			if (!q) continue;
-			const b = new THREE.Vector3(q.x, q.y, q.z);
-			const mid = a.clone().add(b).multiplyScalar(0.5);
-			const lift = (mid.length() < 1e-3 ? a.clone() : mid.clone()).normalize().multiplyScalar(Math.max(a.length(), b.length()) * 1.06 + a.distanceTo(b) * 0.16);
-			const pts = new THREE.QuadraticBezierCurve3(a, lift, b).getPoints(36);
-			const tree = treeLinks.has(id);
-			// Thick, normally blended arcs: saturated pink (tree links) and violet (cross links), as in mock C.
-			const geo = new LineGeometry();
-			geo.setPositions(pts.flatMap((p) => [p.x, p.y, p.z]));
-			// LineMaterial encodes its output to sRGB; colour management is off, so hand it the
-			// token in linear space or it comes out one sRGB step too pale.
-			const color = new THREE.Color(tree ? DARK.accent : "#a594f9").convertSRGBToLinear();
-			const mat = new LineMaterial({ color, linewidth: tree ? 2.6 : 2, transparent: true, opacity: 0.92, depthWrite: false });
-			mat.resolution.set(this.width, this.height);
-			this.arcs.add(new Line2(geo, mat));
+		const tree: number[] = [];
+		const cross: number[] = [];
+		if (f) {
+			const a = new THREE.Vector3(f.x, f.y, f.z);
+			const b = new THREE.Vector3();
+			const mid = new THREE.Vector3();
+			const lift = new THREE.Vector3();
+			const p = new THREE.Vector3();
+			for (const id of neighbours) {
+				const q = id === "@vault" ? { x: 0, y: 0, z: 0 } : this.point(id);
+				if (!q) continue;
+				b.set(q.x, q.y, q.z);
+				mid.copy(a).add(b).multiplyScalar(0.5);
+				lift.copy(mid.length() < 1e-3 ? a : mid).normalize().multiplyScalar(Math.max(a.length(), b.length()) * 1.06 + a.distanceTo(b) * 0.16);
+				// The quadratic Bézier a → lift → b as 36 segments, each a pair of points.
+				const out = treeLinks.has(id) ? tree : cross;
+				let px = a.x, py = a.y, pz = a.z;
+				for (let k = 1; k <= 36; k++) {
+					const t = k / 36, u = 1 - t;
+					p.set(u * u * a.x + 2 * u * t * lift.x + t * t * b.x, u * u * a.y + 2 * u * t * lift.y + t * t * b.y, u * u * a.z + 2 * u * t * lift.z + t * t * b.z);
+					out.push(px, py, pz, p.x, p.y, p.z);
+					px = p.x, py = p.y, pz = p.z;
+				}
+			}
+		}
+		for (const [obj, segs] of [[this.arcTree, tree], [this.arcCross, cross]] as const) {
+			obj.geometry.dispose();
+			obj.geometry = new LineSegmentsGeometry();
+			if (segs.length) obj.geometry.setPositions(segs);
+			obj.visible = segs.length > 0;
 		}
 	}
 
 	draw(o: SphereFrame, dt: number, neighbours: ReadonlySet<string>, treeLinks: ReadonlySet<string>): void {
+		if (!this.ready) return;
+		if (this.introPending) {
+			this.introPending = false;
+			if (this.introStart !== null) this.introStart = o.now;
+		}
 		if (this.introStart !== null) {
 			this.intro = introFrame(o.now - this.introStart);
 			if (this.intro.done) this.introStart = null;
@@ -669,38 +753,46 @@ export class SphereRenderer {
 		const fshell = focus ? this.point(focus)!.shell : 2;
 		// Flown in one shell: the shells outside the focused concept's fade back.
 		const fades = ([0, 1, 2] as const).map((sh) => this.shellFade(sh) * (focus && sh > fshell ? 0.12 : 1));
+		// Only re-upload what changed: a still sphere sends nothing to the GPU.
+		let sizeDirty = false, alphaDirty = false, lineDirty = false;
+		const sz = size.array as Float32Array, al = alpha.array as Float32Array, la_ = lineAlpha?.array as Float32Array | undefined;
+		const pulsed = this.pulsed;
 		for (let i = 0; i < this.points.length; i++) {
 			const p = this.points[i]!;
-			const born = ph.isBorn(p.id);
+			const born = this.born(i, ph);
 			const lit = !focus || p.id === focus || neighbours.has(p.id);
-			const a = born ? fades[p.shell]! * (lit ? 1 : 0.16) * intro.shellAlpha[p.shell] : 0;
-			const s = (p.shell === 0 ? 1.5 : p.shell === 1 ? 0.85 : 0.52) * (focus && lit ? 1.4 : 1) * (p.id === o.selectedId || p.id === o.hoverId ? 1.8 : 1);
-			size.array[i] = s;
-			alpha.array[i] = a;
+			const a = Math.fround(born ? fades[p.shell]! * (lit ? 1 : 0.16) * intro.shellAlpha[p.shell] : 0);
+			const s = Math.fround((p.shell === 0 ? 1.5 : p.shell === 1 ? 0.85 : 0.52) * (focus && lit ? 1.4 : 1) * (p.id === o.selectedId || p.id === o.hoverId ? 1.8 : 1));
+			if (sz[i] !== s) (sz[i] = s), (sizeDirty = true);
+			if (al[i] !== a) (al[i] = a), (alphaDirty = true);
 			const e = this.edgeOf[i]!;
-			if (lineAlpha && e >= 0) {
-				const la = born ? intro.edges * fades[p.shell]! * (focus ? (lit && (p.id === focus || treeLinks.has(p.id)) ? 0.5 : 0.025) : p.shell === 0 ? 0.5 : p.shell === 1 ? 0.13 : 0.06) : 0;
-				lineAlpha.array[e] = la;
-				lineAlpha.array[e + 1] = la;
+			if (la_ && e >= 0) {
+				const la = Math.fround(born ? intro.edges * fades[p.shell]! * (focus ? (lit && (p.id === focus || treeLinks.has(p.id)) ? 0.5 : 0.025) : p.shell === 0 ? 0.5 : p.shell === 1 ? 0.13 : 0.06) : 0);
+				if (la_[e] !== la) (la_[e] = la), (la_[e + 1] = la), (lineDirty = true);
 			}
 		}
+		// Last frame's pulses changed these; this frame's base values are back, so upload.
+		if (pulsed) (sizeDirty = true), (alphaDirty = true);
 		// Pulses: touches inside the window swell and brighten, the newest first.
 		const stream = ph.timeline.stream;
 		const first = ph.recentStart(o.pulseWindow);
+		let drawnPulses = 0;
 		for (let k = ph.cursor - 1, drawn = 0; k >= first && drawn < MAX_PULSES; k--) {
 			const ev: SceneEvent = stream[k]!;
 			const i = this.index.get(ev.concept);
-			if (i === undefined || !ph.isBorn(ev.concept)) continue;
+			if (i === undefined || !this.born(i, ph)) continue;
 			const win = ev.kind === "born" ? o.pulseWindow * 0.45 : o.pulseWindow;
 			const f = (ph.t - ev.at) / Math.max(1, win);
 			if (f < 0 || f > 1) continue;
 			drawn++;
+			drawnPulses++;
 			size.array[i] = (size.array[i] as number) * (1 + (1 - f) * (ev.kind === "born" ? 0.6 : 1.1));
 			alpha.array[i] = Math.min(1, (alpha.array[i] as number) + (1 - f) * 0.4 * intro.shellAlpha[this.points[i]!.shell]);
 		}
-		size.needsUpdate = true;
-		alpha.needsUpdate = true;
-		if (lineAlpha) lineAlpha.needsUpdate = true;
+		this.pulsed = drawnPulses > 0;
+		if (sizeDirty || this.pulsed) size.needsUpdate = true;
+		if (alphaDirty || this.pulsed) alpha.needsUpdate = true;
+		if (lineAlpha && lineDirty) lineAlpha.needsUpdate = true;
 		this.shellWires.forEach((w, i) => {
 			(w.material as THREE.LineBasicMaterial).opacity = 0.16 * fades[i as Shell]! * intro.shellAlpha[i as Shell];
 			w.scale.setScalar(intro.shellScale[i as Shell]);
@@ -710,30 +802,49 @@ export class SphereRenderer {
 			this.vault.material.opacity = intro.vault;
 		}
 		this.buildArcs(focus, neighbours, treeLinks);
-		for (const arc of this.arcs.children) ((arc as Line2).material as LineMaterial).opacity = 0.92 * intro.edges;
+		this.arcTree.material.opacity = this.arcCross.material.opacity = 0.92 * intro.edges;
 
 		// Actors' beams (scene space, not rotating with the sphere: actors fly in it).
-		const beamPos: number[] = [];
-		const beamTint: number[] = [];
-		const beamAlpha: number[] = [];
-		const tmp = new THREE.Vector3();
-		const c = new THREE.Color();
-		for (const a of o.actors) {
-			if (!a.beamTo || a.alpha <= 0.01 || !ph.isBorn(a.beamTo)) continue;
-			const t = this.worldPos(a.beamTo, tmp);
-			if (!t) continue;
-			c.set(a.person ? DARK.text : DARK.live);
-			beamPos.push(a.pos.x, a.pos.y, a.pos.z, t.x, t.y, t.z);
-			beamTint.push(c.r, c.g, c.b, c.r, c.g, c.b);
-			beamAlpha.push(0.95 * a.alpha * intro.edges, 0.2 * a.alpha * intro.edges);
+		// Fixed buffers, grown when a bigger crowd turns up: never a new GPU buffer per frame.
+		if (o.actors.length > this.beamCap) {
+			this.beamCap = Math.max(32, o.actors.length * 2);
+			const v = this.beamCap * 2;
+			this.beamGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(v * 3), 3).setUsage(THREE.DynamicDrawUsage));
+			this.beamGeo.setAttribute("tint", new THREE.BufferAttribute(new Float32Array(v * 3), 3).setUsage(THREE.DynamicDrawUsage));
+			this.beamGeo.setAttribute("alpha", new THREE.BufferAttribute(new Float32Array(v), 1).setUsage(THREE.DynamicDrawUsage));
 		}
-		this.beamGeo.setAttribute("position", new THREE.Float32BufferAttribute(beamPos, 3));
-		this.beamGeo.setAttribute("tint", new THREE.Float32BufferAttribute(beamTint, 3));
-		this.beamGeo.setAttribute("alpha", new THREE.Float32BufferAttribute(beamAlpha, 1));
+		const bp = this.beamGeo.getAttribute("position") as THREE.BufferAttribute | undefined;
+		const bt = this.beamGeo.getAttribute("tint") as THREE.BufferAttribute | undefined;
+		const ba = this.beamGeo.getAttribute("alpha") as THREE.BufferAttribute | undefined;
+		let beams = 0;
+		if (bp && bt && ba) {
+			const tmp = this.beamTmp;
+			const c = this.beamColor;
+			for (const a of o.actors) {
+				if (!a.beamTo || a.alpha <= 0.01) continue;
+				const bi = this.index.get(a.beamTo);
+				if (bi === undefined || !this.born(bi, ph)) continue;
+				const t = this.worldPos(a.beamTo, tmp);
+				if (!t) continue;
+				c.set(a.person ? DARK.text : DARK.live);
+				const v = beams * 2;
+				(bp.array as Float32Array).set([a.pos.x, a.pos.y, a.pos.z, t.x, t.y, t.z], v * 3);
+				(bt.array as Float32Array).set([c.r, c.g, c.b, c.r, c.g, c.b], v * 3);
+				(ba.array as Float32Array)[v] = 0.95 * a.alpha * intro.edges;
+				(ba.array as Float32Array)[v + 1] = 0.2 * a.alpha * intro.edges;
+				beams++;
+			}
+			if (beams || this.beamsDrawn) (bp.needsUpdate = true), (bt.needsUpdate = true), (ba.needsUpdate = true);
+		}
+		this.beamsDrawn = beams;
+		this.beamGeo.setDrawRange(0, beams * 2);
 
 		this.renderer.render(this.scene, this.camera);
 		this.frames++;
-		this.drawOverlay(o, fades.map((f, i) => f * intro.shellAlpha[i as Shell]));
+		fades[0] *= intro.shellAlpha[0];
+		fades[1] *= intro.shellAlpha[1];
+		fades[2] *= intro.shellAlpha[2];
+		this.drawOverlay(o, fades);
 	}
 
 	/** Labels, actor orbs and tags, and (recording) the HUD, on the 2D overlay. */
@@ -743,15 +854,17 @@ export class SphereRenderer {
 		const dpr = this.overlayCanvas.width / w;
 		g.setTransform(dpr, 0, 0, dpr, 0, 0);
 		g.clearRect(0, 0, w, h);
-		// Project every point once (picking reuses it).
-		const m = this.world.matrixWorld;
+		// Project every point once (picking reuses it): one world → clip matrix, inlined.
 		this.world.updateMatrixWorld();
+		const e = this.mvp.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse).multiply(this.world.matrixWorld).elements;
+		const scr = this.screen;
 		for (let i = 0; i < this.points.length; i++) {
 			const p = this.points[i]!;
-			this.projected.set(p.x, p.y, p.z).applyMatrix4(m).project(this.camera);
-			this.screen[i * 3] = ((this.projected.x + 1) / 2) * w;
-			this.screen[i * 3 + 1] = ((1 - this.projected.y) / 2) * h;
-			this.screen[i * 3 + 2] = this.projected.z;
+			const x = p.x, y = p.y, z = p.z;
+			const iw = 1 / (e[3]! * x + e[7]! * y + e[11]! * z + e[15]!);
+			scr[i * 3] = ((e[0]! * x + e[4]! * y + e[8]! * z + e[12]!) * iw + 1) * 0.5 * w;
+			scr[i * 3 + 1] = (1 - (e[1]! * x + e[5]! * y + e[9]! * z + e[13]!) * iw) * 0.5 * h;
+			scr[i * 3 + 2] = (e[2]! * x + e[6]! * y + e[10]! * z + e[14]!) * iw;
 		}
 		const ph = o.playhead;
 		const boxes = new Boxes();
@@ -762,7 +875,7 @@ export class SphereRenderer {
 		const label = (text: string, x: number, y: number, font: string, color: string): void => {
 			g.font = font;
 			g.textAlign = "center";
-			const tw = g.measureText(text).width;
+			const tw = this.measure(font, text);
 			const cx = Math.max(tw / 2 + 4, Math.min(w - tw / 2 - 4, x));
 			if (!boxes.claim(cx - tw / 2 - 3, y - 9, tw + 6, 18)) return;
 			g.lineWidth = 4;
@@ -804,8 +917,17 @@ export class SphereRenderer {
 			const s = id ? at(id) : null;
 			if (s && s[2] < 1 && ph.isBorn(id!)) label(short(this.point(id!)!.title, 40), s[0], s[1] - 16, "700 12.5px Archivo, sans-serif", color);
 		}
-		const domains = this.points.filter((p) => p.shell === 0 && ph.isBorn(p.id)).map((p) => ({ p, s: at(p.id)! })).filter((d) => d.s[2] < 1).sort((a, b) => a.s[2] - b.s[2]);
-		for (const { p, s } of domains) if (fades[0]! > 0.3 && (!o.focusId || this.arcNeighbours.has(p.id))) label(short(p.title, 28).toUpperCase(), s[0], s[1] - 15, "800 12px Archivo, sans-serif", DARK.text);
+		// Domains, nearest first (a reused index list: no per-frame arrays).
+		if (fades[0]! > 0.3) {
+			const order = this.coreOrder;
+			order.length = 0;
+			for (const i of this.coreIdx) if (scr[i * 3 + 2]! < 1 && this.born(i, ph)) order.push(i);
+			order.sort((a, b) => scr[a * 3 + 2]! - scr[b * 3 + 2]!);
+			for (const i of order) {
+				const p = this.points[i]!;
+				if (!o.focusId || this.arcNeighbours.has(p.id)) label(short(p.title, 28).toUpperCase(), scr[i * 3]!, scr[i * 3 + 1]! - 15, "800 12px Archivo, sans-serif", DARK.text);
+			}
+		}
 		if (o.focusId) {
 			let n = 0;
 			for (const p of this.points) {
@@ -886,7 +1008,19 @@ export class SphereRenderer {
 	}
 
 	private arcsHas(id: string): boolean {
-		return this.arcs.children.length > 0 && this.arcNeighbours.has(id);
+		return (this.arcTree.visible || this.arcCross.visible) && this.arcNeighbours.has(id);
+	}
+
+	/** A label's width in its font, measured once (the overlay redraws every frame). */
+	private measure(font: string, text: string): number {
+		const key = `${font}\u0000${text}`;
+		let w = this.textW.get(key);
+		if (w === undefined) {
+			if (this.textW.size > 4000) this.textW.clear();
+			w = this.overlay.measureText(text).width;
+			this.textW.set(key, w);
+		}
+		return w;
 	}
 	/** The neighbour set the current arcs were built for (labels read it). */
 	arcNeighbours: ReadonlySet<string> = new Set();

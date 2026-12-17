@@ -27,6 +27,7 @@
 		type SimulationNodeDatum,
 	} from "d3-force";
 	import type { ConceptTypeEntry, Edge, GraphNode, GraphPayload } from "@brainz/contracts";
+	import { memberLayout, type MemberLayoutInput, type MemberLayoutJob, type MemberLayoutReply } from "$lib/member-layout";
 	import { usePrefs } from "$lib/prefs";
 	import { untrack } from "svelte";
 	import {
@@ -274,6 +275,8 @@
 	let topSim: Simulation<Unit, UnitLink> | null = null;
 	/** cluster id → member id → position relative to the cluster centre (lazy, cached). */
 	const local = new Map<string, Map<string, P>>();
+	/** The force layout's cluster discs, kept while Radial is showing (its `units` are wedges). */
+	let forceUnits = new Map<string, Unit>();
 	let fitted = false;
 
 	let viewport: SVGGElement;
@@ -590,7 +593,7 @@
 		clustered = mode === "tree";
 		radialView = radial;
 		loadExpandPolicy();
-		local.clear();
+		clearLocal();
 		builtFor = { graph, registry, layout };
 		onlayout?.(rl);
 	}
@@ -656,6 +659,7 @@
 			focusReveal = new Set();
 		}
 		anchors = loadAnchors();
+		anchorsVersion++;
 		if (radial) buildRadial();
 		else if (mode === "flat") buildFlat(gentle);
 		else buildTree();
@@ -783,6 +787,9 @@
 		simNodeList = [];
 		const cached = loadLayout();
 		const prev = units;
+		// Back from Radial (whose units are its wedges): the force map as it was left, so a
+		// layout switch reopens it settled instead of settling it again.
+		const memo = forceUnits;
 		const list = [...index.clusters.values()];
 		const radii = list.map((c) => clusterFootprint(c.members.map((m) => nodeCR.get(m) ?? 20)));
 		const seeds = spiralSeed(radii);
@@ -793,7 +800,7 @@
 		let grew = false;
 		const next = new Map<string, Unit>();
 		list.forEach((c, i) => {
-			const old = prev.get(c.id);
+			const old = prev.get(c.id) ?? memo.get(c.id);
 			const hit = cached[c.id];
 			const u: Unit = { id: c.id, R: radii[i]!, size: c.members.length };
 			if (old) {
@@ -812,6 +819,7 @@
 			next.set(c.id, u);
 		});
 		units = next;
+		forceUnits = next;
 		const unitList = [...units.values()];
 		applyAnchors(unitList, anchors);
 		const links: UnitLink[] = clusterLinks(index, graph.edges).map((l) => ({ source: l.a, target: l.b, weight: l.weight }));
@@ -1069,61 +1077,122 @@
 	function ensureLocal(cid: string): Map<string, P> {
 		let pos = local.get(cid);
 		if (pos) return pos;
-		const c = index.clusters.get(cid)!;
-		const u = units.get(cid);
-		const R = u?.R ?? 200;
-		pos = new Map();
-		if (c.members.length === 1) {
-			pos.set(c.members[0]!, { x: 0, y: 0 });
-			local.set(cid, pos);
-			return pos;
-		}
-		const memberSet = new Set(c.members);
-		const golden = Math.PI * (3 - Math.sqrt(5));
-		// Hubs first so they seed near the middle; the head sits at the centre.
-		const ordered = [...c.members].sort(
-			(a, b) => (a === c.head ? -1 : b === c.head ? 1 : (nodeById.get(b)?.degree ?? 0) - (nodeById.get(a)?.degree ?? 0)),
-		);
-		const nodes: SimNode[] = ordered.map((id, i) => {
-			const d = Math.sqrt(i / ordered.length) * R * 0.8;
-			const sn: SimNode = { id, data: nodeById.get(id)!, r: nodeR.get(id)!, cr: nodeCR.get(id)!, x: Math.cos(i * golden) * d, y: Math.sin(i * golden) * d };
-			const a = anchors[id];
-			if (id === c.head) {
-				sn.fx = 0;
-				sn.fy = 0;
-			} else if (a && u) {
-				sn.fx = a.x - (u.x ?? 0);
-				sn.fy = a.y - (u.y ?? 0);
-			}
-			return sn;
-		});
-		const links: SimLink[] = graph.edges
-			.filter((e) => memberSet.has(e.from) && memberSet.has(e.to) && e.from !== e.to)
-			.map((e) => ({ source: e.from, target: e.to, relation: e.relation }));
-		const contain = (alpha: number): void => {
-			for (const n of nodes) {
-				const d = Math.hypot(n.x ?? 0, n.y ?? 0);
-				const lim = R - n.cr;
-				if (d > lim && d > 0) {
-					const s = ((d - lim) / d) * alpha;
-					n.vx = (n.vx ?? 0) - (n.x ?? 0) * s;
-					n.vy = (n.vy ?? 0) - (n.y ?? 0) * s;
-				}
-			}
-		};
-		const s = forceSimulation<SimNode, SimLink>(nodes)
-			.force("link", forceLink<SimNode, SimLink>(links).id((d) => d.id).distance(110).strength(0.25))
-			.force("charge", forceManyBody().strength(-300).distanceMax(500))
-			.force("collide", forceCollide<SimNode>().radius((d) => d.cr).strength(0.9).iterations(2))
-			.force("x", forceX(0).strength(0.03))
-			.force("y", forceY(0).strength(0.03))
-			.force("contain", contain)
-			.stop();
-		const ticks = nodes.length > 200 ? 90 : 150;
-		for (let i = 0; i < ticks; i++) s.tick();
-		for (const n of nodes) pos.set(n.id, { x: n.x ?? 0, y: n.y ?? 0 });
+		// Not delivered by the worker yet: lay it out here (the same deterministic run).
+		pos = toPositions(memberLayout(memberInput(cid)));
 		local.set(cid, pos);
 		return pos;
+	}
+
+	/** The member-layout run for a cluster (member-layout.ts), from the current graph and anchors. */
+	function memberInput(cid: string, edges: readonly Edge[] = graph.edges): MemberLayoutInput {
+		const c = index.clusters.get(cid)!;
+		const u = units.get(cid);
+		const at = new Map(c.members.map((id, i) => [id, i]));
+		const fixed: Record<string, { x: number; y: number }> = {};
+		if (u) for (const id of c.members) {
+			const a = anchors[id];
+			if (a && id !== c.head) fixed[id] = { x: a.x - (u.x ?? 0), y: a.y - (u.y ?? 0) };
+		}
+		const links: Array<[number, number]> = [];
+		for (const e of edges) {
+			if (e.from === e.to) continue;
+			const a = at.get(e.from), b = at.get(e.to);
+			if (a !== undefined && b !== undefined) links.push([a, b]);
+		}
+		return {
+			members: c.members,
+			head: c.head,
+			R: u?.R ?? 200,
+			cr: c.members.map((id) => nodeCR.get(id)!),
+			degree: c.members.map((id) => nodeById.get(id)?.degree ?? 0),
+			fixed,
+			links,
+		};
+	}
+	function toPositions(l: { ids: string[]; xy: Float64Array }): Map<string, P> {
+		const pos = new Map<string, P>();
+		l.ids.forEach((id, i) => pos.set(id, { x: l.xy[i * 2]!, y: l.xy[i * 2 + 1]! }));
+		return pos;
+	}
+
+	// The member layouts, computed in a Web Worker ahead of need (decision-graph-60fps:
+	// at 5k concepts the main-thread runs were the force view's long tasks). Every
+	// cluster is queued once per layout, nearest the viewport first; a reply fills
+	// the cache unless the layout, or an anchor, changed since it was asked for.
+	let memberWorker: Worker | null | undefined;
+	/** The layout generation the worker's jobs belong to (bumped whenever `local` is cleared). */
+	let memberGen = 0;
+	/** The generation whose jobs are queued. */
+	let memberQueued = -1;
+	/** Bumped on every anchor change: a reply computed from older anchors is dropped. */
+	let anchorsVersion = 0;
+	const memberAsked = new Map<string, number>();
+	function clearLocal(): void {
+		local.clear();
+		memberGen++;
+		memberAsked.clear();
+		memberWorker?.postMessage({ gen: memberGen, cancel: true });
+	}
+	function startMemberWorker(): boolean {
+		if (memberWorker === undefined) {
+			try {
+				memberWorker = typeof Worker === "function" ? new Worker(new URL("../member-layout.worker.ts", import.meta.url), { type: "module" }) : null;
+			} catch {
+				memberWorker = null;
+			}
+			if (memberWorker) {
+				memberWorker.onmessage = (ev: MessageEvent<MemberLayoutReply>) => {
+					const r = ev.data;
+					if (r.gen !== memberGen || local.has(r.cid) || memberAsked.get(r.cid) !== anchorsVersion) return;
+					local.set(r.cid, toPositions(r));
+					// A cluster the LOD pass deferred for want of its layout can open now.
+					if (mode === "tree") scheduleLod();
+				};
+				memberWorker.onerror = () => {
+					memberWorker?.terminate();
+					memberWorker = null;
+				};
+			}
+		}
+		if (!memberWorker) return false;
+		if (memberQueued === memberGen || mode !== "tree" || radial) return true;
+		memberQueued = memberGen;
+		const gen = memberGen;
+		// Queue the jobs in small slices after this task, so a layout switch or a load
+		// never carries them: each slice spends at most a few ms building and posting.
+		setTimeout(() => {
+			if (gen !== memberGen || !memberWorker) return;
+			const w = svg.clientWidth || 900;
+			const h = svg.clientHeight || 600;
+			const near = [...units.values()]
+				.filter((u) => u.size >= 2 && !local.has(u.id) && index.clusters.has(u.id))
+				.map((u) => ({ id: u.id, d: Math.hypot((u.x ?? 0) * view.k + view.x - w / 2, (u.y ?? 0) * view.k + view.y - h / 2) - u.R * view.k }))
+				.sort((a, b) => a.d - b.d);
+			// Each cluster's internal edges, in one pass (in graph order, as the layout reads them).
+			const edgesOf = new Map<string, Edge[]>();
+			for (const e of graph.edges) {
+				const ca = index.clusterOf.get(e.from);
+				if (!ca || ca !== index.clusterOf.get(e.to)) continue;
+				let l = edgesOf.get(ca);
+				if (!l) edgesOf.set(ca, (l = []));
+				l.push(e);
+			}
+			let next = 0;
+			const pump = (): void => {
+				if (gen !== memberGen || !memberWorker) return;
+				const t0 = performance.now();
+				while (next < near.length && performance.now() - t0 < 4) {
+					const id = near[next++]!.id;
+					if (local.has(id)) continue;
+					memberAsked.set(id, anchorsVersion);
+					const job: MemberLayoutJob = { gen, cid: id, input: memberInput(id, edgesOf.get(id) ?? []) };
+					memberWorker.postMessage(job);
+				}
+				if (next < near.length) setTimeout(pump, 0);
+			};
+			pump();
+		}, 0);
+		return true;
 	}
 
 	/** A concept's current position in graph coords (null when unknown). */
@@ -1434,6 +1503,8 @@
 	function schedulePrefetch(): void {
 		// Radial wedges have fixed positions: no member layouts to compute.
 		if (prefetchHandle || radial) return;
+		// The worker lays every cluster out off the main thread; idle-time runs here are the fallback.
+		if (startMemberWorker()) return;
 		const idle = (cb: () => void): number =>
 			typeof requestIdleCallback === "function" ? requestIdleCallback(cb, { timeout: 500 }) : (setTimeout(cb, 50) as unknown as number);
 		prefetchHandle = idle(() => {
@@ -2167,6 +2238,7 @@
 						}
 					}
 					anchors = setAnchor(anchors, id, { x: ax, y: ay });
+					anchorsVersion++;
 					saveAnchors();
 					g.classList.add("pinned");
 					bundleDirty = true;
@@ -2218,6 +2290,7 @@
 					dragging = false;
 					topSim?.alphaTarget(0);
 					anchors = setAnchor(anchors, cid, { x: u.fx ?? u.x ?? 0, y: u.fy ?? u.y ?? 0 });
+					anchorsVersion++;
 					saveAnchors();
 				} else {
 					expandCluster(cid);
@@ -2308,6 +2381,7 @@
 
 	export function resetGraph(): void {
 		anchors = {};
+		anchorsVersion++;
 		prefs.remove("graph.anchors", vaultId);
 		if (typeof localStorage !== "undefined") {
 			try {
@@ -2331,9 +2405,10 @@
 		setExpandPolicy("auto");
 		// Re-layout from scratch (a re-index too: the radial wedges live in `units`).
 		units = new Map();
+		forceUnits = new Map();
 		builtFor = { ...builtFor, layout: null };
 		fitted = false;
-		local.clear();
+		clearLocal();
 		renderGraph();
 	}
 
@@ -2467,6 +2542,8 @@
 			if (lodTimer) clearTimeout(lodTimer);
 			sim?.stop();
 			topSim?.stop();
+			memberWorker?.terminate();
+			memberWorker = null;
 		};
 	});
 
