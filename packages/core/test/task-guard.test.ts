@@ -86,6 +86,19 @@ describe("local create_task: exclusive creates", () => {
 });
 
 describe("local create_task: near-duplicates and the search window", () => {
+  it("near-duplicates with different slugs sent at once: one is created, the other refused similar", async () => {
+    const { vault } = await makeVault();
+    const [a, b] = await Promise.all([
+      vault.createTask({ domain: "ops", title: "Invoice retry drops events", body: "" }),
+      vault.createTask({ domain: "ops", title: "Invoice retry drops events on replay", body: "" }),
+    ]);
+    expect(a).toMatchObject({ ok: true, resolution: "created" });
+    expect(b).toMatchObject({
+      ok: false,
+      conflict: { conflict: "similar", candidates: [{ id: "invoice-retry-drops-events" }] },
+    });
+  });
+
   it("other concepts that share the words can't crowd the duplicate task out of the window", async () => {
     const files: Record<string, string> = {};
     // 30 short notes rank above the task (its long body lowers its keyword score).
@@ -97,7 +110,7 @@ describe("local create_task: near-duplicates and the search window", () => {
       `${"lorem ".repeat(300)}\n`,
     );
     const { vault } = await makeVault(files);
-    const out = await vault.createTask({ title: "Invoice retry drops events on replay", body: "lorem" });
+    const out = await vault.createTask({ domain: "ops", title: "Invoice retry drops events on replay", body: "lorem" });
     expect(out).toMatchObject({
       ok: false,
       conflict: { conflict: "similar", candidates: [{ id: "invoice-retry-drops-events" }] },

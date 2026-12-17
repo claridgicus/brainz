@@ -112,6 +112,7 @@ import {
   normalizeTaskGuardSettings,
   patchTaskGuardSettings,
   runCreateTask,
+  createSerialQueue,
   patchDreamSettings,
   packVector,
   planDeep,
@@ -2188,6 +2189,7 @@ export class VaultDO {
           }
           throw new ConflictError(`task "${id}" kept changing while a report was merged into it; retry`);
         },
+        serialize: this.#createQueue,
       },
       { settings: this.taskGuardSettings() },
     );
@@ -2195,6 +2197,14 @@ export class VaultDO {
     if (outcome.ok && outcome.unlinked) console.warn(`brainz: create_task forced an unlinked task: ${outcome.task.id}`);
     return outcome;
   }
+
+  /**
+   * create_task's check-and-commit, one at a time per vault (engine
+   * TaskGuardHost.serialize). The DO is the only writer of its vault, so two
+   * near-duplicates sent at once are refused `similar` like ones sent in
+   * turn; the cost is that creates queue behind each other's search + embed.
+   */
+  #createQueue = createSerialQueue();
 
   /** Re-embed a stored concept when its content changed; failures never fail the write. */
   async #embedIfChanged(id: string): Promise<void> {

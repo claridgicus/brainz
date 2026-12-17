@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_TASK_GUARD_SETTINGS,
   alsoReportedSection,
+  createSerialQueue,
   existsConflict,
   firstFreeTaskId,
   planDuplicateReport,
@@ -554,7 +555,75 @@ describe("near-duplicates and the search window", () => {
         return host.search(q, limit, type);
       },
     };
-    await runCreateTask({ title: "Wire billing up", body: "" }, spy);
+    await runCreateTask({ title: "Wire billing up", body: "", domain: "billing" }, spy);
     expect(calls).toEqual(["task", undefined]);
+  });
+
+  it("serialize: simultaneous near-duplicates are checked one at a time, so the second is refused", async () => {
+    const { host } = memHost([]);
+    let paused!: () => void;
+    const gate = new Promise<void>((r) => (paused = r));
+    let first = true;
+    const slow: TaskGuardHost<TaskGuardRecord> = {
+      ...host,
+      // The first create waits between its similarity check and its commit.
+      commitCreate: async (base, fields, opts) => {
+        if (first) {
+          first = false;
+          await gate;
+        }
+        return host.commitCreate(base, fields, opts);
+      },
+    };
+    const run = (h: TaskGuardHost<TaskGuardRecord>) =>
+      Promise.all([
+        runCreateTask({ title: "Invoice retry drops events", body: "", domain: "billing" }, h),
+        runCreateTask({ title: "Invoice retry drops events on replay", body: "", domain: "billing" }, h),
+      ]);
+
+    // Without a queue both pass the check before either commits.
+    const unqueued = run(slow);
+    await new Promise((r) => setTimeout(r, 0));
+    paused();
+    expect((await unqueued).map((o) => o.ok)).toEqual([true, true]);
+
+    const fresh = memHost([]);
+    let release!: () => void;
+    const gate2 = new Promise<void>((r) => (release = r));
+    let held = true;
+    const queued: TaskGuardHost<TaskGuardRecord> = {
+      ...fresh.host,
+      commitCreate: async (base, fields, opts) => {
+        if (held) {
+          held = false;
+          await gate2;
+        }
+        return fresh.host.commitCreate(base, fields, opts);
+      },
+      serialize: createSerialQueue(),
+    };
+    const both = run(queued);
+    await new Promise((r) => setTimeout(r, 0));
+    release();
+    const [a, b] = await both;
+    expect(a).toMatchObject({ ok: true, resolution: "created" });
+    expect(b).toMatchObject({ ok: false, conflict: { conflict: "similar", candidates: [{ id: "invoice-retry-drops-events" }] } });
+  });
+
+  it("createSerialQueue runs in order and a failure doesn't block the next", async () => {
+    const q = createSerialQueue();
+    const order: string[] = [];
+    const a = q(async () => {
+      await new Promise((r) => setTimeout(r, 5));
+      order.push("a");
+      throw new Error("boom");
+    });
+    const b = q(async () => {
+      order.push("b");
+      return 2;
+    });
+    await expect(a).rejects.toThrow("boom");
+    expect(await b).toBe(2);
+    expect(order).toEqual(["a", "b"]);
   });
 });

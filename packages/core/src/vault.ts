@@ -51,6 +51,7 @@ import {
   patchTaskGuardSettings,
   rrfFuse,
   runCreateTask,
+  createSerialQueue,
   serializeNote,
   taskIdCandidate,
   slugify,
@@ -1366,6 +1367,7 @@ export class Vault {
         // On the write chain too: a merge rewrites the task's relations, which
         // must not race a delete's re-parent link (orphan invariant).
         commitMerge: (id, plan) => this.#withTaskLock(id, () => this.#serialized(() => this.#commitTaskMerge(id, plan))),
+        serialize: this.#createQueue,
       },
       { settings: this.taskGuardSettings(), allowOrphan: opts.allowOrphan === true },
     );
@@ -1373,6 +1375,14 @@ export class Vault {
     if (outcome.ok && outcome.unlinked) console.warn(`brainz: create_task wrote an unlinked task (allowOrphan): ${outcome.task.id}`);
     return outcome;
   }
+
+  /**
+   * create_task's check-and-commit, one at a time in this process (engine
+   * TaskGuardHost.serialize): near-duplicates sent together are refused
+   * `similar` like ones sent in turn. Another process writing the same vault
+   * can still interleave (dreaming's merge pass catches those).
+   */
+  #createQueue = createSerialQueue();
 
   /** Per-id promise chain: merges of one task in this process run one at a time. */
   #taskLocks = new Map<string, Promise<unknown>>();

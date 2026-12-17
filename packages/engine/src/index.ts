@@ -121,6 +121,7 @@ export {
   planDuplicateReport,
   runCreateTask,
   suggestTaskLinks,
+  createSerialQueue,
   taskGuardQuery,
   taskIdCandidate,
   taskSimilarity,

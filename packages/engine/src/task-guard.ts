@@ -232,6 +232,30 @@ export interface TaskGuardHost<T> {
     id: string,
     plan: (current: TaskGuardRecord) => DuplicateMergeWrite,
   ): Promise<{ task: T; reopened: boolean } | null>;
+  /**
+   * Run one create's checks and commit with no other create of this vault
+   * in between (a per-vault queue), so two near-duplicates sent at once can't
+   * both pass the similarity check before either commits: the second one
+   * searches after the first is stored and is refused `similar`. Omitted =
+   * no serialisation (tests, single-caller hosts).
+   */
+  serialize?<R>(fn: () => Promise<R>): Promise<R>;
+}
+
+/**
+ * A FIFO queue for {@link TaskGuardHost.serialize}: each call runs after the
+ * previous one settles (a failure doesn't block the next). One per vault.
+ */
+export function createSerialQueue(): <R>(fn: () => Promise<R>) => Promise<R> {
+  let tail: Promise<unknown> = Promise.resolve();
+  return <R>(fn: () => Promise<R>): Promise<R> => {
+    const run = tail.then(fn, fn);
+    tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
 }
 
 /** A conflicting concept, as reported to the caller. */
@@ -535,6 +559,8 @@ export function planDuplicateReport(
  *    host's `allowOrphan`, admin / migration, creates it unlinked, flagged).
  * 5. Commit insert-only; with `force` under a unique id and `related_to` the
  *    conflicts. Losing a race at commit is the same `exists` refusal.
+ * Steps 2–4 run inside `host.serialize` when the host provides it, so
+ * simultaneous near-duplicates (different slugs) are checked one at a time.
  */
 export async function runCreateTask<T>(
   req: CreateTaskRequest,
@@ -578,6 +604,21 @@ export async function runCreateTask<T>(
   const baseId = slugify(title);
   if (!baseId) return { ok: false, invalid: `could not derive an id from title: ${quoted(req.title)}`, status: 400 };
 
+  // 2–4 run with no other create of this vault in between (host.serialize).
+  const create = () => checkAndCreate(req, host, settings, title, body, links, baseId);
+  return host.serialize ? host.serialize(create) : create();
+}
+
+/** Steps 2–4 of {@link runCreateTask}: the exists check, the similarity check and the insert-only commit. */
+async function checkAndCreate<T>(
+  req: CreateTaskRequest,
+  host: TaskGuardHost<T>,
+  settings: TaskGuardSettings,
+  title: string,
+  body: string,
+  links: Record<string, string[]>,
+  baseId: string,
+): Promise<CreateTaskOutcome<T>> {
   // 2. Never overwrite.
   const existing = await host.get(baseId);
   if (existing && !req.force) return { ok: false, conflict: existsConflict(existing) };
