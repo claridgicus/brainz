@@ -1,7 +1,21 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "9f1aa522955f8e21539205325c6b53bb2be73d6e",
+  "mchangelog": "75361e17e6fd5f0998bb5ad3ee9ebabc6c9af6b6",
   "days": [
+    {
+      "date": "2026-12-18",
+      "added": [
+        {
+          "text": "Let users list and revoke their connected apps",
+          "pr": 28,
+          "breaking": false,
+          "sha": "75361e17e6fd5f0998bb5ad3ee9ebabc6c9af6b6"
+        }
+      ],
+      "fixed": [],
+      "improved": [],
+      "changed": []
+    },
     {
       "date": "2026-12-17",
       "added": [
