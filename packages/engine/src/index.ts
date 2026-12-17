@@ -195,6 +195,7 @@ export {
   laneStateOf,
   laneStateTags,
   normalizeLane,
+  scopeAncestors,
   selectFeedPage,
   taskFeedFilter,
 } from "./task-feed.js";

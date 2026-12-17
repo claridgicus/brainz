@@ -459,14 +459,17 @@ export interface TaskFeedFilter {
  * A predicate for feed events. An event matches `tags` when its task has one
  * of them now, or the event adds/removes one of them (`scope: "tag:<t>"`); it
  * matches `epic` when its task is in the epic's closure now, or the event
- * moves the task into/out of the closure. An unknown epic id throws
+ * moves the task into/out of the closure: its scope is in the closure now, or
+ * was inside it when the event was recorded (`within`, the scope's ancestors
+ * then, see {@link scopeAncestors}), so a removal stays visible after its
+ * scope later leaves the epic. An unknown epic id throws
  * {@link UnknownScopeError}.
  */
 export function taskFeedFilter(
   filter: TaskFeedFilter,
   concepts: readonly { id: string; tags: string[] }[],
   edges: readonly Edge[],
-): (e: TaskFeedEvent) => boolean {
+): (e: TaskFeedEvent, within?: readonly string[]) => boolean {
   const tags = (filter.tags ?? []).filter((t) => t.length > 0);
   const byId = new Map(concepts.map((c) => [c.id, c]));
   let closure: Set<string> | null = null;
@@ -476,18 +479,57 @@ export function taskFeedFilter(
   }
   if (tags.length === 0 && !closure) return () => true;
   const tagScopes = new Set(tags.map((t) => `tag:${t}`));
-  return (e) => {
+  return (e, within) => {
     const task = byId.get(e.task);
     if (tags.length > 0) {
       const hit = (task?.tags ?? []).some((t) => tags.includes(t)) || (e.scope !== undefined && tagScopes.has(e.scope));
       if (!hit) return false;
     }
     if (closure) {
-      const hit = closure.has(e.task) || (e.scope !== undefined && closure.has(e.scope));
+      const inside = closure;
+      const hit =
+        inside.has(e.task) ||
+        (e.scope !== undefined && inside.has(e.scope)) ||
+        (within ?? []).some((id) => inside.has(id));
       if (!hit) return false;
     }
     return true;
   };
+}
+
+/**
+ * The concepts a membership scope sits inside: every concept reached from
+ * `scope` over outgoing part_of/realizes edges (a feature's epic, that epic's
+ * domain, …), cycle-safe, at most 6 hops like {@link scopeClosure}. A store
+ * records them on a `scope_added` / `scope_removed` event as `within`, so an
+ * epic-filtered feed still shows the event after the scope moves out of the
+ * epic. A `tag:` scope has none.
+ */
+export function scopeAncestors(scope: string, edges: readonly Edge[]): string[] {
+  if (scope.startsWith("tag:")) return [];
+  const out = new Map<string, string[]>();
+  for (const e of edges) {
+    if (!MEMBERSHIP_RELATIONS.includes(e.relation)) continue;
+    const list = out.get(e.from);
+    if (list) list.push(e.to);
+    else out.set(e.from, [e.to]);
+  }
+  const seen = new Set<string>([scope]);
+  const found: string[] = [];
+  let frontier = [scope];
+  for (let hop = 0; hop < 6 && frontier.length > 0; hop++) {
+    const next: string[] = [];
+    for (const id of frontier) {
+      for (const to of out.get(id) ?? []) {
+        if (seen.has(to)) continue;
+        seen.add(to);
+        found.push(to);
+        next.push(to);
+      }
+    }
+    frontier = next;
+  }
+  return found;
 }
 
 // ------------------------------------------------------------------- paging
@@ -502,6 +544,8 @@ export interface FeedEntry {
    * feed like `backfilled`, still read by burndown.
    */
   hidden?: boolean;
+  /** `scope_added` / `scope_removed`: the scope's ancestors when it was recorded ({@link scopeAncestors}). */
+  within?: string[];
 }
 
 /**
@@ -514,17 +558,17 @@ export interface FeedEntry {
 export function selectFeedPage(
   entries: readonly FeedEntry[],
   limit: number,
-  match: (e: TaskFeedEvent) => boolean,
+  match: (e: TaskFeedEvent, within?: readonly string[]) => boolean,
   maxScan = TASK_FEED_MAX_SCAN,
 ): { events: TaskFeedEvent[]; lastPos: number | undefined; hasMore: boolean } {
   const events: TaskFeedEvent[] = [];
   let lastPos: number | undefined;
   let i = 0;
   for (; i < entries.length && i < maxScan && events.length < limit; i++) {
-    const { pos, event, hidden } = entries[i]!;
+    const { pos, event, hidden, within } = entries[i]!;
     lastPos = pos;
     if (hidden || event.backfilled || !isTaskFeedKind(event.kind)) continue;
-    if (match(event)) events.push(event);
+    if (match(event, within)) events.push(event);
   }
   return { events, lastPos, hasMore: i < entries.length };
 }

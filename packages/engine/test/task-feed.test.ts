@@ -14,6 +14,7 @@ import {
   laneStateOf,
   laneStateTags,
   normalizeLane,
+  scopeAncestors,
   selectFeedPage,
   taskFeedFilter,
   type FeedConcept,
@@ -224,6 +225,29 @@ describe("filters and paging", () => {
     const both = taskFeedFilter({ epic: "e1", tags: ["nope"] }, concepts, edges);
     expect(both(ev("t1", "taken"))).toBe(false);
     expect(() => taskFeedFilter({ epic: "ghost" }, concepts, edges)).toThrow(UnknownScopeError);
+  });
+
+  it("epic matches a membership change recorded inside it after its scope has left (within)", () => {
+    // F1 has since left E1: the graph alone no longer links the removal to E1.
+    const moved: Edge[] = [];
+    const byEpic = taskFeedFilter({ epic: "e1" }, concepts, moved);
+    const removal = ev("t1", "scope_removed", { scope: "f1" });
+    expect(byEpic(removal)).toBe(false);
+    expect(byEpic(removal, scopeAncestors("f1", edges))).toBe(true);
+    expect(byEpic(removal, ["elsewhere"])).toBe(false);
+    const page = selectFeedPage([{ pos: 1, event: removal, within: ["e1"] }], 10, byEpic);
+    expect(page.events).toEqual([removal]);
+  });
+
+  it("scopeAncestors walks part_of/realizes outward, cycle-safe; tag scopes have none", () => {
+    const chain: Edge[] = [
+      { from: "f1", to: "e1", relation: "part_of" },
+      { from: "e1", to: "d1", relation: "part_of" },
+      { from: "d1", to: "f1", relation: "part_of" },
+      { from: "f1", to: "x", relation: "related_to" },
+    ];
+    expect(scopeAncestors("f1", chain)).toEqual(["e1", "d1"]);
+    expect(scopeAncestors("tag:ready", chain)).toEqual([]);
   });
 
   it("selectFeedPage keeps append order, skips backfilled, and reports the last scanned position", () => {

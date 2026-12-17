@@ -110,6 +110,43 @@ describe("VaultDO task feed", () => {
     expect(() => vault.taskFeed({ epic: "ghost" })).toThrow(/unknown epic/);
   });
 
+  it("an epic-filtered cursor keeps a removal after its scope leaves the epic", async () => {
+    const { vault } = await freshVault();
+    await vault.upsertConcept({ id: "e1", title: "E1", body: "", type: "epic" });
+    await vault.upsertConcept({ id: "f1", title: "F1", body: "", type: "feature", relations: { part_of: ["e1"] } });
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task", relations: { realizes: ["f1"] } });
+    const c = vault.taskFeed({ since: "now", epic: "e1" }).cursor;
+    // The task leaves F1, then F1 leaves E1: the removal happened inside E1.
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task", relations: {} });
+    await vault.upsertConcept({ id: "f1", title: "F1", body: "", type: "feature", relations: {} });
+    expect(kinds(vault.taskFeed({ since: c }))).toEqual(["t1:scope_removed"]);
+    const r = vault.taskFeed({ since: c, epic: "e1" });
+    expect(kinds(r)).toEqual(["t1:scope_removed"]);
+    // `within` stays internal: the wire event is the contracts shape.
+    expect(taskFeedResultSchema.safeParse(r).success).toBe(true);
+    expect(Object.keys(r.events[0]!)).not.toContain("within");
+  });
+
+  it("an unfiltered poll at the head reads neither the graph nor the whole log", async () => {
+    const { vault, fake } = await freshVault();
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task" });
+    const head = vault.taskFeed({ since: "now" }).cursor;
+    const sql = fake.state.storage.sql;
+    const exec = sql.exec.bind(sql);
+    const seen: string[] = [];
+    sql.exec = (query: string, ...binds: unknown[]) => {
+      seen.push(query);
+      return exec(query, ...binds);
+    };
+    try {
+      expect(vault.taskFeed({ since: head })).toEqual({ events: [], cursor: head, hasMore: false });
+    } finally {
+      sql.exec = exec;
+    }
+    expect(seen.some((q) => /FROM (concept|edge)\b/.test(q))).toBe(false);
+    expect(seen.some((q) => /MIN\(|MAX\(/.test(q))).toBe(false);
+  });
+
   it("fans decision edits out to the linked tasks", async () => {
     const { vault } = await freshVault();
     await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task" });
