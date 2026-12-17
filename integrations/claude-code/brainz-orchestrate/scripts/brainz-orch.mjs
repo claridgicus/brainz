@@ -2,12 +2,17 @@
 /**
  * brainz-orch: the local half of the brainz-orchestrate Claude Code plugin (SPEC.md "Orchestration").
  * Zero dependencies, Node >= 26 (the repo's .nvmrc, what CI tests). Worktrees, tmux worker windows, the heavy-step semaphore, landing.
- * Brainz itself (tasks, config concept) is reached by the orchestrator through MCP, never from here.
+ * Brainz itself (tasks, lanes, the task event feed, the config concept) is reached by the orchestrator through MCP, never
+ * from here: commands that change a lane print the MCP call to make (`setLane`, `complete`, `clearLane` in --json output),
+ * and the feed cursor is stored here (`cursor`) so it survives the orchestrator's context.
  *
  *   brainz-orch config set <file|->        cache the orchestrate-config concept (markdown or JSON)
  *   brainz-orch config show
  *   brainz-orch job start <task> [--branch b] [--base ref] [--no-launch]
  *   brainz-orch job list
+ *   brainz-orch job adopt <task> --branch b [--pane %n]
+ *   brainz-orch whoami
+ *   brainz-orch cursor [set <cursor> | clear]
  *   brainz-orch watch [--once] [--interval s] [--idle s]
  *   brainz-orch peek <branch> [--lines n]
  *   brainz-orch send <branch> [--keys] <text…>
@@ -39,15 +44,42 @@ export const DEFAULTS = Object.freeze({
   mainBranch: null, // null ⇒ origin's default branch, else "main"
   leaseMinutes: 60,
   idleSeconds: 120,
+  heartbeatMinutes: 25,
   worker: { command: "claude", args: [] },
   workerExtra: "",
 });
 
 class OrchError extends Error {
-  constructor(message, code = 1) {
+  /** `data` is printed as JSON on stdout under --json (e.g. the set_lane call recording a failed gate). */
+  constructor(message, code = 1, data = null) {
     super(message);
     this.code = code;
+    this.data = data;
   }
+}
+
+// ---- lanes (SPEC.md "Orchestration protocol") ---------------------------------
+
+/** `lane.runner` for every lane this plugin writes. */
+export const RUNNER = "brainz-orchestrate";
+/** `lane.machine`: this host (BRAINZ_ORCH_MACHINE overrides it, e.g. for a stable name across reboots). */
+export const machineName = () => process.env.BRAINZ_ORCH_MACHINE || os.hostname();
+
+/** The full lane for a job: what `job start` / `job adopt` write with set_lane {state: "running"}. */
+export function laneFor(job, head) {
+  return {
+    branch: job.branch,
+    worktree: job.path,
+    runner: RUNNER,
+    machine: machineName(),
+    terminal: job.pane ?? null, // null clears a stale pane id (manual workers have none)
+    ...(head ? { head } : {}),
+  };
+}
+
+/** The set_lane MCP call the orchestrator makes: {id, state?, lane?}. */
+export function setLaneCall(task, { state, lane } = {}) {
+  return { id: task, ...(state !== undefined ? { state } : {}), ...(lane ? { lane } : {}) };
 }
 const usage = (msg) => new OrchError(msg, 2);
 
@@ -115,6 +147,7 @@ const CONFIG_TYPES = {
   mainBranch: "string|null",
   leaseMinutes: "posint",
   idleSeconds: "posint",
+  heartbeatMinutes: "heartbeat",
   worker: "worker",
   workerExtra: "string",
 };
@@ -127,6 +160,7 @@ function checkType(key, v, type) {
     "string|null": () => v === null || typeof v === "string",
     string: () => typeof v === "string",
     landing: () => v === "push" || v === "pr",
+    heartbeat: () => Number.isInteger(v) && v > 0 && v < 30, // under the cloud's 30-minute claim TTL
     worker: () =>
       v !== null &&
       typeof v === "object" &&
@@ -134,7 +168,8 @@ function checkType(key, v, type) {
       v.command.length > 0 &&
       (v.args === undefined || isStrArr(v.args)),
   }[type]();
-  if (!ok) throw new OrchError(`config: "${key}" must be ${type === "landing" ? '"push" or "pr"' : type}`);
+  const want = { landing: '"push" or "pr"', heartbeat: "an integer from 1 to 29 (minutes)" }[type] ?? type;
+  if (!ok) throw new OrchError(`config: "${key}" must be ${want}`);
 }
 
 /**
@@ -186,6 +221,20 @@ export function loadConfig(info) {
 const jobsFile = (info) => path.join(info.stateDir, "jobs.json");
 const loadJobs = (info) => readJson(jobsFile(info), { jobs: {} }).jobs ?? {};
 const saveJobs = (info, jobs) => writeJson(jobsFile(info), { jobs });
+
+/** When each job's lane was last written (set_lane printed): {branch: {at, head}}; drives watch's heartbeat. */
+const lanesFile = (info) => path.join(info.stateDir, "lanes.json");
+const loadLanes = (info) => readJson(lanesFile(info), {});
+function markLane(info, branch, head) {
+  const lanes = loadLanes(info);
+  if (head === undefined) delete lanes[branch];
+  else lanes[branch] = { at: new Date().toISOString(), head };
+  writeJson(lanesFile(info), lanes);
+}
+const headOf = (wt) => {
+  const r = fs.existsSync(wt) ? git(["rev-parse", "HEAD"], { cwd: wt, allowFail: true }) : { ok: false };
+  return r.ok ? r.out : null;
+};
 
 function getJob(info, branch) {
   const job = loadJobs(info)[branch];
@@ -340,14 +389,48 @@ async function cmdJob(args, flags, out) {
     }
     jobs[branch] = job;
     saveJobs(info, jobs);
-    const res = { task, branch, path: worktree, base, brief, created, launch };
+    const head = headOf(worktree);
+    const lane = laneFor(job, head);
+    markLane(info, branch, head);
+    const setLane = setLaneCall(task, { state: "running", lane });
+    const res = { task, branch, path: worktree, base, brief, created, launch, lane, setLane };
     return out(res, () =>
       [
         `job ${branch} → ${worktree}${created ? "" : " (reused)"}`,
         launch.mode === "tmux"
           ? `worker running in tmux pane ${launch.pane}${launch.attach ? ` (${launch.attach})` : ""}`
           : `start the worker yourself:\n  ${command}`,
+        `set_lane ${JSON.stringify(setLane)}`,
       ].join("\n"),
+    );
+  }
+  if (sub === "adopt") {
+    // Re-record a job from its Brainz lane (reconcile after jobs.json was lost): no worktree is created and nothing launched.
+    if (!task || !flags.branch) throw usage("usage: job adopt <task-id> --branch b [--pane %n]");
+    const branch = flags.branch;
+    const worktree = worktreeForBranch(info, branch);
+    if (!worktree) throw new OrchError(`no worktree is checked out on "${branch}"; use \`job start\` to recreate it`);
+    const jobs = loadJobs(info);
+    const prev = jobs[branch];
+    if (prev && prev.task !== task) throw new OrchError(`branch "${branch}" is already the job for task ${prev.task}`);
+    const pane = flags.pane ?? prev?.pane ?? null;
+    const job = {
+      task,
+      branch,
+      path: worktree,
+      base: prev?.base ?? `origin/${cfg.mainBranch}`,
+      brief: prev?.brief ?? null,
+      pane: pane && tmuxAvailable() && paneAlive(pane) ? pane : null,
+      startedAt: prev?.startedAt ?? new Date().toISOString(),
+    };
+    jobs[branch] = job;
+    saveJobs(info, jobs);
+    const head = headOf(worktree);
+    const lane = laneFor(job, head);
+    markLane(info, branch, head);
+    const setLane = setLaneCall(task, { lane });
+    return out({ adopted: true, ...job, lane, setLane }, () =>
+      [`adopted ${branch} → ${worktree}${job.pane ? ` (pane ${job.pane})` : " (no live pane)"}`, `set_lane ${JSON.stringify(setLane)}`].join("\n"),
     );
   }
   if (sub === "list") {
@@ -376,6 +459,7 @@ async function cmdJob(args, flags, out) {
       const alive = job.pane && tmuxAvailable() ? paneAlive(job.pane) : null;
       return {
         ...job,
+        lane: laneFor(job, exists ? headOf(job.path) : null),
         exists,
         ahead,
         dirty,
@@ -397,28 +481,51 @@ async function cmdJob(args, flags, out) {
             .join("\n"),
     );
   }
-  throw usage("usage: job start <task-id> … | job list");
+  throw usage("usage: job start <task-id> … | job list | job adopt <task-id> --branch b");
 }
 
 /**
  * Block until a tmux-launched worker needs the orchestrator: it printed JOB READY/STUCK, its pane went
  * quiet for idleSeconds (usually a question or permission prompt), or its pane is gone. Each pane
  * state is reported once (remembered in watch.json), so re-running after handling a wake-up is safe.
+ * It also wakes with `heartbeat` when a live job's lane is due a set_lane: its HEAD moved, or
+ * heartbeatMinutes passed since the last one (the cloud claim TTL is 30 minutes from the last set_lane).
+ * Every event that changes the lane carries the `setLane` call to make.
  */
 async function cmdWatch(flags, out) {
   const info = repoInfo();
   const cfg = loadConfig(info);
   const idleMs = (Number(flags.idle) || cfg.idleSeconds) * 1000;
   const intervalMs = (Number(flags.interval) || 15) * 1000;
+  const heartbeatMs = cfg.heartbeatMinutes * 60_000;
   const seenFile = path.join(info.stateDir, "watch.json");
   for (;;) {
     const seen = readJson(seenFile, {});
     const events = [];
     const now = Date.now();
     for (const job of Object.values(loadJobs(info))) {
+      const alive = job.pane ? paneAlive(job.pane) : false;
+      // Heartbeat: a live tmux worker on schedule or when HEAD moves; a manual worker (no pane to see) only when HEAD moves.
+      if (alive || !job.pane) {
+        const head = headOf(job.path);
+        const last = loadLanes(info)[job.branch];
+        const moved = head !== null && last?.head !== head;
+        const due = alive && (!last || now - (Date.parse(last.at) || 0) >= heartbeatMs);
+        if (head !== null && (moved || due)) {
+          markLane(info, job.branch, head);
+          events.push({
+            branch: job.branch,
+            task: job.task,
+            pane: job.pane ?? null,
+            state: "heartbeat",
+            head,
+            setLane: setLaneCall(job.task, { lane: { head } }),
+          });
+        }
+      }
       if (!job.pane) continue;
       const prev = seen[job.branch] ?? {};
-      const text = paneAlive(job.pane) ? capture(job.pane) : null;
+      const text = alive ? capture(job.pane) : null;
       if (text === null) {
         if (prev.reported !== "gone") events.push({ branch: job.branch, task: job.task, pane: job.pane, state: "gone" });
         seen[job.branch] = { hash: null, since: now, reported: "gone" };
@@ -433,14 +540,30 @@ async function cmdWatch(flags, out) {
       if (marker && hash === prev.hash) state = marker.state;
       else if (!marker && now - since >= idleMs) state = "idle";
       if (state && cur.reported !== state) {
-        events.push({ branch: job.branch, task: job.task, pane: job.pane, state, ...(marker?.reason ? { reason: marker.reason } : {}) });
+        const laneState = state === "ready" ? "review" : state === "stuck" ? "stuck" : null;
+        events.push({
+          branch: job.branch,
+          task: job.task,
+          pane: job.pane,
+          state,
+          ...(marker?.reason ? { reason: marker.reason } : {}),
+          ...(laneState ? { setLane: setLaneCall(job.task, { state: laneState }) } : {}),
+        });
         cur.reported = state;
       }
       seen[job.branch] = cur;
     }
     writeJson(seenFile, seen);
     if (events.length > 0 || flags.once) {
-      return out(events, () => events.map((e) => `${e.branch} ${e.state} ${e.task} ${e.pane}${e.reason ? `: ${e.reason}` : ""}`).join("\n"));
+      return out(events, () =>
+        events
+          .map(
+            (e) =>
+              `${e.branch} ${e.state} ${e.task} ${e.pane ?? "manual"}${e.reason ? `: ${e.reason}` : ""}` +
+              (e.setLane ? `\n  set_lane ${JSON.stringify(e.setLane)}` : ""),
+          )
+          .join("\n"),
+      );
     }
     await sleep(intervalMs);
   }
@@ -470,9 +593,14 @@ function cmdSend(args, flags, out) {
   // The worker is busy again: let `watch` report its next stop even if it matches the last one.
   const seenFile = path.join(info.stateDir, "watch.json");
   const seen = readJson(seenFile, {});
+  // A stuck or reviewed worker that gets an answer is running again: its lane goes back to `running`.
+  const resumed = seen[branch]?.reported === "stuck" || seen[branch]?.reported === "ready";
   delete seen[branch];
   writeJson(seenFile, seen);
-  return out({ sent: true, branch, pane: job.pane }, () => `sent to ${job.pane}`);
+  const setLane = resumed ? setLaneCall(job.task, { state: "running" }) : undefined;
+  return out({ sent: true, branch, pane: job.pane, ...(setLane ? { setLane } : {}) }, () =>
+    [`sent to ${job.pane}`, ...(setLane ? [`set_lane ${JSON.stringify(setLane)}`] : [])].join("\n"),
+  );
 }
 
 function heavyDir() {
@@ -558,9 +686,13 @@ function cmdLand(args, flags, out) {
   const cfg = loadConfig(info);
   const mode = flags.mode ?? cfg.landing;
   if (mode !== "push" && mode !== "pr") throw usage(`--mode must be push or pr`);
-  const wt = loadJobs(info)[branch]?.path ?? worktreeForBranch(info, branch);
+  const job = loadJobs(info)[branch];
+  const task = job?.task ?? null;
+  const wt = job?.path ?? worktreeForBranch(info, branch);
   if (!wt) throw new OrchError(`no worktree for branch "${branch}"`);
   const main = cfg.mainBranch;
+  /** The set_lane call recording a gate result (null without a job: no task to write to). */
+  const gateCall = (status, sha) => (task ? setLaneCall(task, { lane: { head: sha, gate: { status, sha } } }) : null);
   if (git(["status", "--porcelain"], { cwd: wt }).out) throw new OrchError(`${wt} has uncommitted changes; not landing`);
   git(["fetch", "-q", "origin"], { cwd: wt });
   const rebase = git(["rebase", "-q", `origin/${main}`], { cwd: wt, allowFail: true });
@@ -568,18 +700,30 @@ function cmdLand(args, flags, out) {
     git(["rebase", "--abort"], { cwd: wt, allowFail: true });
     throw new OrchError(`rebase onto origin/${main} conflicted (aborted, nothing pushed): ${rebase.err}`);
   }
+  const tested = git(["rev-parse", "HEAD"], { cwd: wt }).out;
   for (const gate of cfg.gates) {
     const r = spawnSync(process.execPath, [SCRIPT, "heavy", "--", "sh", "-c", gate], { cwd: wt, stdio: ["ignore", 2, 2] });
-    if (r.status !== 0) throw new OrchError(`gate failed: ${gate} (nothing pushed)`);
+    if (r.status !== 0) {
+      throw new OrchError(`gate failed: ${gate} (nothing pushed)`, 1, { gate: { status: "fail", sha: tested }, setLane: gateCall("fail", tested) });
+    }
   }
   git(["fetch", "-q", "origin"], { cwd: wt });
   if (!git(["merge-base", "--is-ancestor", `origin/${main}`, "HEAD"], { cwd: wt, allowFail: true }).ok) {
     throw new OrchError(`origin/${main} moved during the gates; run land again`);
   }
   const commit = git(["rev-parse", "HEAD"], { cwd: wt }).out;
+  const gate = { status: "pass", sha: commit };
   if (mode === "push") {
     git(["push", "-q", "origin", `HEAD:refs/heads/${main}`], { cwd: wt });
-    return out({ landed: true, mode, branch, commit }, () => `pushed ${commit.slice(0, 7)} to origin/${main}`);
+    if (task) markLane(info, branch, commit);
+    // On main: record the gate, then complete_task with the commit, then clear_lane (SPEC "Landing completes the task").
+    const calls = task ? { setLane: gateCall("pass", commit), complete: { id: task, commit }, clearLane: { id: task } } : {};
+    return out({ landed: true, mode, branch, commit, task, gate, ...calls }, () =>
+      [
+        `pushed ${commit.slice(0, 7)} to origin/${main}`,
+        ...(task ? [`set_lane ${JSON.stringify(calls.setLane)}`, `then complete_task ${task} (commit ${commit}), then clear_lane ${task}`] : []),
+      ].join("\n"),
+    );
   }
   git(["push", "-q", "--force-with-lease", "-u", "origin", `HEAD:refs/heads/${branch}`], { cwd: wt });
   let url = null;
@@ -587,8 +731,13 @@ function cmdLand(args, flags, out) {
     const existing = run("gh", ["pr", "view", branch, "--json", "url", "-q", ".url"], { cwd: wt, allowFail: true });
     url = existing.ok && existing.out ? existing.out : run("gh", ["pr", "create", "--fill", "--base", main, "--head", branch], { cwd: wt }).out.split("\n").pop();
   }
-  return out({ landed: true, mode, branch, commit, pr: url }, () =>
-    url ? `PR: ${url}` : `pushed ${branch}; gh not found, open the PR yourself`,
+  if (task) markLane(info, branch, commit);
+  // PR open: the lane stays (state pr, gate recorded) until the merge; complete_task + clear_lane come then.
+  const setLane = task ? setLaneCall(task, { state: "pr", lane: { head: commit, gate } }) : null;
+  return out({ landed: true, mode, branch, commit, pr: url, task, gate, ...(setLane ? { setLane } : {}) }, () =>
+    [url ? `PR: ${url}` : `pushed ${branch}; gh not found, open the PR yourself`, ...(setLane ? [`set_lane ${JSON.stringify(setLane)}`] : [])].join(
+      "\n",
+    ),
   );
 }
 
@@ -620,8 +769,43 @@ function cmdDone(args, flags, out) {
   const seen = readJson(seenFile, {});
   delete seen[branch];
   writeJson(seenFile, seen);
+  markLane(info, branch, undefined);
   if (job?.brief) fs.rmSync(job.brief, { force: true });
   return out({ removed: true, branch, path: wt }, () => `removed ${branch}${wt ? ` (${wt})` : ""}`);
+}
+
+function cmdWhoami(out) {
+  const id = { runner: RUNNER, machine: machineName() };
+  return out(id, () => `runner=${id.runner} machine=${id.machine}`);
+}
+
+/** The task_events cursor: opaque, one line, replaced atomically (write tmp + rename), so a crash never truncates it. */
+export const CURSOR_RE = /^[\x21-\x7e]{1,512}$/;
+function cmdCursor(args, out) {
+  const [sub, value] = args;
+  const file = path.join(repoInfo().stateDir, "feed-cursor");
+  if (sub === undefined) {
+    let cursor = null;
+    try {
+      cursor = fs.readFileSync(file, "utf8").trim() || null;
+    } catch {
+      // none yet: first start
+    }
+    return out({ cursor }, () => cursor ?? "");
+  }
+  if (sub === "set") {
+    if (!value || !CURSOR_RE.test(value)) throw usage("usage: cursor set <cursor> (the opaque cursor task_events returned)");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmpFile = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpFile, `${value}\n`);
+    fs.renameSync(tmpFile, file);
+    return out({ cursor: value }, () => `cursor saved`);
+  }
+  if (sub === "clear") {
+    fs.rmSync(file, { force: true });
+    return out({ cursor: null }, () => "cursor cleared");
+  }
+  throw usage("usage: cursor | cursor set <cursor> | cursor clear");
 }
 
 function cmdBrief(args, flags, out) {
@@ -661,9 +845,11 @@ export function parseArgs(argv) {
 
 export async function main(argv) {
   const [cmd, ...rest] = argv;
+  let json = false;
   try {
     if (cmd === "heavy") return await cmdHeavy(rest);
     const { args, flags } = parseArgs(rest);
+    json = Boolean(flags.json);
     const out = (value, human) => {
       process.stdout.write(flags.json ? JSON.stringify(value, null, 2) + "\n" : human() + "\n");
       return 0;
@@ -685,13 +871,18 @@ export async function main(argv) {
         return cmdDone(args, flags, out);
       case "brief":
         return cmdBrief(args, flags, out);
+      case "whoami":
+        return cmdWhoami(out);
+      case "cursor":
+        return cmdCursor(args, out);
       default:
         throw usage(
-          "usage: brainz-orch <config|job|watch|peek|send|heavy|land|done|brief> … (see the header of this script)",
+          "usage: brainz-orch <config|job|watch|peek|send|heavy|land|done|brief|whoami|cursor> … (see the header of this script)",
         );
     }
   } catch (e) {
     if (!(e instanceof OrchError)) throw e;
+    if (json && e.data) process.stdout.write(JSON.stringify({ error: e.message, ...e.data }, null, 2) + "\n");
     process.stderr.write(`brainz-orch: ${e.message}\n`);
     return e.code;
   }

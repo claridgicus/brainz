@@ -21,9 +21,9 @@ Start the orchestrator in your repo with `/orchestrate`.
 
 - **Workers** are separate `claude` processes, one per task, each in a sibling worktree `<repo>-<branch>`. Inside tmux each gets a window in your current session. Outside tmux they go into a detached session `brainz-<repo>` (`tmux attach -t brainz-<repo>`).
 - **Worker contract:** the worker claims its task with `take_task`, works only in its worktree, runs heavy steps through `brainz-orch heavy`, never pushes, merges or completes the task, and ends with `JOB READY <task>` or `JOB STUCK <task>: <why>`. See [`skills/orchestrate/worker-brief.md`](skills/orchestrate/worker-brief.md).
-- **Watching:** `brainz-orch watch` reads the workers' tmux panes and wakes the orchestrator when one prints its final line, goes quiet (a question or permission prompt), or exits.
-- **Task state** uses existing Brainz fields and tags: `taken` by `orch:<branch>` while running, plus `job-review`, `job-stuck` and `job-pr`, then `complete_task`. Nothing new is added to the MCP surface.
-- **State on disk:** `<git-common-dir>/brainz-orchestrate/` (config cache, jobs, briefs, watch state), which is shared by all worktrees and never tracked. Heavy-step slots live in `~/.cache/brainz-orchestrate/heavy`.
+- **Watching:** `brainz-orch watch` reads the workers' tmux panes and wakes the orchestrator when one prints its final line, goes quiet (a question or permission prompt), exits, or its lane is due a heartbeat.
+- **Task state lives on the Brainz task** ([SPEC.md, "Orchestration protocol"](../../../SPEC.md)): the worker's `take_task` (`orch:<branch>`), then the orchestrator's `set_lane` with the lane `{branch, worktree, runner: "brainz-orchestrate", machine, terminal, head}` and the state `running` / `review` / `stuck` / `pr`, heartbeats while the worker is alive (at least every `heartbeatMinutes`, and when its HEAD moves), the landing's `gate`, then `complete_task` with the commit and `clear_lane`. The script never calls Brainz itself: it prints the call to make and the orchestrator makes it over MCP. Each loop starts with a reconcile from `list_tasks`, then reads the task event feed (`task_events`) from a stored cursor. On a local vault (no lanes or feed yet) the orchestrator falls back to the `job-review`, `job-stuck` and `job-pr` tags.
+- **State on disk:** `<git-common-dir>/brainz-orchestrate/` (config cache, jobs, briefs, watch state, the last lane write per job, the feed cursor), which is shared by all worktrees and never tracked. Heavy-step slots live in `~/.cache/brainz-orchestrate/heavy`.
 
 ## Per-repo config: the `orchestrate-config` concept
 
@@ -55,10 +55,11 @@ Workers: run `npm install` before anything else; docs change in the same commit 
 | `mainBranch` | origin's default | the branch landings target |
 | `leaseMinutes` | `60` | a job with no commits or file changes for this long is reported `STALE` |
 | `idleSeconds` | `120` | a worker pane unchanged this long wakes the orchestrator as `idle` |
+| `heartbeatMinutes` | `25` | how often a live worker's lane is heartbeated with `set_lane` (1–29: the cloud claim TTL is 30) |
 | `worker` | `{"command":"claude","args":[]}` | how a worker is started; the brief is the last argument |
 | `workerExtra` | the concept's prose | extra worker rules |
 
-`BRAINZ_ORCH_HEAVY_SLOTS` and `BRAINZ_ORCH_HEAVY_CPUS` override the heavy settings per machine.
+`BRAINZ_ORCH_HEAVY_SLOTS` and `BRAINZ_ORCH_HEAVY_CPUS` override the heavy settings per machine. `BRAINZ_ORCH_MACHINE` overrides `lane.machine` (default: the hostname).
 
 ## Development
 

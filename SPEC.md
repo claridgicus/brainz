@@ -376,7 +376,7 @@ Decisions follow tasks through the graph (Brainz decision `decision-graph-run-or
 
 ## brainz-orchestrate plugin (`integrations/claude-code/brainz-orchestrate`)
 
-A Claude Code plugin that turns one Claude session into an **orchestrator**. It keeps the work pile as Brainz tasks, launches each task as a separate `claude` worker process in its own git worktree, throttles heavy steps, relays workers' questions, and reviews and lands their branches. It is one adapter of the "Orchestration protocol" above. The engine is the Brainz task lifecycle (`list_tasks` / `take_task` / `complete_task` / `create_task` / `upsert_concept` / `get_concept`), reached over whatever Brainz MCP connection the user already has. The plugin itself adds no MCP tool; all local work goes through one zero-dependency script. The directory-listed `/mcp` surface is untouched. Today it encodes state with tags only (below); moving it onto `set_lane` / `task_events` is a follow-up.
+A Claude Code plugin that turns one Claude session into an **orchestrator**. It keeps the work pile as Brainz tasks, launches each task as a separate `claude` worker process in its own git worktree, throttles heavy steps, relays workers' questions, and reviews and lands their branches. It is one adapter of the "Orchestration protocol" above. The engine is the Brainz task lifecycle (`list_tasks` / `take_task` / `complete_task` / `create_task` / `upsert_concept` / `get_concept`), reached over whatever Brainz MCP connection the user already has. The plugin itself adds no MCP tool; all local work goes through one zero-dependency script. The directory-listed `/mcp` surface is untouched. It keeps lane state on the task with `set_lane` / `clear_lane` and follows the task event feed (`task_events`); on a local vault, which has neither yet, it falls back to the `job-*` tags (below).
 
 ### Layout
 
@@ -400,20 +400,25 @@ Each worker is a separate `claude` process (command and args from config `worker
 
 ### `brainz-orch` commands
 
-State lives in `<git-common-dir>/brainz-orchestrate/` (never tracked, shared by every worktree): `config.json`, `jobs.json` (branch → task, worktree path, base, brief, tmux pane, startedAt), `briefs/<branch>.md`, `watch.json`. The heavy-slot locks live in `~/.cache/brainz-orchestrate/heavy` (machine-wide). `--json` gives machine output. Exit 0 = ok, 1 = a failure it reports, 2 = bad usage.
+State lives in `<git-common-dir>/brainz-orchestrate/` (never tracked, shared by every worktree): `config.json`, `jobs.json` (branch → task, worktree path, base, brief, tmux pane, startedAt), `briefs/<branch>.md`, `watch.json`, `lanes.json` (branch → the time and HEAD of the job's last lane write, for the heartbeat) and `feed-cursor` (the `task_events` cursor). The heavy-slot locks live in `~/.cache/brainz-orchestrate/heavy` (machine-wide). `--json` gives machine output. Exit 0 = ok, 1 = a failure it reports, 2 = bad usage.
+
+The script never calls Brainz. A command that changes a lane prints the MCP call for the orchestrator to make: `setLane` is the `set_lane` input `{id, state?, lane?}`, and a push landing adds `complete` `{id, commit}` and `clearLane` `{id}`. A lane it writes is `{branch, worktree, runner: "brainz-orchestrate", machine, terminal, head}`: `machine` is the hostname (`BRAINZ_ORCH_MACHINE` overrides it), `terminal` the tmux pane id (`null` for a manual worker).
 
 | command | does |
 |---|---|
 | `config set <file\|->` / `config show` | Caches the `orchestrate-config` concept (its markdown, or raw JSON) after validating it: unknown keys and bad types are rejected. `show` prints the effective config with defaults filled in. |
-| `job start <task-id> [--branch b] [--base ref] [--no-launch]` | `git fetch`, then reuses the worktree already checked out on `<branch>` or runs `git worktree add [-b <branch>] <repo>-<branch> <base>`. Runs `setup` in a new worktree, renders the brief, launches the worker (see above) and records the job. The branch defaults to the task id cut to 40 chars; the base defaults to `origin/<mainBranch>`. Refuses when `concurrency` other jobs are open. A job whose pane is still alive is reused, not relaunched. |
-| `job list` | Open jobs with `ahead` (commits over base), `dirty`, `paneAlive`, `lastActivity` (the newest of startedAt, the HEAD commit time and changed files' mtimes) and `stale` (no activity for `leaseMinutes`). |
-| `watch [--once] [--interval s] [--idle s]` | Polls every tmux job pane (default every 15s) and exits, printing the events, as soon as one pane is `ready`/`stuck` (its last lines end with the contract line and the pane is unchanged over one poll), `idle` (unchanged for `idleSeconds` with no contract line, usually an AskUserQuestion menu or a permission prompt) or `gone` (the pane no longer exists). Each pane state is reported once (`watch.json`), so re-running after a wake-up is safe. It replaces herdr's `mwatch`. |
+| `job start <task-id> [--branch b] [--base ref] [--no-launch]` | `git fetch`, then reuses the worktree already checked out on `<branch>` or runs `git worktree add [-b <branch>] <repo>-<branch> <base>`. Runs `setup` in a new worktree, renders the brief, launches the worker (see above) and records the job. The branch defaults to the task id cut to 40 chars; the base defaults to `origin/<mainBranch>`. Refuses when `concurrency` other jobs are open. A job whose pane is still alive is reused, not relaunched. Prints `setLane` with `state: "running"` and the full lane. |
+| `job adopt <task-id> --branch b [--pane %n]` | Re-records a job from its task's lane (after `jobs.json` was lost) for the worktree checked out on `<branch>`; the pane is kept only if it is alive. Creates and launches nothing. Refuses when no worktree is on the branch or the branch is another task's job. Prints `setLane` with the lane (no state change). |
+| `job list` | Open jobs with `ahead` (commits over base), `dirty`, `paneAlive`, `lastActivity` (the newest of startedAt, the HEAD commit time and changed files' mtimes), `stale` (no activity for `leaseMinutes`) and `lane` (what this job's lane should be). |
+| `watch [--once] [--interval s] [--idle s]` | Polls every tmux job pane (default every 15s) and exits, printing the events, as soon as one pane is `ready`/`stuck` (its last lines end with the contract line and the pane is unchanged over one poll), `idle` (unchanged for `idleSeconds` with no contract line, usually an AskUserQuestion menu or a permission prompt) or `gone` (the pane no longer exists), or a job's lane is due a `heartbeat`: its HEAD moved since the last lane write, or (live pane only) `heartbeatMinutes` passed. A manual worker is heartbeated only when its HEAD moves; a gone one never, so its lease lapses. `ready` carries `setLane {state: "review"}`, `stuck` `{state: "stuck"}`, `heartbeat` `{lane: {head}}`. Each pane state is reported once (`watch.json`), so re-running after a wake-up is safe. It replaces herdr's `mwatch`. |
 | `peek <branch> [--lines n]` | Prints the worker pane's recent output. |
-| `send <branch> <text…>` / `send <branch> --keys <key…>` | Types a reply and presses Enter, or sends raw tmux keys (a menu choice). Clears the pane's watch state so its next stop is reported. |
+| `send <branch> <text…>` / `send <branch> --keys <key…>` | Types a reply and presses Enter, or sends raw tmux keys (a menu choice). Clears the pane's watch state so its next stop is reported. After a `stuck` or `ready` it prints `setLane {state: "running"}`. |
 | `heavy -- <cmd…>` | Runs `<cmd>` in one of `heavySlots` machine-wide slots: atomic `mkdir` lock dirs with the holder's pid, and a dead holder's slot is reclaimed. It is pinned with `taskset -c <heavyCpus>` when that is configured and `taskset` exists. It waits for a slot by polling and exits with the command's code. `BRAINZ_ORCH_HEAVY_SLOTS` / `BRAINZ_ORCH_HEAVY_CPUS` override the config per machine. |
-| `land <branch> [--mode push\|pr]` | In the job's worktree: refuses if it is dirty; fetches; rebases onto `origin/<main>` (a conflict aborts the rebase and fails); runs every `gates` command through `heavy`; re-checks that `origin/<main>` is still an ancestor. Then **pr** (the default) pushes the branch (`--force-with-lease`, the worker's own branch only) and runs `gh pr create --fill`, or reuses the open PR. **push** fast-forwards `origin/<main>` (`git push origin HEAD:<main>`, never forced). It stops at the first failure and pushes nothing. Without `gh` the branch is pushed and the PR is left to the user. |
+| `land <branch> [--mode push\|pr]` | In the job's worktree: refuses if it is dirty; fetches; rebases onto `origin/<main>` (a conflict aborts the rebase and fails); runs every `gates` command through `heavy`; re-checks that `origin/<main>` is still an ancestor. Then **pr** (the default) pushes the branch (`--force-with-lease`, the worker's own branch only) and runs `gh pr create --fill`, or reuses the open PR. **push** fast-forwards `origin/<main>` (`git push origin HEAD:<main>`, never forced). It stops at the first failure and pushes nothing. Without `gh` the branch is pushed and the PR is left to the user. Records the gate: a failing gate prints (under `--json`, on stdout, exit 1) `setLane {lane: {head, gate: {status: "fail", sha}}}`; a pass prints `gate: {status: "pass", sha}` and, for push, `setLane {lane: {head, gate}}`, `complete` and `clearLane`; for pr, `setLane {state: "pr", lane: {head, gate}}`. |
 | `done <branch> [--force]` | Kills the job's pane, removes the worktree, deletes the branch and drops the job. Without `--force` it refuses unless the worktree is clean and its HEAD is on `origin/<main>` or equals `origin/<branch>`. |
 | `brief <task-id> [--branch b]` | Prints the rendered worker brief without creating anything. |
+| `whoami` | `{runner: "brainz-orchestrate", machine}`: the lanes this orchestrator owns. |
+| `cursor` / `cursor set <c>` / `cursor clear` | Reads, stores (one printable line, replaced atomically: tmp + rename) or forgets the `task_events` cursor in `feed-cursor`. |
 
 ### Worker contract (JOB READY / STUCK)
 
@@ -427,20 +432,23 @@ The brief (`worker-brief.md`, plus the config's `workerExtra`) tells a worker to
 
 `watch` matches the contract line only in the pane's last 15 non-blank lines, and skips lines that contain a backtick or `<why>`, so the echoed brief never counts as a finish.
 
-### Task state (tags)
+### Task state and lease
 
-The plugin writes the protocol's states with the lifecycle tools and `upsert_concept` (title and body unchanged), without the `lane` field yet:
+The plugin writes the protocol's states ("Orchestration protocol" → "Task state") with the lifecycle tools and `set_lane` / `clear_lane`:
 
 | state | encoding |
 |---|---|
 | queued | `taskStatus: open`, tag `ready` (or `needs-<person>` while blocked on a decision) |
-| running | `taskStatus: taken`, `takenBy: orch:<branch>` (set by the worker's `take_task`) |
-| awaiting review | tag `job-review` (orchestrator, on `ready`) |
-| stuck | tag `job-stuck` (on `stuck`; removed when the worker resumes) |
-| PR open | tag `job-pr`, plus a `## Pull request` section with the URL appended to the body |
-| landed | `complete_task` with the commit hash or PR URL and what was and wasn't verified (PR mode: once merged); all `job-*` tags removed |
+| running | `taskStatus: taken`, `takenBy: orch:<branch>` (the worker's `take_task`); `set_lane {state: "running", lane}` after `job start` (and after `send` answers a stuck or reviewed worker) |
+| awaiting review | `set_lane {state: "review"}` on `ready`; the verdict as `lane.review {verdict, sha}` |
+| stuck | `set_lane {state: "stuck"}` on `stuck` |
+| PR open | `set_lane {state: "pr", lane: {head, gate}}`, plus a `## Pull request` section with the URL appended to the body |
+| landed | `set_lane` with `lane.gate`, then `complete_task` with the commit hash or PR URL and what was and wasn't verified (PR mode: once merged), then `clear_lane` |
+| released | `upsert_concept {taskStatus: "open"}` with tag `released`, then `clear_lane` |
 
-**Lease.** A task is leased while its `orch:` job exists on this machine and shows activity. `job list` marks a job `stale` after `leaseMinutes` without commits or file changes. The orchestrator then peeks the worker and either nudges it or releases the task (`upsert_concept` with `taskStatus: open`, tag `released`) and runs `done --force` after the user confirms. A task `taken` by an `orch:` label with no job record here belongs to another orchestrator and is left alone.
+**Lease.** The plugin keeps a claim leased by heartbeating its lane: `watch` wakes the orchestrator with `heartbeat` (and the `set_lane` call) at least every `heartbeatMinutes` (default 25, at most 29: under the cloud's 30-minute claim TTL) while the worker's pane is alive, and whenever the worker's HEAD moves. A gone worker is never heartbeated, so its claim lapses. A PR lane (its job already `done`) is kept leased by the orchestrator's loop until the merge. Stale = the heartbeat (the later of `takenAt` and `lane.updatedAt`) is older than `leaseMinutes`; `job list` also marks a job `stale` after `leaseMinutes` without commits or file changes. The orchestrator then peeks the worker: alive ⇒ heartbeat or nudge it; dead ⇒ release the task and run `done --force` after the user confirms. Lanes whose `runner` is not `brainz-orchestrate` or whose `machine` is another host belong to another orchestrator and are left alone.
+
+**Local vaults** (no lanes or feed yet): `set_lane`, `clear_lane` and `task_events` answer `isError`, and the orchestrator falls back to tags: `job-review`, `job-stuck` and `job-pr` written with `upsert_concept` (title and body unchanged), `complete_task` with the `job-*` tags removed, and the lease from `job list` activity alone.
 
 ### Per-repo config (the `orchestrate-config` vault concept)
 
@@ -456,6 +464,7 @@ The repo's config is the vault concept **`orchestrate-config`** (type `pattern`)
 | `mainBranch` | origin's default branch, else `main` | landing target |
 | `leaseMinutes` | `60` | inactivity before a job is `stale` |
 | `idleSeconds` | `120` | how long a pane must be unchanged before `watch` reports it as `idle` |
+| `heartbeatMinutes` | `25` | how often `watch` asks for a `set_lane` heartbeat on a live worker's lane (1–29, under the 30-minute claim TTL) |
 | `worker` | `{"command":"claude","args":[]}` | worker process; the brief is appended as the last argument |
 | `workerExtra` | the concept's prose | extra worker rules |
 
@@ -463,12 +472,14 @@ At start-up the orchestrator reads the concept with `get_concept` and caches it 
 
 ### Orchestrator loop (`/orchestrate`)
 
-1. Start-up: cache the config; `list_tasks` (open and taken); `job list` to adopt jobs from an earlier session; start `watch` in the background.
-2. New work becomes a task (`create_task` with a body, `codeAreas` and tags).
-3. Launch `ready` tasks with `job start`, up to `concurrency`, and never two that edit the same files.
-4. On a `watch` event, `peek` the worker. `idle`/`stuck`: relay the question to the user, answer only from what the user said, `send` the answer. `ready`: tag `job-review`, then review (`git log`/`diff origin/<main>...HEAD`, uncommitted leftovers, the gates the worker ran), `land`, and on failure `send` the worker what to fix. `gone`: relaunch or release.
-5. After landing: push mode runs `complete_task` and then `done`. PR mode tags `job-pr`, runs `done`, and runs `complete_task` once the PR is merged.
-6. Never land unreviewed work, never `--no-verify`, never force-push the main branch; never stash, reset or check out in the main checkout.
+1. Start-up: cache the config; `whoami`. On the first start (`cursor` empty) capture the feed head (`task_events {since: "now"}`) and store it with `cursor set` **before** the first reconcile. Start `watch` in the background.
+2. **Every loop starts with a reconcile from the graph**: `list_tasks` (`taken` and `open`), rebuilding the lane table from `takenBy`, the `job-*` tags and `lane`. It adopts its own lanes (`lane.runner == "brainz-orchestrate"` and `lane.machine ==` its machine): a lane with a worktree but no local job ⇒ `job adopt`; with no worktree ⇒ the worker is gone (relaunch or release); a local HEAD ahead of `lane.head` ⇒ `set_lane`. Its `job-pr` lanes are checked against the PR (merged ⇒ `complete_task`, `clear_lane`).
+3. Then it reads `task_events` from the stored cursor (pages while `hasMore`; `cursor set` only after a page is handled; `reset` ⇒ reconcile and continue from the returned cursor) and reacts: a new `ready` task, a `needs-*` tag removed, a `decision` on a running task (relayed to its worker with `send`), another writer's change to one of its lanes, a release or reopen.
+4. New work becomes a task (`create_task` with a body, `codeAreas` and tags).
+5. Launch `ready` tasks with `job start` (then `set_lane` running), up to `concurrency`, and never two that edit the same files.
+6. On a `watch` event, make its `set_lane` call first, then act. `heartbeat`: nothing more. `idle`/`stuck`: `peek`, relay the question to the user, answer only from what the user said, `send` the answer. `ready`: review (`git log`/`diff origin/<main>...HEAD`, uncommitted leftovers, the gates the worker ran), record `lane.review`, `land`, and on failure record the gate and `send` the worker what to fix. `gone`: relaunch or release.
+7. After landing: push mode records the gate, runs `complete_task`, `clear_lane` and then `done`. PR mode sets `state: "pr"` with the gate, runs `done`, and runs `complete_task` and `clear_lane` once the PR is merged.
+8. State reaches the task before the orchestrator acts on it locally. Never land unreviewed work, never `--no-verify`, never force-push the main branch; never stash, reset or check out in the main checkout.
 
 ## Burndown — iterations, milestones, task history and metrics
 
