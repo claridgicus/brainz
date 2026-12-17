@@ -1,0 +1,130 @@
+/**
+ * The MCP moment's terminal: an agent types a `get_context` call and the
+ * briefing streams back, a line at a time. `terminalAt` is the pure
+ * timeline (what is on screen at `t`); `renderTerminal` paints one frame
+ * of it on the Gource plate, and `terminalClip` streams every frame of the
+ * shot into ffmpeg. The output shown is a real `get_context` result from
+ * the recorded vault (a transcript file); never typed-up text.
+ */
+import { spawn } from "node:child_process";
+import { createCanvas } from "@napi-rs/canvas";
+import { PINK } from "./captions.js";
+import { FILM_CANVAS, FILM_FPS, type Aspect } from "./storyboard.js";
+
+export interface Transcript {
+  /** Who is asking, shown in the prompt (an agent lane, e.g. `herdr:gource`). */
+  readonly agent: string;
+  /** The call as typed. */
+  readonly command: string;
+  /** The briefing's lines as they come back. */
+  readonly output: ReadonlyArray<string>;
+}
+
+/** The pace: a beat before typing, per-key, the wait for the answer, per line. */
+export const TERMINAL_PACE = { leadMs: 300, keyMs: 32, answerMs: 350, lineMs: 110, blinkMs: 530 } as const;
+
+export interface TerminalFrame {
+  /** How much of the command is typed. */
+  readonly typed: string;
+  /** Output lines showing so far. */
+  readonly lines: ReadonlyArray<string>;
+  /** The block cursor is drawn (blinks while idle, solid while typing). */
+  readonly cursor: boolean;
+}
+
+/** What the terminal shows `t` ms into the shot. */
+export const terminalAt = (transcript: Transcript, t: number): TerminalFrame => {
+  const { leadMs, keyMs, answerMs, lineMs, blinkMs } = TERMINAL_PACE;
+  const typedChars = Math.max(0, Math.min(transcript.command.length, Math.floor((t - leadMs) / keyMs)));
+  const typedAt = leadMs + transcript.command.length * keyMs;
+  const answerAt = typedAt + answerMs;
+  const lineCount = t < answerAt ? 0 : Math.min(transcript.output.length, 1 + Math.floor((t - answerAt) / lineMs));
+  const typing = t >= leadMs && t < typedAt;
+  return {
+    typed: transcript.command.slice(0, typedChars),
+    lines: transcript.output.slice(0, lineCount),
+    cursor: typing || Math.floor(t / blinkMs) % 2 === 0,
+  };
+};
+
+const PLATE = "#0f0f0e";
+const PANEL = "#171716";
+const BONE = "#e9e6df";
+const DIM = "#8b8880";
+const GREEN = "#7fd18b";
+
+/** One frame of the terminal, full frame, as raw RGBA pixels. */
+export const renderTerminal = (aspect: Aspect, transcript: Transcript, frame: TerminalFrame): Buffer => {
+  const { width, height } = FILM_CANVAS[aspect];
+  const canvas = createCanvas(width, height);
+  const context = canvas.getContext("2d");
+  context.fillStyle = PLATE;
+  context.fillRect(0, 0, width, height);
+  const margin = aspect === "wide" ? 120 : 60;
+  const panel = { x: margin, y: margin, width: width - margin * 2, height: height - margin * 2 - 180 };
+  context.fillStyle = PANEL;
+  context.beginPath();
+  context.roundRect(panel.x, panel.y, panel.width, panel.height, 6);
+  context.fill();
+  // The title bar: three lights and the agent.
+  ["#e2457a", "#d9a441", "#7fd18b"].forEach((colour, i) => {
+    context.fillStyle = colour;
+    context.beginPath();
+    context.arc(panel.x + 28 + i * 24, panel.y + 26, 7, 0, Math.PI * 2);
+    context.fill();
+  });
+  const size = aspect === "wide" ? 26 : 22;
+  context.font = `500 ${size}px "Martian Mono"`;
+  context.textBaseline = "top";
+  context.fillStyle = DIM;
+  context.fillText(transcript.agent, panel.x + 110, panel.y + 12);
+  const lineHeight = Math.round(size * 1.5);
+  const left = panel.x + 32;
+  let y = panel.y + 70;
+  context.fillStyle = GREEN;
+  context.fillText("›", left, y);
+  context.fillStyle = BONE;
+  const typedWidth = context.measureText(frame.typed).width;
+  context.fillText(frame.typed, left + size * 1.2, y);
+  if (frame.cursor && frame.lines.length === 0) {
+    context.fillStyle = PINK;
+    context.fillRect(left + size * 1.2 + typedWidth + 4, y + 2, size * 0.6, size * 1.1);
+  }
+  y += lineHeight * 1.4;
+  const room = panel.y + panel.height - 24;
+  const visible = Math.max(0, Math.floor((room - y) / lineHeight));
+  for (const line of frame.lines.slice(-visible)) {
+    // A heading line (markdown "#") in pink caps; ids in bone; the rest dim.
+    const heading = line.startsWith("#");
+    context.fillStyle = heading ? PINK : line.startsWith("-") ? BONE : DIM;
+    context.fillText(heading ? line.replace(/^#+\s*/, "").toUpperCase() : line, left, y);
+    y += lineHeight;
+  }
+  return Buffer.from(context.getImageData(0, 0, width, height).data.buffer);
+};
+
+/** Render the terminal shot, `ms` long, into an MP4 the cut reads. */
+export const terminalClip = async (aspect: Aspect, transcript: Transcript, ms: number, output: string): Promise<void> => {
+  const { width, height } = FILM_CANVAS[aspect];
+  const ffmpeg = spawn(
+    "ffmpeg",
+    [
+      "-y", "-hide_banner", "-loglevel", "error",
+      "-f", "rawvideo", "-pix_fmt", "rgba", "-s", `${width}x${height}`, "-r", String(FILM_FPS), "-i", "-",
+      "-c:v", "libx264", "-preset", "veryfast", "-crf", "12", "-pix_fmt", "yuv420p", output,
+    ],
+    { stdio: ["pipe", "ignore", "inherit"] },
+  );
+  const done = new Promise<number>((resolve, reject) => {
+    ffmpeg.on("error", reject);
+    ffmpeg.on("close", (code) => resolve(code ?? -1));
+  });
+  const frames = Math.ceil((ms / 1000) * FILM_FPS);
+  for (let i = 0; i < frames; i++) {
+    const pixels = renderTerminal(aspect, transcript, terminalAt(transcript, (i * 1000) / FILM_FPS));
+    if (!ffmpeg.stdin.write(pixels)) await new Promise((resolve) => ffmpeg.stdin.once("drain", resolve));
+  }
+  ffmpeg.stdin.end();
+  const code = await done;
+  if (code !== 0) throw new Error(`ffmpeg exited ${code} rendering the terminal`);
+};

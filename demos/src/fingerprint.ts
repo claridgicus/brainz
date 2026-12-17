@@ -29,6 +29,13 @@ export const IMPLICIT_DEPENDENCIES: ReadonlyArray<string> = [
   "apps/cloud/src/lib/components/**",
 ];
 
+/**
+ * Sources under the implicit globs that no clip is made from: the Twitter
+ * film's cut (`src/film/`) imports the recorder but nothing the recorder or
+ * a flow imports back, so editing it leaves every clip as recorded.
+ */
+export const NOT_DEPENDENCIES: ReadonlyArray<string> = ["demos/src/film/**"];
+
 /** A tracked file as the index (or the working tree) knows it. */
 export interface Blob {
   readonly path: string;
@@ -76,14 +83,21 @@ export const globToRegExp = (glob: string): RegExp => {
 
 const isTest = (path: string) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(path) || /(^|\/)test\//.test(path);
 
-/** The files a list of globs names, tests left out, sorted for a stable hash. */
+/** The files a list of globs names, tests and `excluded` left out, sorted for a stable hash. */
 export const matchingBlobs = (
   globs: ReadonlyArray<string>,
   blobs: ReadonlyArray<Blob>,
+  excluded: ReadonlyArray<string> = [],
 ): ReadonlyArray<Blob> => {
   const patterns = globs.map(globToRegExp);
+  const skip = excluded.map(globToRegExp);
   return blobs
-    .filter((blob) => !isTest(blob.path) && patterns.some((pattern) => pattern.test(blob.path)))
+    .filter(
+      (blob) =>
+        !isTest(blob.path) &&
+        patterns.some((pattern) => pattern.test(blob.path)) &&
+        !skip.some((pattern) => pattern.test(blob.path)),
+    )
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 };
 
@@ -93,7 +107,7 @@ export const fingerprint = (
   blobs: ReadonlyArray<Blob>,
 ): string => {
   const hash = createHash("sha256");
-  for (const blob of matchingBlobs([...IMPLICIT_DEPENDENCIES, ...dependencies], blobs)) {
+  for (const blob of matchingBlobs([...IMPLICIT_DEPENDENCIES, ...dependencies], blobs, NOT_DEPENDENCIES)) {
     hash.update(`${blob.path} ${blob.oid}\n`);
   }
   return hash.digest("hex");

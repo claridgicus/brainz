@@ -12,7 +12,8 @@
     "test": "vitest run",
     "record": "tsx src/cli.ts record",
     "check": "tsx src/cli.ts check",
-    "stack": "tsx src/cli.ts stack"
+    "stack": "tsx src/cli.ts stack",
+    "film": "tsx src/film/cli.ts"
   },
   "dependencies": {
     "@napi-rs/canvas": "^0.1.80",
