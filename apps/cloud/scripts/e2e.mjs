@@ -338,15 +338,19 @@ async function main() {
   //   "[DevMailer] invite for <to> to <vaultName> as <role>: <url>"
   // and the miniflare send_email stub writes the raw MIME to a .eml, from which
   // we pull the /invite/<64-hex> URL (soft QP line breaks unfolded).
+  // `want` (optional) skips a captured URL that doesn't contain it: wrangler
+  // can log an earlier send to the same address after `marker`, so a resend
+  // check waits for the email carrying the new token, not the first one seen.
   const INVITE_RE = /https?:\/\/[^\s"'<>)]*\/invite\/[0-9a-f]{64}|\/invite\/[0-9a-f]{64}/;
-  async function captureInviteLink(email, marker) {
+  async function captureInviteLink(email, marker, want) {
+    const wanted = (url) => (want ? url.includes(want) : true);
     const escEmail = email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const devRe = new RegExp(`\\[DevMailer\\] invite for ${escEmail} to .*: (\\S+)`);
+    const devRe = new RegExp(`\\[DevMailer\\] invite for ${escEmail} to .*: (\\S+)`, "g");
     const deadline = Date.now() + 8000;
     while (Date.now() < deadline) {
       const slice = devLog.slice(marker);
-      const dev = slice.match(devRe);
-      if (dev) return dev[1];
+      const dev = [...slice.matchAll(devRe)].map((m) => m[1]).find(wanted);
+      if (dev) return dev;
       for (const block of slice.split("send_email binding called")) {
         const fileMatch = block.match(/(\S+\.eml)/);
         if (!fileMatch) continue;
@@ -354,7 +358,7 @@ async function main() {
           const contents = readFileSync(fileMatch[1], "utf8").replace(/=\r?\n/g, "");
           if (!contents.includes(email)) continue;
           const urlMatch = contents.match(INVITE_RE);
-          if (urlMatch) {
+          if (urlMatch && wanted(urlMatch[0])) {
             return urlMatch[0].startsWith("http") ? urlMatch[0] : `${BASE}${urlMatch[0]}`;
           }
         } catch {
@@ -2472,7 +2476,7 @@ async function main() {
     assertParse(inviteCreateResponseSchema, resend.json, "invite resend response parses ({invite, url})");
     const resendeeToken2 = new URL(resend.json.url, BASE).pathname.split("/invite/")[1];
     step("the resent token DIFFERS from the original", Boolean(resendeeToken2) && resendeeToken2 !== resendeeToken1);
-    const resentEmailed = await captureInviteLink(resendeeEmail, resendMarker);
+    const resentEmailed = await captureInviteLink(resendeeEmail, resendMarker, resendeeToken2);
     step(
       "the resend was EMAILED — capture matches the new url",
       Boolean(resentEmailed) && resentEmailed.includes(resendeeToken2),
