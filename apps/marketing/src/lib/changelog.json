@@ -1,10 +1,16 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "450465e82c74790a9befa793543451524ca1f9b6",
+  "mchangelog": "1359fb2fe8439b431b65febe74e44ae0f93793b7",
   "days": [
     {
       "date": "2026-12-17",
       "added": [
+        {
+          "text": "Require task links, flag orphans and hide done tasks",
+          "pr": 21,
+          "breaking": false,
+          "sha": "1359fb2fe8439b431b65febe74e44ae0f93793b7"
+        },
         {
           "text": "Gource entry, quiet-day skips, glimmer and project centre",
           "pr": 20,
