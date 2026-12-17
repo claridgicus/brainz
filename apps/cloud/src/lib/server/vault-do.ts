@@ -1204,6 +1204,7 @@ export class VaultDO {
       prevStatus: (existing?.task_status as TaskStatus | null | undefined) ?? null,
       prevState: existing?.workflow_state ?? null,
       input,
+      isNew: existing?.type !== "task",
     });
     const taskStatus = resolved.taskStatus;
     const refsJson =

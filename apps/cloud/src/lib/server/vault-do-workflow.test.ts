@@ -195,6 +195,17 @@ describe("VaultDO task workflows", () => {
     expect(out.ok).toBe(false);
     const ok = await vault.createTask({ title: "Fresh ticket", body: "x", state: "triaged", domain: "merchant-support" });
     expect(ok.ok && ok.task.state).toBe("triaged");
+    // upsert_concept creating a task: an open state only.
+    await expect(
+      vault.upsertConcept({
+        id: "late",
+        title: "Late",
+        body: "b",
+        type: "task",
+        state: "rejected",
+        relations: { part_of: ["merchant-support"] },
+      }),
+    ).rejects.toThrow(/new task starts in an open state/);
     await expect(
       vault.upsertConcept({
         id: "f",

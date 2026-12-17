@@ -196,6 +196,13 @@ describe("typed task fields", () => {
     expect(() =>
       resolveTaskWrite(wf, { type: "feature", prevStatus: null, prevState: null, input: { state: "new" } }),
     ).toThrow(/only a task/);
+    // a write that creates the task may only name an open state
+    expect(() =>
+      resolveTaskWrite(wf, { type: "task", prevStatus: null, prevState: null, input: { state: "rejected" }, isNew: true }),
+    ).toThrow(/new task starts in an open state/);
+    expect(
+      resolveTaskWrite(wf, { type: "task", prevStatus: null, prevState: null, input: { state: "triaged" }, isNew: true }),
+    ).toEqual({ taskStatus: "open", state: "triaged" });
     expect(resolveTaskWrite(wf, { type: "feature", prevStatus: null, prevState: null, input: {} })).toEqual({
       taskStatus: null,
       state: null,

@@ -429,7 +429,8 @@ export function assertTaskFields(type: string, input: TaskFieldsInput, wf: TaskW
  * `state`. Validates the input's typed fields ({@link assertTaskFields}); an
  * explicit `state` sets `taskStatus` to its bucket (a `taskStatus` in the same
  * input must agree), otherwise the stored state follows
- * {@link storedStateAfterWrite}. A non-task stores neither state nor refs.
+ * {@link storedStateAfterWrite}. A write that creates the task (`isNew`)
+ * may only name an `open` state. A non-task stores neither state nor refs.
  */
 export function resolveTaskWrite(
   wf: TaskWorkflow,
@@ -438,6 +439,8 @@ export function resolveTaskWrite(
     prevStatus: TaskStatus | undefined | null;
     prevState: string | undefined | null;
     input: { taskStatus?: TaskStatus; state?: string | null; refs?: unknown };
+    /** The write creates the task (a new id, or a concept retyped to `task`). */
+    isNew?: boolean;
   },
 ): { taskStatus: TaskStatus | null; state: string | null } {
   const { type, input } = args;
@@ -453,6 +456,11 @@ export function resolveTaskWrite(
           keyword: "const",
           message: `state "${target.id}" is a "${target.bucket}" state; taskStatus "${input.taskStatus}" disagrees`,
         },
+      ]);
+    }
+    if (args.isNew && target.bucket !== "open") {
+      throw new TaskFieldsError([
+        { path: "state", keyword: "enum", message: `a new task starts in an open state, not "${target.id}"` },
       ]);
     }
     taskStatus = target.bucket;

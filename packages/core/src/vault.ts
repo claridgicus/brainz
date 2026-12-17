@@ -974,25 +974,32 @@ export class Vault {
     from: string;
     to: string;
   }> {
-    const task = this.getConcept(args.id);
-    if (!task) throw new Error(`no task with id "${args.id}"`);
-    if (task.type !== "task") throw new Error(`concept "${args.id}" is not a task`);
-    const wf = this.taskWorkflow();
-    const from = task.state ?? effectiveTaskState(task, wf);
-    const target = checkTransition(wf, from, args.to);
-    const by = args.by?.trim() || "local";
-    const now = new Date().toISOString();
-    const lifecycle = transitionLifecycle(target, task.taskStatus ?? "open", by, now);
-    const note = args.note?.trim();
-    const saved = await this.upsertConcept(
-      { id: task.id, title: task.title, body: task.body, state: target.id, ...lifecycle },
-      { by, ...(note ? { note } : {}) },
-    );
-    return { task: saved, from, to: target.id };
+    // Read, check and write inside the vault's write chain, so two moves of
+    // one task in this process can't both pass the check against the same
+    // state (the cloud does the same in one #atomic section).
+    return this.#serialized(async () => {
+      const task = this.getConcept(args.id);
+      if (!task) throw new Error(`no task with id "${args.id}"`);
+      if (task.type !== "task") throw new Error(`concept "${args.id}" is not a task`);
+      const wf = this.taskWorkflow();
+      const from = task.state ?? effectiveTaskState(task, wf);
+      const target = checkTransition(wf, from, args.to);
+      const by = args.by?.trim() || "local";
+      const now = new Date().toISOString();
+      const lifecycle = transitionLifecycle(target, task.taskStatus ?? "open", by, now);
+      const note = args.note?.trim();
+      const saved = await this.#upsertConceptLocked(
+        { id: task.id, title: task.title, body: task.body, state: target.id, ...lifecycle },
+        { by, ...(note ? { note } : {}) },
+      );
+      return { task: saved, from, to: target.id };
+    });
   }
 
   /** Write an upsert's fields into frontmatter `data` (undefined keeps, null clears dates/estimate). */
   #applyUpsertFields(data: Record<string, unknown>, input: UpsertInput, id: string, title: string): void {
+    // Read before the type is overwritten: a new note, or one retyped to task, creates the task.
+    const wasTask = data.type === "task";
     data.id = id;
     data.title = title;
     if (input.type !== undefined) data.type = input.type;
@@ -1010,6 +1017,7 @@ export class Vault {
       prevStatus: TASK_BUCKETS.includes(data.task_status as TaskStatus) ? (data.task_status as TaskStatus) : null,
       prevState: typeof data.state === "string" ? data.state : null,
       input,
+      isNew: !wasTask,
     });
     if (resolved.taskStatus !== null) data.task_status = resolved.taskStatus;
     if (resolved.state !== null) data.state = resolved.state;
@@ -1617,6 +1625,7 @@ export class Vault {
       );
       if (write.reopen) {
         data.task_status = "open";
+        delete data.state; // back to the open bucket's first state (SPEC.md "Task workflows")
         delete data.taken_by;
         delete data.taken_at;
         delete data.done_at;

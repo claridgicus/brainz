@@ -89,6 +89,19 @@ describe("local task workflows", () => {
     expect(vault.hasDefaultWorkflow).toBe(true);
   });
 
+  it("serializes concurrent moves of one task: only one passes the check", async () => {
+    const { vault } = await makeVault({ taskWorkflow: TICKETS });
+    await vault.upsertConcept({ id: "t", title: "T", body: "b", type: "task" });
+    // Two moves new → triaged at once: the second is checked after the first
+    // landed, sees "triaged" and is refused ("already in"), never both written.
+    const results = await Promise.allSettled([
+      vault.transitionTask({ id: "t", to: "triaged" }),
+      vault.transitionTask({ id: "t", to: "triaged" }),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(vault.getConcept("t")!.state).toBe("triaged");
+  });
+
   it("moves a task through its states, recording who, when and why", async () => {
     const { vault, dir } = await makeVault({ taskWorkflow: TICKETS });
     // Tasks must link to the graph (orphan guard): a domain for the tickets.
@@ -141,7 +154,12 @@ describe("local task workflows", () => {
 
   it("clears a stale state when take/complete/reopen move the bucket", async () => {
     const { vault, dir } = await makeVault({ taskWorkflow: TICKETS });
-    await vault.upsertConcept({ id: "t", title: "T", body: "b", type: "task", state: "needs_merchant" });
+    // A new task starts in an open state; an existing one may be set to any state.
+    await expect(
+      vault.upsertConcept({ id: "t", title: "T", body: "b", type: "task", state: "needs_merchant" }),
+    ).rejects.toThrow(/new task starts in an open state/);
+    await vault.upsertConcept({ id: "t", title: "T", body: "b", type: "task", state: "triaged" });
+    await vault.upsertConcept({ id: "t", title: "T", body: "b", state: "needs_merchant" });
     expect(vault.getConcept("t")).toMatchObject({ taskStatus: "taken", state: "needs_merchant" });
     // complete_task's write: taskStatus done, no state ⇒ the first done state
     await vault.upsertConcept({ id: "t", title: "T", body: "b", taskStatus: "done" });
@@ -151,7 +169,7 @@ describe("local task workflows", () => {
     await vault.upsertConcept({ id: "t", title: "T", body: "b", taskStatus: "open" });
     expect(vault.getConcept("t")!.state).toBe("new");
     const lines = (await historyLines(vault)).filter((e) => e.kind === "transition");
-    expect(lines.map((e) => `${e.from}>${e.to}`)).toEqual(["needs_merchant>done", "done>new"]);
+    expect(lines.map((e) => `${e.from}>${e.to}`)).toEqual(["triaged>needs_merchant", "needs_merchant>done", "done>new"]);
   });
 
   it("drops refs with null and never stores them on a non-task", async () => {

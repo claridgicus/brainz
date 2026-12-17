@@ -689,7 +689,7 @@ describe("VaultDO schema v15 migration", () => {
       { ...preimages[0], before: { ...preimages[0].before, lane_json: null } },
       preimages[1],
     ]);
-    expect(fake.db.prepare(`SELECT value FROM meta WHERE key = 'schema_version'`).get()).toEqual({ value: "15" });
+    expect(fake.db.prepare(`SELECT value FROM meta WHERE key = 'schema_version'`).get()).toEqual({ value: "16" });
   });
 });
 
@@ -705,7 +705,7 @@ describe("VaultDO schema v8 migration", () => {
     const cols = fake.db.prepare(`PRAGMA table_info(dream)`).all() as { name: string }[];
     expect(cols.map((c) => c.name)).toContain("pending_json");
     // Migrations run to the latest schema (v10 since epics).
-    expect(fake.db.prepare(`SELECT value FROM meta WHERE key = 'schema_version'`).get()).toEqual({ value: "15" });
+    expect(fake.db.prepare(`SELECT value FROM meta WHERE key = 'schema_version'`).get()).toEqual({ value: "16" });
     expect((await vault.dreamStatus()).settings.mode).toBe("apply");
   });
 });
