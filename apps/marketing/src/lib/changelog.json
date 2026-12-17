@@ -1,6 +1,6 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "d0fe0b557dbdcf94340737540cf1936742c57061",
+  "mchangelog": "b528d6240c3e01e448eb32715a7614a8902e1590",
   "days": [
     {
       "date": "2026-12-18",
@@ -32,7 +32,14 @@
           "sha": "7960422b6cd185b7fd73059db9174979e95f7bba"
         }
       ],
-      "improved": [],
+      "improved": [
+        {
+          "text": "Hold 60fps in every graph view at 5k concepts",
+          "pr": 30,
+          "breaking": false,
+          "sha": "b528d6240c3e01e448eb32715a7614a8902e1590"
+        }
+      ],
       "changed": []
     },
     {
