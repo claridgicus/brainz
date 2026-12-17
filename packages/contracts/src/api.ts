@@ -407,7 +407,7 @@ export const apiKeySelfResponseSchema = z
 /** GET .../keys response — never includes plaintext keys. */
 export const apiKeyListResponseSchema = z.object({ keys: z.array(apiKeySchema) });
 
-// ------------------------------------------------ service provisioning (37)
+// ------------------------------------------------ service provisioning (38)
 
 /**
  * Account-level service keys (`bzs_…`, SPEC-CLOUD.md "Service provisioning"):

@@ -227,7 +227,9 @@ export function serviceRoute(
     const call: ServiceCall = { key, userId: key.userId, scopes, db, vaultId: null, apiKeyId: null };
     try {
       const res = await fn(call, event);
-      await finishEvent(db, eventId, res.status < 400 ? "ok" : "denied", res.status, call);
+      // Best effort: the work is saved, so a failed audit update must not turn
+      // the response (which may carry a once-only plaintext key) into a 500.
+      await finishEvent(db, eventId, res.status < 400 ? "ok" : "denied", res.status, call).catch(() => {});
       return res;
     } catch (err) {
       const status = err instanceof HttpError ? err.status : 500;
