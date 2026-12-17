@@ -91,3 +91,5 @@ export type {
   CoverageConcept,
   SyncPlaybookOptions,
 } from "@brainz/engine";
+export { TypeSchemaError } from "@brainz/engine";
+export type { FieldsRefusal, SchemaViolation, TypeSchema } from "@brainz/engine";

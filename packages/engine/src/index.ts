@@ -23,11 +23,13 @@ export { slugify } from "./slugify.js";
 
 export {
   CANONICAL_KEY_ORDER,
+  CONCEPT_TYPES,
   canonicalFrontmatter,
   canonicalNote,
   extractWikiLinks,
   normalizeDay,
   normalizeEstimate,
+  parseFields,
   parseNote,
   readFrontmatter,
   serializeNote,
@@ -390,3 +392,29 @@ export type {
   ScopeLinkState,
   ScopeSuggestion,
 } from "./decisions.js";
+
+export {
+  CONCEPT_FIELDS_MAX_BYTES,
+  TYPE_SCHEMA_MAX_BYTES,
+  TypeSchemaError,
+  assertConceptWrite,
+  conceptWriteRefusal,
+  findSchemaViolations,
+  formatFieldErrors,
+  normalizeTypeSchema,
+  resolveFieldsInput,
+  validateConceptFields,
+  validateTypeSchema,
+} from "./type-schema.js";
+export type {
+  BodyPolicy,
+  ConceptFields,
+  FieldFormat,
+  FieldSchema,
+  FieldSchemaType,
+  FieldValidationContext,
+  FieldsRefusal,
+  SchemaViolation,
+  TypeSchema,
+  TypeSchemaInput,
+} from "./type-schema.js";

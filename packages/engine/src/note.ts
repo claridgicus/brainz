@@ -3,7 +3,7 @@ import { slugify } from "./slugify.js";
 import { normalizeRefs } from "./workflow.js";
 import type { ConceptMeta, ConceptStatus, ConceptType, TaskStatus } from "./types.js";
 
-const CONCEPT_TYPES: readonly ConceptType[] = [
+export const CONCEPT_TYPES: readonly ConceptType[] = [
   "concept",
   "domain",
   "feature",
@@ -45,6 +45,33 @@ export interface ParsedNote {
   relations: Record<string, string[]>;
   /** Raw frontmatter data (for callers that need unknown-key preservation). */
   frontmatter: Record<string, unknown>;
+  /** Typed values from frontmatter `fields:` (SPEC.md "Typed concept schemas"); `{}` when none. */
+  fields: Record<string, unknown>;
+}
+
+/**
+ * Plain-JSON copy of a frontmatter `fields:` map. YAML may hand back Dates
+ * for unquoted timestamps: a midnight-UTC Date becomes its `YYYY-MM-DD` day,
+ * any other its ISO string, so typed values compare as the strings they were
+ * written as. A non-map yields `{}`.
+ */
+export function parseFields(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const conv = (v: unknown): unknown => {
+    if (v instanceof Date) {
+      if (Number.isNaN(v.getTime())) return null;
+      const iso = v.toISOString();
+      return iso.endsWith("T00:00:00.000Z") ? iso.slice(0, 10) : iso;
+    }
+    if (Array.isArray(v)) return v.map(conv);
+    if (v && typeof v === "object") {
+      const out: Record<string, unknown> = {};
+      for (const [k, x] of Object.entries(v)) if (x !== undefined) out[k] = conv(x);
+      return out;
+    }
+    return v;
+  };
+  return conv(value) as Record<string, unknown>;
 }
 
 function asIso(value: unknown): string | undefined {
@@ -151,7 +178,14 @@ export function parseNote(markdown: string, opts: ParseNoteOptions): ParsedNote 
     updatedAt: asIso(fm.updatedAt),
   };
 
-  return { meta, body, wikiLinks: extractWikiLinks(body), relations, frontmatter: fm };
+  return {
+    meta,
+    body,
+    wikiLinks: extractWikiLinks(body),
+    relations,
+    frontmatter: fm,
+    fields: parseFields(fm.fields),
+  };
 }
 
 /**
@@ -203,6 +237,7 @@ export const CANONICAL_KEY_ORDER: readonly string[] = [
   "relations",
   "lane",
   "refs",
+  "fields",
 ];
 
 const DAY_KEYS = new Set(["start_date", "end_date"]);

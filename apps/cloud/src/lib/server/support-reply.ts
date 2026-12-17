@@ -42,7 +42,10 @@ export interface SupportTaskVault {
   getConcept(id: string): Promise<{
     concept: { id: string; title: string; body: string; tags: string[] } | null;
   }>;
-  upsertConcept(input: { id: string; title: string; body: string; type: "task"; tags: string[] }): Promise<unknown>;
+  upsertConcept(
+    input: { id: string; title: string; body: string; type: "task"; tags: string[] },
+    opts?: { lifecycle?: boolean },
+  ): Promise<unknown>;
 }
 
 /** D1Like plus `all()`, which the thread lookup needs. */
@@ -216,7 +219,7 @@ export async function supportReply(
         concept.body,
         `## Draft reply ${at} by ${actor.label} (to ${thread.to}, awaiting approval)\n\n${quoteUntrusted(text)}`,
       ),
-    });
+    }, { lifecycle: true });
     const draftsLastHour = await db
       .prepare(`SELECT count(*) AS n FROM support_message WHERE direction = 'draft' AND created_at >= ?`)
       .bind(now.getTime() - 60 * 60 * 1000)
@@ -293,7 +296,7 @@ export async function supportReply(
       concept.body,
       `## Reply sent ${at} by ${actor.label} to ${thread.to}${delivered ? "" : " (dev: not delivered)"}\n\n_Message-ID <${messageId}>_\n\n${quoteUntrusted(text!)}`,
     ),
-  });
+  }, { lifecycle: true }); // after the send: a schema refusal here would make a retry send twice
   return { taskId: concept.id, mode: "send", to: thread.to, subject: thread.subject, messageId, inReplyTo: thread.inReplyTo, delivered, at };
 }
 

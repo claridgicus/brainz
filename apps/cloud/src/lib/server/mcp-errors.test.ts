@@ -36,6 +36,7 @@ function vaultWith(overrides: Partial<VaultClient>): VaultClient {
     related: async () => notFound("ghost"),
     graph: async () => ({ nodes: [], edges: [], types: [] }),
     listTypes: async () => ({ types: [] }),
+    typeViolations: async (key: string) => ({ type: key, schemaVersion: null, count: 0, violations: [] }),
     createType: async () => notFound("types unsupported in this fake"),
     updateType: async () => notFound("types unsupported in this fake"),
     deleteType: async () => ({ ok: true, deleted: false }),

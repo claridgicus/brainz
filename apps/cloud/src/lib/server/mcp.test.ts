@@ -267,6 +267,7 @@ function fakeVault(): FakeVault {
     }),
     graph: async () => ({ nodes: [], edges: [], types: [] }),
     listTypes: async () => ({ types: [] }),
+    typeViolations: async (key: string) => ({ type: key, schemaVersion: null, count: 0, violations: [] }),
     createType: async () => ({
       type: { key: "custom", label: "Custom", color: "#a78bfa", weight: 40, order: 11, hidden: false, builtin: false },
     }),

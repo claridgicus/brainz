@@ -35,6 +35,7 @@ import {
   type ConceptMeta,
   type DreamLlm,
   type Vault,
+  TypeSchemaError,
 } from "@brainz/core";
 
 /**
@@ -115,6 +116,9 @@ async function guarded(fn: () => ToolResult | Promise<ToolResult>): Promise<Tool
     if (err instanceof TransitionError) {
       return conflict({ error: err.message, from: err.from, to: err.to, allowed: err.allowed });
     }
+    // A type schema refused the write (SPEC.md "Typed concept schemas"): the
+    // error line plus the refusal ({error, fieldErrors, type, schema…}) as JSON.
+    if (err instanceof TypeSchemaError) return conflict(err.refusal);
     return fail(err instanceof Error ? err.message : String(err));
   }
 }
@@ -253,6 +257,7 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
           filePath: concept.filePath,
           body: concept.body,
           ...(rev ? { rev } : {}),
+          ...(concept.fields ? { fields: concept.fields } : {}),
           neighbors,
           ...(decisions ?? {}),
         });
@@ -353,6 +358,7 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
       refs,
       relations,
       baseCommit,
+      fields,
     }) =>
       guarded(async () => {
         let saved: Awaited<ReturnType<Vault["upsertConcept"]>>;
@@ -360,6 +366,7 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
           saved = await vault.upsertConcept({
           state,
           refs,
+          fields,
           id,
           title,
           body,
@@ -391,6 +398,7 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
           ...compactMeta(saved),
           filePath: saved.filePath,
           ...(saved.rev ? { rev: saved.rev } : {}),
+          ...(saved.fields ? { fields: saved.fields } : {}),
           ...(nudge.warning !== undefined
             ? {
                 warning: nudge.warning,
@@ -821,6 +829,7 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
         const outcome = await vault.createTask(args);
         if (!outcome.ok) {
           if ("conflict" in outcome) return conflict(outcome.conflict);
+          if ("fields" in outcome) return conflict(outcome.fields);
           return fail(outcome.invalid);
         }
         const saved = outcome.task;
@@ -829,6 +838,7 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
           ...(saved.createdAt !== undefined ? { createdAt: saved.createdAt } : {}),
           ...(saved.updatedAt !== undefined ? { updatedAt: saved.updatedAt } : {}),
           filePath: saved.filePath,
+          ...(saved.fields ? { fields: saved.fields } : {}),
           ...createTaskResultFields(outcome),
         });
       }),

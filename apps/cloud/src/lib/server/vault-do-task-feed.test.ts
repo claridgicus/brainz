@@ -449,7 +449,7 @@ describe("VaultDO schema v12 migration", () => {
     const cols = (t: string) => (fake.db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map((c) => c.name);
     expect(cols("task_event")).toContain("data");
     expect(cols("concept")).toContain("lane_json");
-    expect(fake.db.prepare(`SELECT value FROM meta WHERE key = 'schema_version'`).get()).toEqual({ value: "16" });
+    expect(fake.db.prepare(`SELECT value FROM meta WHERE key = 'schema_version'`).get()).toEqual({ value: "17" });
     expect(kinds(vault.taskFeed())).toEqual(["t:created"]);
     await vault.setLane({ id: "t", lane: { branch: "b" } });
     expect(vault.getConcept("t").concept?.lane?.branch).toBe("b");

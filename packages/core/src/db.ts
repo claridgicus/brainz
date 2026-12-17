@@ -25,6 +25,7 @@ export function openDb(path: string): Database.Database {
       estimate   REAL,
       state      TEXT,
       refs       TEXT,
+      fields     TEXT,
       file_path  TEXT NOT NULL,
       created_at TEXT,
       updated_at TEXT,
@@ -73,6 +74,8 @@ export function openDb(path: string): Database.Database {
     // Task workflows (SPEC.md "Task workflows"): stored state + refs JSON.
     `ALTER TABLE concepts ADD COLUMN state TEXT`,
     `ALTER TABLE concepts ADD COLUMN refs TEXT`,
+    // Typed concept values (frontmatter `fields:`) as JSON; NULL when none.
+    `ALTER TABLE concepts ADD COLUMN fields TEXT`,
   ]) {
     try {
       db.exec(stmt);

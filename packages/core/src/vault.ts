@@ -45,8 +45,19 @@ import {
   selectProposals,
   startSweep,
   packVector,
+  parseFields,
   parseNote,
   readFrontmatter,
+  CONCEPT_TYPES as ENGINE_CONCEPT_TYPES,
+  assertConceptWrite,
+  conceptWriteRefusal,
+  findSchemaViolations,
+  normalizeTypeSchema,
+  resolveFieldsInput,
+  workflowEnums,
+  type FieldValidationContext,
+  type SchemaViolation,
+  type TypeSchema,
   normalizeTaskGuardSettings,
   patchTaskGuardSettings,
   rrfFuse,
@@ -205,6 +216,10 @@ interface VaultConfig {
   store?: "git";
   /** The branch a git vault reads and writes (set by `brainz migrate`). */
   branch?: string;
+  /** Typed concept schemas by type key (SPEC.md "Typed concept schemas"). */
+  typeSchemas?: Record<string, TypeSchema>;
+  /** The last schema version per type, kept when a schema is cleared (versions never restart). */
+  typeSchemaVersions?: Record<string, number>;
   [key: string]: unknown;
 }
 
@@ -319,6 +334,7 @@ interface ConceptRow {
   estimate: number | null;
   state: string | null;
   refs: string | null;
+  fields: string | null;
   file_path: string;
   created_at: string | null;
   updated_at: string | null;
@@ -335,6 +351,13 @@ interface PendingEmbedding {
 
 function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
+}
+
+/** A frontmatter type as parseNote resolves it: a built-in key, else "concept". */
+function noteType(value: unknown): string {
+  return typeof value === "string" && (ENGINE_CONCEPT_TYPES as readonly string[]).includes(value)
+    ? value
+    : "concept";
 }
 
 function makeSnippet(body: string, maxLen = 200): string {
@@ -513,15 +536,15 @@ export class Vault {
     if (existing && existing.hash === hash) return; // unchanged: skip
 
     const fallbackId = path.basename(filePath).replace(/\.md$/i, "");
-    const { meta, body, wikiLinks, relations, frontmatter } = parseNote(raw, { fallbackId });
+    const { meta, body, wikiLinks, relations, frontmatter, fields } = parseNote(raw, { fallbackId });
     const concept: Concept = { ...meta, filePath, body };
     const lane = normalizeLane(frontmatter.lane);
     if (existing && existing.id !== concept.id) this.#removeConcept(existing.id);
 
     this.#db
       .prepare(
-        `INSERT INTO concepts (id, title, type, status, product, tags, code_areas, task_status, taken_by, taken_at, done_at, start_date, end_date, estimate, state, refs, file_path, created_at, updated_at, body, hash, lane_json)
-         VALUES (@id, @title, @type, @status, @product, @tags, @code_areas, @task_status, @taken_by, @taken_at, @done_at, @start_date, @end_date, @estimate, @state, @refs, @file_path, @created_at, @updated_at, @body, @hash, @lane_json)
+        `INSERT INTO concepts (id, title, type, status, product, tags, code_areas, task_status, taken_by, taken_at, done_at, start_date, end_date, estimate, state, refs, fields, file_path, created_at, updated_at, body, hash, lane_json)
+         VALUES (@id, @title, @type, @status, @product, @tags, @code_areas, @task_status, @taken_by, @taken_at, @done_at, @start_date, @end_date, @estimate, @state, @refs, @fields, @file_path, @created_at, @updated_at, @body, @hash, @lane_json)
          ON CONFLICT(id) DO UPDATE SET
            title = excluded.title, type = excluded.type, status = excluded.status,
            product = excluded.product, tags = excluded.tags, code_areas = excluded.code_areas,
@@ -529,7 +552,7 @@ export class Vault {
            taken_at = excluded.taken_at, done_at = excluded.done_at,
            start_date = excluded.start_date, end_date = excluded.end_date,
            estimate = excluded.estimate,
-           state = excluded.state, refs = excluded.refs,
+           state = excluded.state, refs = excluded.refs, fields = excluded.fields,
            file_path = excluded.file_path,
            created_at = excluded.created_at, updated_at = excluded.updated_at,
            body = excluded.body, hash = excluded.hash, lane_json = excluded.lane_json`,
@@ -551,6 +574,7 @@ export class Vault {
         estimate: concept.estimate ?? null,
         state: concept.state ?? null,
         refs: concept.refs ? JSON.stringify(concept.refs) : null,
+        fields: Object.keys(fields).length > 0 ? JSON.stringify(fields) : null,
         file_path: filePath,
         created_at: concept.createdAt ?? null,
         updated_at: concept.updatedAt ?? null,
@@ -789,7 +813,8 @@ export class Vault {
       .prepare("SELECT * FROM concepts WHERE id = ?")
       .get(id) as ConceptRow | undefined;
     if (!row) return null;
-    return { ...this.#rowToMeta(row), body: row.body };
+    const fields = row.fields ? (JSON.parse(row.fields) as Record<string, unknown>) : null;
+    return { ...this.#rowToMeta(row), body: row.body, ...(fields ? { fields } : {}) };
   }
 
   #getMeta(id: string): ConceptMeta | null {
@@ -1111,10 +1136,16 @@ export class Vault {
    * the commit the caller read the note at; when the note changed since, the
    * write 3-way merges onto it instead of overwriting, and overlapping body
    * edits throw {@link MergeConflictError}.
+   *
+   * The resulting typed `fields` and body are checked against the type's
+   * schema (SPEC.md "Typed concept schemas") unless `lifecycle` is set: the
+   * internal state writes (take, complete, transition, the onboarding/sync
+   * summary) keep the stored values and never re-validate, so a concept that
+   * fails a newly added schema can still move through its lifecycle.
    */
   async upsertConcept(
     input: UpsertInput & { baseCommit?: string },
-    opts: { allowOrphan?: boolean } & TransitionContext = {},
+    opts: { allowOrphan?: boolean; lifecycle?: boolean } & TransitionContext = {},
   ): Promise<Concept & { autoLinked?: { id: string; relation: string }; rev?: string }> {
     return this.#serialized(() => this.#upsertConceptLocked(input, opts));
   }
@@ -1138,7 +1169,7 @@ export class Vault {
 
   async #upsertConceptLocked(
     input: UpsertInput & { baseCommit?: string },
-    opts: { allowOrphan?: boolean } & TransitionContext,
+    opts: { allowOrphan?: boolean; lifecycle?: boolean } & TransitionContext,
   ): Promise<Concept & { autoLinked?: { id: string; relation: string }; rev?: string }> {
     const title = input.title?.trim();
     if (!title) throw new Error("upsertConcept requires a non-empty title");
@@ -1159,9 +1190,19 @@ export class Vault {
       data = {};
     }
 
-    this.#applyUpsertFields(data, input, id, title);
-
     const body = input.body.endsWith("\n") ? input.body : `${input.body}\n`;
+    // Typed fields (SPEC.md "Typed concept schemas"): the resulting map and
+    // body must satisfy the resulting type's schema, else nothing is written.
+    // Lifecycle writes keep the stored values and skip the check.
+    const type = noteType(input.type ?? data.type);
+    const resolvedFields = resolveFieldsInput(input.fields, parseFields(data.fields));
+    const fields = opts.lifecycle
+      ? (resolvedFields as Record<string, unknown>)
+      : assertConceptWrite(type, this.typeSchema(type), resolvedFields, body, this.fieldValidationContext());
+    // Absent `fields` leaves the frontmatter key exactly as stored (even a
+    // hand-written value that isn't a map); only an explicit input writes it.
+    this.#applyUpsertFields(data, { ...input, fields: input.fields === undefined ? undefined : fields }, id, title);
+
     // Frontmatter may hold a single string per relation (`part_of: auth`): normalised like parseNote.
     const relationsOf = () =>
       normalizeRelations(
@@ -1246,7 +1287,7 @@ export class Vault {
           { id: task.id, title: task.title, body: task.body, state: target.id, ...lifecycle },
           task.id,
           task.title,
-          { by, ...(note ? { note } : {}) },
+          { by, lifecycle: true, ...(note ? { note } : {}) },
         );
         return { ...plan, done: async (rev: string | null) => ({ task: await plan.done(rev), from, to: target.id }) };
       });
@@ -1267,7 +1308,7 @@ export class Vault {
       const note = args.note?.trim();
       const saved = await this.#upsertConceptLocked(
         { id: task.id, title: task.title, body: task.body, state: target.id, ...lifecycle },
-        { by, ...(note ? { note } : {}) },
+        { by, lifecycle: true, ...(note ? { note } : {}) },
       );
       return { task: saved, from, to: target.id };
     });
@@ -1314,6 +1355,8 @@ export class Vault {
       else if (value !== undefined) data[key] = value;
     }
     if (input.relations !== undefined) data.relations = input.relations;
+    if (input.fields === null || (input.fields && Object.keys(input.fields).length === 0)) delete data.fields;
+    else if (input.fields !== undefined) data.fields = input.fields;
   }
 
   /**
@@ -1679,7 +1722,7 @@ export class Vault {
       title: "Product onboarding summary",
       type: "spec",
       body: text,
-    });
+    }, { lifecycle: true });
     const now = new Date().toISOString();
     await this.setOnboardedAt(now);
     await this.setLastSyncedAt(now);
@@ -1721,7 +1764,7 @@ export class Vault {
       title: "Product onboarding summary",
       type: "spec",
       body,
-    });
+    }, { lifecycle: true });
     await this.setLastSyncedAt(stamp);
     return saved;
   }
@@ -1800,6 +1843,95 @@ export class Vault {
     return next;
   }
 
+  // --------------------------------------------------------- typed schemas
+
+  /** The type's schema (brainz.config.json `typeSchemas.<type>`), or null when schemaless. */
+  typeSchema(type: string): TypeSchema | null {
+    const stored = this.#config.typeSchemas?.[type];
+    if (!stored) return null;
+    try {
+      return normalizeTypeSchema(stored, Number.isInteger(stored.version) ? stored.version : 1);
+    } catch {
+      // A hand-edited schema that no longer parses is ignored (schemaless), never a crash.
+      return null;
+    }
+  }
+
+  /** Every configured type schema, by type key. */
+  typeSchemas(): Record<string, TypeSchema> {
+    const out: Record<string, TypeSchema> = {};
+    for (const key of Object.keys(this.#config.typeSchemas ?? {})) {
+      const s = this.typeSchema(key);
+      if (s) out[key] = s;
+    }
+    return out;
+  }
+
+  /**
+   * Per-vault inputs a schema may reference (`x-enumFrom`): the vault's task
+   * workflow states as `taskStates` (engine workflowEnums).
+   */
+  fieldValidationContext(): FieldValidationContext {
+    return { enums: workflowEnums(this.taskWorkflow()) };
+  }
+
+  /**
+   * Set (or with null, remove) a type's schema in brainz.config.json. The
+   * version is the previous one + 1. Local vaults have no custom types, so the
+   * key must be a built-in type. Returns the saved schema and the existing
+   * concepts of the type that fail it (reported, never changed).
+   */
+  async setTypeSchema(
+    type: string,
+    input: unknown,
+  ): Promise<{ type: string; schema: TypeSchema | null; count: number; violations: SchemaViolation[] }> {
+    if (!(ENGINE_CONCEPT_TYPES as readonly string[]).includes(type)) {
+      throw new Error(
+        `unknown type "${type}": local vaults carry the built-in types only (${ENGINE_CONCEPT_TYPES.join(", ")})`,
+      );
+    }
+    // Check the schema before anything is written (an invalid one throws).
+    normalizeTypeSchema(input, 1);
+    let schema: TypeSchema | null = null;
+    // Through #updateConfig: a commit ("Update vault settings") in a git vault,
+    // applied to the config at the head, so it never drops another setting.
+    await this.#updateConfig((config) => {
+      // The version only ever goes up, removal included: the last one is kept
+      // in `typeSchemaVersions` even after the schema itself is cleared.
+      const prev = config.typeSchemas?.[type];
+      const last = Math.max(
+        prev && Number.isInteger(prev.version) ? prev.version : 0,
+        Number.isInteger(config.typeSchemaVersions?.[type]) ? config.typeSchemaVersions![type] : 0,
+      );
+      const version = last + 1;
+      config.typeSchemaVersions = { ...(config.typeSchemaVersions ?? {}), [type]: version };
+      schema = normalizeTypeSchema(input, version);
+      const all = { ...(config.typeSchemas ?? {}) };
+      if (schema) all[type] = schema;
+      else delete all[type];
+      if (Object.keys(all).length > 0) config.typeSchemas = all;
+      else delete config.typeSchemas;
+    });
+    return { type, schema, ...this.schemaViolations(type) };
+  }
+
+  /** The concepts of `type` that fail its current schema (none when schemaless). */
+  schemaViolations(type: string): { count: number; violations: SchemaViolation[] } {
+    const rows = this.#db
+      .prepare("SELECT id, title, body, fields FROM concepts WHERE type = ? ORDER BY id")
+      .all(type) as { id: string; title: string; body: string; fields: string | null }[];
+    return findSchemaViolations(
+      this.typeSchema(type),
+      rows.map((r) => ({
+        id: r.id,
+        title: r.title,
+        body: r.body,
+        fields: r.fields ? (JSON.parse(r.fields) as Record<string, unknown>) : {},
+      })),
+      this.fieldValidationContext(),
+    );
+  }
+
   /**
    * `create_task` through the engine guard (SPEC.md "create_task guard"):
    * never overwrites, refuses similar tasks with candidates, and resolves
@@ -1822,6 +1954,8 @@ export class Vault {
         // must not race a delete's re-parent link (orphan invariant).
         commitMerge: (id, plan) => this.#withTaskLock(id, () => this.#serialized(() => this.#commitTaskMerge(id, plan))),
         serialize: this.#createQueue,
+        checkFields: (fields, body) =>
+          conceptWriteRefusal("task", this.typeSchema("task"), fields, body, this.fieldValidationContext()),
       },
       { settings: this.taskGuardSettings(), allowOrphan: opts.allowOrphan === true, workflow: this.taskWorkflow() },
     );
@@ -1859,6 +1993,9 @@ export class Vault {
             cosine: (text, ids) => this.#cosineTo(text, ids),
             commitCreate: (base, fields, { unique }) => this.#gitCommitTaskCreate(base, fields, unique, guardHead, allowOrphan),
             commitMerge: (id, plan) => this.#gitCommitTaskMerge(id, plan),
+            // The task type's schema, checked before any commit (SPEC.md "Typed concept schemas").
+            checkFields: (fields, body) =>
+              conceptWriteRefusal("task", this.typeSchema("task"), fields, body, this.fieldValidationContext()),
             // In this process too, one create at a time (no wasted re-plans).
             serialize: this.#createQueue,
           },
@@ -3371,7 +3508,7 @@ export class Vault {
     input: UpsertInput & { baseCommit?: string },
     id: string,
     title: string,
-    opts: { allowOrphan?: boolean } & TransitionContext,
+    opts: { allowOrphan?: boolean; lifecycle?: boolean } & TransitionContext,
   ): Promise<CommitPlan<Concept & { autoLinked?: { id: string; relation: string }; rev?: string }>> {
     {
       const now = new Date().toISOString();
@@ -3395,6 +3532,12 @@ export class Vault {
           if (merged.status === "conflict") throw new MergeConflictError({ conflict: "merge", nodes: [merged.conflict] });
           next = merged.node ?? theirs;
         }
+      }
+      // Typed fields (SPEC.md "Typed concept schemas"): the node this commit
+      // writes must satisfy its type's schema; lifecycle writes skip the check.
+      if (!opts.lifecycle) {
+        const type = noteType(next.frontmatter.type);
+        assertConceptWrite(type, this.typeSchema(type), parseFields(next.frontmatter.fields), next.body, this.fieldValidationContext());
       }
       // The orphan invariant (SPEC.md "Orphan guard"), checked against the
       // head this commit lands on: a lost CAS re-checks against the new head.
@@ -3662,7 +3805,7 @@ export class Vault {
       taskStatus: "taken",
       takenBy,
       takenAt: new Date().toISOString(),
-    });
+    }, { lifecycle: true });
     return { task, priorMark };
   }
 
@@ -3681,7 +3824,7 @@ export class Vault {
         type: "task",
         taskStatus: "done",
         doneAt: new Date().toISOString(),
-      });
+      }, { lifecycle: true });
     }
     return this.#commit<Concept>(async (ctx) => {
       const cur = await ctx.readNode(id);

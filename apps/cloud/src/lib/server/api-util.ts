@@ -15,7 +15,7 @@ export function apiError(status: number, message: string): Response {
   return json({ error: message }, { status });
 }
 
-/** Wrap a route handler: HttpError/VaultDoError → `{error}` with status; anything else → 500. */
+/** Wrap a route handler: HttpError/VaultDoError → `{error}` with status (a typed-schema refusal → 422 with its fieldErrors); anything else → 500. */
 export function guarded(
   fn: (event: RequestEvent) => Promise<Response>,
 ): (event: RequestEvent) => Promise<Response> {

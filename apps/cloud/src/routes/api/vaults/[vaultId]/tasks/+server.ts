@@ -30,6 +30,8 @@ export const POST = guarded(async (event) => {
   const outcome = await client.createTask(input);
   if (!outcome.ok) {
     if ("conflict" in outcome) return json(outcome.conflict, { status: 409 });
+    // The task type's schema refused the fields/body (SPEC.md "Typed concept schemas").
+    if ("fields" in outcome) return json(outcome.fields, { status: 422 });
     throw new HttpError(outcome.status, outcome.invalid);
   }
   return json(

@@ -22,7 +22,11 @@ import {
   AGENT_KEY_MCP_TOOLS,
   CLOUD_MCP_TOOL_NAMES,
   CONCEPT_TYPES,
+  apiConceptSchema,
   conceptTypeCreateRequestSchema,
+  conceptTypeUpdateRequestSchema,
+  conceptTypeWriteResponseSchema,
+  fieldsRefusalSchema,
   conceptTypeEntrySchema,
   CONTRACTS_VERSION,
   AGENT_MCP_PATH,
@@ -56,7 +60,12 @@ import {
 } from "../src/index.js";
 
 describe("CONTRACTS_VERSION", () => {
-  it('is "40"', () => {
+  it('is "41"', () => {
+    // 41: typed concept schemas — a type registry entry gains an optional
+    //     `schema` ({version, fields, body?}); type create/update accept one and
+    //     answer with `violations`; concepts gain optional `fields`
+    //     (upsert_concept / create_task input, reads); a refused write is
+    //     fieldsRefusalSchema (REST 422). Additive.
     // 40: git-backed local vaults — upsert_concept input gains optional
     //     `baseCommit` (a stale base 3-way merges; overlapping body edits are
     //     refused with {conflict: "merge"}); get_concept / upsert_concept output
@@ -177,7 +186,7 @@ describe("CONTRACTS_VERSION", () => {
     //     MCP tool (remove a concept + its edges; idempotent no-op on missing id).
     // 8: Wave M — vault membership & email invites (role on vault shapes,
     //    member/invite schemas + endpoints).
-    expect(CONTRACTS_VERSION).toBe("40");
+    expect(CONTRACTS_VERSION).toBe("41");
   });
 });
 
@@ -837,6 +846,36 @@ describe("concept-type registry (Wave TR)", () => {
     expect(slugifyTypeKey("Risk Item!")).toBe("risk-item");
     expect(slugifyTypeKey("  Spike/POC  ")).toBe("spike-poc");
     expect(slugifyTypeKey("feature")).toBe("feature");
+  });
+
+  it("typed schemas: entry schema, update/clear, refusal and violations shapes", () => {
+    const schema = {
+      version: 2,
+      fields: { type: "object", properties: { s: { type: "string" } } },
+      body: { policy: "capped", maxLength: 10 },
+    };
+    const entry = { key: "risk", label: "Risk", color: "#f00", weight: 40, order: 1, hidden: false, builtin: false };
+    expect(conceptTypeEntrySchema.safeParse({ ...entry, schema }).success).toBe(true);
+    expect(
+      conceptTypeEntrySchema.safeParse({ ...entry, schema: { ...schema, body: { policy: "capped" } } }).success,
+    ).toBe(false);
+    expect(conceptTypeUpdateRequestSchema.safeParse({ schema: null }).success).toBe(true);
+    expect(conceptTypeUpdateRequestSchema.safeParse({ schema: { fields: {}, version: 3 } }).success).toBe(false);
+    const violations = { type: "risk", schemaVersion: 2, count: 1, violations: [{ id: "a", title: "A", errors: [] }] };
+    expect(conceptTypeWriteResponseSchema.safeParse({ ...entry, schema, violations }).success).toBe(true);
+    expect(
+      fieldsRefusalSchema.safeParse({
+        error: "e",
+        fieldErrors: [{ path: "fields.s", keyword: "type", message: "expected string" }],
+        type: "risk",
+        schemaVersion: 2,
+        schema,
+      }).success,
+    ).toBe(true);
+    expect(fieldsRefusalSchema.safeParse({ error: "e", fieldErrors: [] }).success).toBe(false);
+    expect(upsertConceptInputSchema.safeParse({ title: "t", body: "", fields: { a: 1 } }).success).toBe(true);
+    expect(upsertConceptInputSchema.safeParse({ title: "t", body: "", fields: null }).success).toBe(true);
+    expect(apiConceptSchema.safeParse({ id: "a", title: "A", type: "risk", status: "active", tags: [], body: "", fields: { a: 1 } }).success).toBe(true);
   });
 
   it("entry + create schemas are strict and shaped as documented", () => {
