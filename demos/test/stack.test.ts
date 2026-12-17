@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allowedCpus, projectName, stackPort } from "../src/stack.js";
+import { allowedCpus, imageTag, projectName, stackPort } from "../src/stack.js";
 import { emlPathsIn, verifyPathIn } from "../src/tenant.js";
 
 describe("the demo stack's name and port", () => {
@@ -22,6 +22,15 @@ describe("the demo stack's name and port", () => {
   });
 });
 
+describe("the stack's image", () => {
+  it("is tagged by its Dockerfile's content", () => {
+    const tag = imageTag("FROM node:26\n");
+    expect(tag).toMatch(/^brainz-demos-cloud:[0-9a-f]{12}$/);
+    expect(imageTag("FROM node:26\n")).toBe(tag);
+    expect(imageTag("FROM node:26\nRUN true\n")).not.toBe(tag);
+  });
+});
+
 describe("the magic link in a captured email", () => {
   it("finds the .eml files the mailer stub logged", () => {
     const log = [
@@ -32,6 +41,14 @@ describe("the magic link in a captured email", () => {
       "  /tmp/miniflare-1/email/email/b.eml",
     ].join("\n");
     expect(emlPathsIn(log)).toEqual(["/tmp/miniflare-1/email/email/a.eml", "/tmp/miniflare-1/email/email/b.eml"]);
+  });
+
+  it("reads the path after `Email:`, as wrangler 4.175 logs it", () => {
+    const log = [
+      "[wrangler:info] send_email binding called with the following message:",
+      "Email: /repo/apps/cloud/.wrangler/tmp/email/miniflare-1/email/x@brownmatter.ai.eml",
+    ].join("\n");
+    expect(emlPathsIn(log)).toEqual(["/repo/apps/cloud/.wrangler/tmp/email/miniflare-1/email/x@brownmatter.ai.eml"]);
   });
 
   it("takes the verify path, whatever host the email names", () => {

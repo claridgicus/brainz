@@ -48,9 +48,13 @@ export const DEMO_VAULT = { name: "Brainz demo", slug: "brainz-demo" } as const;
 export const verifyPathIn = (email: string): string | undefined =>
   /\/api\/auth\/magic-link\/verify\?[^\s"'<>)]+/.exec(email)?.[0]?.replaceAll("&amp;", "&");
 
-/** The `.eml` files miniflare's send_email stub logged, oldest first. */
+/**
+ * The `.eml` files miniflare's send_email stub logged, oldest first. The path
+ * is on the line after the notice, bare in older wranglers and after
+ * `Email: ` since wrangler 4.175.
+ */
 export const emlPathsIn = (log: string): ReadonlyArray<string> =>
-  [...log.matchAll(/send_email binding called[^\n]*\n\s*(\S+\.eml)/g)].map((match) => match[1]!);
+  [...log.matchAll(/send_email binding called[^\n]*\n\s*(?:Email:\s*)?(\S+\.eml)/g)].map((match) => match[1]!);
 
 const cookiesOf = (response: Response): SessionCookie[] =>
   response.headers.getSetCookie().flatMap((raw) => {
