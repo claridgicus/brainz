@@ -559,7 +559,7 @@ export function planDuplicateReport(
  *    host's `allowOrphan`, admin / migration, creates it unlinked, flagged).
  * 5. Commit insert-only; with `force` under a unique id and `related_to` the
  *    conflicts. Losing a race at commit is the same `exists` refusal.
- * Steps 2–4 run inside `host.serialize` when the host provides it, so
+ * Steps 2–5 run inside `host.serialize` when the host provides it, so
  * simultaneous near-duplicates (different slugs) are checked one at a time.
  */
 export async function runCreateTask<T>(
@@ -604,12 +604,12 @@ export async function runCreateTask<T>(
   const baseId = slugify(title);
   if (!baseId) return { ok: false, invalid: `could not derive an id from title: ${quoted(req.title)}`, status: 400 };
 
-  // 2–4 run with no other create of this vault in between (host.serialize).
-  const create = () => checkAndCreate(req, host, settings, title, body, links, baseId);
+  // 2–5 run with no other create of this vault in between (host.serialize).
+  const create = () => checkAndCreate(req, host, settings, title, body, links, baseId, opts.allowOrphan === true);
   return host.serialize ? host.serialize(create) : create();
 }
 
-/** Steps 2–4 of {@link runCreateTask}: the exists check, the similarity check and the insert-only commit. */
+/** Steps 2–5 of {@link runCreateTask}: the exists, similarity and link checks and the insert-only commit. */
 async function checkAndCreate<T>(
   req: CreateTaskRequest,
   host: TaskGuardHost<T>,
@@ -618,6 +618,7 @@ async function checkAndCreate<T>(
   body: string,
   links: Record<string, string[]>,
   baseId: string,
+  allowOrphan: boolean,
 ): Promise<CreateTaskOutcome<T>> {
   // 2. Never overwrite.
   const existing = await host.get(baseId);
@@ -659,7 +660,7 @@ async function checkAndCreate<T>(
       autoLinked = { id: pick.id, relation: pick.relation };
       // Added to the caller's links (pending targets are kept), never replacing them.
       relations = mergeRelations(relations, { [pick.relation]: [pick.id] });
-    } else if (opts.allowOrphan) {
+    } else if (allowOrphan) {
       unlinked = true;
     } else {
       return { ok: false, conflict: unlinkedConflict(suggestions) };

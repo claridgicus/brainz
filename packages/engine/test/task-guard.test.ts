@@ -560,7 +560,8 @@ describe("near-duplicates and the search window", () => {
   });
 
   it("serialize: simultaneous near-duplicates are checked one at a time, so the second is refused", async () => {
-    const { host } = memHost([]);
+    const billing: TaskGuardRecord = { ...task("billing", "Billing"), type: "domain", taskStatus: undefined };
+    const { host } = memHost([billing]);
     let paused!: () => void;
     const gate = new Promise<void>((r) => (paused = r));
     let first = true;
@@ -587,7 +588,7 @@ describe("near-duplicates and the search window", () => {
     paused();
     expect((await unqueued).map((o) => o.ok)).toEqual([true, true]);
 
-    const fresh = memHost([]);
+    const fresh = memHost([billing]);
     let release!: () => void;
     const gate2 = new Promise<void>((r) => (release = r));
     let held = true;

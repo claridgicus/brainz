@@ -369,10 +369,13 @@ describe("VaultDO.createTask commits never act on a stale read (paused commits)"
             firstQuery = false;
             await embedGate;
           }
-          return { data: [[1, 0, 0]] };
+          // Distinct directions per subject, so B isn't semantically A.
+          const t = opts.text[0];
+          return { data: [t.startsWith("Invoice") ? [1, 0, 0] : t.startsWith("Contact") ? [0, 1, 0] : [0, 0, 1]] };
         },
       },
     });
+    calls.length = 0; // the fixture's own embeds
     const a = vault.createTask({ domain: "ops", title: "Invoice retry drops events", body: "A" });
     await new Promise((r) => setTimeout(r, 0));
     const b = vault.createTask({ domain: "ops", title: "Contact export misses rows", body: "B" });
