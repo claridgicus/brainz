@@ -52,6 +52,7 @@ import {
   toolConceptMetaSchema,
   upsertConceptInputSchema,
   vaultStatsOutputSchema,
+  connectedAppsResponseSchema,
 } from "../src/index.js";
 
 describe("CONTRACTS_VERSION", () => {
