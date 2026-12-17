@@ -143,6 +143,20 @@ export class GitRepo {
     return dirs ? new GitRepo(root, dirs) : null;
   }
 
+  /**
+   * The git operation in progress in this working tree (a merge or pull with
+   * conflicts, a cherry-pick, a revert, a rebase or `git am`), or null. While
+   * one is, the files hold git's work in progress.
+   */
+  operationInProgress(): string | null {
+    const has = (name: string) => fs.existsSync(path.join(this.dirs.gitDir, name));
+    if (has("MERGE_HEAD")) return "merge";
+    if (has("CHERRY_PICK_HEAD")) return "cherry-pick";
+    if (has("REVERT_HEAD")) return "revert";
+    if (has("rebase-merge") || has("rebase-apply")) return "rebase (or am)";
+    return null;
+  }
+
   /** The branch HEAD names (`main` for `ref: refs/heads/main`), or null when detached. */
   headBranch(): string | null {
     let raw: string;

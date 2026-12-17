@@ -1931,6 +1931,7 @@ export class Vault {
       );
       if (write.reopen) {
         data.task_status = "open";
+        delete data.state; // back to the open bucket's first state, as the folder path does
         delete data.taken_by;
         delete data.taken_at;
         delete data.done_at;
@@ -3032,7 +3033,7 @@ export class Vault {
 
   async #syncWorktreeLocked(): Promise<void> {
     const g = this.#git!;
-    if (g.repo.headBranch() !== g.branch) return;
+    if (g.repo.headBranch() !== g.branch || g.repo.operationInProgress()) return;
     for (let round = 0; round < 8; round++) {
       const recorded = stateGet(g.meta, "store_state", "worktree_commit");
       const base = recorded && g.repo.objects.hasSync(recorded) ? recorded : null;
@@ -3142,7 +3143,9 @@ export class Vault {
    */
   async #importWorktreeLocked(): Promise<void> {
     const g = this.#git!;
-    if (g.repo.headBranch() !== g.branch) return;
+    // Mid merge / cherry-pick / revert / rebase the files hold git's work in
+    // progress (conflict markers included): never ours to commit.
+    if (g.repo.headBranch() !== g.branch || g.repo.operationInProgress()) return;
     const recorded = stateGet(g.meta, "store_state", "worktree_commit");
     if (!recorded || !g.repo.objects.hasSync(recorded)) {
       // No record of what the files were synced to (a fresh clone, a lost
@@ -3314,6 +3317,8 @@ export class Vault {
    */
   #assertWritable(): void {
     const g = this.#git!;
+    const op = g.repo.operationInProgress();
+    if (op) throw new Error(`a git ${op} is in progress: finish or abort it, then retry; reads still work`);
     const head = g.repo.headBranch();
     if (head === g.branch) return;
     throw new Error(
@@ -3599,7 +3604,10 @@ export class Vault {
         this.decisionAck(target)?.at,
       );
       const at = new Date(now).toISOString();
-      const data = { ...cur.doc.frontmatter, task_status: "taken", taken_by: takenBy, taken_at: at, updatedAt: at };
+      // Through the upsert field rules, so a workflow `state` follows the bucket (SPEC.md "Task workflows").
+      const data: Record<string, unknown> = { ...cur.doc.frontmatter };
+      this.#applyUpsertFields(data, { title: note.meta.title, body: cur.doc.body, taskStatus: "taken", takenBy, takenAt: at }, target, note.meta.title);
+      data.updatedAt = at;
       const id = target;
       return {
         writes: [{ path: cur.path, content: canonicalNote(data, cur.doc.body) }],
@@ -3668,7 +3676,9 @@ export class Vault {
       if (note.meta.type !== "task") throw new Error(`concept "${id}" is not a task`);
       if (!text) throw new Error("complete_task requires a non-empty `outcome`");
       const at = new Date().toISOString();
-      const data = { ...cur.doc.frontmatter, task_status: "done", done_at: at, updatedAt: at };
+      const data: Record<string, unknown> = { ...cur.doc.frontmatter };
+      this.#applyUpsertFields(data, { title: note.meta.title, body: cur.doc.body, taskStatus: "done", doneAt: at }, id, note.meta.title);
+      data.updatedAt = at;
       return {
         writes: [{ path: cur.path, content: canonicalNote(data, `${outcomeBase(cur.doc.body)}\n## Outcome\n\n${text}\n`) }],
         op: "complete",

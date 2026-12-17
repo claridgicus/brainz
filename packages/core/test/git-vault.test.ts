@@ -681,4 +681,57 @@ describe("review regressions", () => {
     expect(events).toEqual([expect.objectContaining({ task: "t", from: "new", to: "triaged", by: "lead", note: "looked at it" })]);
     if (hasGit) expect(git(dir, "log", "-1", "--format=%B")).toContain("Brainz-Note: looked at it");
   });
+
+  it("while a git merge is in progress: writes refused, nothing committed, reads work; after --abort all resumes", async () => {
+    if (!hasGit) return;
+    const { dir, vault } = await gitVault();
+    await vault.upsertConcept({ id: "hub", title: "Hub", body: "h", type: "domain" });
+    await vault.upsertConcept({ id: "a", title: "A", body: "line\n", type: "concept", relations: { part_of: ["hub"] } });
+    const file = path.join(dir, "concept", "a.md");
+    git(dir, "checkout", "-q", "-b", "side");
+    writeFileSync(file, readFileSync(file, "utf8").replace("line", "SIDE"));
+    git(dir, "commit", "-q", "-am", "side edit");
+    git(dir, "checkout", "-q", "main");
+    writeFileSync(file, readFileSync(file, "utf8").replace("line", "MAIN"));
+    git(dir, "commit", "-q", "-am", "main edit");
+    expect(() => git(dir, "merge", "side")).toThrow();
+    expect(readFileSync(file, "utf8")).toContain("<<<<<<<");
+    const head = git(dir, "rev-parse", "HEAD");
+    await expect(vault.upsertConcept({ id: "n", title: "N", body: "see [[hub]]", type: "concept" })).rejects.toThrow(
+      /a git merge is in progress: finish or abort it/,
+    );
+    await vault.reindex();
+    const reopened = await open(dir);
+    expect(git(dir, "rev-parse", "HEAD")).toBe(head);
+    expect(reopened.getConcept("a")?.body).toContain("MAIN");
+    expect(reopened.getConcept("hub")).not.toBeNull();
+    git(dir, "merge", "--abort");
+    await vault.upsertConcept({ id: "n", title: "N", body: "see [[hub]]", type: "concept" });
+    expect(git(dir, "log", "--all", "-p")).not.toContain("<<<<<<<");
+    expect(git(dir, "status", "--porcelain")).toBe("");
+  });
+
+  it("git take / complete / duplicate reopen keep the workflow state in step with the bucket", async () => {
+    const { vault } = await gitVault();
+    await vault.configureTaskWorkflow({
+      states: [
+        { id: "new", bucket: "open" },
+        { id: "doing", bucket: "taken" },
+        { id: "shipped", bucket: "done" },
+        { id: "rejected", bucket: "done" },
+      ],
+      transitions: { new: ["doing", "rejected"], doing: ["shipped", "rejected"], rejected: ["new"] },
+    });
+    await vault.upsertConcept({ id: "w", title: "W", body: "w", type: "domain" });
+    await vault.upsertConcept({ id: "t", title: "Fix the importer", body: "t", type: "task", relations: { part_of: ["w"] } });
+    await vault.transitionTask({ id: "t", to: "rejected" });
+    expect(vault.getConcept("t")!.state).toBe("rejected");
+    const merged = await vault.createTask({ title: "Fix the importer again", body: "seen again", duplicateOf: "t", reopen: true });
+    expect(merged.ok).toBe(true);
+    expect(vault.getConcept("t")!.state).toBe("new");
+    await vault.takeTask({ id: "t", takenBy: "w1" });
+    expect(vault.getConcept("t")!.state).toBe("doing");
+    await vault.completeTask("t", "Shipped.");
+    expect(vault.getConcept("t")!.state).toBe("shipped");
+  });
 });
