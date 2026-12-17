@@ -78,7 +78,12 @@ describe("pageViewPoint", () => {
 
   it("does not count non-GET requests or prefetches", () => {
     expect(pageViewPoint({ request: req("/login", { method: "POST" }), response: html(), routeId: "/login" })).toBeNull();
-    for (const headers of [{ "sec-purpose": "prefetch" }, { purpose: "prefetch" }, { "sec-purpose": "prefetch;prerender" }]) {
+    const prefetches: Record<string, string>[] = [
+      { "sec-purpose": "prefetch" },
+      { purpose: "prefetch" },
+      { "sec-purpose": "prefetch;prerender" },
+    ];
+    for (const headers of prefetches) {
       expect(pageViewPoint({ request: req("/login", { headers }), response: html(), routeId: "/login" })).toBeNull();
     }
   });
