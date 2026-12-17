@@ -285,9 +285,14 @@
 	let forceUnits = new Map<string, Unit>();
 	/** The force map is settling in slices (hidden); a new build supersedes the old one's token. */
 	let treeSettling = false;
+	/** The current force units finished settling (false while a sliced settle is under way). */
+	let unitsSettled = true;
 	/** The next draw of a fresh force map defers its bundling one frame (see draw()). */
 	let firstBundle = false;
+	let revealTimer: ReturnType<typeof setTimeout> | null = null;
 	function reveal(): void {
+		if (revealTimer) clearTimeout(revealTimer);
+		revealTimer = null;
 		viewport?.style.removeProperty("visibility");
 	}
 	/** Per graph: the radial layout and its wedges, and the force layout's clusters (a layout switch reuses them). */
@@ -707,7 +712,7 @@
 		if (firstBundle) {
 			viewport.style.visibility = "hidden";
 			// Never left hidden: a pass that never reaches draw() still shows the map.
-			setTimeout(reveal, 1500);
+			revealTimer = setTimeout(reveal, 1500);
 		}
 		if (radial) buildRadial();
 		else if (mode === "flat") buildFlat(gentle);
@@ -860,6 +865,9 @@
 		simNodeList = [];
 		const cached = loadLayout();
 		const prev = units;
+		// The last build's settle was superseded before it finished: its discs are only
+		// part-way spread, so this build settles them again in full.
+		const resume = !unitsSettled;
 		// Back from Radial (whose units are its wedges): the force map as it was left, so a
 		// layout switch reopens it settled instead of settling it again.
 		const memo = forceUnits;
@@ -892,7 +900,6 @@
 			next.set(c.id, u);
 		});
 		units = next;
-		forceUnits = next;
 		const unitList = [...units.values()];
 		applyAnchors(unitList, anchors);
 		const links: UnitLink[] = clusterLinks(index, graph.edges).map((l) => ({ source: l.a, target: l.b, weight: l.weight }));
@@ -919,7 +926,7 @@
 					.iterations(3),
 			)
 			// A map restored from the cache only needs a short, gentle settle.
-			.alpha(fresh > unitList.length / 2 ? 1 : 0.15)
+			.alpha(fresh > unitList.length / 2 || resume ? 1 : 0.15)
 			.alphaDecay(0.03)
 			.stop();
 		// Settle synchronously: a few hundred discs settle in a few ms, so the map
@@ -935,13 +942,17 @@
 		const settling = topSim;
 		const token = ++settleToken;
 		let ticks = 0;
-		const needed = kept < unitList.length || grew;
+		const needed = kept < unitList.length || grew || resume;
+		unitsSettled = false;
 		const slice = (): boolean => {
 			const t0 = performance.now();
 			while (ticks < 400 && settling.alpha() > settling.alphaMin() && performance.now() - t0 < SETTLE_SLICE_MS) (settling.tick(), ticks++);
 			return ticks >= 400 || settling.alpha() <= settling.alphaMin();
 		};
 		const finish = (): void => {
+			// Only a settled map is kept for a later switch back (a superseded settle never is).
+			forceUnits = next;
+			unitsSettled = true;
 			treeSettling = false;
 			if (!firstBundle) reveal();
 			settling.alpha(0);
@@ -1244,7 +1255,14 @@
 			if (memberWorker) {
 				memberWorker.onmessage = (ev: MessageEvent<MemberLayoutReply>) => {
 					const r = ev.data;
-					if (r.gen !== memberGen || local.has(r.cid) || memberAsked.get(r.cid) !== anchorsVersion) return;
+					if (r.gen !== memberGen || local.has(r.cid)) return;
+					// Laid out from anchors that have since moved: ask again with today's.
+					if (memberAsked.get(r.cid) !== anchorsVersion) {
+						if (!index.clusters.has(r.cid)) return;
+						memberAsked.set(r.cid, anchorsVersion);
+						memberWorker?.postMessage({ gen: memberGen, cid: r.cid, input: memberInput(r.cid) } satisfies MemberLayoutJob);
+						return;
+					}
 					local.set(r.cid, toPositions(r));
 					// A cluster the LOD pass deferred for want of its layout can open now.
 					if (mode === "tree") scheduleLod();
@@ -2657,6 +2675,10 @@
 			topSim?.stop();
 			memberWorker?.terminate();
 			memberWorker = null;
+			// A settle in flight or an idle prewarm must not outlive the graph.
+			settleToken++;
+			if (prewarmHandle && typeof cancelIdleCallback === "function") cancelIdleCallback(prewarmHandle);
+			if (revealTimer) clearTimeout(revealTimer);
 		};
 	});
 
