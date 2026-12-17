@@ -212,6 +212,10 @@
 	const CULL_MARGIN = 60;
 	/** Minimum ms between LOD passes while panning/zooming/ticking. */
 	const LOD_THROTTLE_MS = 100;
+	/** A big force map's settle runs this long per frame (see buildTree). */
+	const SETTLE_SLICE_MS = 6;
+	/** A wheel zoom counts as one gesture while its events come less than this apart. */
+	const WHEEL_SETTLE_MS = 140;
 	/** Time budget per LOD pass for computing new cluster layouts. */
 	const LOCAL_MS_PER_PASS = 10;
 
@@ -277,6 +281,12 @@
 	const local = new Map<string, Map<string, P>>();
 	/** The force layout's cluster discs, kept while Radial is showing (its `units` are wedges). */
 	let forceUnits = new Map<string, Unit>();
+	/** The force map is settling in slices (hidden); a new build supersedes the old one's token. */
+	let treeSettling = false;
+	/** Per graph: the radial layout and its wedges, and the force layout's clusters (a layout switch reuses them). */
+	let radialMemo: { graph: GraphPayload; rl: RadialLayout; wedges: { skeleton: number; w: ReturnType<typeof buildWedges> } | null } | null = null;
+	let clusterMemo: { graph: GraphPayload; index: ReturnType<typeof buildClusters> } | null = null;
+	let settleToken = 0;
 	let fitted = false;
 
 	let viewport: SVGGElement;
@@ -507,11 +517,21 @@
 	let lodRaf = 0;
 	let lodTimer: ReturnType<typeof setTimeout> | null = null;
 	let lastLod = 0;
+	/**
+	 * While a wheel zoom is under way (events less than WHEEL_SETTLE_MS apart) the
+	 * zoom is a transform only: a LOD pass at 5k concepts (mounting, re-bundling,
+	 * restyling) cost 50-130ms, so one every LOD_THROTTLE_MS stalled the gesture
+	 * (decision-graph-60fps). The pass runs once the wheel pauses.
+	 */
+	let wheelUntil = 0;
 	function scheduleLod(): void {
 		if (lodTimer) return;
-		const wait = Math.max(0, lastLod + LOD_THROTTLE_MS - performance.now());
+		const now = performance.now();
+		const wait = Math.max(0, lastLod + LOD_THROTTLE_MS - now, wheelUntil - now);
 		lodTimer = setTimeout(() => {
 			lodTimer = null;
+			// The wheel moved again while waiting: wait for it to settle.
+			if (performance.now() < wheelUntil) return scheduleLod();
 			if (lodRaf) cancelAnimationFrame(lodRaf);
 			lodRaf = requestAnimationFrame(() => {
 				lodRaf = 0;
@@ -579,16 +599,21 @@
 		if (radial) {
 			// Positions come from the pure radial layout; large vaults group each
 			// sector's concepts into wedges that collapse to counted bubbles.
-			rl = radialLayout(graph.nodes, graph.edges);
+			// Both layouts' structure depends only on the graph: kept across layout switches.
+			const skeleton = Math.min(ROOT_SKELETON_MAX, Math.floor(nodeBudget / 2));
+			if (radialMemo?.graph !== graph) radialMemo = { graph, rl: radialLayout(graph.nodes, graph.edges), wedges: null };
+			rl = radialMemo.rl;
 			if (mode === "tree") {
-				const w = buildWedges(rl, (id) => nodeById.get(id)?.title ?? id, WEDGE_MAX, Math.min(ROOT_SKELETON_MAX, Math.floor(nodeBudget / 2)));
+				if (radialMemo.wedges?.skeleton !== skeleton) radialMemo.wedges = { skeleton, w: buildWedges(rl, (id) => nodeById.get(id)?.title ?? id, WEDGE_MAX, skeleton) };
+				const w = radialMemo.wedges.w;
 				index = w.index;
 				rootsGrouped = w.rootsGrouped;
 				for (const [id, g] of w.geom) units.set(id, { id, x: g.x, y: g.y, R: g.R, size: index.clusters.get(id)!.members.length, br: g.br, color: g.color });
 			} else index = { clusters: new Map(), clusterOf: new Map() };
 		} else {
 			rl = null;
-			index = buildClusters(graph.nodes, graph.edges);
+			if (clusterMemo?.graph !== graph) clusterMemo = { graph, index: buildClusters(graph.nodes, graph.edges) };
+			index = clusterMemo.index;
 		}
 		clustered = mode === "tree";
 		radialView = radial;
@@ -658,14 +683,44 @@
 			focused = null;
 			focusReveal = new Set();
 		}
-		anchors = loadAnchors();
-		anchorsVersion++;
+		const nextAnchors = loadAnchors();
+		// Only a real change invalidates the member layouts in flight.
+		if (JSON.stringify(nextAnchors) !== JSON.stringify(anchors)) anchorsVersion++;
+		anchors = nextAnchors;
+		// A force map still settling from the last build is superseded.
+		settleToken++;
+		treeSettling = false;
+		viewport?.style.removeProperty("visibility");
 		if (radial) buildRadial();
 		else if (mode === "flat") buildFlat(gentle);
 		else buildTree();
 		clearDom();
 		if (radial) drawBackdrop();
 		lodPass();
+		prewarmOtherLayout();
+	}
+
+	/**
+	 * When the browser is idle, build the other layout's structure (Radial's layout
+	 * and wedges, or Force's clusters) for this graph, so a first layout switch
+	 * finds it ready instead of computing it inside the click (decision-graph-60fps).
+	 */
+	let prewarmHandle = 0;
+	function prewarmOtherLayout(): void {
+		if (prewarmHandle || typeof requestIdleCallback !== "function" || mode !== "tree") return;
+		prewarmHandle = requestIdleCallback(() => {
+			prewarmHandle = 0;
+			if (radial) {
+				if (clusterMemo?.graph !== graph) clusterMemo = { graph, index: buildClusters(graph.nodes, graph.edges) };
+			} else {
+				if (radialMemo?.graph !== graph) radialMemo = { graph, rl: radialLayout(graph.nodes, graph.edges), wedges: null };
+				const skeleton = Math.min(ROOT_SKELETON_MAX, Math.floor(nodeBudget / 2));
+				if (radialMemo.wedges?.skeleton !== skeleton) {
+					const rlm = radialMemo.rl;
+					radialMemo.wedges = { skeleton, w: buildWedges(rlm, (id) => nodeById.get(id)?.title ?? id, WEDGE_MAX, skeleton) };
+				}
+			}
+		});
 	}
 
 	function clearDom(): void {
@@ -855,18 +910,46 @@
 		// A refresh where every disc is already on the settled map (same clusters,
 		// none grown, e.g. a concept save) keeps it as is; a new or grown cluster
 		// gets the gentle settle, which pushes overlapping discs apart.
-		if (kept < unitList.length || grew) for (let i = 0; i < 400 && topSim.alpha() > topSim.alphaMin(); i++) topSim.tick();
-		topSim.alpha(0);
-		backboneVersion = -1;
-		topSim.on("tick", onTick).on("end", () => {
-			saveLayout();
-			onSettled();
-		});
-		if (fresh > 0) saveLayout();
-		if (!fitted) {
-			fitView(unitList);
-			consumeCenter();
-		}
+		// A big map (5k concepts: ~140ms of ticks) settles in slices of SETTLE_SLICE_MS
+		// over the next frames, hidden until it is laid out, so a load or a layout
+		// switch never blocks the page (decision-graph-60fps); a small one is done
+		// within the first slice, here, as before.
+		const settling = topSim;
+		const token = ++settleToken;
+		let ticks = 0;
+		const needed = kept < unitList.length || grew;
+		const slice = (): boolean => {
+			const t0 = performance.now();
+			while (ticks < 400 && settling.alpha() > settling.alphaMin() && performance.now() - t0 < SETTLE_SLICE_MS) (settling.tick(), ticks++);
+			return ticks >= 400 || settling.alpha() <= settling.alphaMin();
+		};
+		const finish = (): void => {
+			treeSettling = false;
+			viewport.style.removeProperty("visibility");
+			settling.alpha(0);
+			backboneVersion = -1;
+			settling.on("tick", onTick).on("end", () => {
+				saveLayout();
+				onSettled();
+			});
+			if (fresh > 0) saveLayout();
+			if (!fitted) {
+				fitView(unitList);
+				consumeCenter();
+			}
+		};
+		if (!needed || slice()) return finish();
+		treeSettling = true;
+		viewport.style.visibility = "hidden";
+		const step = (): void => {
+			if (token !== settleToken) return;
+			if (!slice()) return void requestAnimationFrame(step);
+			finish();
+			posVersion++;
+			bundleDirty = true;
+			scheduleLod();
+		};
+		requestAnimationFrame(step);
 	}
 
 	/** Fit the whole cluster map in the viewport (first open of a large vault). */
@@ -1224,7 +1307,8 @@
 	 *    an off-screen ghost) and aggregate duplicates with a weight.
 	 */
 	function lodPass(): void {
-		if (!nodesG) return;
+		// The force map is still settling (hidden): the pass after it settles mounts it.
+		if (!nodesG || treeSettling) return;
 		const t0 = performance.now();
 		const width = svg.clientWidth || 900;
 		const height = svg.clientHeight || 600;
@@ -2352,6 +2436,7 @@
 		view.x = cx - ((cx - view.x) / view.k) * k;
 		view.y = cy - ((cy - view.y) / view.k) * k;
 		view.k = k;
+		wheelUntil = performance.now() + WHEEL_SETTLE_MS;
 		applyView();
 		onZoomed();
 	}
@@ -2856,6 +2941,12 @@
 		stroke: var(--bg-deep);
 		stroke-opacity: 0.85;
 		stroke-width: 3px;
+	}
+	/* Geometric text: Chrome otherwise re-lays out every SVG label (hinting at the scaled
+	   font size) whenever the zoom's scale changes, 40-70ms a wheel step at 5k concepts
+	   (decision-graph-60fps). Labels already scale with the zoom; hinting buys nothing. */
+	svg :global(text) {
+		text-rendering: geometricPrecision;
 	}
 	svg:global(.labels-hidden) :global(g.node text) {
 		display: none;
