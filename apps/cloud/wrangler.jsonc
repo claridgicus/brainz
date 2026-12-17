@@ -53,6 +53,11 @@
   // The deployed version id, sent on every response as `x-brainz-version` so
   // the deploy smoke check can tell the new version from the previous one.
   "version_metadata": { "binding": "CF_VERSION_METADATA" },
+  // First-party page-view counts (SPEC-CLOUD "Page-view counting"): one data
+  // point per HTML page (route id, status, country, colo, referrer host; no
+  // cookies, IPs, user or vault ids). Replaces Cloudflare's Web Analytics
+  // beacon. The dataset is created on first write; data is kept 3 months.
+  "analytics_engine_datasets": [{ "binding": "PAGE_VIEWS", "dataset": "brainz_cloud_page_views" }],
   // Dreaming spend controls (SPEC-CLOUD "Dreaming → Spend controls"):
   // USD per account per UTC day for operator-paid Workers AI dreams. The kill
   // switch lives in D1 (control_flag) — set DREAMING_AI_DISABLED here

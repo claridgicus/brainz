@@ -3,7 +3,7 @@
 	import LegalPage from "$lib/components/LegalPage.svelte";
 	import { APP_URL, SUPPORT_EMAIL } from "$lib/links";
 
-	// Approved by James 2026-10-28; "Last access" approved 2026-12-14; Connected apps approved 2026-12-17. Every statement here is drawn from what
+	// Approved by James 2026-10-28; "Last access" approved 2026-12-14; Connected apps approved 2026-12-17; First-party page counts approved 2026-12-18. Every statement here is drawn from what
 	// apps/cloud actually stores and sends — change the code, change this page.
 	const title = "Privacy Policy — Brainz";
 	const description =
@@ -12,7 +12,7 @@
 
 <Seo {title} {description} path="/privacy" type="article" />
 
-<LegalPage heading="Privacy Policy" updated="17 December 2026">
+<LegalPage heading="Privacy Policy" updated="18 December 2026">
 	<p>
 		Brainz is a hosted knowledge graph for AI agents, run by Plutocracy Pty Ltd ("Brownmatter",
 		"we"). This policy covers <code>brainz.brownmatter.ai</code> (the dashboard, REST API and the
@@ -101,9 +101,14 @@
 		</li>
 	</ul>
 	<p>
-		We do not use analytics, advertising or tracking cookies. The only cookie is the sign-in session
-		cookie on <code>brainz.brownmatter.ai</code>. <code>brownmatter.ai</code> sets no cookies and
-		loads no third-party scripts.
+		We count page views ourselves. For each page loaded on <code>brownmatter.ai</code> or
+		<code>brainz.brownmatter.ai</code>, Cloudflare Workers Analytics Engine records which page it was
+		(in the app, the kind of page, never a vault's name), the response status, the visitor's country
+		and Cloudflare data centre, and the host name of the site that linked to it. No cookie, IP
+		address, account or vault is recorded, so the counts cannot identify you; they are kept for three
+		months. We do not use third-party analytics, advertising or tracking cookies. The only cookie is
+		the sign-in session cookie on <code>brainz.brownmatter.ai</code>. <code>brownmatter.ai</code> sets
+		no cookies, and neither site loads third-party scripts.
 	</p>
 
 	<h2 id="how-we-use-it">How we use it</h2>
@@ -116,7 +121,7 @@
 	<h2 id="processors">Who processes it</h2>
 	<ul>
 		<li>
-			<strong>Cloudflare</strong> hosts the whole service (Workers, D1, Durable Objects), sends our
+			<strong>Cloudflare</strong> hosts the whole service (Workers, D1, Durable Objects, Workers Analytics Engine), sends our
 			email (Cloudflare Email Service, from <code>no-reply@brownmatter.ai</code>), receives and stores
 			support email (Email Routing, D1, R2) and runs Workers AI,
 			which computes embeddings of your concept text and, for dreaming without your own key, runs the
