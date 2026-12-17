@@ -4,10 +4,15 @@
 `scripts/test-all.mjs`). Deploys are wired to it: both `apps/cloud` and
 `apps/marketing` have npm `predeploy` hooks, so **`npm run deploy` cannot
 proceed if the gate fails** (npm runs `predeploy` automatically before
-`deploy`). CI (`.github/workflows/ci.yml`) runs the same command on every
-push/PR: the Node major in the root `.nvmrc` (the current LTS, also every
-package's `engines`), `npm ci`, one job. The script stops with a clear
-message on an older Node.
+`deploy`). CI (`.github/workflows/ci.yml`) runs the same gate on every
+pull request and every push to main, cut into four parallel jobs:
+`npm run test:all -- --group <static|unit|e2e|graph>` (the groups are in
+`scripts/gate-steps.mjs`; every step is in exactly one group and the matrix
+runs them all, which `scripts/gate.test.mjs` checks). Each job uses the Node
+major in the root `.nvmrc` (the current LTS, also every package's
+`engines`) and `npm ci`; the `test-all` job is green only when every group
+is. A newer push to a PR cancels its older run; main's runs never cancel.
+The script stops with a clear message on an older Node.
 
 ## What the gate runs (in order, fail-fast)
 

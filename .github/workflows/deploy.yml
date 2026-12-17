@@ -25,7 +25,8 @@
 #
 # A green (success) run of this workflow means the sha in its name, and the
 # deployed sha in its summary, are LIVE in production; a superseded run ends
-# `cancelled`, a broken one `failure`.
+# `cancelled`, a broken one `failure`, and a run before the one-time setup
+# (or for a red/PR ci run) `skipped`.
 # The Cloudflare token is given only to the steps that run wrangler, never to
 # `npm ci` or the build. (That keeps it out of install scripts' environment;
 # it can't stop a compromised dependency that rewrote node_modules/.bin from
@@ -54,13 +55,19 @@ jobs:
   deploy:
     # workflow_run: only a successful CI run of a push to main in this repo
     # (never a pull request, never a fork). workflow_dispatch: only from main.
+    # Until the one-time setup is done the run is SKIPPED, not failed: the
+    # D1_BACKUP_AGE_RECIPIENT variable is the switch (set it last, after the
+    # two secrets; a job-level `if` can read variables but not secrets). A
+    # skipped run never reads as LIVE. With the variable set, a missing
+    # secret still fails loudly at the first step.
     if: >-
-      (github.event_name == 'workflow_run'
-        && github.event.workflow_run.conclusion == 'success'
-        && github.event.workflow_run.event == 'push'
-        && github.event.workflow_run.head_branch == 'main'
-        && github.event.workflow_run.head_repository.full_name == github.repository)
-      || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+      vars.D1_BACKUP_AGE_RECIPIENT != ''
+      && ((github.event_name == 'workflow_run'
+          && github.event.workflow_run.conclusion == 'success'
+          && github.event.workflow_run.event == 'push'
+          && github.event.workflow_run.head_branch == 'main'
+          && github.event.workflow_run.head_repository.full_name == github.repository)
+        || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     # One production deploy at a time. A newer run waits; GitHub keeps only the
     # newest pending one, so a burst of landings deploys once, at the tip. Set
     # on the job, not the workflow, so a run whose `if` skips the job (a fork's
