@@ -53,15 +53,26 @@ const BONE = "#e9e6df";
 const DIM = "#8b8880";
 const GREEN = "#7fd18b";
 
-/** One frame of the terminal, full frame, as raw RGBA pixels. */
-export const renderTerminal = (aspect: Aspect, transcript: Transcript, frame: TerminalFrame): Buffer => {
-  const { width, height } = FILM_CANVAS[aspect];
+/** A terminal frame's size: the whole cut, or the part of a split it fills. */
+export interface TerminalSize {
+  readonly width: number;
+  readonly height: number;
+  /** Room kept free at the bottom for the caption, px. */
+  readonly captionRoom: number;
+}
+
+/** The terminal filling the whole cut (the animatic). */
+export const fullFrame = (aspect: Aspect): TerminalSize => ({ ...FILM_CANVAS[aspect], captionRoom: 180 });
+
+/** One frame of the terminal, as raw RGBA pixels. */
+export const renderTerminal = (aspect: Aspect, transcript: Transcript, frame: TerminalFrame, size: TerminalSize = fullFrame(aspect)): Buffer => {
+  const { width, height } = size;
   const canvas = createCanvas(width, height);
   const context = canvas.getContext("2d");
   context.fillStyle = PLATE;
   context.fillRect(0, 0, width, height);
-  const margin = aspect === "wide" ? 120 : 60;
-  const panel = { x: margin, y: margin, width: width - margin * 2, height: height - margin * 2 - 180 };
+  const margin = Math.round(Math.min(width, height) * 0.06);
+  const panel = { x: margin, y: margin, width: width - margin * 2, height: height - margin * 2 - size.captionRoom };
   context.fillStyle = PANEL;
   context.beginPath();
   context.roundRect(panel.x, panel.y, panel.width, panel.height, 6);
@@ -73,22 +84,22 @@ export const renderTerminal = (aspect: Aspect, transcript: Transcript, frame: Te
     context.arc(panel.x + 28 + i * 24, panel.y + 26, 7, 0, Math.PI * 2);
     context.fill();
   });
-  const size = aspect === "wide" ? 26 : 22;
-  context.font = `500 ${size}px "Martian Mono"`;
+  const type = Math.max(16, Math.min(26, Math.round(panel.width / 44)));
+  context.font = `500 ${type}px "Martian Mono"`;
   context.textBaseline = "top";
   context.fillStyle = DIM;
   context.fillText(transcript.agent, panel.x + 110, panel.y + 12);
-  const lineHeight = Math.round(size * 1.5);
+  const lineHeight = Math.round(type * 1.5);
   const left = panel.x + 32;
   let y = panel.y + 70;
   context.fillStyle = GREEN;
   context.fillText("›", left, y);
   context.fillStyle = BONE;
   const typedWidth = context.measureText(frame.typed).width;
-  context.fillText(frame.typed, left + size * 1.2, y);
+  context.fillText(frame.typed, left + type * 1.2, y);
   if (frame.cursor && frame.lines.length === 0) {
     context.fillStyle = PINK;
-    context.fillRect(left + size * 1.2 + typedWidth + 4, y + 2, size * 0.6, size * 1.1);
+    context.fillRect(left + type * 1.2 + typedWidth + 4, y + 2, type * 0.6, type * 1.1);
   }
   y += lineHeight * 1.4;
   const room = panel.y + panel.height - 24;
@@ -100,12 +111,19 @@ export const renderTerminal = (aspect: Aspect, transcript: Transcript, frame: Te
     context.fillText(heading ? line.replace(/^#+\s*/, "").toUpperCase() : line, left, y);
     y += lineHeight;
   }
+  // Long lines are cut at the panel's edge rather than wrapped: a briefing is skimmed, not read.
   return Buffer.from(context.getImageData(0, 0, width, height).data.buffer);
 };
 
 /** Render the terminal shot, `ms` long, into an MP4 the cut reads. */
-export const terminalClip = async (aspect: Aspect, transcript: Transcript, ms: number, output: string): Promise<void> => {
-  const { width, height } = FILM_CANVAS[aspect];
+export const terminalClip = async (
+  aspect: Aspect,
+  transcript: Transcript,
+  ms: number,
+  output: string,
+  size: TerminalSize = fullFrame(aspect),
+): Promise<void> => {
+  const { width, height } = size;
   const ffmpeg = spawn(
     "ffmpeg",
     [
@@ -121,7 +139,7 @@ export const terminalClip = async (aspect: Aspect, transcript: Transcript, ms: n
   });
   const frames = Math.ceil((ms / 1000) * FILM_FPS);
   for (let i = 0; i < frames; i++) {
-    const pixels = renderTerminal(aspect, transcript, terminalAt(transcript, (i * 1000) / FILM_FPS));
+    const pixels = renderTerminal(aspect, transcript, terminalAt(transcript, (i * 1000) / FILM_FPS), size);
     if (!ffmpeg.stdin.write(pixels)) await new Promise((resolve) => ffmpeg.stdin.once("drain", resolve));
   }
   ffmpeg.stdin.end();
