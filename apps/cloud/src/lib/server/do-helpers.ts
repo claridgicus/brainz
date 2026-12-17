@@ -92,25 +92,6 @@ export function isEmbedRateLimited(
   return count >= cap;
 }
 
-// ------------------------------------------------------- claim staleness
-
-/**
- * Is a `taken` claim stale — held longer than the TTL and thus reclaimable?
- * `takenAt` is an ISO instant (or null/undefined for a task never taken).
- * A missing/unparseable `takenAt` is NOT stale (fail closed: don't reclaim a
- * task we can't reason about). Pure + deterministic (caller passes `now`).
- */
-export function isClaimStale(
-  takenAt: string | null | undefined,
-  now: number,
-  ttlMs: number,
-): boolean {
-  if (!takenAt) return false;
-  const t = Date.parse(takenAt);
-  if (Number.isNaN(t)) return false;
-  return now - t >= ttlMs;
-}
-
 // ------------------------------------------------------- keyword fallback
 
 /** Tokenize a query the same way core does before FTS (letters/digits/underscore). */

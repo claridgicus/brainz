@@ -251,7 +251,7 @@ A task's `lane` is a structured field (VaultDO column `lane_json`; `lane` on eve
 
 ### Lease and stale rules
 
-- A claim's **heartbeat** is the later of `takenAt` and `lane.updatedAt` (engine `claimHeartbeat`). The cloud's claim TTL (30 min: `staleClaim` on `list_tasks`, reclaimable by `take_task`) is measured from it, so **a runner keeps its lease by calling `set_lane` at least every 30 minutes** while a worker is alive (any call, e.g. `set_lane {id, lane: {head}}` from its watch loop).
+- A claim's **heartbeat** is the later of `takenAt` and `lane.updatedAt` (engine `claimHeartbeat`). The cloud's claim TTL (30 min: `staleClaim` on `list_tasks`, reclaimable by `take_task`) is measured from it (a claim with neither is stale: engine `isClaimStale` = `!isClaimFresh`), so **a runner keeps its lease by calling `set_lane` at least every 30 minutes** while a worker is alive (any call, e.g. `set_lane {id, lane: {head}}` from its watch loop).
 - A runner owns the tasks whose `lane.runner` and `lane.machine` are its own. It never edits another runner's lane. A task `taken` with a fresh heartbeat and someone else's lane is left alone.
 - **Stale** = heartbeat older than the runner's lease (`leaseMinutes`, default 60; never less than the 30-minute claim TTL). The owning runner then checks its worker (peek): alive ⇒ heartbeat; gone ⇒ relaunch, or release the task (`released` row above) once the user agrees. A different runner may release someone else's stale task only after the user agrees.
 - A task re-taken after a stale claim belongs to the new taker: it overwrites the lane with its own `set_lane` (fields it doesn't know it clears with `null`).
@@ -285,6 +285,7 @@ ORIGIN=https://brainz.brownmatter.ai
 AUTH="Authorization: Bearer $BRAINZ_KEY"               # a bz_ key for the vault
 VAULT=$(curl -fsS -H "$AUTH" "$ORIGIN/api/keys/self" | jq -r .vaultId)
 CUR_FILE=~/.cache/myrunner/brainz.cursor
+mkdir -p "$(dirname "$CUR_FILE")"
 
 # GET a feed page; print it only if the request succeeded and it is a feed page
 feed() {
@@ -302,10 +303,17 @@ reconcile() {
   curl -fsS -H "$AUTH" "$ORIGIN/api/vaults/$VAULT/tasks?taskStatus=open" | jq -c '.tasks[] | select(.tags | index("ready")) | {id, tags}'
   curl -fsS -H "$AUTH" "$ORIGIN/api/vaults/$VAULT/tasks?taskStatus=taken" | jq -c '.tasks[] | {id, takenBy, tags, lane}'
 }
+# set -e ignores a failed $(…) inside case, [ ], an argument or < <(…), so every
+# jq read is its own assignment, which does fail the script (or `|| return 1`).
 handle() {   # one event; any failure aborts the poll before the cursor moves
-  case "$(jq -r .kind <<<"$1")" in
-    scope_added) if [ "$(jq -r .scope <<<"$1")" = tag:ready ]; then echo "launch $(jq -r .task <<<"$1")"; fi ;;
-    decision)    echo "decision $(jq -r '.change + " " + .concept' <<<"$1") on $(jq -r .task <<<"$1")" ;;
+  local kind task scope change
+  kind=$(jq -r .kind <<<"$1") || return 1
+  task=$(jq -r .task <<<"$1") || return 1
+  case "$kind" in
+    scope_added) scope=$(jq -r .scope <<<"$1") || return 1
+                 if [ "$scope" = tag:ready ]; then echo "launch $task"; fi ;;
+    decision)    change=$(jq -r '.change + " " + .concept' <<<"$1") || return 1
+                 echo "decision $change on $task" ;;
   esac
 }
 
@@ -313,17 +321,25 @@ handle() {   # one event; any failure aborts the poll before the cursor moves
 if [ ! -s "$CUR_FILE" ]; then
   head=$(feed --data-urlencode "since=now")      # set -e: no head, no start (retry later)
   reconcile
-  save_cursor "$(jq -r .cursor <<<"$head")"
+  cursor=$(jq -r .cursor <<<"$head")
+  save_cursor "$cursor"
 fi
 
 # one poll: fetch and check, handle every event, and only then store the new cursor
-page=$(feed --data-urlencode "since=$(cat "$CUR_FILE")" --data-urlencode "limit=200")
-if [ "$(jq -r '.reset // false' <<<"$page")" = true ]; then
+since=$(cat "$CUR_FILE")
+page=$(feed --data-urlencode "since=$since" --data-urlencode "limit=200")
+reset=$(jq -r '.reset // false' <<<"$page")
+cursor=$(jq -r .cursor <<<"$page")
+if [ "$reset" = true ]; then
   reconcile                                     # the reset's cursor is the head; rebuild, then go on from it
 else
-  while IFS= read -r ev; do handle "$ev"; done < <(jq -c '.events[]' <<<"$page")
+  events=$(jq -c '.events[]' <<<"$page")
+  while IFS= read -r ev; do
+    [ -n "$ev" ] || continue                    # no events: one empty line
+    handle "$ev"
+  done <<<"$events"
 fi
-save_cursor "$(jq -r .cursor <<<"$page")"        # hasMore=true ⇒ poll again now
+save_cursor "$cursor"                           # hasMore=true ⇒ poll again now
 
 # lane state and heartbeat
 curl -fsS -X PUT -H "$AUTH" -H 'content-type: application/json' \

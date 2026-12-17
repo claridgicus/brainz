@@ -209,8 +209,10 @@ export const TASK_CLAIM_TTL_MS = 30 * 60 * 1000;
 
 /**
  * Is a `taken` claim live at `now` (ms)? Its heartbeat ({@link claimHeartbeat})
- * is within {@link TASK_CLAIM_TTL_MS}. The cloud's `staleClaim` / reclaim rule
- * and every "live" pulse in the UI use this one rule.
+ * is within {@link TASK_CLAIM_TTL_MS}. A claim with no readable heartbeat (no
+ * `takenAt`, no `lane.updatedAt`) shows no life, so it is not fresh. The
+ * cloud's `staleClaim` / reclaim rule ({@link isClaimStale}) and every "live"
+ * pulse in the UI use this one rule.
  */
 export function isClaimFresh(
   takenAt: string | undefined,
@@ -222,6 +224,19 @@ export function isClaimFresh(
   const t = beat ? Date.parse(beat) : Number.NaN;
   // Exclusive, like the server's stale rule (stale once now - t >= ttl).
   return !Number.isNaN(t) && now - t < ttlMs;
+}
+
+/**
+ * Is a `taken` claim stale (reclaimable) at `now`? Exactly when it is not
+ * {@link isClaimFresh}: past the TTL, or with no heartbeat at all.
+ */
+export function isClaimStale(
+  takenAt: string | undefined,
+  lane: TaskLane | undefined,
+  now: number,
+  ttlMs: number = TASK_CLAIM_TTL_MS,
+): boolean {
+  return !isClaimFresh(takenAt, lane, now, ttlMs);
 }
 
 function laneKey(lane: TaskLane | undefined): string {

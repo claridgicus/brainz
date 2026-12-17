@@ -310,6 +310,6 @@ describe("VaultDO decision flow: migration", () => {
     const { vault } = await freshVault(db);
     await vault.takeTask({ id: "t1", takenBy: "w" });
     expect(vault.ackDecisions({ id: "t1" }).task).toBe("t1");
-    expect(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({ value: "14" });
+    expect(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({ value: "15" });
   });
 });

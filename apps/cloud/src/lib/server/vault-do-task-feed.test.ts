@@ -6,6 +6,7 @@
  */
 import Database from "better-sqlite3";
 import { laneOutputSchema, taskFeedResultSchema } from "@brainz/contracts";
+import { isClaimFresh } from "@brainz/engine";
 import { describe, expect, it } from "vitest";
 import { VaultDO } from "./vault-do";
 
@@ -376,6 +377,24 @@ describe("VaultDO lease: the lane heartbeat keeps a claim alive", () => {
   });
 });
 
+describe("VaultDO lease: a claim with no heartbeat", () => {
+  it("is stale and reclaimable, the same rule as engine isClaimFresh", async () => {
+    const { vault, fake } = await freshVault();
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task" });
+    await vault.takeTask({ id: "t1", takenBy: "herdr:a" });
+    // A claim nothing dates (an old write, a hand edit): no takenAt, no lane.
+    fake.db.prepare(`UPDATE concept SET taken_at = NULL WHERE id = 't1'`).run();
+    const listed = vault.listTasks({}).tasks[0];
+    expect(listed).toMatchObject({ taskStatus: "taken", staleClaim: true });
+    expect(isClaimFresh(listed.takenAt, listed.lane, Date.now())).toBe(false);
+    // A lane heartbeat dates it again.
+    await vault.setLane({ id: "t1", lane: { branch: "a" } });
+    expect(vault.listTasks({}).tasks[0]).not.toHaveProperty("staleClaim");
+    await vault.clearLane({ id: "t1" });
+    expect((await vault.takeTask({ takenBy: "other" })).task).toMatchObject({ id: "t1", takenBy: "other" });
+  });
+});
+
 describe("VaultDO schema v12 migration", () => {
   it("adds concept.lane_json and task_event.data to a v11 vault, keeping its rows", async () => {
     const fake = fakeState();
@@ -391,7 +410,7 @@ describe("VaultDO schema v12 migration", () => {
     const cols = (t: string) => (fake.db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map((c) => c.name);
     expect(cols("task_event")).toContain("data");
     expect(cols("concept")).toContain("lane_json");
-    expect(fake.db.prepare(`SELECT value FROM meta WHERE key = 'schema_version'`).get()).toEqual({ value: "14" });
+    expect(fake.db.prepare(`SELECT value FROM meta WHERE key = 'schema_version'`).get()).toEqual({ value: "15" });
     expect(kinds(vault.taskFeed())).toEqual(["t:created"]);
     await vault.setLane({ id: "t", lane: { branch: "b" } });
     expect(vault.getConcept("t").concept?.lane?.branch).toBe("b");

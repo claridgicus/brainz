@@ -183,6 +183,7 @@ export {
   applyLanePatch,
   claimHeartbeat,
   isClaimFresh,
+  isClaimStale,
   decodeFeedCursor,
   diffFeedEvents,
   encodeFeedCursor,
