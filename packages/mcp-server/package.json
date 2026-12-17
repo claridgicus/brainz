@@ -29,11 +29,11 @@
   "dependencies": {
     "@brainz/contracts": "*",
     "@brainz/core": "*",
-    "@modelcontextprotocol/sdk": "^1.29.0"
+    "@modelcontextprotocol/sdk": "^1.32.2"
   },
   "devDependencies": {
     "@types/node": "^20.17.0",
     "typescript": "~5.5.4",
-    "vitest": "^2.1.9"
+    "vitest": "^4.1.12"
   }
 }

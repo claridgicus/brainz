@@ -28,8 +28,8 @@
     "@types/d3-force": "^3.0.10",
     "@types/node": "^20.17.0",
     "d3-force": "^3.0.0",
-    "esbuild": "^0.23.1",
+    "esbuild": "^0.25.12",
     "typescript": "~5.5.4",
-    "vitest": "^2.1.9"
+    "vitest": "^4.1.12"
   }
 }
