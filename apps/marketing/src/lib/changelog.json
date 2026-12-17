@@ -1,10 +1,16 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "467522b4438aa2ec33cdc1a04b4af422186534bd",
+  "mchangelog": "d0fe0b557dbdcf94340737540cf1936742c57061",
   "days": [
     {
       "date": "2026-12-18",
       "added": [
+        {
+          "text": "Store local vaults in git with an atomic commit pipeline",
+          "pr": 33,
+          "breaking": false,
+          "sha": "d0fe0b557dbdcf94340737540cf1936742c57061"
+        },
         {
           "text": "Count page views first-party, drop the Cloudflare beacon",
           "pr": 37,
