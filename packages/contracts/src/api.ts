@@ -475,6 +475,8 @@ export const serviceKeyEventSchema = z.object({
   outcome: z.string(),
   status: z.number().int().nullable(),
   vaultId: z.string().nullable(),
+  /** The vault's current slug, for display; null when none or since deleted. */
+  vaultSlug: z.string().nullable().optional(),
   apiKeyId: z.string().nullable(),
   ip: z.string().nullable(),
   createdAt: z.string(),

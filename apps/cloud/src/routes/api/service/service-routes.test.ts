@@ -317,3 +317,37 @@ describe("vault-scoped keys minted by a service key", () => {
     expect((await call(keySelf.GET, { bearer: vk.key })).status).toBe(200);
   });
 });
+
+describe("audit failures never change the answer", () => {
+  /** Make every UPDATE of service_key_event throw, as a D1 hiccup would. */
+  function failAuditUpdates() {
+    const prepare = d1.prepare.bind(d1);
+    d1.prepare = (query: string) => {
+      if (/update\s+"?service_key_event"?/i.test(query)) throw new Error("D1 unavailable");
+      return prepare(query);
+    };
+  }
+
+  it("a minted key is still returned when the audit update fails", async () => {
+    const sk = await mintServiceKey("u1", { scopes: ["vaults:create", "keys:mint"] });
+    const v = serviceVaultSchema.parse((await createServiceVault(sk.key, { name: "Store" })).body);
+    failAuditUpdates();
+    const minted = await call(keys.POST, { bearer: sk.key, method: "POST", params: { vaultId: v.id }, body: { role: "editor", label: "x" } });
+    expect(minted.status).toBe(201);
+    const key = serviceVaultKeyCreateResponseSchema.parse(minted.body);
+    expect((await call(keySelf.GET, { bearer: key.key })).body).toMatchObject({ vaultId: v.id });
+    // The refusals keep their status too (no 500).
+    expect((await call(vaults.GET, { bearer: sk.key })).status).toBe(403);
+    env.SERVICE_KEY_RATE_LIMIT = "1";
+    expect((await call(vaults.POST, { bearer: sk.key, method: "POST", body: { name: "y" } })).status).toBe(429);
+  });
+
+  it("the activity log names each vault by its slug", async () => {
+    const sk = await mintServiceKey("u1");
+    const v = serviceVaultSchema.parse((await createServiceVault(sk.key, { name: "Store 7" })).body);
+    const events = serviceKeyEventListResponseSchema.parse(
+      (await call(accountKeyEvents.GET, { user: "u1", params: { keyId: sk.id } })).body,
+    ).events;
+    expect(events[0]).toMatchObject({ action: "vaults.create", vaultId: v.id, vaultSlug: "store-7" });
+  });
+});

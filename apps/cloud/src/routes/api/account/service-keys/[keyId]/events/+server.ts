@@ -1,7 +1,7 @@
 /**
  * GET /api/account/service-keys/:keyId/events — a service key's audit log,
- * newest first, the last 100 calls (session only; another account's key is a
- * 404).
+ * newest first, the last 100 calls, each with its vault's current slug
+ * (session only; another account's key is a 404).
  */
 import { json } from "@sveltejs/kit";
 import { and, desc, eq } from "drizzle-orm";
@@ -21,18 +21,20 @@ export const GET = guarded(async (event) => {
     .limit(1);
   if (owned.length === 0) throw new HttpError(404, "key not found");
   const rows = await db
-    .select()
+    .select({ e: schema.serviceKeyEvent, vaultSlug: schema.vault.slug })
     .from(schema.serviceKeyEvent)
+    .leftJoin(schema.vault, eq(schema.serviceKeyEvent.vaultId, schema.vault.id))
     .where(eq(schema.serviceKeyEvent.serviceKeyId, owned[0].id))
     .orderBy(desc(schema.serviceKeyEvent.createdAt))
     .limit(SERVICE_KEY_EVENT_PAGE);
   return json({
-    events: rows.map((e) => ({
+    events: rows.map(({ e, vaultSlug }) => ({
       id: e.id,
       action: e.action,
       outcome: e.outcome,
       status: e.status ?? null,
       vaultId: e.vaultId ?? null,
+      vaultSlug: vaultSlug ?? null,
       apiKeyId: e.apiKeyId ?? null,
       ip: e.ip ?? null,
       createdAt: e.createdAt.toISOString(),

@@ -202,7 +202,7 @@ export function serviceRoute(
       );
     const limit = serviceKeyRateLimitFromEnv(env);
     if (n > limit) {
-      await finishEvent(db, eventId, "rate_limited", 429);
+      await finishEvent(db, eventId, "rate_limited", 429).catch(() => {});
       throw new HttpError(429, `rate limited: a service key may make ${limit} calls per hour; try again later`);
     }
 
@@ -220,7 +220,7 @@ export function serviceRoute(
 
     const scopes = parseScopes(key.scopesJson);
     if (scope !== null && !scopes.includes(scope)) {
-      await finishEvent(db, eventId, "denied", 403);
+      await finishEvent(db, eventId, "denied", 403).catch(() => {});
       throw new HttpError(403, `forbidden: this service key lacks the ${scope} scope`);
     }
 

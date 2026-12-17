@@ -126,11 +126,11 @@
 				{#each SERVICE_KEY_SCOPES as s (s)}
 					<label class="check">
 						<input type="checkbox" bind:checked={scopes[s]} />
-						<code>{s}</code> <span class="muted">{SCOPE_HELP[s]}</span>
+						<span><code>{s}</code> <span class="muted">{SCOPE_HELP[s]}</span></span>
 					</label>
 				{/each}
 			</fieldset>
-			<button type="submit" class="btn btn-primary" disabled={creating || !name.trim() || chosen.length === 0}>
+			<button type="submit" class="btn btn-primary create" disabled={creating || !name.trim() || chosen.length === 0}>
 				{#if creating}<span class="spinner"></span>{/if}
 				Create service key
 			</button>
@@ -140,42 +140,40 @@
 		{#if keys === null}
 			<p class="error-text" role="alert">Couldn't load your service keys — reload to try again.</p>
 		{:else if keys.length === 0}
-			<p class="muted">No service keys yet.</p>
+			<p class="muted empty">No service keys yet.</p>
 		{:else}
-			<div class="table-wrap">
-				<table>
-					<thead>
-						<tr><th>Name</th><th>Key</th><th>Scopes</th><th>Prefix</th><th>Last used</th><th></th></tr>
-					</thead>
-					<tbody>
-						{#each keys as k (k.id)}
-							<tr class:revoked={k.revokedAt !== null}>
-								<td>{k.name}</td>
-								<td><code>{k.keyPrefix}</code></td>
-								<td>{k.scopes.join(", ")}</td>
-								<td>{k.vaultPrefix ? `${k.vaultPrefix}*` : "any"}</td>
-								<td>
-									{#if k.revokedAt}revoked {fmtDate(k.revokedAt)}{:else}{k.lastUsedAt ? fmtDate(k.lastUsedAt) : "never"}{/if}
-								</td>
-								<td class="ta-right">
-									<span class="row-actions">
-										<button type="button" class="btn btn-sm" onclick={() => showAudit(k)}>Activity</button>
-										{#if !k.revokedAt}
-											<button type="button" class="btn btn-danger btn-sm" onclick={() => (revokeTarget = k)}>
-												Revoke
-											</button>
-										{/if}
-									</span>
-								</td>
-							</tr>
-						{/each}
-					</tbody>
-				</table>
-			</div>
+			<ul class="keylist">
+				{#each keys as k (k.id)}
+					<li class="skey" class:revoked={k.revokedAt !== null}>
+						<div class="skey-main">
+							<div class="skey-title">
+								<strong>{k.name}</strong>
+								<code>{k.keyPrefix}</code>
+								{#if k.revokedAt}<span class="tag">revoked</span>{/if}
+							</div>
+							<div class="skey-meta muted">
+								<span>{k.scopes.join(" · ")}</span>
+								<span>prefix {k.vaultPrefix ? `${k.vaultPrefix}*` : "any"}</span>
+								<span>
+									{#if k.revokedAt}revoked {fmtDate(k.revokedAt)}{:else}last used {k.lastUsedAt ? fmtDate(k.lastUsedAt) : "never"}{/if}
+								</span>
+							</div>
+						</div>
+						<span class="row-actions">
+							<button type="button" class="btn btn-sm" onclick={() => showAudit(k)}>Activity</button>
+							{#if !k.revokedAt}
+								<button type="button" class="btn btn-danger btn-sm" onclick={() => (revokeTarget = k)}>
+									Revoke
+								</button>
+							{/if}
+						</span>
+					</li>
+				{/each}
+			</ul>
 		{/if}
 		<p class="muted note">
-			API: <code>POST /api/service/vaults</code> and <code>POST /api/service/vaults/:id/keys</code> with
-			<code>Authorization: Bearer bzs_…</code>. See the docs for every endpoint.
+			API: <code class="nowrap">POST /api/service/vaults</code> and <code class="nowrap">POST /api/service/vaults/:id/keys</code> with
+			<code class="nowrap">Authorization: Bearer bzs_…</code>. See the docs for every endpoint.
 		</p>
 	</section>
 </main>
@@ -218,21 +216,16 @@
 		{:else if audit.length === 0}
 			<p class="muted">No calls yet.</p>
 		{:else}
-			<div class="table-wrap">
-				<table>
-					<thead><tr><th>When</th><th>Action</th><th>Outcome</th><th>Vault</th></tr></thead>
-					<tbody>
-						{#each audit as e (e.id)}
-							<tr>
-								<td>{fmtTime(e.createdAt)}</td>
-								<td><code>{e.action}</code></td>
-								<td>{e.outcome}{e.status ? ` (${e.status})` : ""}</td>
-								<td>{e.vaultId ? e.vaultId.slice(0, 8) : ""}</td>
-							</tr>
-						{/each}
-					</tbody>
-				</table>
-			</div>
+			<ul class="events">
+				{#each audit as e (e.id)}
+					<li>
+						<span class="muted">{fmtTime(e.createdAt)}</span>
+						<code>{e.action}</code>
+						<span class:bad={e.outcome !== "ok"}>{e.outcome}{e.status ? ` (${e.status})` : ""}</span>
+						{#if e.vaultId}<span>{e.vaultSlug ?? "deleted vault"}</span>{/if}
+					</li>
+				{/each}
+			</ul>
 			<p class="muted note">The last 100 calls.</p>
 		{/if}
 	</Modal>
@@ -290,45 +283,86 @@
 		padding: 0 0.25rem;
 	}
 	.check {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.4rem;
-		flex-wrap: wrap;
+		display: grid;
+		grid-template-columns: auto 1fr;
+		align-items: start;
+		gap: 0.5rem;
 		font-size: 13.5px;
 	}
-	.table-wrap {
-		overflow-x: auto;
+	.check input {
+		margin: 3px 0 0;
+	}
+	.create {
+		margin-bottom: 4px;
+	}
+	.empty {
+		margin: 14px 0 0;
+	}
+	.keylist,
+	.events {
+		list-style: none;
+		margin: 14px 0 0;
+		padding: 0;
 		border: 1px solid var(--border);
 		border-radius: var(--radius-lg);
-		margin-top: 12px;
 	}
-	table {
-		border-collapse: collapse;
-		width: 100%;
-		font-size: 13.5px;
-	}
-	th,
-	td {
-		text-align: left;
-		padding: 9px 12px;
+	.skey {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px 16px;
+		padding: 12px 14px;
 		border-bottom: 1px solid var(--border);
-		white-space: nowrap;
 	}
-	tbody tr:last-child td {
+	.skey:last-child,
+	.events li:last-child {
 		border-bottom: none;
 	}
-	th {
+	.skey-main {
+		min-width: 0;
+		flex: 1 1 260px;
+	}
+	.skey-title {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px 10px;
+		font-size: 14px;
+	}
+	.skey-meta {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 2px 14px;
+		margin-top: 4px;
+		font-size: 13px;
+	}
+	.skey.revoked .skey-title,
+	.skey.revoked .skey-meta {
 		color: var(--text-dim);
-		font: 700 11px/1.2 var(--font-sans);
+	}
+	.tag {
+		font: 700 10.5px/1.2 var(--font-sans);
 		text-transform: uppercase;
 		letter-spacing: 0.07em;
-		background: var(--bg-deep);
-	}
-	tr.revoked td {
 		color: var(--text-dim);
+		border: 1px solid var(--border);
+		border-radius: 3px;
+		padding: 2px 5px;
 	}
-	.ta-right {
-		text-align: right;
+	.events li {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 2px 12px;
+		padding: 8px 12px;
+		border-bottom: 1px solid var(--border);
+		font-size: 13px;
+	}
+	.bad {
+		color: var(--danger);
+	}
+	.nowrap {
+		white-space: nowrap;
 	}
 	.row-actions {
 		display: inline-flex;
