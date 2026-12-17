@@ -121,6 +121,7 @@ export {
   planDuplicateReport,
   runCreateTask,
   suggestTaskLinks,
+  createSerialQueue,
   taskGuardQuery,
   taskIdCandidate,
   taskSimilarity,
@@ -195,6 +196,7 @@ export {
   laneStateOf,
   laneStateTags,
   normalizeLane,
+  scopeAncestors,
   selectFeedPage,
   taskFeedFilter,
 } from "./task-feed.js";

@@ -222,6 +222,27 @@ describe("VaultDO.createTask guard", () => {
     expect(await vault.createTask({ domain: "ops", title: "x", body: "", duplicateOf: "auth" })).toMatchObject({ ok: false, status: 400 });
   });
 
+  it("other concepts that share the words can't crowd the duplicate task out of the search window", async () => {
+    const vault = await freshVault();
+    // 30 short notes rank above the task (its long body lowers its keyword score).
+    for (let i = 0; i < 30; i++) {
+      await vault.upsertConcept({ id: `note-${i}`, title: "Invoice retry drops events", body: "", type: "concept", relations: { part_of: ["ops"] } });
+    }
+    await vault.upsertConcept({
+      id: "invoice-retry-drops-events",
+      title: "Invoice retry drops events",
+      body: "lorem ".repeat(300),
+      type: "task",
+      relations: { part_of: ["ops"] },
+    });
+    const out = await vault.createTask({ domain: "ops", title: "Invoice retry drops events on replay", body: "lorem" });
+    if (out.ok || !("conflict" in out)) throw new Error(`expected similar, got ${JSON.stringify(out)}`);
+    expect(createTaskConflictSchema.parse(out.conflict)).toMatchObject({
+      conflict: "similar",
+      candidates: [{ id: "invoice-retry-drops-events" }],
+    });
+  });
+
   it("per-vault settings: similarity can be turned off and thresholds are clamped", async () => {
     const vault = await freshVault();
     expect(vault.taskGuardSettings()).toEqual({
@@ -249,14 +270,14 @@ describe("VaultDO.createTask guard", () => {
 });
 
 describe("VaultDO.createTask commits never act on a stale read (paused commits)", () => {
-  it("two creates of one id: the one that loses at commit gets the structured exists refusal", async () => {
+  it("an id claimed while a create is paused at commit gets the structured exists refusal", async () => {
     const vault = await freshVault();
     vault.configureTaskGuard({ similarity: false });
     const p = pauseFirstCommit(vault, "create");
     const first = vault.createTask({ domain: "ops", title: "Rotate keys", body: "first body" });
     await p.paused;
-    const second = await vault.createTask({ domain: "ops", title: "Rotate keys", body: "second body" });
-    expect(second).toMatchObject({ ok: true, resolution: "created" });
+    // Another writer (upsert_concept, not queued behind creates) takes the id.
+    await vault.upsertConcept({ id: "rotate-keys", title: "Rotate keys", body: "second body", type: "task", relations: { part_of: ["ops"] } });
     p.release();
     const lost = await first;
     if (lost.ok || !("conflict" in lost)) throw new Error(`expected exists, got ${JSON.stringify(lost)}`);
@@ -267,20 +288,39 @@ describe("VaultDO.createTask commits never act on a stale read (paused commits)"
     expect(vault.getConcept("rotate-keys").concept!.body).toBe("second body\n");
   });
 
-  it("two forced creates pick different suffixes atomically; both bodies survive", async () => {
+  it("a forced create picks its suffix at commit: one claimed meanwhile is skipped; both bodies survive", async () => {
     const vault = await freshVault();
     await created(vault, { domain: "ops", title: "Rotate keys", body: "original" });
     const p = pauseFirstCommit(vault, "create");
     const a = vault.createTask({ domain: "ops", title: "Rotate keys", body: "forced A", force: true });
     await p.paused;
-    const b = await created(vault, { domain: "ops", title: "Rotate keys", body: "forced B", force: true });
+    await vault.upsertConcept({ id: "rotate-keys-2", title: "Rotate keys 2", body: "written B", type: "task", relations: { part_of: ["ops"] } });
     p.release();
     const aDone = await a;
     if (!aDone.ok || !("task" in aDone)) throw new Error("expected a write");
-    expect(new Set([aDone.task.id, b.task.id])).toEqual(new Set(["rotate-keys-2", "rotate-keys-3"]));
-    expect(vault.getConcept(aDone.task.id).concept!.body).toBe("forced A\n");
-    expect(vault.getConcept(b.task.id).concept!.body).toBe("forced B\n");
+    expect(aDone.task.id).toBe("rotate-keys-3");
+    expect(vault.getConcept("rotate-keys-3").concept!.body).toBe("forced A\n");
+    expect(vault.getConcept("rotate-keys-2").concept!.body).toBe("written B\n");
     expect(vault.getConcept("rotate-keys").concept!.body).toBe("original\n");
+  });
+
+  it("near-duplicates with different slugs sent at once: the second is refused similar, like in turn", async () => {
+    const vault = await freshVault();
+    const p = pauseFirstCommit(vault, "create");
+    const a = vault.createTask({ domain: "ops", title: "Invoice retry drops events", body: "" });
+    await p.paused;
+    // Sent while the first is between its similarity check and its commit.
+    const b = vault.createTask({ domain: "ops", title: "Invoice retry drops events on replay", body: "" });
+    await new Promise((r) => setTimeout(r, 0));
+    p.release();
+    expect(await a).toMatchObject({ ok: true, resolution: "created", task: { id: "invoice-retry-drops-events" } });
+    const second = await b;
+    if (second.ok || !("conflict" in second)) throw new Error(`expected similar, got ${JSON.stringify(second)}`);
+    expect(createTaskConflictSchema.parse(second.conflict)).toMatchObject({
+      conflict: "similar",
+      candidates: [{ id: "invoice-retry-drops-events" }],
+    });
+    expect(vault.getConcept("invoice-retry-drops-events-on-replay").concept).toBeNull();
   });
 
   it("two concurrent duplicateOf merges keep both Also reported sections", async () => {
@@ -315,7 +355,7 @@ describe("VaultDO.createTask commits never act on a stale read (paused commits)"
     expect(now.body).toContain("**Deploy flaked again**");
   });
 
-  it("the query vector is request-local: overlapping creates each embed their query once", async () => {
+  it("creates queue per vault: the second starts its checks only after the first is stored and embedded", async () => {
     const calls: string[] = [];
     let releaseEmbed!: () => void;
     const embedGate = new Promise<void>((r) => (releaseEmbed = r));
@@ -324,23 +364,33 @@ describe("VaultDO.createTask commits never act on a stale read (paused commits)"
       AI: {
         run: async (_model: string, opts: { text: string[] }) => {
           calls.push(opts.text[0]);
-          // Hold the first create's query embed while a second create runs to completion.
+          // Hold the first create's query embed while a second create is sent.
           if (firstQuery && opts.text[0].startsWith("Invoice retry")) {
             firstQuery = false;
             await embedGate;
           }
-          return { data: [[1, 0, 0]] };
+          // Distinct directions per subject, so B isn't semantically A.
+          const t = opts.text[0];
+          return { data: [t.startsWith("Invoice") ? [1, 0, 0] : t.startsWith("Contact") ? [0, 1, 0] : [0, 0, 1]] };
         },
       },
     });
+    calls.length = 0; // the fixture's own embeds
     const a = vault.createTask({ domain: "ops", title: "Invoice retry drops events", body: "A" });
     await new Promise((r) => setTimeout(r, 0));
-    await vault.createTask({ domain: "ops", title: "Contact export misses rows", body: "B" });
+    const b = vault.createTask({ domain: "ops", title: "Contact export misses rows", body: "B" });
+    await new Promise((r) => setTimeout(r, 0));
+    // B waits in the queue: nothing of it ran while A is held.
+    expect(calls).toEqual(["Invoice retry drops events\nA"]);
     releaseEmbed();
-    await a;
-    const query = (t: string, b: string) => `${t}\n${b}`;
-    expect(calls.filter((c) => c === query("Invoice retry drops events", "A"))).toHaveLength(1);
-    expect(calls.filter((c) => c === query("Contact export misses rows", "B"))).toHaveLength(1);
+    const [outA, outB] = await Promise.all([a, b]);
+    expect(outA).toMatchObject({ ok: true, resolution: "created" });
+    expect(outB).toMatchObject({ ok: true, resolution: "created" });
+    // A embedded its query once (request-local memo across both searches),
+    // and stored its vector before B's first call.
+    expect(calls.filter((c) => c === "Invoice retry drops events\nA")).toHaveLength(1);
+    const stored = calls.indexOf("Invoice retry drops events\n\nA\n");
+    expect(stored).toBe(1);
+    expect(calls.slice(2).every((c) => c.startsWith("Contact export misses rows"))).toBe(true);
   });
 });
-

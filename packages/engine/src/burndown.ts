@@ -183,10 +183,13 @@ function iso(t: number): string {
  *
  * One exception, carried by the data rather than by storage position: a
  * `backfilled` event describes what preceded the log, so among its task's
- * events at the same instant it replays right after the latest `created`
- * there (a re-creation it belongs to), else before all of them. A store can
- * then append it after events that were logged earlier (an append-only log,
- * written by several processes) without changing what replay sees.
+ * events at the same instant it replays right after the `created` of the
+ * lifecycle it belongs to: the latest `created` stored before it (a store
+ * only ever appends a task's backfill while that incarnation is current),
+ * else before all of them. A store can then append it after events that were
+ * logged earlier (an append-only log, written by several processes) without
+ * changing what replay sees, and backfill of an earlier incarnation never
+ * moves into a re-creation that shares its millisecond.
  */
 export function sortTaskEvents(events: readonly TaskEvent[]): TaskEvent[] {
   const sorted = events
@@ -217,16 +220,33 @@ function placeBackfilled(run: { e: TaskEvent }[], from: number, to: number): voi
   for (const idx of slots.values()) {
     const evs = idx.map((k) => run[k]!.e);
     if (!evs.some((e) => e.backfilled)) continue;
-    const rest = evs.filter((e) => !e.backfilled);
-    let cut = 0;
-    rest.forEach((e, n) => {
-      if (e.kind === "created") cut = n + 1;
-    });
-    const placed = [...rest.slice(0, cut), ...evs.filter((e) => e.backfilled), ...rest.slice(cut)];
+    const placed = placeTaskBackfill(evs);
     idx.forEach((k, n) => {
       run[k]!.e = placed[n]!;
     });
   }
+}
+
+/**
+ * One task's equal-time events in stored order → replay order: each
+ * backfilled event moves to just after the latest `created` stored before it
+ * (behind backfill already placed there), or to the front when none is.
+ */
+function placeTaskBackfill(evs: readonly TaskEvent[]): TaskEvent[] {
+  const out: TaskEvent[] = [];
+  let anchor = -1; // index in `out` of the latest `created` seen in stored order
+  for (const e of evs) {
+    if (!e.backfilled) {
+      out.push(e);
+      if (e.kind === "created") anchor = out.length - 1;
+      continue;
+    }
+    let at = anchor + 1;
+    while (at < out.length && out[at]!.backfilled) at++;
+    out.splice(at, 0, e);
+    if (e.kind === "created" && anchor < at) anchor = at;
+  }
+  return out;
 }
 
 interface ReplayState {

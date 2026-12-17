@@ -202,8 +202,12 @@ export type TaskCreateFields = Omit<UpsertInput, "id">;
  */
 export interface TaskGuardHost<T> {
   get(id: string): TaskGuardRecord | null | Promise<TaskGuardRecord | null>;
-  /** The vault's hybrid search, unfiltered: ranked concept ids. */
-  search(query: string, limit: number): Promise<{ id: string }[]>;
+  /**
+   * The vault's hybrid search: ranked concept ids. With `type`, only that
+   * type, filtered inside the search (before the `limit` window is cut), so
+   * other concepts can't crowd a duplicate task out.
+   */
+  search(query: string, limit: number, type?: string): Promise<{ id: string }[]>;
   /** Whether the vault holds no concepts yet (its first concept may stand alone). Absent ⇒ never empty. */
   isEmpty?(): boolean | Promise<boolean>;
   /** Embedding cosine of `text` against each id's stored vector; null/absent when embeddings are unavailable. */
@@ -228,6 +232,30 @@ export interface TaskGuardHost<T> {
     id: string,
     plan: (current: TaskGuardRecord) => DuplicateMergeWrite,
   ): Promise<{ task: T; reopened: boolean } | null>;
+  /**
+   * Run one create's checks and commit with no other create of this vault
+   * in between (a per-vault queue), so two near-duplicates sent at once can't
+   * both pass the similarity check before either commits: the second one
+   * searches after the first is stored and is refused `similar`. Omitted =
+   * no serialisation (tests, single-caller hosts).
+   */
+  serialize?<R>(fn: () => Promise<R>): Promise<R>;
+}
+
+/**
+ * A FIFO queue for {@link TaskGuardHost.serialize}: each call runs after the
+ * previous one settles (a failure doesn't block the next). One per vault.
+ */
+export function createSerialQueue(): <R>(fn: () => Promise<R>) => Promise<R> {
+  let tail: Promise<unknown> = Promise.resolve();
+  return <R>(fn: () => Promise<R>): Promise<R> => {
+    const run = tail.then(fn, fn);
+    tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
 }
 
 /** A conflicting concept, as reported to the caller. */
@@ -302,7 +330,7 @@ export function createTaskResultFields(outcome: Extract<CreateTaskOutcome<unknow
   };
 }
 
-/** How many search hits are rescored, and how many candidates are reported. */
+/** How many search hits (per window: tasks, then all types) are rescored, and how many candidates are reported. */
 const SEARCH_LIMIT = 20;
 const MAX_CANDIDATES = 5;
 const CONTEXT_TYPES = new Set(["feature", "story"]);
@@ -360,7 +388,13 @@ export async function findSimilarTasks<T>(
   exclude: ReadonlySet<string> = new Set(),
 ): Promise<{ candidates: TaskGuardCandidate[]; context: TaskGuardCandidate[] }> {
   const query = taskGuardQuery(req.title, req.body);
-  const hits = await host.search(query, SEARCH_LIMIT);
+  // Tasks get their own window: in a large vault, notes of other types that
+  // share the words would otherwise fill the top hits. The unfiltered window
+  // still supplies the feature/story context.
+  const hits = [
+    ...(await host.search(query, SEARCH_LIMIT, "task")),
+    ...(await host.search(query, SEARCH_LIMIT)),
+  ];
   const records: TaskGuardRecord[] = [];
   const seen = new Set<string>();
   for (const { id } of hits) {
@@ -525,6 +559,8 @@ export function planDuplicateReport(
  *    host's `allowOrphan`, admin / migration, creates it unlinked, flagged).
  * 5. Commit insert-only; with `force` under a unique id and `related_to` the
  *    conflicts. Losing a race at commit is the same `exists` refusal.
+ * Steps 2–5 run inside `host.serialize` when the host provides it, so
+ * simultaneous near-duplicates (different slugs) are checked one at a time.
  */
 export async function runCreateTask<T>(
   req: CreateTaskRequest,
@@ -568,6 +604,22 @@ export async function runCreateTask<T>(
   const baseId = slugify(title);
   if (!baseId) return { ok: false, invalid: `could not derive an id from title: ${quoted(req.title)}`, status: 400 };
 
+  // 2–5 run with no other create of this vault in between (host.serialize).
+  const create = () => checkAndCreate(req, host, settings, title, body, links, baseId, opts.allowOrphan === true);
+  return host.serialize ? host.serialize(create) : create();
+}
+
+/** Steps 2–5 of {@link runCreateTask}: the exists, similarity and link checks and the insert-only commit. */
+async function checkAndCreate<T>(
+  req: CreateTaskRequest,
+  host: TaskGuardHost<T>,
+  settings: TaskGuardSettings,
+  title: string,
+  body: string,
+  links: Record<string, string[]>,
+  baseId: string,
+  allowOrphan: boolean,
+): Promise<CreateTaskOutcome<T>> {
   // 2. Never overwrite.
   const existing = await host.get(baseId);
   if (existing && !req.force) return { ok: false, conflict: existsConflict(existing) };
@@ -608,7 +660,7 @@ export async function runCreateTask<T>(
       autoLinked = { id: pick.id, relation: pick.relation };
       // Added to the caller's links (pending targets are kept), never replacing them.
       relations = mergeRelations(relations, { [pick.relation]: [pick.id] });
-    } else if (opts.allowOrphan) {
+    } else if (allowOrphan) {
       unlinked = true;
     } else {
       return { ok: false, conflict: unlinkedConflict(suggestions) };

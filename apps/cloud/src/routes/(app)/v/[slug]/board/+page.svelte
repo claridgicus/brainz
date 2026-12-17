@@ -103,11 +103,17 @@
 	/** Whether the pile (and graph) must include done tasks right now. */
 	const needDone = $derived(showDone || groupBy === "epic");
 	const columns = $derived(visibleStatuses(showDone));
+	/** The filter's "now", re-read every minute so the cutoff doesn't go stale (Date.now() alone isn't reactive). */
+	let clockNow = $state(Date.now());
+	onMount(() => {
+		const tick = setInterval(() => (clockNow = Date.now()), 60_000);
+		return () => clearInterval(tick);
+	});
 	// "Show orphans" (SPEC.md "Orphan guard"): only tasks linked to nothing.
 	let showOrphans = $state(false);
 	const shown = $derived.by((): TaskMeta[] =>
 		orphanTasks(scopeTasks(tasks, graph, scope), graph, showOrphans).filter(
-			notAccessedFilter(notAccessedDays, Date.now()),
+			notAccessedFilter(notAccessedDays, notAccessedDays === null ? 0 : clockNow),
 		),
 	);
 	/** The cards on screen (the count): done ones only with "Show done". */

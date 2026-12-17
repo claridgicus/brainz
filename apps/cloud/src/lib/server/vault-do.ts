@@ -48,6 +48,7 @@ import {
   feedLimit,
   laneStateTags,
   normalizeLane,
+  scopeAncestors,
   selectFeedPage,
   taskFeedFilter,
   DECISION_TYPES,
@@ -111,6 +112,7 @@ import {
   normalizeTaskGuardSettings,
   patchTaskGuardSettings,
   runCreateTask,
+  createSerialQueue,
   patchDreamSettings,
   packVector,
   planDeep,
@@ -2122,8 +2124,8 @@ export class VaultDO {
       {
         get: (id) => this.#guardRecord(id),
         isEmpty: () => this.#orphanView().conceptCount() === 0,
-        search: async (query, limit) =>
-          (await this.#searchWith({ query, limit }, memo)).hits.map((h) => ({ id: h.id })),
+        search: async (query, limit, type) =>
+          (await this.#searchWith({ query, limit, ...(type ? { type: type as ConceptType } : {}) }, memo)).hits.map((h) => ({ id: h.id })),
         cosine: (text, ids) => this.#cosineTo(text, ids, memo),
         commitCreate: async (base, fields, { unique }) => {
           const title = fields.title.trim();
@@ -2187,6 +2189,7 @@ export class VaultDO {
           }
           throw new ConflictError(`task "${id}" kept changing while a report was merged into it; retry`);
         },
+        serialize: this.#createQueue,
       },
       { settings: this.taskGuardSettings() },
     );
@@ -2194,6 +2197,14 @@ export class VaultDO {
     if (outcome.ok && outcome.unlinked) console.warn(`brainz: create_task forced an unlinked task: ${outcome.task.id}`);
     return outcome;
   }
+
+  /**
+   * create_task's check-and-commit, one at a time per vault (engine
+   * TaskGuardHost.serialize). The DO is the only writer of its vault, so two
+   * near-duplicates sent at once are refused `similar` like ones sent in
+   * turn; the cost is that creates queue behind each other's search + embed.
+   */
+  #createQueue = createSerialQueue();
 
   /** Re-embed a stored concept when its content changed; failures never fail the write. */
   async #embedIfChanged(id: string): Promise<void> {
@@ -2321,16 +2332,16 @@ export class VaultDO {
 
     let hits: InternalHit[];
     if (mode === "keyword") {
-      hits = this.#keywordSearch(query, fetchN);
+      hits = this.#keywordSearch(query, fetchN, opts.type);
     } else {
-      const semantic = await this.#semanticSearch(query, fetchN, memo);
+      const semantic = await this.#semanticSearch(query, fetchN, memo, opts.type);
       if (semantic === null) {
         // Embeddings unavailable: hybrid/semantic silently fall back to keyword.
-        hits = this.#keywordSearch(query, fetchN);
+        hits = this.#keywordSearch(query, fetchN, opts.type);
       } else if (mode === "semantic") {
         hits = semantic;
       } else {
-        hits = rrfFuse(this.#keywordSearch(query, fetchN), semantic, (h) => h.meta.id).map(
+        hits = rrfFuse(this.#keywordSearch(query, fetchN, opts.type), semantic, (h) => h.meta.id).map(
           (e) => ({ ...e.item, score: e.score }),
         );
       }
@@ -2363,22 +2374,37 @@ export class VaultDO {
     };
   }
 
-  #keywordSearch(query: string, limit: number): InternalHit[] {
+  /**
+   * `type` filters inside the query (not after the top `limit`), so hits of
+   * other types can't crowd the wanted ones out of the window.
+   */
+  #keywordSearch(query: string, limit: number, type?: string): InternalHit[] {
     const terms = tokenize(query);
     if (terms.length === 0) return [];
     if (this.#fts) {
       const ftsQuery = terms.map((t) => `"${t.replace(/"/g, "")}"`).join(" OR ");
       try {
-        const rows = this.#sql
-          .exec<{ rowid: number; rank: number; snip: string | null }>(
-            `SELECT rowid, bm25(concept_fts) AS rank,
-                    snippet(concept_fts, 1, '', '', '…', 16) AS snip
-             FROM concept_fts WHERE concept_fts MATCH ?
-             ORDER BY rank LIMIT ?`,
-            ftsQuery,
-            limit,
-          )
-          .toArray();
+        const rows = (
+          type
+            ? this.#sql.exec<{ rowid: number; rank: number; snip: string | null }>(
+                `SELECT concept_fts.rowid AS rowid, bm25(concept_fts) AS rank,
+                        snippet(concept_fts, 1, '', '', '…', 16) AS snip
+                 FROM concept_fts JOIN concept ON concept.rowid = concept_fts.rowid
+                 WHERE concept_fts MATCH ? AND concept.type = ?
+                 ORDER BY rank LIMIT ?`,
+                ftsQuery,
+                type,
+                limit,
+              )
+            : this.#sql.exec<{ rowid: number; rank: number; snip: string | null }>(
+                `SELECT rowid, bm25(concept_fts) AS rank,
+                        snippet(concept_fts, 1, '', '', '…', 16) AS snip
+                 FROM concept_fts WHERE concept_fts MATCH ?
+                 ORDER BY rank LIMIT ?`,
+                ftsQuery,
+                limit,
+              )
+        ).toArray();
         const hits: InternalHit[] = [];
         for (const row of rows) {
           const crow = this.#sql
@@ -2396,7 +2422,11 @@ export class VaultDO {
         // Fall through to the token scorer on any FTS error.
       }
     }
-    const rows = this.#sql.exec<ConceptRow>(`SELECT * FROM concept`).toArray();
+    const rows = (
+      type
+        ? this.#sql.exec<ConceptRow>(`SELECT * FROM concept WHERE type = ?`, type)
+        : this.#sql.exec<ConceptRow>(`SELECT * FROM concept`)
+    ).toArray();
     const scored: InternalHit[] = [];
     for (const row of rows) {
       const tags = JSON.parse(row.tags_json) as string[];
@@ -2417,14 +2447,19 @@ export class VaultDO {
     query: string,
     limit: number,
     memo?: Map<string, Float32Array | null>,
+    type?: string,
   ): Promise<InternalHit[] | null> {
     const queryVec = await this.#embedQuery(query, memo);
     if (!queryVec) return null;
-    const rows = this.#sql
-      .exec<{ concept_id: string; vector: ArrayBuffer }>(
-        `SELECT concept_id, vector FROM embedding`,
-      )
-      .toArray();
+    const rows = (
+      type
+        ? this.#sql.exec<{ concept_id: string; vector: ArrayBuffer }>(
+            `SELECT embedding.concept_id AS concept_id, embedding.vector AS vector
+             FROM embedding JOIN concept ON concept.id = embedding.concept_id WHERE concept.type = ?`,
+            type,
+          )
+        : this.#sql.exec<{ concept_id: string; vector: ArrayBuffer }>(`SELECT concept_id, vector FROM embedding`)
+    ).toArray();
     const scored: { id: string; score: number }[] = rows.map((row) => ({
       id: row.concept_id,
       score: cosineSim(queryVec, unpackVector(row.vector)),
@@ -3396,6 +3431,12 @@ export class VaultDO {
     if (f.change !== undefined) data.change = f.change;
     if (f.via !== undefined) data.via = f.via;
     if (f.lane !== undefined) data.lane = f.lane;
+    // A membership change remembers what its scope sat inside, so an
+    // epic-filtered feed keeps it after the scope moves (SPEC.md "Task event feed").
+    if ((e.kind === "scope_added" || e.kind === "scope_removed") && e.scope && !e.scope.startsWith("tag:")) {
+      const within = this.#scopeAncestors(e.scope);
+      if (within.length > 0) data.within = within;
+    }
     this.#sql.exec(
       `INSERT INTO task_event (at, task, kind, by, scope, points, backfilled, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       e.at,
@@ -3407,6 +3448,32 @@ export class VaultDO {
       e.backfilled ? 1 : null,
       Object.keys(data).length > 0 ? JSON.stringify(data) : null,
     );
+  }
+
+  /** engine scopeAncestors over the stored edges, walked one hop at a time (never the whole edge table). */
+  #scopeAncestors(scope: string): string[] {
+    const hops: Edge[] = [];
+    const seen = new Set<string>([scope]);
+    let frontier = [scope];
+    for (let hop = 0; hop < 6 && frontier.length > 0; hop++) {
+      const next: string[] = [];
+      for (const id of frontier) {
+        for (const r of this.#sql
+          .exec<{ to_id: string; relation: string }>(
+            `SELECT to_id, relation FROM edge WHERE from_id = ? AND relation IN ('part_of', 'realizes')`,
+            id,
+          )
+          .toArray()) {
+          hops.push({ from: id, to: r.to_id, relation: r.relation });
+          if (!seen.has(r.to_id)) {
+            seen.add(r.to_id);
+            next.push(r.to_id);
+          }
+        }
+      }
+      frontier = next;
+    }
+    return scopeAncestors(scope, hops);
   }
 
   #recordTaskDiff(before: TaskState | null, after: TaskState | null, at: string): void {
@@ -3461,22 +3528,30 @@ export class VaultDO {
    * head. An unknown `epic` ⇒ 404.
    */
   taskFeed(opts: TaskFeedOptions = {}): TaskFeedResult {
-    const bounds = this.#sql
-      .exec<{ lo: number | null; hi: number | null }>(`SELECT MIN(seq) AS lo, MAX(seq) AS hi FROM task_event`)
-      .toArray()[0];
-    const hi = Number(bounds?.hi ?? 0);
-    const lo = bounds?.lo === null || bounds?.lo === undefined ? hi + 1 : Number(bounds.lo);
+    // Bounded per poll: two rowid (seq) lookups, never a scan of the log
+    // (a combined MIN/MAX can't use the index for both), and the graph is
+    // read only when a filter needs it.
+    const edgeSeq = (dir: "ASC" | "DESC"): number | null => {
+      const r = this.#sql
+        .exec<{ seq: number }>(`SELECT seq FROM task_event ORDER BY seq ${dir} LIMIT 1`)
+        .toArray()[0];
+      return r ? Number(r.seq) : null;
+    };
+    const hi = edgeSeq("DESC") ?? 0;
+    const lo = edgeSeq("ASC") ?? hi + 1;
     const head = encodeFeedCursor({ store: "do", pos: hi });
-    let match: (e: TaskFeedEvent) => boolean;
-    try {
-      const concepts = this.#sql
-        .exec<{ id: string; tags_json: string }>(`SELECT id, tags_json FROM concept`)
-        .toArray()
-        .map((r) => ({ id: r.id, tags: JSON.parse(r.tags_json) as string[] }));
-      match = taskFeedFilter(opts, concepts, this.#edges());
-    } catch (err) {
-      if (err instanceof UnknownScopeError) throw new NotFoundError(err.message);
-      throw err;
+    let match: (e: TaskFeedEvent, within?: readonly string[]) => boolean = () => true;
+    if ((opts.tags ?? []).some((t) => t.length > 0) || opts.epic) {
+      try {
+        const concepts = this.#sql
+          .exec<{ id: string; tags_json: string }>(`SELECT id, tags_json FROM concept`)
+          .toArray()
+          .map((r) => ({ id: r.id, tags: JSON.parse(r.tags_json) as string[] }));
+        match = taskFeedFilter(opts, concepts, opts.epic ? this.#edges() : []);
+      } catch (err) {
+        if (err instanceof UnknownScopeError) throw new NotFoundError(err.message);
+        throw err;
+      }
     }
     if (opts.since === "now") return { events: [], cursor: head, hasMore: false };
     let from = 0;
@@ -3513,10 +3588,12 @@ export class VaultDO {
       if (r.kind === "estimated") e.points = r.points === null ? null : Number(r.points);
       if (r.backfilled) e.backfilled = true;
       let hidden = false;
+      let within: string[] | undefined;
       if (r.data) {
         try {
-          const d = JSON.parse(r.data) as Partial<TaskFeedEvent> & { reconciled?: boolean };
+          const d = JSON.parse(r.data) as Partial<TaskFeedEvent> & { reconciled?: boolean; within?: unknown };
           hidden = d.reconciled === true;
+          if (Array.isArray(d.within)) within = d.within.map(String);
           if (Array.isArray(d.fields)) e.fields = d.fields.map(String);
           if (typeof d.concept === "string") e.concept = d.concept;
           if (typeof d.change === "string") e.change = d.change;
@@ -3528,7 +3605,7 @@ export class VaultDO {
       } else if (r.kind === "lane") {
         e.lane = null;
       }
-      return { pos: Number(r.seq), event: e, ...(hidden ? { hidden: true } : {}) };
+      return { pos: Number(r.seq), event: e, ...(hidden ? { hidden: true } : {}), ...(within ? { within } : {}) };
     });
     const page = selectFeedPage(entries, feedLimit(opts.limit), match);
     return {
