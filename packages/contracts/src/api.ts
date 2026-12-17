@@ -364,7 +364,7 @@ export { burndownQuerySchema, burndownResultSchema as burndownResponseSchema } f
 // ----------------------------------------------------------------- api keys
 
 /**
- * A vault key's data-plane role (contracts 40). Keys minted in the dashboard
+ * A vault key's data-plane role (contracts 41). Keys minted in the dashboard
  * are `editor`; a service key may mint `viewer` (read tools only) or `editor`
  * keys (SPEC-CLOUD.md "Service provisioning").
  */
@@ -378,7 +378,7 @@ export const apiKeySchema = z.object({
   keyPrefix: z.string(),
   createdAt: z.string(),
   lastUsedAt: z.string().nullable(),
-  /** The key's data-plane role (contracts 40; absent from older servers = editor). */
+  /** The key's data-plane role (contracts 41; absent from older servers = editor). */
   role: apiKeyRoleSchema.optional(),
 });
 export type ApiKey = z.infer<typeof apiKeySchema>;
@@ -407,7 +407,7 @@ export const apiKeySelfResponseSchema = z
 /** GET .../keys response — never includes plaintext keys. */
 export const apiKeyListResponseSchema = z.object({ keys: z.array(apiKeySchema) });
 
-// ------------------------------------------------ service provisioning (40)
+// ------------------------------------------------ service provisioning (41)
 
 /**
  * Account-level service keys (`bzs_…`, SPEC-CLOUD.md "Service provisioning"):
