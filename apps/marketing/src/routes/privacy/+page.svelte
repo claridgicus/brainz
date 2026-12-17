@@ -1,7 +1,7 @@
 <script lang="ts">
 	import Seo from "$lib/components/Seo.svelte";
 	import LegalPage from "$lib/components/LegalPage.svelte";
-	import { SUPPORT_EMAIL } from "$lib/links";
+	import { APP_URL, SUPPORT_EMAIL } from "$lib/links";
 
 	// Approved by James 2026-10-28; "Last access" approved 2026-12-14. Every statement here is drawn from what
 	// apps/cloud actually stores and sends — change the code, change this page.
@@ -12,7 +12,7 @@
 
 <Seo {title} {description} path="/privacy" type="article" />
 
-<LegalPage heading="Privacy Policy" updated="14 December 2026">
+<LegalPage heading="Privacy Policy" updated="17 December 2026">
 	<p>
 		Brainz is a hosted knowledge graph for AI agents, run by Plutocracy Pty Ltd ("Brownmatter",
 		"we"). This policy covers <code>brainz.brownmatter.ai</code> (the dashboard, REST API and the
@@ -170,8 +170,8 @@
 		</li>
 		<li>
 			Connected apps: authorization codes expire after 5 minutes, access tokens after 1 hour
-			and refresh tokens after 30 days without use. A connection stops working when the app
-			revokes it, when a refresh token is reused, when you lose access to a vault it covers,
+			and refresh tokens after 30 days without use. A connection stops working when you revoke
+			it on your account page, when the app revokes it, when a refresh token is reused, when you lose access to a vault it covers,
 			or when the vault or your account is deleted, which also deletes its connection records,
 			codes and tokens. Once a day we delete authorization codes a day after they expire,
 			expired tokens, and the tokens of a revoked connection. A revoked connection's record is
@@ -191,8 +191,10 @@
 	<h2 id="your-choices">Your choices</h2>
 	<p>
 		You can read and export your vaults through the dashboard, REST API or MCP tools, change
-		them at any time, and delete any vault you own from its settings. To disconnect an app,
-		remove the connector in that app; if you want us to revoke a connection for you, email us.
+		them at any time, and delete any vault you own from its settings. To disconnect an app such
+		as Claude or ChatGPT, revoke it under Connected apps on your <a
+		href="{APP_URL}/account">account page</a> (or in a vault's settings):
+		its tokens stop working at once. You can also remove the connector in that app.
 		There is no self-serve account deletion yet: email <a
 		href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a> from your account's address and we will
 		delete your account and every vault you own within 30 days. You can also ask us what we hold
@@ -215,6 +217,10 @@
 		above.
 	</p>
 	<ul>
+		<li>
+			<strong>17 December 2026:</strong> you can now see the apps connected to your account and
+			revoke them yourself on your account page.
+		</li>
 		<li>
 			<strong>29 October 2026:</strong> expired and revoked connected-app codes, tokens and
 			connection records are now deleted automatically.

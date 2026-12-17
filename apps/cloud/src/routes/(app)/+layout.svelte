@@ -79,6 +79,11 @@
 		{/if}
 		<div class="right">
 			<a href="https://brownmatter.ai/support" class="support" rel="noopener">Support</a>
+			<a
+				href="/account"
+				class="support"
+				aria-current={page.url.pathname === "/account" ? "page" : undefined}>Account</a
+			>
 			<span class="who" title={data.user.email}>{data.user.email}</span>
 			<ThemeToggle />
 			<button type="button" class="out" onclick={signOut} disabled={signingOut}>Sign out</button>

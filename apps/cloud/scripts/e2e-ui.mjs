@@ -1156,10 +1156,63 @@ async function consentJourney() {
       body: new URLSearchParams({ grant_type: "authorization_code", code: code ?? "", code_verifier: verifier, redirect_uri: redirectUri, client_id: clientId }).toString(),
     });
     step("browser: that code exchanges for tokens", token.status === 200, `status ${token.status}`);
+    await connectedAppsSteps(clientId, (await token.json().catch(() => ({}))) ?? {});
   } finally {
     callbacks.close();
     if (hasAgentBrowser()) spawnSync(AGENT_BROWSER, ["--session", "brainz-e2e-ui", "close"]);
   }
+}
+
+/**
+ * Connected apps (SPEC-CLOUD "Connected apps"): the grant just made is listed
+ * over REST and on /account; Revoke there kills its tokens at once.
+ */
+async function connectedAppsSteps(clientId, tokens) {
+  const listed = await api("GET", "/api/account/connected-apps");
+  const app = listed.json?.apps?.find((a) => a.clientName === "E2E UI app");
+  step(
+    "connected apps: the new grant is listed with its vault and last refresh",
+    listed.status === 200 && !!app && app.vaults.length === 1 && app.lastRefreshAt !== null,
+    `status ${listed.status}, ${JSON.stringify(app ?? listed.json).slice(0, 200)}`,
+  );
+  const anon = await api("GET", "/api/account/connected-apps", { cookie: false });
+  step("connected apps: no session → 401", anon.status === 401, `status ${anon.status}`);
+  if (!app) return;
+
+  agentBrowser(["open", `${BASE}/account`]);
+  const ready = await browserUntil(
+    `!!document.querySelector('main[data-hydrated="true"] [data-testid="connected-apps"]') && document.querySelector('[data-testid="connected-apps"]').textContent.includes("E2E UI app")`,
+  );
+  step("browser: /account lists the connected app", ready !== null, ready === null ? browserDiagnostics() : "");
+  agentBrowser(["click", `[data-testid="connected-apps"] button[aria-label="Revoke E2E UI app"]`]);
+  const gone = await browserUntil(
+    `!document.querySelector('[data-testid="connected-apps"]').textContent.includes("E2E UI app") && !!document.querySelector('[data-testid="connected-apps"] [role="status"]')`,
+  );
+  step("browser: Revoke removes the app from /account", gone !== null, gone === null ? browserDiagnostics() : "");
+
+  const refresh = await fetch(`${BASE}/oauth/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: tokens.refresh_token ?? "", client_id: clientId }).toString(),
+  });
+  const refreshBody = await refresh.json().catch(() => ({}));
+  step(
+    "connected apps: a revoked grant's refresh token → invalid_grant",
+    refresh.status === 400 && refreshBody.error === "invalid_grant",
+    `status ${refresh.status} ${JSON.stringify(refreshBody).slice(0, 120)}`,
+  );
+  const mcp = await fetch(`${BASE}/mcp`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${tokens.access_token ?? ""}`,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+  });
+  step("connected apps: a revoked grant's access token → 401 on /mcp", mcp.status === 401, `status ${mcp.status}`);
+  const again = await api("DELETE", `/api/account/connected-apps/${encodeURIComponent(app.id)}`);
+  step("connected apps: revoking again → 404", again.status === 404, `status ${again.status}`);
 }
 
 // ----------------------------------------------------------------------- go

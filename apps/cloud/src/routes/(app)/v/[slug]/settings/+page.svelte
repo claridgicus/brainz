@@ -4,6 +4,7 @@
 		AccountDreaming,
 		ApiKey,
 		ConceptTypeEntry,
+		ConnectedApp,
 		DreamSettingsWire,
 		VaultDreaming,
 		VaultInvite,
@@ -11,6 +12,7 @@
 		VaultRole,
 	} from "@brainz/contracts";
 	import { ApiError, createApi, roleOf } from "$lib/api";
+	import ConnectedAppList from "$lib/components/ConnectedAppList.svelte";
 	import CopyButton from "$lib/components/CopyButton.svelte";
 	import Modal from "$lib/components/Modal.svelte";
 	import { paintColor } from "$lib/graph-data";
@@ -326,6 +328,31 @@
 			revokeError = errMsg(err, "Failed to revoke key.");
 		} finally {
 			revoking = false;
+		}
+	}
+
+	// --------------------------------------------------------- connected apps
+	// The caller's own OAuth grants that cover this vault (the full list is on
+	// /account). Revoking is per grant, so it also ends the app's access to the
+	// grant's other vaults.
+	// svelte-ignore state_referenced_locally
+	let connectedApps = $state<ConnectedApp[] | null>(data.connectedApps);
+	const appsHere = $derived(
+		(connectedApps ?? []).filter((a) => a.vaults.some((v) => v.id === vault.id)),
+	);
+	let appBusyId = $state<string | null>(null);
+	let appError = $state<string | null>(null);
+
+	async function revokeApp(app: ConnectedApp) {
+		appBusyId = app.id;
+		appError = null;
+		try {
+			await api.revokeConnectedApp(app.id);
+			connectedApps = (connectedApps ?? []).filter((a) => a.id !== app.id);
+		} catch (err) {
+			appError = errMsg(err, "Failed to revoke the app.");
+		} finally {
+			appBusyId = null;
 		}
 	}
 
@@ -1306,6 +1333,37 @@
 			approving the emailed claim link. Clients that support MCP OAuth (Claude, ChatGPT, Claude
 			Code) can instead connect to <code>{MCP_URL}</code> with no header and sign in.
 		</p>
+	</section>
+
+	<!-- ----------------------------------------------------- connected apps -->
+	<section class="card" data-testid="vault-connected-apps">
+		<h2>Your connected apps</h2>
+		<p class="muted">
+			Apps you signed in to Brainz over MCP OAuth that can reach this vault. Revoking one signs it out
+			of every vault it covers. Everything you've connected is on your
+			<a href="/account">account page</a>.
+		</p>
+		{#if connectedApps === null}
+			<p class="error-text" role="alert">Couldn't load your connected apps.</p>
+		{:else if appsHere.length === 0}
+			<p class="muted">None of your connected apps can reach this vault.</p>
+		{:else}
+			<ConnectedAppList apps={appsHere}>
+				{#snippet action(app)}
+					<button
+						type="button"
+						class="btn btn-danger btn-sm"
+						aria-label="Revoke {app.clientName}"
+						disabled={appBusyId !== null}
+						onclick={() => revokeApp(app)}
+					>
+						{#if appBusyId === app.id}<span class="spinner"></span>{/if}
+						Revoke
+					</button>
+				{/snippet}
+			</ConnectedAppList>
+		{/if}
+		{#if appError}<p class="error-text" role="alert">{appError}</p>{/if}
 	</section>
 
 	{#if isOwner}
