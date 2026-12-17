@@ -52,10 +52,13 @@ import {
   toolConceptMetaSchema,
   upsertConceptInputSchema,
   vaultStatsOutputSchema,
+  connectedAppsResponseSchema,
 } from "../src/index.js";
 
 describe("CONTRACTS_VERSION", () => {
-  it('is "38"', () => {
+  it('is "39"', () => {
+    // 39: connected apps — `connectedAppSchema` / `connectedAppsResponseSchema`
+    //     for GET /api/account/connected-apps (a user's OAuth grants).
     // 38: task workflows — concept meta gains `state` / `refs` (taskRefSchema);
     //     upsert_concept / create_task gain state / refs; list_tasks gains a
     //     `state` filter and returns the vault's `workflow`; new
@@ -169,7 +172,24 @@ describe("CONTRACTS_VERSION", () => {
     //     MCP tool (remove a concept + its edges; idempotent no-op on missing id).
     // 8: Wave M — vault membership & email invites (role on vault shapes,
     //    member/invite schemas + endpoints).
-    expect(CONTRACTS_VERSION).toBe("38");
+    expect(CONTRACTS_VERSION).toBe("39");
+  });
+});
+
+describe("connectedAppsResponseSchema", () => {
+  const app = {
+    id: "g1",
+    clientName: "Claude",
+    clientKind: "dcr",
+    vaultScope: "all",
+    vaults: [{ id: "v1", slug: "alpha", name: "Alpha" }],
+    createdAt: "2026-12-17T00:00:00.000Z",
+    lastRefreshAt: null,
+  };
+  it("accepts a grant and rejects unknown fields or scopes", () => {
+    expect(connectedAppsResponseSchema.safeParse({ apps: [app] }).success).toBe(true);
+    expect(connectedAppsResponseSchema.safeParse({ apps: [{ ...app, secret: "x" }] }).success).toBe(false);
+    expect(connectedAppsResponseSchema.safeParse({ apps: [{ ...app, vaultScope: "some" }] }).success).toBe(false);
   });
 });
 

@@ -30,6 +30,7 @@ import {
   type OAuthProtectedResourceMetadata,
   type OAuthTokenEndpointAuthMethod,
   type OAuthTokenResponse,
+  type ConnectedApp,
   type VaultRole,
 } from "@brainz/contracts";
 import { hashApiKey as sha256Hex } from "./api-keys";
@@ -1363,6 +1364,91 @@ export async function handleRevokeRequest(
     const e = err instanceof OAuthError ? err : new OAuthError("server_error", "revocation failed", 500);
     return { status: e.status, body: e.body(), headers: NO_STORE };
   }
+}
+
+// --------------------------------------------------------- connected apps
+
+/** The name a connected app is listed under: the DCR `client_name`, else the CIMD URL's host. */
+export function connectedAppName(clientId: string, dcrName: string | null): string {
+  if (!clientId.startsWith(CLIENT_ID_PREFIX)) {
+    try {
+      return new URL(clientId).host;
+    } catch {
+      return clientId;
+    }
+  }
+  return dcrName || "An unnamed application";
+}
+
+/**
+ * The user's live connections (SPEC-CLOUD "Connected apps"): unrevoked grants
+ * that still hold an unexpired, unrevoked token, newest first, each with the
+ * vaults it covers right now. A grant whose every token has lapsed can't be
+ * used any more and is left to the daily purge.
+ */
+export async function listConnectedApps(db: OAuthDb, userId: string, now: Date): Promise<ConnectedApp[]> {
+  const row = await db
+    .prepare(
+      `SELECT json_group_array(json_object(
+                'id', id, 'client_id', client_id, 'client_name', client_name, 'vault_id', vault_id,
+                'vault_scope', vault_scope, 'created_at', created_at, 'last_refresh_at', last_refresh_at)) AS grants
+       FROM (
+         SELECT g.id, g.client_id, c.client_name, g.vault_id, g.vault_scope, g.created_at,
+                (SELECT max(t.created_at) FROM oauth_token t WHERE t.grant_id = g.id) AS last_refresh_at
+         FROM oauth_grant g
+         LEFT JOIN oauth_client c ON c.client_id = g.client_id
+         WHERE g.user_id = ? AND g.revoked_at IS NULL
+           AND EXISTS (SELECT 1 FROM oauth_token t
+                       WHERE t.grant_id = g.id AND t.revoked_at IS NULL AND t.expires_at > ?)
+         ORDER BY g.created_at DESC, g.id
+       )`,
+    )
+    .bind(userId, now.getTime())
+    .first<{ grants: string }>();
+  const grants = JSON.parse(row?.grants ?? "[]") as {
+    id: string;
+    client_id: string;
+    client_name: string | null;
+    vault_id: string | null;
+    vault_scope: VaultScope;
+    created_at: number;
+    last_refresh_at: number | null;
+  }[];
+  return Promise.all(
+    grants.map(async (g) => {
+      const vaults = await coveredVaults(db, {
+        id: g.id,
+        userId,
+        vaultScope: g.vault_scope,
+        anchorVaultId: g.vault_id,
+      });
+      return {
+        id: g.id,
+        clientName: connectedAppName(g.client_id, g.client_name),
+        clientKind: g.client_id.startsWith(CLIENT_ID_PREFIX) ? ("dcr" as const) : ("cimd" as const),
+        vaultScope: g.vault_scope,
+        vaults: vaults.map((v) => ({ id: v.id, slug: v.slug, name: v.name })),
+        createdAt: new Date(g.created_at).toISOString(),
+        lastRefreshAt: g.last_refresh_at === null ? null : new Date(g.last_refresh_at).toISOString(),
+      };
+    }),
+  );
+}
+
+/**
+ * The user disconnects an app: revoke one of THEIR unrevoked grants through
+ * the same path as RFC 7009 revocation and refresh reuse, so every access and
+ * refresh token of it stops working at once. False when the grant isn't the
+ * user's or is already revoked (the caller answers 404 either way).
+ */
+export async function revokeConnectedApp(db: OAuthDb, userId: string, grantId: string, now: Date): Promise<boolean> {
+  const row = await db
+    .prepare(`SELECT id FROM oauth_grant WHERE id = ? AND user_id = ? AND revoked_at IS NULL`)
+    .bind(grantId, userId)
+    .first<{ id: string }>();
+  if (!row) return false;
+  await revokeGrant(db, row.id, now);
+  return true;
 }
 
 // ---------------------------------------------------------- /mcp access

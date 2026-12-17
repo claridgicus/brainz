@@ -1,6 +1,7 @@
 import type {
   AccountDreaming,
   ConceptTypeEntry,
+  ConnectedApp,
   VaultDreaming,
   VaultInvite,
   VaultMember,
@@ -21,7 +22,9 @@ export const load: PageServerLoad = async ({ fetch, parent }) => {
   // Dreaming is about the signed-in user's own account (BYOK key + spend), so
   // every member sees it; best-effort like the rest. The vault's own dreaming
   // settings + diary are visible to every member (editable by editor+).
-  const [keys, members, invites, publicStatus, types, dreaming, vaultDreaming] = await Promise.all([
+  // Connected apps are the user's own OAuth grants; the page filters them to
+  // this vault (the full list is on /account).
+  const [keys, members, invites, publicStatus, types, dreaming, vaultDreaming, connectedApps] = await Promise.all([
     isOwner ? api.listKeys(vault.id) : Promise.resolve([]),
     api.listMembers(vault.id).catch(() => null as VaultMember[] | null),
     isOwner
@@ -33,6 +36,7 @@ export const load: PageServerLoad = async ({ fetch, parent }) => {
     api.listTypes(vault.id).catch(() => null as ConceptTypeEntry[] | null),
     api.getAccountDreaming().catch(() => null as AccountDreaming | null),
     api.getVaultDreaming(vault.id).catch(() => null as VaultDreaming | null),
+    api.listConnectedApps().catch(() => null as ConnectedApp[] | null),
   ]);
-  return { keys, members, invites, publicStatus, types, dreaming, vaultDreaming };
+  return { keys, members, invites, publicStatus, types, dreaming, vaultDreaming, connectedApps };
 };

@@ -16,6 +16,7 @@ import {
   AuthorizationAlreadyExchangedError,
   authorizationServerMetadata,
   callsGatedTool,
+  connectedAppName,
   createAuthorizationCode,
   fetchClientMetadataDocument,
   handleRevokeRequest,
@@ -24,6 +25,8 @@ import {
   isAnthropicEgress,
   isDirectoryEgress,
   isOpenAiEgress,
+  listConnectedApps,
+  revokeConnectedApp,
   supersedeChildren,
   isCrossSiteFormPost,
   purgeExpiredOAuthState,
@@ -969,6 +972,91 @@ describe("access resolution", () => {
     const res = await handleRevokeRequest(deps, { token: tokens.refresh_token, client_id: client.client_id }, null);
     expect(res.status).toBe(200);
     expect((await resolveAccessToken(d1, tokens.access_token, new Date())).ok).toBe(false);
+  });
+});
+
+describe("connected apps", () => {
+  it("lists the user's live grants with client name, vaults, created and last refresh", async () => {
+    const d1 = setup();
+    d1.db.prepare(`UPDATE vault SET name = 'Alpha' WHERE id = 'v1'`).run();
+    const t0 = new Date(Date.UTC(2026, 11, 1));
+    const { client, tokens } = await connect(d1, t0);
+    let apps = await listConnectedApps(d1, "u1", t0);
+    expect(apps).toHaveLength(1);
+    expect(apps[0]).toMatchObject({
+      clientName: "Claude",
+      clientKind: "dcr",
+      vaultScope: "single",
+      vaults: [{ id: "v1", name: "Alpha" }],
+      createdAt: t0.toISOString(),
+      lastRefreshAt: t0.toISOString(),
+    });
+
+    // A refresh moves "last refresh" to the newest token.
+    const t1 = new Date(t0.getTime() + 2 * 24 * 60 * 60 * 1000);
+    const refresh = await handleTokenRequest(
+      { db: d1, now: t1, fetchImpl: noFetch },
+      { grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: client.client_id },
+      null,
+    );
+    expect(refresh.status).toBe(200);
+    apps = await listConnectedApps(d1, "u1", t1);
+    expect(apps[0]?.lastRefreshAt).toBe(t1.toISOString());
+
+    // Another user sees none of it.
+    expect(await listConnectedApps(d1, "u2", t1)).toEqual([]);
+  });
+
+  it("revoking kills every token at once and drops the app from the list", async () => {
+    const d1 = setup();
+    const now = new Date();
+    const { client, tokens } = await connect(d1, now);
+    const [app] = await listConnectedApps(d1, "u1", now);
+    if (!app) throw new Error("no app");
+
+    // Only the grant's own user can revoke it.
+    expect(await revokeConnectedApp(d1, "u2", app.id, now)).toBe(false);
+    expect((await resolveAccessToken(d1, tokens.access_token, now)).ok).toBe(true);
+
+    expect(await revokeConnectedApp(d1, "u1", app.id, now)).toBe(true);
+    expect((await resolveAccessToken(d1, tokens.access_token, now)).ok).toBe(false);
+    const refresh = await handleTokenRequest(
+      { db: d1, now, fetchImpl: noFetch },
+      { grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: client.client_id },
+      null,
+    );
+    expect(refresh.body).toMatchObject({ error: "invalid_grant" });
+    expect(await listConnectedApps(d1, "u1", now)).toEqual([]);
+    // Already revoked: nothing to do.
+    expect(await revokeConnectedApp(d1, "u1", app.id, now)).toBe(false);
+    expect(await revokeConnectedApp(d1, "u1", "no-such-grant", now)).toBe(false);
+  });
+
+  it("hides grants whose every token has lapsed", async () => {
+    const d1 = setup();
+    const now = new Date();
+    await connect(d1, now);
+    const afterRefreshTtl = new Date(now.getTime() + 31 * 24 * 60 * 60 * 1000);
+    expect(await listConnectedApps(d1, "u1", afterRefreshTtl)).toEqual([]);
+  });
+
+  it("lists an all-vaults grant with the user's current vaults", async () => {
+    const d1 = setup();
+    d1.db
+      .prepare(`INSERT INTO vault (id, owner_id, slug, name, created_at) VALUES (?, ?, ?, ?, ?)`)
+      .run("v3", "u1", "gamma", "Gamma", Date.now());
+    addMember(d1, "v3", "u1", "owner");
+    const now = new Date();
+    await connect(d1, now, { selection: { all: true, vaultIds: [] }, anchorVaultId: "v1" });
+    const [app] = await listConnectedApps(d1, "u1", now);
+    expect(app?.vaultScope).toBe("all");
+    expect(app?.vaults.map((v) => v.id).sort()).toEqual(["v1", "v3"]);
+  });
+
+  it("names DCR clients by client_name and CIMD clients by host", () => {
+    expect(connectedAppName("bzc_abc", "ChatGPT")).toBe("ChatGPT");
+    expect(connectedAppName("bzc_abc", null)).toBe("An unnamed application");
+    expect(connectedAppName("https://claude.ai/oauth/mcp-client.json", null)).toBe("claude.ai");
   });
 });
 

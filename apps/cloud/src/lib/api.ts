@@ -7,6 +7,7 @@
 import type { z } from "zod";
 import {
   accountDreamingSchema,
+  connectedAppsResponseSchema,
   prefResponseSchema,
   prefsResponseSchema,
   apiConceptSchema,
@@ -43,6 +44,7 @@ import {
   vaultMemberSchema,
   vaultSchema,
   type AccountDreaming,
+  type ConnectedApp,
   type ApiConcept,
   type ConceptUpsertResponse,
   type ApiKey,
@@ -449,6 +451,16 @@ export function createApi(fetchFn: Fetch) {
     /** Clear one view preference. */
     deletePref(key: string) {
       return request(prefResponseSchema, `/api/prefs/${enc(key)}`, { method: "DELETE" });
+    },
+
+    // ------------------------------------------------- connected apps (OAuth)
+    /** The apps connected to the caller's account over OAuth (live grants, newest first). */
+    async listConnectedApps(): Promise<ConnectedApp[]> {
+      return (await request(connectedAppsResponseSchema, "/api/account/connected-apps")).apps;
+    },
+    /** Disconnect an app: revokes the grant and every token it issued. */
+    async revokeConnectedApp(grantId: string): Promise<void> {
+      await expectNoContent(await fetchFn(`/api/account/connected-apps/${enc(grantId)}`, { method: "DELETE" }));
     },
 
     // ---------------------------------------------- account dreaming / BYOK

@@ -429,6 +429,35 @@ export const llmKeyInfoSchema = z
   .strict();
 export type LlmKeyInfo = z.infer<typeof llmKeyInfoSchema>;
 
+// ------------------------------------------------------- connected apps
+
+/**
+ * One OAuth grant the signed-in user gave an app (SPEC-CLOUD "Connected
+ * apps"). A grant belongs to the user, not to one vault: `vaults` are the
+ * vaults it covers right now (current memberships only); an `all` grant also
+ * covers vaults the user joins later.
+ */
+export const connectedAppSchema = z
+  .object({
+    /** The grant id: DELETE /api/account/connected-apps/:id revokes it. */
+    id: z.string(),
+    /** The DCR `client_name`, or the host of a client ID metadata document URL. Self-asserted. */
+    clientName: z.string(),
+    clientKind: z.enum(["dcr", "cimd"]),
+    vaultScope: z.enum(["single", "selected", "all"]),
+    vaults: z.array(z.object({ id: z.string(), slug: z.string(), name: z.string() }).strict()),
+    /** When the user approved the connection (ISO). */
+    createdAt: z.string(),
+    /** The newest token issue (code exchange or refresh), ISO; null if none is left. */
+    lastRefreshAt: z.string().nullable(),
+  })
+  .strict();
+export type ConnectedApp = z.infer<typeof connectedAppSchema>;
+
+/** GET /api/account/connected-apps — the caller's live grants, newest first. Session only. */
+export const connectedAppsResponseSchema = z.object({ apps: z.array(connectedAppSchema) }).strict();
+export type ConnectedAppsResponse = z.infer<typeof connectedAppsResponseSchema>;
+
 /** GET /api/account/dreaming (and the PUT/DELETE llm-key responses). */
 export const accountDreamingSchema = z
   .object({

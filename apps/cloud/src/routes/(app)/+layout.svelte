@@ -78,7 +78,28 @@
 			</nav>
 		{/if}
 		<div class="right">
-			<a href="https://brownmatter.ai/support" class="support" rel="noopener">Support</a>
+			<!-- On phones Support and Account drop to icons (the label stays for screen readers), so the vault name keeps its room. -->
+			<a href="https://brownmatter.ai/support" class="support" rel="noopener" title="Support">
+				<svg class="ico" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+					<circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5" />
+					<path d="M6.1 6.2a2 2 0 1 1 2.6 1.9c-.5.2-.7.5-.7 1v.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+					<circle cx="8" cy="11.6" r="0.9" fill="currentColor" />
+				</svg>
+				<span class="lbl">Support</span>
+			</a>
+			<a
+				href="/account"
+				class="support"
+				class:on={page.url.pathname === "/account"}
+				title="Account"
+				aria-current={page.url.pathname === "/account" ? "page" : undefined}
+			>
+				<svg class="ico" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+					<circle cx="8" cy="5.2" r="2.9" fill="currentColor" />
+					<path d="M2.4 14.5a5.6 5.6 0 0 1 11.2 0Z" fill="currentColor" />
+				</svg>
+				<span class="lbl">Account</span>
+			</a>
 			<span class="who" title={data.user.email}>{data.user.email}</span>
 			<ThemeToggle />
 			<button type="button" class="out" onclick={signOut} disabled={signingOut}>Sign out</button>
@@ -185,10 +206,23 @@
 		background: transparent;
 		cursor: pointer;
 	}
+	.support {
+		display: inline-flex;
+		align-items: center;
+	}
 	.support:hover,
 	.out:hover:not(:disabled) {
 		background: rgb(17 17 17 / 0.1);
 		text-decoration: none;
+	}
+	/* The current page's header link is marked like the current vault tab. */
+	.support.on,
+	.support.on:hover {
+		background: var(--shell-tab);
+		color: var(--shell-tab-ink);
+	}
+	.ico {
+		display: none;
 	}
 	.out {
 		border-color: var(--shell-ink);
@@ -250,6 +284,17 @@
 		}
 		.right :global(.theme span) {
 			display: none;
+		}
+		.ico {
+			display: block;
+		}
+		.lbl {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+			clip: rect(0 0 0 0);
+			white-space: nowrap;
 		}
 	}
 	/* Narrowest phones: the mark's tile alone carries the brand. */
