@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -22,6 +22,11 @@ import {
 import type { z } from "zod";
 import { runCli } from "../src/program.js";
 import { resolvePackageDir } from "../src/spawn.js";
+
+// These tests make git vaults under the temp dir. When TMPDIR sits inside a
+// git checkout, that checkout must not count as their enclosing repository
+// (brainz and git both honour the ceiling).
+process.env.GIT_CEILING_DIRECTORIES = [tmpdir(), realpathSync(tmpdir())].join(path.delimiter);
 
 const DEMO_VAULT = fileURLToPath(new URL("../../../examples/demo-vault", import.meta.url));
 const DIST_BIN = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
@@ -674,13 +679,33 @@ describe("brainz dream", () => {
   });
 });
 
-describe("brainz task-events (cloud-only for now)", () => {
-  it("exits 1 with a clear not-supported message on a local vault", async () => {
+describe("brainz task-events / migrate", () => {
+  it("exits 1 on a folder vault with how to migrate", async () => {
     const dir = await copyDemoVault();
     const r = await run(["task-events", "--since", "now", "--vault", dir, "--json"]);
     expect(r.code).toBe(1);
-    expect(r.err).toContain("not supported on local vaults yet");
-    expect(r.err).toContain("local-store-design");
+    expect(r.err).toContain("needs a git-backed vault");
+    expect(r.err).toContain("brainz migrate");
+  });
+
+  it("migrates the demo vault to git, then reads the feed", async () => {
+    const dir = await copyDemoVault();
+    const m = await run(["migrate", "--standalone", "--vault", dir, "--json"]);
+    expect(m.code, m.err).toBe(0);
+    const migrated = JSON.parse(m.out);
+    expect(migrated).toMatchObject({ status: "migrated", concepts: 13, edges: 54 });
+    const head = await run(["task-events", "--since", "now", "--vault", dir, "--json"]);
+    expect(head.code, head.err).toBe(0);
+    const { cursor } = JSON.parse(head.out);
+    expect(cursor).toMatch(/^tf2\./);
+    const add = await run(["create-task", "Migrated vaults keep their feed", "--body", "x", "--domain", "auth-system", "--vault", dir]);
+    expect(add.code, add.err).toBe(0);
+    const page = await run(["task-events", "--since", cursor, "--vault", dir, "--json"]);
+    expect(JSON.parse(page.out).events.map((e: { kind: string }) => e.kind)).toContain("created");
+    const human = await run(["task-events", "--vault", dir]);
+    expect(human.out).toContain("cursor tf2.");
+    const again = await run(["migrate", "--vault", dir, "--json"]);
+    expect(JSON.parse(again.out).status).toBe("already");
   });
 });
 

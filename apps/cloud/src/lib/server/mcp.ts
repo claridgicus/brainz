@@ -61,6 +61,10 @@ export function ok(data: unknown): ToolResult {
   return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
 }
 
+/** upsert_concept / PUT concept with `baseCommit` on a cloud vault (contracts 40). */
+export const CLOUD_BASE_COMMIT_UNSUPPORTED =
+  "baseCommit is not supported on cloud vaults yet (it needs the git-backed store); omit it";
+
 export function fail(message: string): ToolResult {
   return { isError: true, content: [{ type: "text", text: `Error: ${message}` }] };
 }
@@ -333,8 +337,12 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
       state,
       refs,
       relations,
+      baseCommit,
     }) =>
       guarded(async () => {
+        // Optimistic concurrency needs commits: local git vaults only until the
+        // VaultDO stores vaults in git (contracts 40).
+        if (baseCommit !== undefined) return fail(CLOUD_BASE_COMMIT_UNSUPPORTED);
         const { concept, warning, suggestedScopes, suggestedLinks, autoLinked } = await vault.upsertConcept({
           state,
           refs,

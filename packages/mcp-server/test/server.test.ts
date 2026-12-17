@@ -693,7 +693,7 @@ describe("task tools", () => {
     expect(viaFeature.type).toBe("task");
   });
 
-  it("task_events / set_lane / clear_lane are cloud-only for now: a clear isError locally", async () => {
+  it("task_events / set_lane / clear_lane need a git-backed vault: a clear isError on a folder vault", async () => {
     for (const [name, args] of [
       ["task_events", { since: "now" }],
       ["set_lane", { id: "x", state: "running" }],
@@ -701,8 +701,8 @@ describe("task tools", () => {
     ] as const) {
       const result = await callTool(name, args);
       expect(result.isError).toBe(true);
-      expect(result.content[0].text).toContain(`${name} is not supported on local vaults yet`);
-      expect(result.content[0].text).toContain("local-store-design");
+      expect(result.content[0].text).toContain(`${name} needs a git-backed vault`);
+      expect(result.content[0].text).toContain("brainz migrate");
     }
   });
 

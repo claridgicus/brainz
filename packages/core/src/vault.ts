@@ -79,6 +79,58 @@ import {
   resolveTaskWrite,
   transitionLifecycle,
   workflowOrDefault,
+  // git-native store (SPEC.md "Vault format")
+  DECISION_TYPES,
+  applyLanePatch,
+  brainzTrailers,
+  canonicalNote,
+  claimHeartbeat,
+  decisionScopeLinks,
+  decodeGitFeedCursor,
+  diffFeedEvents,
+  diffTrees,
+  encodeCommit,
+  encodeGitFeedCursor,
+  fanOutDecisionEvents,
+  feedEditedFields,
+  feedLimit,
+  feedSnapshot,
+  formatCommitMessage,
+  isClaimFresh,
+  isSha,
+  laneStateTags,
+  listFiles,
+  liveTasksInScope,
+  mergeNode,
+  nodePath,
+  normalizeLane,
+  parseNodeDoc,
+  parseTrailers,
+  readCommit,
+  readPath,
+  selectFeedPage,
+  signatureAt,
+  sortTaskEvents,
+  taskFeedFilter,
+  textBlob,
+  updateTree,
+  walkFirstParent,
+  TASK_FEED_MAX_SCAN,
+  UnknownScopeError,
+  type BrainzOp,
+  type Commit,
+  type FeedEntry,
+  type FeedSnapshot,
+  type LaneState,
+  type MergeConflict,
+  type NodeDoc,
+  type PathChange,
+  type ScopeLinkState,
+  type TaskFeedEvent,
+  type TaskFeedOptions,
+  type TaskFeedResult,
+  type TaskLane,
+  type TaskLanePatch,
 } from "@brainz/engine";
 import type {
   BurndownOptions,
@@ -123,8 +175,14 @@ import { watch as chokidarWatch } from "chokidar";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
+import * as os from "node:os";
 import * as path from "node:path";
 import { openDb } from "./db.js";
+import { blobSha } from "./git/fs-objects.js";
+import { acquireLock } from "./git/fs-refs.js";
+import { parseIndex } from "./git/index-file.js";
+import { GitRepo, findGitDirs, ignoredPaths } from "./git/repo.js";
+import { openMetaDb, readLaneMeta, stateGet, stateSet, writeLaneMeta, type LaneMeta } from "./meta-db.js";
 import { serializeDreamConcept, type LocalDreamOp, type LocalDreamRecord } from "./dream.js";
 import { createEmbedder, type Embedder, type EmbeddingConfig } from "./embeddings.js";
 
@@ -143,7 +201,105 @@ interface VaultConfig {
   taskGuard?: Partial<TaskGuardSettings>;
   /** Per-vault task workflow (engine TaskWorkflow; SPEC.md "Task workflows"); absent = open/taken/done. */
   taskWorkflow?: unknown;
+  /** `"git"`: the vault is a git repository and every write is a commit (set by `brainz migrate`). */
+  store?: "git";
+  /** The branch a git vault reads and writes (set by `brainz migrate`). */
+  branch?: string;
   [key: string]: unknown;
+}
+
+/** A git-backed vault's store: the repository, the branch it writes, and the side-metadata db. */
+interface GitStore {
+  repo: GitRepo;
+  branch: string;
+  meta: DatabaseType.Database;
+}
+
+/** A node file as read from a tree. */
+export interface NodeAt {
+  /** Path in the tree (slash-separated, relative to the vault root). */
+  path: string;
+  raw: string;
+  doc: NodeDoc;
+}
+
+/** What a commit's plan reads against: the head it was planned on. */
+interface PlanCtx {
+  head: string | null;
+  tree: string | null;
+  readNode(id: string): Promise<NodeAt | null>;
+  readText(path: string): Promise<string | null>;
+}
+
+/** A planned write: the files it changes and how to read its result once it landed. */
+interface CommitPlan<R> {
+  writes: { path: string; content: string | null }[];
+  op: BrainzOp;
+  actor: string;
+  summary: string;
+  nodes: string[];
+  /** Extra commit trailers (after Brainz's own). */
+  trailers?: [string, string][];
+  done(rev: string | null): R | Promise<R>;
+}
+
+/** A plan that writes nothing (a refusal or a no-op): its result as is. */
+interface NoCommit<R> {
+  result: R;
+}
+
+/** The full state of one node the event derivation diffs (SPEC.md "Task event feed"). */
+interface NodeState {
+  meta: ConceptMeta;
+  edges: Edge[];
+  snap: TaskSnapshot | null;
+  feed: FeedSnapshot | null;
+  scope: ScopeLinkState;
+}
+
+/** A feed event plus whether the feed hides it (reconstructed history). */
+interface DerivedEvent {
+  event: TaskFeedEvent;
+  hidden: boolean;
+}
+
+/** The commit trailer marking `brainz migrate`'s import commit. */
+const IMPORT_TRAILER = "Brainz-Import";
+/** The commit trailer marking a replayed legacy history commit. */
+const HISTORY_TRAILER = "Brainz-History";
+/** Most attempts a write makes when other writers keep moving the branch. */
+const COMMIT_ATTEMPTS = 24;
+
+/** The vault's own config file (committed in a git-backed vault). */
+const CONFIG_FILE = "brainz.config.json";
+
+/** True for a path (relative, slash-separated) that holds a node: a .md file outside dot-dirs and node_modules. */
+export function isNodePath(rel: string): boolean {
+  if (!rel.toLowerCase().endsWith(".md")) return false;
+  return rel.split("/").every((seg) => !seg.startsWith(".") && seg !== "node_modules");
+}
+
+/** A task's lane split into what is committed and what stays host-private (SPEC.md "Lane fields"). */
+function splitLane(lane: TaskLane | undefined): { committed: TaskLane | undefined; meta: LaneMeta } {
+  if (!lane) return { committed: undefined, meta: {} };
+  const { machine, worktree, terminal, updatedAt, ...rest } = lane;
+  return {
+    committed: normalizeLane(rest),
+    meta: {
+      ...(machine ? { machine } : {}),
+      ...(worktree ? { worktree } : {}),
+      ...(terminal ? { terminal } : {}),
+      ...(updatedAt ? { heartbeatAt: updatedAt } : {}),
+    },
+  };
+}
+
+function sameJson(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+}
+
+function ensureNewline(body: string): string {
+  return body.endsWith("\n") ? body : `${body}\n`;
 }
 
 interface ConceptRow {
@@ -168,6 +324,7 @@ interface ConceptRow {
   updated_at: string | null;
   body: string;
   hash: string;
+  lane_json?: string | null;
 }
 
 interface PendingEmbedding {
@@ -195,6 +352,32 @@ export class Vault {
   #closed = false;
   /** In-memory half of the last-accessed throttle (engine AccessThrottle). */
   #accessThrottle = new AccessThrottle();
+  /** Set when the vault is a git repository (config `store: "git"`): every write is a commit. */
+  #git: GitStore | null = null;
+  /** This process holds the working-tree lock (reentrancy guard). */
+  #worktreeBusy = false;
+  /** A sync was asked for while the lock was held here: run it before releasing. */
+  #worktreeAgain = false;
+
+  /** Where side metadata lives: `.brainz/meta.db` in a git vault, the index otherwise. */
+  get #side(): DatabaseType.Database {
+    return this.#git?.meta ?? this.#db;
+  }
+
+  /** True when the vault is backed by git (every write is a commit). */
+  get isGit(): boolean {
+    return this.#git !== null;
+  }
+
+  /** The commit the index reflects (the branch head after the last sync), or null (no git, or no commits). */
+  get rev(): string | null {
+    return this.#git ? this.#gitStateGet("indexed_commit") : null;
+  }
+
+  /** The branch a git vault reads and writes. */
+  get branch(): string | null {
+    return this.#git?.branch ?? null;
+  }
 
   /** "ready" while embeddings are (believed) usable; "unavailable" once the
    * provider is "none", missing, or has failed. Extra field beyond SPEC.md. */
@@ -227,7 +410,7 @@ export class Vault {
 
   /** Open (creating dirs/config if missing) and reindex a vault directory. */
   static async open(dir: string): Promise<Vault> {
-    const abs = path.resolve(dir);
+    let abs = path.resolve(dir);
     await fsp.mkdir(path.join(abs, "concepts"), { recursive: true });
     await fsp.mkdir(path.join(abs, ".brainz"), { recursive: true });
 
@@ -245,8 +428,26 @@ export class Vault {
       await fsp.writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`);
     }
 
+    // A git vault has one spelling: a symlink and the real path index the
+    // same rows (its index stores absolute paths).
+    if (config.store === "git") abs = await fsp.realpath(abs);
     const db = openDb(path.join(abs, ".brainz", "index.db"));
     const vault = new Vault(abs, db, config);
+    if (config.store === "git") {
+      const dirs = findGitDirs(abs);
+      if (!dirs) {
+        db.close();
+        throw new Error(
+          `${abs}: brainz.config.json says "store": "git" but the vault has no .git — restore the repository or remove "store"`,
+        );
+      }
+      const repo = new GitRepo(abs, dirs);
+      vault.#git = {
+        repo,
+        branch: vaultBranch(config, repo),
+        meta: openMetaDb(path.join(abs, ".brainz", "meta.db")),
+      };
+    }
     await vault.reindex();
     return vault;
   }
@@ -256,6 +457,10 @@ export class Vault {
   /** Full rebuild from markdown (source of truth). Unchanged files (by content
    * hash) are skipped; embeddings are only recomputed when the hash changed. */
   async reindex(): Promise<void> {
+    if (this.#git) {
+      await this.#gitRefresh();
+      return;
+    }
     const files = this.#scanMarkdownFiles();
     const pending: PendingEmbedding[] = [];
     const seen = new Set<string>();
@@ -293,21 +498,30 @@ export class Vault {
 
   #indexFile(filePath: string, pending: PendingEmbedding[]): void {
     const raw = fs.readFileSync(filePath, "utf8");
-    const hash = sha256(raw);
+    this.#indexNote(filePath, raw, sha256(raw), pending);
+  }
+
+  /**
+   * Index one note's content under `filePath` (absolute). `hash` identifies
+   * the content: sha256 of the file in a folder vault, the git blob id in a
+   * git vault. Unchanged content (same hash at the same path) is skipped.
+   */
+  #indexNote(filePath: string, raw: string, hash: string, pending: PendingEmbedding[]): void {
     const existing = this.#db
       .prepare("SELECT id, hash FROM concepts WHERE file_path = ?")
       .get(filePath) as { id: string; hash: string } | undefined;
     if (existing && existing.hash === hash) return; // unchanged: skip
 
     const fallbackId = path.basename(filePath).replace(/\.md$/i, "");
-    const { meta, body, wikiLinks, relations } = parseNote(raw, { fallbackId });
+    const { meta, body, wikiLinks, relations, frontmatter } = parseNote(raw, { fallbackId });
     const concept: Concept = { ...meta, filePath, body };
+    const lane = normalizeLane(frontmatter.lane);
     if (existing && existing.id !== concept.id) this.#removeConcept(existing.id);
 
     this.#db
       .prepare(
-        `INSERT INTO concepts (id, title, type, status, product, tags, code_areas, task_status, taken_by, taken_at, done_at, start_date, end_date, estimate, state, refs, file_path, created_at, updated_at, body, hash)
-         VALUES (@id, @title, @type, @status, @product, @tags, @code_areas, @task_status, @taken_by, @taken_at, @done_at, @start_date, @end_date, @estimate, @state, @refs, @file_path, @created_at, @updated_at, @body, @hash)
+        `INSERT INTO concepts (id, title, type, status, product, tags, code_areas, task_status, taken_by, taken_at, done_at, start_date, end_date, estimate, state, refs, file_path, created_at, updated_at, body, hash, lane_json)
+         VALUES (@id, @title, @type, @status, @product, @tags, @code_areas, @task_status, @taken_by, @taken_at, @done_at, @start_date, @end_date, @estimate, @state, @refs, @file_path, @created_at, @updated_at, @body, @hash, @lane_json)
          ON CONFLICT(id) DO UPDATE SET
            title = excluded.title, type = excluded.type, status = excluded.status,
            product = excluded.product, tags = excluded.tags, code_areas = excluded.code_areas,
@@ -318,7 +532,7 @@ export class Vault {
            state = excluded.state, refs = excluded.refs,
            file_path = excluded.file_path,
            created_at = excluded.created_at, updated_at = excluded.updated_at,
-           body = excluded.body, hash = excluded.hash`,
+           body = excluded.body, hash = excluded.hash, lane_json = excluded.lane_json`,
       )
       .run({
         id: concept.id,
@@ -342,6 +556,7 @@ export class Vault {
         updated_at: concept.updatedAt ?? null,
         body: concept.body,
         hash,
+        lane_json: lane ? JSON.stringify(lane) : null,
       });
 
     const { rowid } = this.#db
@@ -383,9 +598,13 @@ export class Vault {
     this.#db.prepare("DELETE FROM concepts WHERE id = ?").run(id);
     this.#db.prepare("DELETE FROM edges WHERE from_id = ?").run(id);
     this.#db.prepare("DELETE FROM embeddings WHERE id = ?").run(id);
-    this.#db.prepare("DELETE FROM concept_access WHERE id = ?").run(id);
-    this.#db.prepare("DELETE FROM decision_ack WHERE task = ?").run(id);
-    this.#accessThrottle.forget(id);
+    // A git vault keeps side metadata across a node's removal: a commit can
+    // move a node (delete + add), and history can bring it back.
+    if (!this.#git) {
+      this.#db.prepare("DELETE FROM concept_access WHERE id = ?").run(id);
+      this.#db.prepare("DELETE FROM decision_ack WHERE task = ?").run(id);
+      this.#accessThrottle.forget(id);
+    }
   }
 
   #scanMarkdownFiles(): string[] {
@@ -581,8 +800,36 @@ export class Vault {
   }
 
   /** Every concept's last access, for bulk reads (one query instead of one per row). */
+  /** The committed lane of an index row (frontmatter `lane`). */
+  #committedLane(row: ConceptRow): TaskLane | undefined {
+    if (!row.lane_json) return undefined;
+    try {
+      return normalizeLane(JSON.parse(row.lane_json));
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * A row's lane as readers see it: the committed lane plus, in a git vault,
+   * the host-private fields and the heartbeat (`updatedAt`) from meta.db.
+   */
+  #rowLane(row: ConceptRow): TaskLane | undefined {
+    const committed = this.#committedLane(row);
+    if (!this.#git) return committed;
+    const meta = readLaneMeta(this.#git.meta, row.id);
+    if (!meta) return committed;
+    return normalizeLane({
+      ...(committed ?? {}),
+      ...(meta.machine ? { machine: meta.machine } : {}),
+      ...(meta.worktree ? { worktree: meta.worktree } : {}),
+      ...(meta.terminal ? { terminal: meta.terminal } : {}),
+      ...(meta.heartbeatAt ? { updatedAt: meta.heartbeatAt } : {}),
+    });
+  }
+
   #accessMap(): Map<string, { at: string; by: string }> {
-    const rows = this.#db.prepare("SELECT id, at, by FROM concept_access").all() as {
+    const rows = this.#side.prepare("SELECT id, at, by FROM concept_access").all() as {
       id: string;
       at: string;
       by: string;
@@ -628,9 +875,11 @@ export class Vault {
     if (row.product !== null) meta.product = row.product;
     if (row.created_at !== null) meta.createdAt = row.created_at;
     if (row.updated_at !== null) meta.updatedAt = row.updated_at;
+    const lane = this.#rowLane(row);
+    if (lane) meta.lane = lane;
     const last = access
       ? access.get(row.id)
-      : (this.#db.prepare("SELECT at, by FROM concept_access WHERE id = ?").get(row.id) as
+      : (this.#side.prepare("SELECT at, by FROM concept_access WHERE id = ?").get(row.id) as
           | { at: string; by: string }
           | undefined);
     if (last) {
@@ -652,8 +901,8 @@ export class Vault {
     const known = accessIds(ids).filter((id) => exists.get(id) !== undefined);
     const due = this.#accessThrottle.take(known, accessor, now.getTime());
     if (due.length === 0) return;
-    const upsert = this.#db.prepare(ACCESS_UPSERT_SQL);
-    this.#db.transaction(() => {
+    const upsert = this.#side.prepare(ACCESS_UPSERT_SQL);
+    this.#side.transaction(() => {
       for (const id of due) upsert.run(...accessUpsertParams(id, now, accessor));
     })();
   }
@@ -755,7 +1004,7 @@ export class Vault {
 
   /** A task's last decision acknowledgement (ack_decisions). */
   decisionAck(taskId: string): { at: string; by: string } | undefined {
-    return this.#db.prepare("SELECT at, by FROM decision_ack WHERE task = ?").get(taskId) as
+    return this.#side.prepare("SELECT at, by FROM decision_ack WHERE task = ?").get(taskId) as
       | { at: string; by: string }
       | undefined;
   }
@@ -794,7 +1043,7 @@ export class Vault {
       throw new Error(meta ? `concept "${taskId}" is not a task` : `no task with id "${taskId}"`);
     }
     const ackedAt = new Date().toISOString();
-    this.#db
+    this.#side
       .prepare(
         `INSERT INTO decision_ack (task, at, by) VALUES (?, ?, ?)
          ON CONFLICT(task) DO UPDATE SET at = excluded.at, by = excluded.by`,
@@ -858,12 +1107,15 @@ export class Vault {
    * suggestion is linked for it, reported as `autoLinked`), and no edit may
    * take the last edge from any concept. A refusal throws an Error whose
    * message is the error line plus the conflict JSON. `allowOrphan` (admin /
-   * migration only, logged) skips the check.
+   * migration only, logged) skips the check. `baseCommit` (git vaults):
+   * the commit the caller read the note at; when the note changed since, the
+   * write 3-way merges onto it instead of overwriting, and overlapping body
+   * edits throw {@link MergeConflictError}.
    */
   async upsertConcept(
-    input: UpsertInput,
+    input: UpsertInput & { baseCommit?: string },
     opts: { allowOrphan?: boolean } & TransitionContext = {},
-  ): Promise<Concept & { autoLinked?: { id: string; relation: string } }> {
+  ): Promise<Concept & { autoLinked?: { id: string; relation: string }; rev?: string }> {
     return this.#serialized(() => this.#upsertConceptLocked(input, opts));
   }
 
@@ -885,13 +1137,15 @@ export class Vault {
   }
 
   async #upsertConceptLocked(
-    input: UpsertInput,
+    input: UpsertInput & { baseCommit?: string },
     opts: { allowOrphan?: boolean } & TransitionContext,
-  ): Promise<Concept & { autoLinked?: { id: string; relation: string } }> {
+  ): Promise<Concept & { autoLinked?: { id: string; relation: string }; rev?: string }> {
     const title = input.title?.trim();
     if (!title) throw new Error("upsertConcept requires a non-empty title");
     const id = input.id?.trim() || slugify(title);
     if (!id) throw new Error(`could not derive an id from title: ${JSON.stringify(input.title)}`);
+    if (this.#git) return this.#gitUpsert(input, id, title, opts);
+    if (input.baseCommit !== undefined) throw new Error(gitStoreRequired("baseCommit"));
 
     const existing = this.getConcept(id);
     let filePath: string;
@@ -974,6 +1228,29 @@ export class Vault {
     from: string;
     to: string;
   }> {
+    // A git vault: the check and the write are one commit planned against the
+    // head, so two processes can't both move a task from the same state.
+    if (this.#git) {
+      return this.#commit(async (ctx) => {
+        const task = this.getConcept(args.id);
+        if (!task) throw new Error(`no task with id "${args.id}"`);
+        if (task.type !== "task") throw new Error(`concept "${args.id}" is not a task`);
+        const wf = this.taskWorkflow();
+        const from = task.state ?? effectiveTaskState(task, wf);
+        const target = checkTransition(wf, from, args.to);
+        const by = args.by?.trim() || "local";
+        const lifecycle = transitionLifecycle(target, task.taskStatus ?? "open", by, new Date().toISOString());
+        const note = args.note?.trim();
+        const plan = await this.#gitUpsertPlan(
+          ctx,
+          { id: task.id, title: task.title, body: task.body, state: target.id, ...lifecycle },
+          task.id,
+          task.title,
+          { by, ...(note ? { note } : {}) },
+        );
+        return { ...plan, done: async (rev: string | null) => ({ task: await plan.done(rev), from, to: target.id }) };
+      });
+    }
     // Read, check and write inside the vault's write chain, so two moves of
     // one task in this process can't both pass the check against the same
     // state (the cloud does the same in one #atomic section).
@@ -1055,6 +1332,7 @@ export class Vault {
     id: string,
     opts: { reparentTo?: string },
   ): Promise<{ deleted: boolean; reparented?: string[] }> {
+    if (this.#git) return this.#gitDelete(id, opts);
     const existing = this.getConcept(id);
     if (!existing) return { deleted: false };
     // The orphan invariant: no neighbour may be left linked to nothing,
@@ -1081,6 +1359,7 @@ export class Vault {
 
   /** link() inside the write chain (delete's re-parent calls it from there; the public link() queues). */
   async #linkLocked(from: string, to: string, relation: string): Promise<void> {
+    if (this.#git) return this.#gitLink(from, to, relation);
     const source = this.getConcept(from);
     if (!source) throw new Error(`unknown concept: ${from}`);
 
@@ -1186,6 +1465,7 @@ export class Vault {
 
   /** The recorded task history (malformed lines are skipped), in file order. */
   taskEvents(): TaskEvent[] {
+    if (this.#git) return this.#loggedTaskEvents();
     let raw: string;
     try {
       raw = fs.readFileSync(this.taskEventsPath, "utf8");
@@ -1235,7 +1515,7 @@ export class Vault {
   watch(onChange?: () => void): () => void {
     const watcher = chokidarWatch(this.dir, {
       ignored: (p: string) =>
-        p.split(path.sep).some((seg) => seg === ".brainz" || seg === "node_modules"),
+        p.split(path.sep).some((seg) => seg === ".brainz" || seg === "node_modules" || seg === ".git"),
       ignoreInitial: true,
     });
     const pendingPaths = new Set<string>();
@@ -1249,6 +1529,16 @@ export class Vault {
         const paths = [...pendingPaths];
         pendingPaths.clear();
         void (async () => {
+          if (this.#git) {
+            // A git vault commits hand edits (and catches up with the branch).
+            try {
+              await this.#gitRefresh();
+            } catch {
+              // keep watching
+            }
+            onChange?.();
+            return;
+          }
           for (const fp of paths) {
             try {
               await this.#reindexFile(fp);
@@ -1263,8 +1553,38 @@ export class Vault {
     watcher.on("add", schedule);
     watcher.on("change", schedule);
     watcher.on("unlink", schedule);
+    // A git vault also follows its branch: commits from other processes (or
+    // a human's git commit) move the ref without touching a note here.
+    let poll: NodeJS.Timeout | null = null;
+    if (this.#git) {
+      const g = this.#git;
+      let busy = false;
+      poll = setInterval(() => {
+        if (busy || this.#closed) return;
+        let head: string | null;
+        try {
+          head = g.repo.refs.readSync(g.branch);
+        } catch {
+          return;
+        }
+        if (head === this.rev) return;
+        busy = true;
+        void (async () => {
+          try {
+            await this.#syncIndex();
+            await this.#syncWorktree();
+            onChange?.();
+          } catch {
+            // keep watching
+          } finally {
+            busy = false;
+          }
+        })();
+      }, 500);
+    }
     return () => {
       if (timer) clearTimeout(timer);
+      if (poll) clearInterval(poll);
       void watcher.close();
     };
   }
@@ -1340,10 +1660,10 @@ export class Vault {
 
   /** Persist (or clear, with null) the onboarded timestamp in brainz.config.json. */
   async setOnboardedAt(iso: string | null): Promise<void> {
-    if (iso === null) delete this.#config.onboardedAt;
-    else this.#config.onboardedAt = iso;
-    const configPath = path.join(this.dir, "brainz.config.json");
-    await fsp.writeFile(configPath, `${JSON.stringify(this.#config, null, 2)}\n`);
+    await this.#updateConfig((config) => {
+      if (iso === null) delete config.onboardedAt;
+      else config.onboardedAt = iso;
+    });
   }
 
   /**
@@ -1377,10 +1697,10 @@ export class Vault {
 
   /** Persist (or clear, with null) the last-synced timestamp in brainz.config.json. */
   async setLastSyncedAt(iso: string | null): Promise<void> {
-    if (iso === null) delete this.#config.lastSyncedAt;
-    else this.#config.lastSyncedAt = iso;
-    const configPath = path.join(this.dir, "brainz.config.json");
-    await fsp.writeFile(configPath, `${JSON.stringify(this.#config, null, 2)}\n`);
+    await this.#updateConfig((config) => {
+      if (iso === null) delete config.lastSyncedAt;
+      else config.lastSyncedAt = iso;
+    });
   }
 
   /**
@@ -1428,9 +1748,11 @@ export class Vault {
 
   /** Merge a settings change into brainz.config.json `dreaming` (nested objects field by field). */
   async configureDreaming(patch: DreamSettingsPatch): Promise<DreamSettings> {
-    const next = patchDreamSettings(this.dreamSettings(), patch);
-    this.#config.dreaming = next;
-    await this.#writeConfig();
+    let next = patchDreamSettings(this.dreamSettings(), patch);
+    await this.#updateConfig((config) => {
+      next = patchDreamSettings(normalizeDreamSettings(config.dreaming), patch);
+      config.dreaming = next;
+    });
     return next;
   }
 
@@ -1453,12 +1775,11 @@ export class Vault {
    * first state.
    */
   async configureTaskWorkflow(raw: unknown): Promise<TaskWorkflow> {
-    if (raw === null) {
-      delete this.#config.taskWorkflow;
-    } else {
-      this.#config.taskWorkflow = parseWorkflow(raw);
-    }
-    await this.#writeConfig();
+    const parsed = raw === null ? null : parseWorkflow(raw);
+    await this.#updateConfig((config) => {
+      if (parsed === null) delete config.taskWorkflow;
+      else config.taskWorkflow = parsed;
+    });
     return this.taskWorkflow();
   }
 
@@ -1471,9 +1792,11 @@ export class Vault {
 
   /** Merge a change into brainz.config.json `taskGuard`. */
   async configureTaskGuard(patch: Partial<TaskGuardSettings>): Promise<TaskGuardSettings> {
-    const next = patchTaskGuardSettings(this.taskGuardSettings(), patch);
-    this.#config.taskGuard = next;
-    await this.#writeConfig();
+    let next = patchTaskGuardSettings(this.taskGuardSettings(), patch);
+    await this.#updateConfig((config) => {
+      next = patchTaskGuardSettings(normalizeTaskGuardSettings(config.taskGuard), patch);
+      config.taskGuard = next;
+    });
     return next;
   }
 
@@ -1483,7 +1806,9 @@ export class Vault {
    * with `duplicateOf` / `force`. Used by the stdio MCP server and the CLI.
    */
   async createTask(req: CreateTaskRequest, opts: { allowOrphan?: boolean } = {}): Promise<CreateTaskOutcome<Concept>> {
-    const outcome = await runCreateTask<Concept>(
+    const outcome = this.#git
+      ? await this.#gitCreateTask(req, opts.allowOrphan === true)
+      : await runCreateTask<Concept>(
       req,
       {
         get: (id) => this.#guardRecord(id),
@@ -1509,9 +1834,122 @@ export class Vault {
    * create_task's check-and-commit, one at a time in this process (engine
    * TaskGuardHost.serialize): near-duplicates sent together are refused
    * `similar` like ones sent in turn. Another process writing the same vault
-   * can still interleave (dreaming's merge pass catches those).
+   * can still interleave on a folder vault (dreaming's merge pass catches those); a
+   * git-backed vault re-runs the guard against the head it commits on.
    */
   #createQueue = createSerialQueue();
+
+  /**
+   * create_task on a git vault: the guard's similarity check and the create
+   * are planned against the same head, and a create whose CAS loses re-runs
+   * the whole guard against the new head, so of two near-duplicates created
+   * at once the second is refused (spec-git-native-datamodel section 6).
+   */
+  async #gitCreateTask(req: CreateTaskRequest, allowOrphan: boolean): Promise<CreateTaskOutcome<Concept>> {
+    for (let attempt = 0; attempt < COMMIT_ATTEMPTS; attempt++) {
+      const guardHead = await this.#syncIndex();
+      try {
+        return await runCreateTask<Concept>(
+          req,
+          {
+            get: (id) => this.#guardRecord(id),
+            isEmpty: () => this.orphanView().conceptCount() === 0,
+            search: async (query, limit, type) =>
+              (await this.search({ query, limit, ...(type ? { type } : {}) })).map((h) => ({ id: h.concept.id })),
+            cosine: (text, ids) => this.#cosineTo(text, ids),
+            commitCreate: (base, fields, { unique }) => this.#gitCommitTaskCreate(base, fields, unique, guardHead, allowOrphan),
+            commitMerge: (id, plan) => this.#gitCommitTaskMerge(id, plan),
+            // In this process too, one create at a time (no wasted re-plans).
+            serialize: this.#createQueue,
+          },
+          { settings: this.taskGuardSettings(), allowOrphan, workflow: this.taskWorkflow() },
+        );
+      } catch (err) {
+        if (!(err instanceof HeadMoved)) throw err;
+      }
+    }
+    throw new Error("the vault kept changing while the task was created; retry");
+  }
+
+  async #gitCommitTaskCreate(
+    base: string,
+    fields: TaskCreateFields,
+    unique: boolean,
+    guardHead: string | null,
+    allowOrphan: boolean,
+  ): Promise<{ task: Concept } | { existing: TaskGuardRecord } | { unlinked: true }> {
+    const title = fields.title.trim();
+    return this.#commit<{ task: Concept } | { existing: TaskGuardRecord } | { unlinked: true }>(async (ctx) => {
+      // The guard checked against `guardHead`; a newer head needs a new check.
+      if (ctx.head !== guardHead) throw new HeadMoved();
+      for (let n = 1; n < 10_000; n++) {
+        const id = taskIdCandidate(base, n);
+        if (await ctx.readNode(id)) {
+          if (!unique) return { result: { existing: (await this.#guardRecord(id))! } };
+          continue;
+        }
+        // The orphan invariant against the head this commit lands on.
+        if (!allowOrphan) {
+          const verdict = checkOrphanWrite(this.orphanView(), {
+            kind: "upsert",
+            id,
+            targets: linkTargetsOf(fields.relations, ensureNewline(fields.body)),
+          });
+          if (!verdict.ok) return { result: { unlinked: true } };
+        }
+        const now = new Date().toISOString();
+        const data: Record<string, unknown> = {};
+        this.#applyUpsertFields(data, { ...fields, id }, id, title);
+        data.createdAt = now;
+        data.updatedAt = now;
+        return {
+          writes: [{ path: nodePath({ id, type: "task", createdAt: now }), content: canonicalNote(data, ensureNewline(fields.body)) }],
+          op: "create",
+          actor: this.actor,
+          summary: `Create task ${id}`,
+          nodes: [id],
+          done: () => ({ task: this.#savedConcept(id) }),
+        };
+      }
+      throw new Error(`no free task id for "${base}"`);
+    });
+  }
+
+  async #gitCommitTaskMerge(
+    id: string,
+    plan: (current: TaskGuardRecord) => DuplicateMergeWrite,
+  ): Promise<{ task: Concept; reopened: boolean } | null> {
+    return this.#commit<{ task: Concept; reopened: boolean } | null>(async (ctx) => {
+      const cur = await ctx.readNode(id);
+      if (!cur) return { result: null };
+      const current = this.#recordFromRaw(cur.raw, id);
+      if (current.type !== "task") return { result: null };
+      const write = plan(current);
+      const data = { ...cur.doc.frontmatter };
+      this.#applyUpsertFields(
+        data,
+        { id, title: write.title, body: write.body, type: "task", tags: write.tags, codeAreas: write.codeAreas, relations: write.relations },
+        id,
+        write.title,
+      );
+      if (write.reopen) {
+        data.task_status = "open";
+        delete data.state; // back to the open bucket's first state, as the folder path does
+        delete data.taken_by;
+        delete data.taken_at;
+        delete data.done_at;
+      }
+      data.updatedAt = new Date().toISOString();
+      return {
+        writes: [{ path: cur.path, content: canonicalNote(data, ensureNewline(write.body)) }],
+        op: "edit",
+        actor: this.actor,
+        summary: `Merge a duplicate report into ${id}`,
+        nodes: [id],
+        done: () => ({ task: this.#savedConcept(id), reopened: write.reopen }),
+      };
+    });
+  }
 
   /** Per-id promise chain: merges of one task in this process run one at a time. */
   #taskLocks = new Map<string, Promise<unknown>>();
@@ -1663,6 +2101,10 @@ export class Vault {
   async #guardRecord(id: string): Promise<TaskGuardRecord | null> {
     const c = this.getConcept(id);
     if (!c) return null;
+    if (this.#git) {
+      const node = await this.#readNodeAt(await this.#treeOf(this.rev), id);
+      if (node) return { ...this.#recordFromRaw(node.raw, id), id: c.id };
+    }
     try {
       return { ...this.#recordFromRaw(await fsp.readFile(c.filePath, "utf8"), id), id: c.id };
     } catch {
@@ -1753,12 +2195,25 @@ export class Vault {
   }> {
     const files = new Map<string, { filePath: string; raw: string }>();
     const concepts: DreamConcept[] = [];
+    // A git vault reads the notes from the head the index reflects.
+    const tree = this.#git ? await this.#treeOf(this.rev) : null;
     for (const meta of this.listConcepts()) {
       let raw: string;
       let mtime: string;
       try {
-        raw = await fsp.readFile(meta.filePath, "utf8");
-        mtime = (await fsp.stat(meta.filePath)).mtime.toISOString();
+        if (this.#git) {
+          const node = await this.#readNodeAt(tree, meta.id);
+          if (!node) continue;
+          raw = node.raw;
+          try {
+            mtime = (await fsp.stat(meta.filePath)).mtime.toISOString();
+          } catch {
+            mtime = new Date(0).toISOString();
+          }
+        } else {
+          raw = await fsp.readFile(meta.filePath, "utf8");
+          mtime = (await fsp.stat(meta.filePath)).mtime.toISOString();
+        }
       } catch {
         continue;
       }
@@ -1813,8 +2268,9 @@ export class Vault {
       settings.mode === "light-only" ? { ...options, phases: { ...DREAM_DEFAULTS.phases, ...options.phases, attach: false } } : options;
     let state = startSweep({ id, trigger: opts.trigger ?? "manual", now, since: this.lastDreamAt, snapshot, options: lightOptions });
     if (isEmptySweep(state)) {
-      this.#config.lastDreamAt = now;
-      await this.#writeConfig();
+      await this.#updateConfig((config) => {
+        config.lastDreamAt = now;
+      });
       return { status: "idle", id: null };
     }
     const lightOnly = settings.mode === "light-only";
@@ -1846,7 +2302,7 @@ export class Vault {
       entry,
       ops,
       // Propose mode keeps the staged material + only the accepted proposals for `applyDream`.
-      ...(proposing ? { pending: { ...state, rem: { ...state.rem, proposals: plan.accepted } } } : {}),
+      ...(proposing && plan ? { pending: { ...state, rem: { ...state.rem, proposals: plan.accepted } } } : {}),
     };
     await fsp.mkdir(this.#dreamsDir(), { recursive: true });
     await fsp.writeFile(
@@ -1855,8 +2311,9 @@ export class Vault {
     );
     // The sweep's START is the next baseline, so edits made during it are seen next time.
     if (!result?.aborted) {
-      this.#config.lastDreamAt = now;
-      await this.#writeConfig();
+      await this.#updateConfig((config) => {
+        config.lastDreamAt = now;
+      });
     }
     return { status: "done", id, entry };
   }
@@ -1878,6 +2335,7 @@ export class Vault {
     files: Map<string, { filePath: string; raw: string }>,
   ): Promise<{ ops: LocalDreamOp[]; skipped: string[]; skippedWrites: string[]; aborted: boolean }> {
     await this.beforeDreamApply?.();
+    if (this.#git) return this.#gitApplyDreamPlan(plan, files);
     return this.#serialized(async () => {
       const all: LocalDreamOp[] = [];
       for (const op of plan.ops) {
@@ -2035,20 +2493,41 @@ export class Vault {
     if (record.entry.status === "proposed") {
       throw new Error(`dream "${id}" is still proposed — nothing was written; decide it with apply`);
     }
-    const conflicts: string[] = [];
-    for (const op of record.ops) {
-      let current: string | null = null;
-      try {
-        current = await fsp.readFile(op.filePath, "utf8");
-      } catch {
-        current = null;
+    if (this.#git) {
+      // One `revert` commit planned against the head: the conflict check and
+      // the restore see the same commit, so nothing written meanwhile is lost.
+      const conflicts = await this.#commit<string[]>(async (ctx) => {
+        const found: string[] = [];
+        for (const op of record.ops) {
+          if ((await ctx.readText(this.#rel(op.filePath))) !== op.afterRaw) found.push(op.id);
+        }
+        if (found.length > 0) return { result: found };
+        return {
+          writes: [...record.ops].reverse().map((op) => ({ path: this.#rel(op.filePath), content: op.beforeRaw })),
+          op: "revert",
+          actor: "dream",
+          summary: `Revert dream ${id}`,
+          nodes: [...new Set(record.ops.map((o) => o.id))].sort(),
+          done: () => [],
+        };
+      });
+      if (conflicts.length > 0) return { id, reverted: false, restored: 0, conflicts };
+    } else {
+      const conflicts: string[] = [];
+      for (const op of record.ops) {
+        let current: string | null = null;
+        try {
+          current = await fsp.readFile(op.filePath, "utf8");
+        } catch {
+          current = null;
+        }
+        if (current !== op.afterRaw) conflicts.push(op.id);
       }
-      if (current !== op.afterRaw) conflicts.push(op.id);
+      if (conflicts.length > 0) return { id, reverted: false, restored: 0, conflicts };
+      await this.#writeDreamFiles(
+        [...record.ops].reverse().map((op) => ({ filePath: op.filePath, raw: op.beforeRaw })),
+      );
     }
-    if (conflicts.length > 0) return { id, reverted: false, restored: 0, conflicts };
-    await this.#writeDreamFiles(
-      [...record.ops].reverse().map((op) => ({ filePath: op.filePath, raw: op.beforeRaw })),
-    );
     const entry: DreamDiaryEntry = {
       ...record.entry,
       status: "reverted",
@@ -2062,10 +2541,1329 @@ export class Vault {
     return { id, reverted: true, restored: record.ops.length, conflicts: [] };
   }
 
+  // ======================================================= git-backed store
+  //
+  // SPEC.md "Vault format" (git-backed vaults), per the vault spec
+  // spec-git-native-datamodel sections 4–7. The branch's commits are the
+  // source of truth: every write plans against the head, writes objects,
+  // then compare-and-swaps the ref (lockfile CAS) and re-plans when another
+  // writer won. The index (.brainz/index.db) is a cache keyed by the commit
+  // it reflects, brought forward commit by commit; the task history and the
+  // feed are derived from those commits in the same step.
+
+  #gitStateGet(key: string): string | null {
+    return stateGet(this.#db, "git_state", key);
+  }
+
+  #gitStateSet(key: string, value: string | null): void {
+    stateSet(this.#db, "git_state", key, value);
+  }
+
+  /** A vault-relative, slash-separated path for an absolute one. */
+  #rel(filePath: string): string {
+    return path.relative(this.dir, filePath).split(path.sep).join("/");
+  }
+
+  /** The absolute path of a tree path; refuses one that escapes the vault. */
+  #abs(rel: string): string {
+    const abs = path.resolve(this.dir, ...rel.split("/"));
+    if (abs !== this.dir && !abs.startsWith(this.dir + path.sep)) throw new Error(`git: path escapes the vault: ${rel}`);
+    return abs;
+  }
+
+  #blobText(sha: string): string {
+    const obj = this.#git!.repo.objects.getSync(sha);
+    if (!obj || obj.type !== "blob") throw new Error(`git: blob ${sha} not found`);
+    return Buffer.from(obj.data).toString("utf8");
+  }
+
+  async #treeOf(commit: string | null): Promise<string | null> {
+    return commit ? (await readCommit(this.#git!.repo.objects, commit)).tree : null;
+  }
+
+  async #readTextAt(tree: string | null, rel: string): Promise<string | null> {
+    if (!tree) return null;
+    const entry = await readPath(this.#git!.repo.objects, tree, rel);
+    if (!entry || entry.mode === "40000" || entry.mode === "040000") return null;
+    return this.#blobText(entry.sha);
+  }
+
+  /** Node `id` in `tree`, located through the index (which is at least as new as the tree). */
+  async #readNodeAt(tree: string | null, id: string): Promise<NodeAt | null> {
+    if (!tree) return null;
+    const row = this.#db.prepare("SELECT file_path FROM concepts WHERE id = ?").get(id) as
+      | { file_path: string }
+      | undefined;
+    if (!row) return null;
+    const rel = this.#rel(row.file_path);
+    const raw = await this.#readTextAt(tree, rel);
+    if (raw === null) return null;
+    return { path: rel, raw, doc: parseNodeDoc(raw) };
+  }
+
+  /** Node `id` as it was at commit `sha` (a caller's baseCommit). */
+  async #nodeAtCommit(sha: string, id: string, hint?: string): Promise<NodeAt | null> {
+    const objects = this.#git!.repo.objects;
+    if (!isSha(sha) || !objects.hasSync(sha)) throw new Error(`unknown baseCommit "${sha}"`);
+    const tree = await this.#treeOf(sha);
+    if (!tree) return null;
+    if (hint) {
+      const raw = await this.#readTextAt(tree, hint);
+      if (raw !== null && parseNote(raw, { fallbackId: id }).meta.id === id) return { path: hint, raw, doc: parseNodeDoc(raw) };
+    }
+    for (const f of await listFiles(objects, tree)) {
+      if (!isNodePath(f.path)) continue;
+      const raw = this.#blobText(f.sha);
+      const base = path.posix.basename(f.path).replace(/\.md$/i, "");
+      if (parseNote(raw, { fallbackId: base }).meta.id === id) return { path: f.path, raw, doc: parseNodeDoc(raw) };
+    }
+    return null;
+  }
+
+  #reloadConfig(text: string | null): void {
+    if (text === null) return;
+    try {
+      const raw = JSON.parse(text) as Partial<VaultConfig>;
+      this.#config = {
+        ...raw,
+        name: typeof raw.name === "string" && raw.name ? raw.name : path.basename(this.dir),
+        embedding: raw.embedding ?? { provider: "cloudflare" },
+      };
+    } catch {
+      /* a hand-mangled config: keep the last good one */
+    }
+  }
+
+  /** Forget the index (rows, history, position) so the next sync replays from the root commit. */
+  #clearGitIndex(): void {
+    this.#db.exec(`
+      DELETE FROM concepts; DELETE FROM concepts_fts; DELETE FROM edges;
+      DELETE FROM git_commit; DELETE FROM git_event; DELETE FROM git_state WHERE key = 'indexed_commit';
+    `);
+  }
+
+  /**
+   * Bring the index up to the branch head, one first-parent commit at a time
+   * (each in one SQLite transaction that first checks no other process got
+   * there first). History the index never saw, or a head that is not a
+   * descendant of the indexed commit, rebuilds from the root. Returns the head.
+   */
+  async #syncIndex(): Promise<string | null> {
+    const g = this.#git!;
+    const objects = g.repo.objects;
+    // The index holds absolute paths: built for another location (the vault
+    // was moved, copied or cloned with its .brainz/), it is rebuilt from history.
+    if (this.#gitStateGet("vault_root") !== this.dir) {
+      this.#db
+        .transaction(() => {
+          if (this.#gitStateGet("vault_root") === this.dir) return;
+          this.#clearGitIndex();
+          this.#gitStateSet("vault_root", this.dir);
+        })
+        .immediate();
+    }
+    for (let round = 0; round < 32; round++) {
+      const head = g.repo.refs.readSync(g.branch);
+      const indexed = this.#gitStateGet("indexed_commit");
+      if (head === indexed) return head;
+      const chain: { sha: string; commit: Commit }[] = [];
+      let found = indexed === null;
+      if (head !== null) {
+        for await (const c of walkFirstParent(objects, head)) {
+          if (c.sha === indexed) {
+            found = true;
+            break;
+          }
+          chain.push(c);
+        }
+      }
+      // The vault's branch is missing (HEAD detached on a repo whose branch
+      // was never recorded, or the branch deleted): keep the index as it is,
+      // never clear it for a ref that isn't there.
+      if (head === null) return indexed;
+      if (!found) {
+        this.#db
+          .transaction(() => {
+            if (this.#gitStateGet("indexed_commit") === indexed) this.#clearGitIndex();
+          })
+          .immediate();
+        continue;
+      }
+      chain.reverse();
+      for (const { sha, commit } of chain) {
+        const parent = commit.parents[0] ?? null;
+        const changes = await diffTrees(objects, await this.#treeOf(parent), commit.tree);
+        const files = changes
+          .filter((c) => isNodePath(c.path) || c.path === CONFIG_FILE)
+          .map((c) => ({ ...c, text: c.newSha !== null ? this.#blobText(c.newSha) : null }));
+        const pending: PendingEmbedding[] = [];
+        const applied = this.#db
+          .transaction(() => {
+            if (this.#gitStateGet("indexed_commit") !== parent) return false;
+            if (parent === null) this.#clearGitIndex();
+            this.#applyCommit(sha, commit, files, pending);
+            this.#gitStateSet("indexed_commit", sha);
+            return true;
+          })
+          .immediate();
+        if (!applied) break;
+        const config = files.find((f) => f.path === CONFIG_FILE);
+        if (config) this.#reloadConfig(config.text);
+        await this.#embedPending(pending);
+      }
+    }
+    throw new Error("the vault index kept moving while it was being brought up to date; retry");
+  }
+
+  /** Apply one commit's node changes to the index and record the events they make. */
+  #applyCommit(
+    sha: string,
+    commit: Commit,
+    files: { path: string; oldSha: string | null; newSha: string | null; text: string | null }[],
+    pending: PendingEmbedding[],
+  ): void {
+    const at = new Date(commit.committer.timestamp * 1000).toISOString();
+    const trailers = parseTrailers(commit.message);
+    const kind = trailers.some(([k]) => k === HISTORY_TRAILER)
+      ? "history"
+      : trailers.some(([k]) => k === IMPORT_TRAILER)
+        ? "import"
+        : "normal";
+    const pos = Number(this.#db.prepare("INSERT INTO git_commit (sha, at) VALUES (?, ?)").run(sha, at).lastInsertRowid);
+    const nodes = files.filter((f) => isNodePath(f.path));
+    const idAtPath = this.#db.prepare("SELECT id FROM concepts WHERE file_path = ?");
+    const touched = new Set<string>();
+    for (const f of nodes) {
+      if (f.oldSha !== null) {
+        const row = idAtPath.get(this.#abs(f.path)) as { id: string } | undefined;
+        if (row) touched.add(row.id);
+      }
+      if (f.text !== null) {
+        try {
+          touched.add(parseNote(f.text, { fallbackId: path.posix.basename(f.path).replace(/\.md$/i, "") }).meta.id);
+        } catch {
+          /* unparsable: not indexed */
+        }
+      }
+    }
+    const ids = [...touched].sort();
+    const before = new Map(ids.map((id) => [id, this.#nodeState(id)]));
+    // Adds and edits first, then deletions: a node moved within the commit keeps its rows.
+    for (const f of nodes) {
+      if (f.text === null) continue;
+      try {
+        this.#indexNote(this.#abs(f.path), f.text, f.newSha!, pending);
+      } catch {
+        /* unparsable: skipped, like a folder reindex */
+      }
+    }
+    for (const f of nodes) {
+      if (f.text !== null) continue;
+      const row = idAtPath.get(this.#abs(f.path)) as { id: string } | undefined;
+      if (row) this.#removeConcept(row.id);
+    }
+    const after = new Map(ids.map((id) => [id, this.#nodeState(id)]));
+    const events =
+      kind === "history"
+        ? historyEvents(commit.message)
+        : kind === "import"
+          ? this.#importEvents(ids, after)
+          : this.#deriveEvents(ids, before, after, at, {
+              by: trailers.find(([k]) => k === "Brainz-Actor")?.[1],
+              note: trailers.find(([k]) => k === "Brainz-Note")?.[1],
+            });
+    const insert = this.#db.prepare(
+      `INSERT INTO git_event (pos, n, at, task, kind, by, scope, points, backfilled, hidden, data)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    events.forEach(({ event: e, hidden }, n) => {
+      const data: Record<string, unknown> = {};
+      if (e.fields !== undefined) data.fields = e.fields;
+      if (e.concept !== undefined) data.concept = e.concept;
+      if (e.change !== undefined) data.change = e.change;
+      if (e.via !== undefined) data.via = e.via;
+      if (e.lane !== undefined) data.lane = e.lane;
+      if (e.from !== undefined) data.from = e.from;
+      if (e.to !== undefined) data.to = e.to;
+      if (e.note !== undefined) data.note = e.note;
+      insert.run(
+        pos,
+        n,
+        e.at,
+        e.task,
+        e.kind,
+        e.by ?? null,
+        e.scope ?? null,
+        e.points ?? null,
+        e.backfilled ? 1 : null,
+        hidden ? 1 : null,
+        Object.keys(data).length > 0 ? JSON.stringify(data) : null,
+      );
+    });
+  }
+
+  /** A node's state for event derivation: meta, edges, burndown and feed snapshots, scope links. */
+  #nodeState(id: string): NodeState | null {
+    const row = this.#db.prepare("SELECT * FROM concepts WHERE id = ?").get(id) as ConceptRow | undefined;
+    if (!row) return null;
+    const meta = this.#rowToMeta(row);
+    // The feed sees the committed lane only: heartbeats and host details never make events.
+    const committed = this.#committedLane(row);
+    const feedMeta: ConceptMeta = { ...meta };
+    if (committed) feedMeta.lane = committed;
+    else delete feedMeta.lane;
+    const touching = (
+      this.#db
+        .prepare("SELECT from_id, to_id, relation FROM edges WHERE from_id = ? OR to_id = ?")
+        .all(id, id) as { from_id: string; to_id: string; relation: string }[]
+    ).map((r) => ({ from: r.from_id, to: r.to_id, relation: r.relation }));
+    const out = touching.filter((e) => e.from === id);
+    const typeStmt = this.#db.prepare("SELECT type FROM concepts WHERE id = ?");
+    const typeOf = (other: string): string | undefined =>
+      other === id ? meta.type : (typeStmt.get(other) as { type: string } | undefined)?.type;
+    return {
+      meta,
+      edges: out,
+      snap: taskSnapshot(meta, out),
+      feed: feedSnapshot(feedMeta, row.body, touching, typeOf),
+      scope: { links: decisionScopeLinks(id, touching, typeOf), isDecision: DECISION_TYPES.includes(meta.type) },
+    };
+  }
+
+  /** The lifecycle events recorded so far for one task, in history order. */
+  #loggedTaskEvents(task?: string): TaskEvent[] {
+    const kinds = new Set<string>(TASK_EVENT_KINDS);
+    const sql = `SELECT at, task, kind, by, scope, points, backfilled FROM git_event ${task === undefined ? "" : "WHERE task = ?"} ORDER BY pos, n`;
+    const rows = (task === undefined ? this.#db.prepare(sql).all() : this.#db.prepare(sql).all(task)) as {
+      at: string;
+      task: string;
+      kind: string;
+      by: string | null;
+      scope: string | null;
+      points: number | null;
+      backfilled: number | null;
+    }[];
+    return rows
+      .filter((r) => kinds.has(r.kind))
+      .map((r) => {
+        const e: TaskEvent = { at: r.at, task: r.task, kind: r.kind as TaskEvent["kind"] };
+        if (r.by !== null) e.by = r.by;
+        if (r.scope !== null) e.scope = r.scope;
+        if (r.kind === "estimated") e.points = r.points === null ? null : Number(r.points);
+        if (r.backfilled) e.backfilled = true;
+        return e;
+      });
+  }
+
+  /**
+   * The events one commit makes (SPEC.md "Task event feed"): per changed
+   * node, burndown's lifecycle diff, the feed-only diff and the decision
+   * fan-out, the same rules the cloud applies per write. History a task had
+   * before the log (rebuilt from its fields) is recorded hidden first.
+   */
+  #deriveEvents(
+    ids: string[],
+    before: Map<string, NodeState | null>,
+    after: Map<string, NodeState | null>,
+    at: string,
+    commit: { by?: string; note?: string } = {},
+  ): DerivedEvent[] {
+    const out: DerivedEvent[] = [];
+    let edges: Edge[] | null = null;
+    let status: Map<string, string> | null = null;
+    for (const id of ids) {
+      const b = before.get(id) ?? null;
+      const a = after.get(id) ?? null;
+      const life = diffTaskEvents(b?.snap ?? null, a?.snap ?? null, at);
+      // A workflow state change is a `transition` (engine diffFeedEvents): by =
+      // the commit's actor, note = its Brainz-Note trailer (transition_task).
+      const feed = diffFeedEvents(b?.feed ?? null, a?.feed ?? null, at, {
+        ...(commit.by ? { by: commit.by } : {}),
+        ...(commit.note ? { note: commit.note } : {}),
+      });
+      if (b?.snap && life.length > 0) {
+        for (const e of missingTaskHistory(b.meta, b.edges, this.#loggedTaskEvents(id), at)) {
+          out.push({ event: e, hidden: true });
+        }
+      }
+      for (const e of life) out.push({ event: e, hidden: false });
+      for (const e of feed) out.push({ event: e, hidden: false });
+      const prev = b?.scope ?? null;
+      const next = a?.scope ?? null;
+      if ((prev?.links.length ?? 0) > 0 || (next?.links.length ?? 0) > 0) {
+        edges ??= this.edges();
+        status ??= new Map(
+          (
+            this.#db.prepare("SELECT id, task_status FROM concepts WHERE type = 'task'").all() as {
+              id: string;
+              task_status: string | null;
+            }[]
+          ).map((r) => [r.id, r.task_status ?? "open"]),
+        );
+        const allEdges = edges;
+        const statusOf = status;
+        const editedFields = next?.isDecision ? feedEditedFields(b?.feed ?? null, a?.feed ?? null) : [];
+        const tasksIn = (scope: string): string[] => liveTasksInScope(scope, allEdges, (t) => statusOf.get(t) ?? null);
+        for (const e of fanOutDecisionEvents(prev, next, at, tasksIn, { editedFields, existing: feed })) {
+          out.push({ event: e, hidden: false });
+        }
+      }
+    }
+    // A commit that changes a decision and a task linked to it reports the link once.
+    const seen = new Set<string>();
+    return out.filter((d) => {
+      const key = JSON.stringify(d.event);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
+
+  /** `brainz migrate`'s import commit: each task's history from its fields, recorded hidden (backfill). */
+  #importEvents(ids: string[], after: Map<string, NodeState | null>): DerivedEvent[] {
+    const out: DerivedEvent[] = [];
+    for (const id of ids) {
+      const a = after.get(id);
+      if (!a || a.meta.type !== "task") continue;
+      for (const e of missingTaskHistory(this.#datedMeta(a.meta), a.edges, this.#loggedTaskEvents(id))) {
+        out.push({ event: e, hidden: true });
+      }
+    }
+    return out;
+  }
+
+  /** The concept as indexed after a write landed. */
+  #savedConcept(id: string): Concept {
+    const saved = this.getConcept(id);
+    if (!saved) throw new Error(`failed to index written concept: ${id}`);
+    return saved;
+  }
+
+  /**
+   * THE write path of a git vault (spec-git-native-datamodel section 6):
+   * bring the index to the head, plan against it, write the blobs, trees and
+   * the commit, then CAS the branch from that head. A lost CAS (another
+   * process, the CLI, a human's `git commit` got there first) re-plans
+   * against the new head, so no write is lost and no check goes stale. A
+   * crash mid-write leaves only unreachable objects.
+   */
+  async #commit<R>(plan: (ctx: PlanCtx) => Promise<CommitPlan<R> | NoCommit<R>>): Promise<R> {
+    const g = this.#git!;
+    this.#assertWritable();
+    const objects = g.repo.objects;
+    for (let attempt = 0; attempt < COMMIT_ATTEMPTS; attempt++) {
+      const head = await this.#syncIndex();
+      const tree = await this.#treeOf(head);
+      const ctx: PlanCtx = {
+        head,
+        tree,
+        readNode: (id) => this.#readNodeAt(tree, id),
+        readText: (rel) => this.#readTextAt(tree, rel),
+      };
+      const p = await plan(ctx);
+      if ("result" in p) return p.result;
+      const changes: PathChange[] = p.writes.map((w) => ({
+        path: w.path,
+        sha: w.content === null ? null : objects.writeSync(textBlob(w.content)),
+      }));
+      const nextTree = await updateTree(objects, tree, changes);
+      if (nextTree === tree) return p.done(head);
+      const actor = p.actor.replace(/[\s<>]+/g, " ").trim() || "brainz";
+      const sig = signatureAt(actor, "brainz@localhost", new Date());
+      const message = formatCommitMessage(p.summary, [
+        ...brainzTrailers({ actor, op: p.op, nodes: p.nodes }),
+        ...(p.trailers ?? []),
+      ]);
+      const sha = objects.writeSync(
+        encodeCommit({ tree: nextTree, parents: head ? [head] : [], author: sig, committer: sig, message }),
+      );
+      const cas = g.repo.refs.casSync(g.branch, head, sha, {
+        name: actor,
+        email: sig.email,
+        message: `brainz ${p.op}: ${p.summary}`,
+      });
+      if (cas.ok) {
+        await this.#syncIndex();
+        await this.#syncWorktree();
+        return p.done(sha);
+      }
+      await new Promise((r) => setTimeout(r, Math.floor(Math.random() * 4 * (attempt + 1))));
+    }
+    throw new Error(`the vault's "${g.branch}" branch kept moving while this write was planned; retry`);
+  }
+
+  /** Who a write is attributed to when the caller names no one (`BRAINZ_ACTOR`, else "local"). */
+  actor: string = process.env.BRAINZ_ACTOR?.trim() || "local";
+
+  /** Run `fn` holding the working-tree lock (`.brainz/worktree.lock`); skipped when another process holds it. */
+  async #withWorktreeLock(fn: () => Promise<void>, waitMs = 5_000): Promise<void> {
+    if (this.#worktreeBusy) {
+      // This process holds the lock (a commit made under it, or a concurrent
+      // call): the holder syncs again before letting go.
+      this.#worktreeAgain = true;
+      return;
+    }
+    const lockPath = path.join(this.dir, ".brainz", "worktree.lock");
+    let fd = acquireLock(lockPath, waitMs);
+    if (fd === null && worktreeLockHolderGone(lockPath)) {
+      // Our own lock (never git's), left by a process that has exited. The
+      // work under it only writes a file still holding the content it
+      // expects, and the git index has its own lock, so even two holders
+      // after a racing break do no harm.
+      fs.rmSync(lockPath, { force: true });
+      fd = acquireLock(lockPath, waitMs);
+    }
+    if (fd === null) return;
+    fs.writeSync(fd, `${process.pid} ${os.hostname()}\n`);
+    this.#worktreeBusy = true;
+    try {
+      await fn();
+      for (let i = 0; i < 8 && this.#worktreeAgain; i++) {
+        this.#worktreeAgain = false;
+        await this.#syncWorktreeLocked();
+      }
+    } finally {
+      this.#worktreeAgain = false;
+      this.#worktreeBusy = false;
+      try {
+        fs.closeSync(fd);
+      } catch {
+        /* closed */
+      }
+      fs.rmSync(lockPath, { force: true });
+    }
+  }
+
+  /**
+   * Keep the checked-out files (and `.git/index`) in step with the branch:
+   * write the files that changed since the commit the working tree was last
+   * synced to. A file edited by hand since is left alone (reindex/watch
+   * commits it). Only when HEAD names the vault's branch.
+   */
+  async #syncWorktree(): Promise<void> {
+    if (this.#git!.repo.headBranch() !== this.#git!.branch) return;
+    await this.#withWorktreeLock(() => this.#syncWorktreeLocked());
+  }
+
+  async #syncWorktreeLocked(): Promise<void> {
+    const g = this.#git!;
+    if (g.repo.headBranch() !== g.branch || g.repo.operationInProgress()) return;
+    for (let round = 0; round < 8; round++) {
+      const recorded = stateGet(g.meta, "store_state", "worktree_commit");
+      const base = recorded && g.repo.objects.hasSync(recorded) ? recorded : null;
+      const head = g.repo.refs.readSync(g.branch);
+      const unstaged = (g.meta.prepare("SELECT path FROM worktree_unstaged").all() as { path: string }[]).map((r) => r.path);
+      if (base === head && unstaged.length === 0) return;
+      const headTree = await this.#treeOf(head);
+      const changes = base === head ? [] : await diffTrees(g.repo.objects, await this.#treeOf(base), headTree);
+      // Whether a file the branch dropped is ours to remove:
+      // - a note (node path) is the vault's: the branch dropping it is a
+      //   delete (by brainz, or a human's `git rm --cached` + commit of a
+      //   note), so its file goes, else the next import would commit it back;
+      // - any other file goes only when git's index tracks it or brainz wrote
+      //   it unstaged (worktree_unstaged). A file the user untracked here is
+      //   theirs to keep. An index we can't read keeps such files.
+      let tracked: Set<string> | null = null;
+      try {
+        const idx = parseIndex(fs.readFileSync(path.join(g.repo.dirs.gitDir, "index")));
+        tracked = idx ? new Set(idx.entries.map((e) => e.path)) : null;
+      } catch {
+        tracked = new Set();
+      }
+      const staged: { path: string; sha: string | null; mode?: string | null }[] = [];
+      for (const c of changes) {
+        if (c.newMode !== null && c.newMode !== "100644" && c.newMode !== "100755") continue;
+        let file: string;
+        try {
+          file = this.#abs(c.path);
+        } catch {
+          continue;
+        }
+        let current: Buffer | null = null;
+        try {
+          current = fs.readFileSync(file);
+        } catch {
+          current = null;
+        }
+        const currentSha = current ? blobSha(current) : null;
+        if (currentSha !== c.newSha) {
+          if (currentSha !== c.oldSha) {
+            // Edited by hand since: not ours to overwrite. Pin the blob the
+            // edit was based on, so committing it later merges against that.
+            if (isNodePath(c.path)) {
+              g.meta.prepare("INSERT OR IGNORE INTO worktree_pin (path, base_sha) VALUES (?, ?)").run(c.path, c.oldSha);
+            }
+            continue;
+          }
+          if (c.newSha === null) {
+            if (!isNodePath(c.path) && !unstaged.includes(c.path) && (tracked === null || !tracked.has(c.path))) continue;
+            fs.rmSync(file, { force: true });
+            this.#pruneEmptyDirs(path.dirname(file));
+          } else {
+            fs.mkdirSync(path.dirname(file), { recursive: true });
+            fs.writeFileSync(file, g.repo.objects.getSync(c.newSha)!.data);
+            if (c.newMode === "100755") fs.chmodSync(file, 0o755);
+          }
+        }
+        staged.push({ path: c.path, sha: c.newSha, mode: c.newMode });
+        g.meta.prepare("DELETE FROM worktree_pin WHERE path = ?").run(c.path);
+      }
+      // Paths a sync wrote while git held .git/index.lock: staged now if the
+      // file still holds the branch's blob (else a hand edit owns it).
+      for (const rel of unstaged) {
+        if (staged.some((x) => x.path === rel)) continue;
+        let current: Buffer | null = null;
+        try {
+          current = fs.readFileSync(this.#abs(rel));
+        } catch {
+          current = null;
+        }
+        const entry = headTree ? await readPath(g.repo.objects, headTree, rel) : undefined;
+        const want = entry?.sha ?? null;
+        if ((current ? blobSha(current) : null) === want) staged.push({ path: rel, sha: want, mode: entry?.mode ?? null });
+      }
+      // The files are written, so the base always advances (it records what
+      // the working tree holds). When a git command holds .git/index.lock the
+      // index entries lag: remember those paths and stage them next time.
+      if (g.repo.stageWorktree(staged)) {
+        g.meta.prepare("DELETE FROM worktree_unstaged").run();
+      } else {
+        const add = g.meta.prepare("INSERT OR IGNORE INTO worktree_unstaged (path) VALUES (?)");
+        for (const x of staged) add.run(x.path);
+      }
+      stateSet(g.meta, "store_state", "worktree_commit", head);
+      if (base === head) return;
+    }
+  }
+
+  #pruneEmptyDirs(dir: string): void {
+    let cur = dir;
+    while (cur.startsWith(this.dir + path.sep)) {
+      try {
+        fs.rmdirSync(cur);
+      } catch {
+        return;
+      }
+      cur = path.dirname(cur);
+    }
+  }
+
+  /**
+   * Commit notes edited by hand in the working tree (SPEC.md "Vault format"):
+   * every node file that differs from the commit the working tree was synced
+   * to. Planned against the head like any write; a node the head changed
+   * meanwhile 3-way merges (base = the synced commit, ours = head, theirs =
+   * the file), and on overlapping body edits the hand edit wins.
+   */
+  async #importWorktreeLocked(): Promise<void> {
+    const g = this.#git!;
+    // Mid merge / cherry-pick / revert / rebase the files hold git's work in
+    // progress (conflict markers included): never ours to commit.
+    if (g.repo.headBranch() !== g.branch || g.repo.operationInProgress()) return;
+    const recorded = stateGet(g.meta, "store_state", "worktree_commit");
+    if (!recorded || !g.repo.objects.hasSync(recorded)) {
+      // No record of what the files were synced to (a fresh clone, a lost
+      // meta.db): take the head as the base rather than guess at edits.
+      const head = g.repo.refs.readSync(g.branch);
+      if (head) stateSet(g.meta, "store_state", "worktree_commit", head);
+      return;
+    }
+    const baseFiles = new Map<string, string>();
+    for (const f of await listFiles(g.repo.objects, await this.#treeOf(recorded))) {
+      // Regular files only: a tracked symlink (or submodule) is never a note
+      // the scan sees, so it must not read as deleted by hand.
+      if (isNodePath(f.path) && (f.mode === "100644" || f.mode === "100755")) baseFiles.set(f.path, f.sha);
+    }
+    const worktree = new Map<string, string>();
+    // A note git ignores is not the vault's: never committed as a hand edit.
+    // (A tracked one stays: git never reports tracked paths as ignored.)
+    const scanned = this.#scanMarkdownFiles();
+    const ignored = ignoredPaths(this.dir, g.repo.dirs, scanned.map((f) => this.#rel(f)));
+    for (const file of scanned) {
+      if (ignored.has(this.#rel(file))) continue;
+      try {
+        worktree.set(this.#rel(file), fs.readFileSync(file, "utf8"));
+      } catch {
+        /* vanished mid-scan */
+      }
+    }
+    // A pinned file's base is the blob it was edited from, not the synced commit's.
+    const pins = new Map(
+      (g.meta.prepare("SELECT path, base_sha FROM worktree_pin").all() as { path: string; base_sha: string | null }[]).map(
+        (r) => [r.path, r.base_sha],
+      ),
+    );
+    const edits: { path: string; content: string | null; baseSha: string | null }[] = [];
+    const stale: string[] = [];
+    for (const rel of new Set([...worktree.keys(), ...baseFiles.keys(), ...pins.keys()])) {
+      const content = worktree.get(rel) ?? null;
+      const base = pins.has(rel) ? pins.get(rel)! : (baseFiles.get(rel) ?? null);
+      const sha = content === null ? null : blobSha(content);
+      if (sha !== base) edits.push({ path: rel, content, baseSha: base });
+      else if (pins.has(rel)) stale.push(rel); // reverted to its base: just behind, not edited
+    }
+    // Files put back as they were: bring them up to the synced commit.
+    for (const rel of stale) {
+      const want = baseFiles.get(rel) ?? null;
+      const file = this.#abs(rel);
+      if (want === null) fs.rmSync(file, { force: true });
+      else {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, g.repo.objects.getSync(want)!.data);
+      }
+      if (!g.repo.stageWorktree([{ path: rel, sha: want }])) {
+        g.meta.prepare("INSERT OR IGNORE INTO worktree_unstaged (path) VALUES (?)").run(rel);
+      }
+      g.meta.prepare("DELETE FROM worktree_pin WHERE path = ?").run(rel);
+    }
+    if (edits.length === 0) return;
+    const idOf = (rel: string, raw: string | null): string => {
+      const fallback = path.posix.basename(rel).replace(/\.md$/i, "");
+      if (raw === null) return slugify(fallback);
+      try {
+        return parseNote(raw, { fallbackId: fallback }).meta.id;
+      } catch {
+        return slugify(fallback);
+      }
+    };
+    const rewrite = await this.#commit<Map<string, string | null>>(async (ctx) => {
+      const writes: { path: string; content: string | null }[] = [];
+      for (const e of edits) {
+        const ours = await ctx.readText(e.path);
+        const base = e.baseSha ? this.#blobText(e.baseSha) : null;
+        if (ours === e.content) continue;
+        if (ours === base) {
+          writes.push({ path: e.path, content: e.content });
+          continue;
+        }
+        const parse = (raw: string | null): NodeDoc | null => (raw === null ? null : parseNodeDoc(raw));
+        const merged = mergeNode(parse(base), parse(ours), parse(e.content), { id: idOf(e.path, e.content ?? ours) });
+        if (merged.status === "conflict") {
+          process.stderr.write(`brainz: ${e.path} was edited by hand and by a brainz write; keeping the hand edit\n`);
+          writes.push({ path: e.path, content: e.content });
+        } else {
+          writes.push({ path: e.path, content: merged.node ? canonicalNote(merged.node.frontmatter, merged.node.body) : null });
+        }
+      }
+      if (writes.length === 0) return { result: new Map() };
+      return {
+        writes,
+        op: "edit",
+        actor: this.actor,
+        summary: `Commit hand edits to ${writes.length} note${writes.length === 1 ? "" : "s"}`,
+        nodes: [...new Set(writes.map((w) => idOf(w.path, w.content ?? edits.find((e) => e.path === w.path)?.content ?? null)))].sort(),
+        done: () => new Map(writes.map((w) => [w.path, w.content])),
+      };
+    });
+    // The hand edits are committed: their pins are done.
+    for (const e of edits) g.meta.prepare("DELETE FROM worktree_pin WHERE path = ?").run(e.path);
+    // Where a merge changed the hand edit, put the merged note in the file
+    // (it still holds exactly what we read), so the working tree is clean.
+    for (const [rel, content] of rewrite) {
+      const edit = edits.find((e) => e.path === rel);
+      if (!edit || content === edit.content) continue;
+      const file = this.#abs(rel);
+      let now: string | null = null;
+      try {
+        now = fs.readFileSync(file, "utf8");
+      } catch {
+        now = null;
+      }
+      if (now !== edit.content) continue;
+      if (content === null) fs.rmSync(file, { force: true });
+      else fs.writeFileSync(file, content);
+    }
+  }
+
+  /** reindex() of a git vault: catch up with the branch, commit hand edits, sync the working tree. */
+  async #gitRefresh(): Promise<void> {
+    await this.#syncIndex();
+    await this.#withWorktreeLock(async () => {
+      await this.#importWorktreeLocked();
+      await this.#syncWorktreeLocked();
+    });
+    await this.#syncIndex();
+  }
+
+  /**
+   * Bring the index up to the branch head (git vaults; a no-op otherwise).
+   * Long-running readers (the MCP server, the web app) call it before a read
+   * so writes from other processes are seen.
+   */
+  async refresh(): Promise<void> {
+    if (this.#git) await this.#syncIndex();
+  }
+
+  /** Merge a change into the vault settings (brainz.config.json); a commit in a git vault. */
+  async #updateConfig(mutate: (config: VaultConfig) => void): Promise<void> {
+    if (!this.#git) {
+      mutate(this.#config);
+      await this.#writeConfig();
+      return;
+    }
+    await this.#commit(async (ctx) => {
+      const raw = await ctx.readText(CONFIG_FILE);
+      let config: VaultConfig;
+      try {
+        config = raw ? (JSON.parse(raw) as VaultConfig) : { ...this.#config };
+      } catch {
+        config = { ...this.#config };
+      }
+      mutate(config);
+      const text = `${JSON.stringify(config, null, 2)}\n`;
+      return {
+        writes: [{ path: CONFIG_FILE, content: text }],
+        op: "edit",
+        actor: this.actor,
+        summary: "Update vault settings",
+        nodes: [],
+        done: () => {
+          this.#reloadConfig(text);
+        },
+      };
+    });
+  }
+
+  /**
+   * Writes go to the vault's branch only while HEAD names it: with HEAD
+   * detached (a rebase, a bisect, a tag checked out) or on another branch, a
+   * write would land where nothing reads it. Reads keep working.
+   */
+  #assertWritable(): void {
+    const g = this.#git!;
+    const op = g.repo.operationInProgress();
+    if (op) throw new Error(`a git ${op} is in progress: finish or abort it, then retry; reads still work`);
+    const head = g.repo.headBranch();
+    if (head === g.branch) return;
+    throw new Error(
+      head === null
+        ? `HEAD is detached: check out ${g.branch} (git switch ${g.branch}) to write to this vault; reads still work`
+        : `HEAD is on ${head}, but this vault writes ${g.branch}: check out ${g.branch} (git switch ${g.branch}) to write; reads still work`,
+    );
+  }
+
+  /** Refuse an operation that needs a git-backed vault. */
+  #requireGit(what: string): GitStore {
+    if (!this.#git) throw new Error(gitStoreRequired(what));
+    return this.#git;
+  }
+
+  // ------------------------------------------------------------- git writes
+
+  async #gitUpsert(
+    input: UpsertInput & { baseCommit?: string },
+    id: string,
+    title: string,
+    opts: { allowOrphan?: boolean } & TransitionContext,
+  ): Promise<Concept & { autoLinked?: { id: string; relation: string }; rev?: string }> {
+    if (opts.allowOrphan) console.warn(`brainz: upsert_concept wrote "${id}" past the orphan guard (allowOrphan)`);
+    return this.#commit((ctx) => this.#gitUpsertPlan(ctx, input, id, title, opts));
+  }
+
+  /**
+   * An upsert planned against `ctx`'s head (the git write of upsertConcept,
+   * and of transition_task). `by`/`note` (a workflow move) become the
+   * commit's actor and its `Brainz-Note` trailer, which the derived
+   * `transition` feed event carries.
+   */
+  async #gitUpsertPlan(
+    ctx: PlanCtx,
+    input: UpsertInput & { baseCommit?: string },
+    id: string,
+    title: string,
+    opts: { allowOrphan?: boolean } & TransitionContext,
+  ): Promise<CommitPlan<Concept & { autoLinked?: { id: string; relation: string }; rev?: string }>> {
+    {
+      const now = new Date().toISOString();
+      const cur = await ctx.readNode(id);
+      const build = (from: NodeDoc | null): NodeDoc => {
+        const data: Record<string, unknown> = from ? { ...from.frontmatter } : {};
+        this.#applyUpsertFields(data, input, id, title);
+        if (!from && data.createdAt === undefined) data.createdAt = now;
+        data.updatedAt = now;
+        return { frontmatter: data, body: ensureNewline(input.body) };
+      };
+      let next = build(cur?.doc ?? null);
+      if (input.baseCommit !== undefined) {
+        const base = await this.#nodeAtCommit(input.baseCommit, id, cur?.path);
+        const baseRaw = base ? canonicalNote(base.doc.frontmatter, base.doc.body) : null;
+        const oursRaw = cur ? canonicalNote(cur.doc.frontmatter, cur.doc.body) : null;
+        if (baseRaw !== oursRaw) {
+          // The node changed since the caller's base: 3-way merge instead of overwriting.
+          const theirs = build(base?.doc ?? null);
+          const merged = mergeNode(base?.doc ?? null, cur?.doc ?? null, theirs, { id, theirsTime: now });
+          if (merged.status === "conflict") throw new MergeConflictError({ conflict: "merge", nodes: [merged.conflict] });
+          next = merged.node ?? theirs;
+        }
+      }
+      // The orphan invariant (SPEC.md "Orphan guard"), checked against the
+      // head this commit lands on: a lost CAS re-checks against the new head.
+      let autoLinked: { id: string; relation: string } | undefined;
+      if (!opts.allowOrphan) {
+        const relationsOf = () =>
+          normalizeRelations(
+            next.frontmatter.relations && typeof next.frontmatter.relations === "object" && !Array.isArray(next.frontmatter.relations)
+              ? (next.frontmatter.relations as Record<string, unknown>)
+              : {},
+          );
+        const verdict = checkOrphanWrite(this.orphanView(), { kind: "upsert", id, targets: linkTargetsOf(relationsOf(), next.body) });
+        if (!verdict.ok && verdict.conflict === "unlinked") {
+          const suggestions = await this.#linkSuggestions({ id, title, type: String(next.frontmatter.type ?? "concept"), body: next.body });
+          const pick = pickAutoLink(suggestions, this.taskGuardSettings());
+          if (!pick) throw new Error(orphanConflictMessage(verdict, suggestions));
+          const rel = relationsOf();
+          next.frontmatter.relations = { ...rel, [pick.relation]: [...(rel[pick.relation] ?? []), pick.id] };
+          autoLinked = { id: pick.id, relation: pick.relation };
+        } else if (!verdict.ok) {
+          throw new Error(orphanConflictMessage(verdict));
+        }
+      }
+      const type = typeof next.frontmatter.type === "string" ? next.frontmatter.type : "concept";
+      const filePath = cur?.path ?? nodePath({ id, type, createdAt: next.frontmatter.createdAt });
+      const note = opts.note?.replace(/\s+/g, " ").trim();
+      return {
+        writes: [{ path: filePath, content: canonicalNote(next.frontmatter, next.body) }],
+        op: cur ? "edit" : "create",
+        actor: opts.by?.trim() || this.actor,
+        summary: `${cur ? "Edit" : "Create"} ${id}`,
+        nodes: [id],
+        ...(note ? { trailers: [["Brainz-Note", note] as [string, string]] } : {}),
+        // `rev` is the commit this write made, never a later one: the content
+        // read back can only be as new or newer, so a caller that passes it as
+        // baseCommit merges against what it saw rather than overwriting.
+        done: (rev) => {
+          const saved = this.#savedConcept(id);
+          return { ...saved, ...(autoLinked ? { autoLinked } : {}), ...(rev ? { rev } : {}) };
+        },
+      };
+    }
+  }
+
+  /**
+   * delete_concept on a git vault: the orphan check (and a `reparentTo`'s
+   * links for the neighbours it would orphan) and the delete are one commit.
+   */
+  async #gitDelete(id: string, opts: { reparentTo?: string }): Promise<{ deleted: boolean; reparented?: string[] }> {
+    return this.#commit<{ deleted: boolean; reparented?: string[] }>(async (ctx) => {
+      const cur = await ctx.readNode(id);
+      if (!cur) return { result: { deleted: false } };
+      const verdict = checkOrphanWrite(this.orphanView(), {
+        kind: "delete",
+        id,
+        ...(opts.reparentTo !== undefined ? { reparentTo: opts.reparentTo } : {}),
+      });
+      if (!verdict.ok) throw new Error(orphanConflictMessage(verdict));
+      const writes: { path: string; content: string | null }[] = [];
+      const reparented = verdict.reparent ?? [];
+      for (const n of reparented) {
+        const node = await ctx.readNode(n);
+        if (!node) continue;
+        const data = { ...node.doc.frontmatter };
+        const rel = normalizeRelations(
+          data.relations && typeof data.relations === "object" && !Array.isArray(data.relations)
+            ? (data.relations as Record<string, unknown>)
+            : {},
+        );
+        const list = rel.related_to ?? [];
+        if (!list.includes(opts.reparentTo!)) data.relations = { ...rel, related_to: [...list, opts.reparentTo!] };
+        writes.push({ path: node.path, content: canonicalNote(data, node.doc.body) });
+      }
+      writes.push({ path: cur.path, content: null });
+      return {
+        writes,
+        op: "delete",
+        actor: this.actor,
+        summary: `Delete ${id}`,
+        nodes: [id, ...reparented],
+        done: () => (reparented.length > 0 ? { deleted: true, reparented } : { deleted: true }),
+      };
+    });
+  }
+
+  async #gitLink(from: string, to: string, relation: string): Promise<void> {
+    await this.#commit<void>(async (ctx) => {
+      const cur = await ctx.readNode(from);
+      if (!cur) throw new Error(`unknown concept: ${from}`);
+      const data = { ...cur.doc.frontmatter };
+      const relations =
+        data.relations && typeof data.relations === "object" && !Array.isArray(data.relations)
+          ? { ...(data.relations as Record<string, unknown>) }
+          : {};
+      const current = relations[relation];
+      const list = Array.isArray(current)
+        ? current.map((v) => String(v))
+        : typeof current === "string" && current
+          ? [current]
+          : [];
+      if (list.includes(to)) return { result: undefined };
+      list.push(to);
+      relations[relation] = list;
+      data.relations = relations;
+      data.updatedAt = new Date().toISOString();
+      return {
+        writes: [{ path: cur.path, content: canonicalNote(data, cur.doc.body) }],
+        op: "edit",
+        actor: this.actor,
+        summary: `Link ${from} ${relation} ${to}`,
+        nodes: [from],
+        done: () => undefined,
+      };
+    });
+  }
+
+  /**
+   * A dream plan on a git vault: one `dream` commit planned against the head.
+   * Like the folder path it applies only onto the revisions it read, all or
+   * nothing (any note it touches changed at the head: nothing is written and
+   * the sweep retries), and a delete that would now orphan a concept is
+   * skipped; but the checks run against the head the commit lands on, and a
+   * lost CAS re-runs them, so a concurrent write is never erased.
+   */
+  async #gitApplyDreamPlan(
+    plan: DreamPlan,
+    files: Map<string, { filePath: string; raw: string }>,
+  ): Promise<{ ops: LocalDreamOp[]; skipped: string[]; skippedWrites: string[]; aborted: boolean }> {
+    type Out = { ops: LocalDreamOp[]; skipped: string[]; skippedWrites: string[]; aborted: boolean };
+    const all: LocalDreamOp[] = plan.ops.map((op) => {
+      const prior = files.get(op.id);
+      const filePath =
+        prior?.filePath ??
+        this.#abs(nodePath({ id: op.id, type: op.after?.type ?? "concept", createdAt: new Date().toISOString() }));
+      const beforeRaw = prior?.raw ?? null;
+      return { id: op.id, filePath, beforeRaw, afterRaw: op.after ? serializeDreamConcept(op.after, beforeRaw) : null };
+    });
+    return this.#commit<Out>(async (ctx) => {
+      const skippedWrites: string[] = [];
+      for (const o of all) if ((await ctx.readText(this.#rel(o.filePath))) !== o.beforeRaw) skippedWrites.push(o.id);
+      if (skippedWrites.length > 0) {
+        console.warn(`brainz: dream left the vault alone: ${skippedWrites.join(", ")} changed since it planned`);
+        return { result: { ops: [], skipped: [], skippedWrites, aborted: true } };
+      }
+      const writesPlanned = all.filter((o) => o.afterRaw !== null);
+      // The store as it will be after the writes, for the deletes' orphan check.
+      const written = new Set(writesPlanned.map((o) => o.id));
+      const ids = new Set((this.#db.prepare("SELECT id FROM concepts").all() as { id: string }[]).map((r) => r.id));
+      let edges = this.edges().filter((e) => !written.has(e.from));
+      for (const o of writesPlanned) {
+        ids.add(o.id);
+        const note = parseNote(o.afterRaw!, { fallbackId: o.id });
+        for (const to of linkTargetsOf(note.relations, note.body)) edges.push({ from: o.id, to, relation: "related_to" });
+      }
+      const applied = [...writesPlanned];
+      const skipped: string[] = [];
+      for (const o of all.filter((x) => x.afterRaw === null)) {
+        const verdict = checkOrphanWrite(memoryOrphanView(ids, edges), { kind: "delete", id: o.id });
+        if (!verdict.ok) {
+          console.warn(`brainz: dream kept "${o.id}": deleting it now would orphan a concept written during the sweep`);
+          skipped.push(o.id);
+          continue;
+        }
+        ids.delete(o.id);
+        edges = edges.filter((e) => e.from !== o.id && e.to !== o.id);
+        applied.push(o);
+      }
+      const out: Out = { ops: applied, skipped, skippedWrites: [], aborted: false };
+      if (applied.length === 0) return { result: out };
+      return {
+        writes: applied.map((o) => ({ path: this.#rel(o.filePath), content: o.afterRaw })),
+        op: "dream",
+        actor: "dream",
+        summary: `Dream: ${applied.length} change${applied.length === 1 ? "" : "s"}`,
+        nodes: [...new Set(applied.map((o) => o.id))].sort(),
+        done: () => out,
+      };
+    });
+  }
+
+  // ---------------------------------------------------- task lifecycle (both)
+
+  /**
+   * take_task (SPEC.md "Orchestration protocol"): claim `id`, or the oldest
+   * claimable task. Claimable = open, or (git vaults) a `taken` claim whose
+   * heartbeat is past the claim TTL. In a git vault the check and the claim
+   * are one commit planned against the head, so two processes racing for a
+   * task can't both win: the loser re-plans, sees it taken and is refused.
+   * Returns the claimed task and the decisions mark from before this claim.
+   */
+  async takeTask(args: { id?: string; takenBy?: string } = {}): Promise<{ task: Concept; priorMark: string | undefined }> {
+    const takenBy = args.takenBy?.trim() || "an agent";
+    if (!this.#git) return this.#legacyTake(args.id, takenBy);
+    return this.#commit<{ task: Concept; priorMark: string | undefined }>(async (ctx) => {
+      const now = Date.now();
+      let target = args.id;
+      if (!target) {
+        const claimable = this.listConcepts({ type: "task" })
+          .filter((m) => {
+            const status = m.taskStatus ?? "open";
+            return status === "open" || (status === "taken" && !isClaimFresh(m.takenAt, m.lane, now));
+          })
+          .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id));
+        if (claimable.length === 0) throw new Error("no open tasks to take");
+        target = claimable[0].id;
+      }
+      const cur = await ctx.readNode(target);
+      if (!cur) throw new Error(`no task with id "${target}"`);
+      const note = parseNote(cur.raw, { fallbackId: target });
+      if (note.meta.type !== "task") throw new Error(`concept "${target}" is not a task`);
+      const status = note.meta.taskStatus ?? "open";
+      const heartbeat = readLaneMeta(this.#git!.meta, target)?.heartbeatAt;
+      const stale =
+        status === "taken" &&
+        !isClaimFresh(note.meta.takenAt, heartbeat ? { updatedAt: heartbeat } : undefined, now);
+      if (status !== "open" && !stale) {
+        throw new Error(`task "${target}" is already ${status}` + (note.meta.takenBy ? ` (by ${note.meta.takenBy})` : ""));
+      }
+      const priorMark = decisionsMark(
+        { taskStatus: status, ...(note.meta.takenAt ? { takenAt: note.meta.takenAt } : {}) },
+        this.decisionAck(target)?.at,
+      );
+      const at = new Date(now).toISOString();
+      // Through the upsert field rules, so a workflow `state` follows the bucket (SPEC.md "Task workflows").
+      const data: Record<string, unknown> = { ...cur.doc.frontmatter };
+      this.#applyUpsertFields(data, { title: note.meta.title, body: cur.doc.body, taskStatus: "taken", takenBy, takenAt: at }, target, note.meta.title);
+      data.updatedAt = at;
+      const id = target;
+      return {
+        writes: [{ path: cur.path, content: canonicalNote(data, cur.doc.body) }],
+        op: "take",
+        actor: takenBy,
+        summary: `Take ${id}`,
+        nodes: [id],
+        done: () => ({ task: this.#savedConcept(id), priorMark }),
+      };
+    });
+  }
+
+  /** take_task on a folder vault: check, then write (no cross-process atomicity; see SPEC.md "Known limitations"). */
+  async #legacyTake(id: string | undefined, takenBy: string): Promise<{ task: Concept; priorMark: string | undefined }> {
+    let target: ConceptMeta;
+    if (id) {
+      const concept = this.getConcept(id);
+      if (!concept) throw new Error(`no task with id "${id}"`);
+      if (concept.type !== "task") throw new Error(`concept "${id}" is not a task`);
+      const status = concept.taskStatus ?? "open";
+      if (status !== "open") {
+        throw new Error(`task "${id}" is already ${status}` + (concept.takenBy ? ` (by ${concept.takenBy})` : ""));
+      }
+      target = concept;
+    } else {
+      const open = this.listConcepts({ type: "task" })
+        .filter((m) => (m.taskStatus ?? "open") === "open")
+        .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id));
+      if (open.length === 0) throw new Error("no open tasks to take");
+      target = open[0];
+    }
+    const priorMark = decisionsMark(target, this.decisionAck(target.id)?.at);
+    const task = await this.upsertConcept({
+      id: target.id,
+      title: target.title,
+      body: this.getConcept(target.id)?.body ?? "",
+      type: "task",
+      taskStatus: "taken",
+      takenBy,
+      takenAt: new Date().toISOString(),
+    });
+    return { task, priorMark };
+  }
+
+  /** complete_task: mark done and append the outcome as an `## Outcome` section. */
+  async completeTask(id: string, outcome: string): Promise<Concept> {
+    const text = outcome?.trim();
+    if (!this.#git) {
+      const concept = this.getConcept(id);
+      if (!concept) throw new Error(`no task with id "${id}"`);
+      if (concept.type !== "task") throw new Error(`concept "${id}" is not a task`);
+      if (!text) throw new Error("complete_task requires a non-empty `outcome`");
+      return this.upsertConcept({
+        id: concept.id,
+        title: concept.title,
+        body: `${outcomeBase(concept.body)}\n## Outcome\n\n${text}\n`,
+        type: "task",
+        taskStatus: "done",
+        doneAt: new Date().toISOString(),
+      });
+    }
+    return this.#commit<Concept>(async (ctx) => {
+      const cur = await ctx.readNode(id);
+      if (!cur) throw new Error(`no task with id "${id}"`);
+      const note = parseNote(cur.raw, { fallbackId: id });
+      if (note.meta.type !== "task") throw new Error(`concept "${id}" is not a task`);
+      if (!text) throw new Error("complete_task requires a non-empty `outcome`");
+      const at = new Date().toISOString();
+      const data: Record<string, unknown> = { ...cur.doc.frontmatter };
+      this.#applyUpsertFields(data, { title: note.meta.title, body: cur.doc.body, taskStatus: "done", doneAt: at }, id, note.meta.title);
+      data.updatedAt = at;
+      return {
+        writes: [{ path: cur.path, content: canonicalNote(data, `${outcomeBase(cur.doc.body)}\n## Outcome\n\n${text}\n`) }],
+        op: "complete",
+        actor: note.meta.takenBy ?? this.actor,
+        summary: `Complete ${id}`,
+        nodes: [id],
+        done: () => this.#savedConcept(id),
+      };
+    });
+  }
+
+  /**
+   * set_lane (SPEC.md "Lane fields"): merge `lane` into the task's lane and
+   * with `state` swap its `job-*` tag. The lane's branch, runner, head,
+   * review and gate are committed (a `lane` commit, a feed event); machine,
+   * worktree, terminal and the heartbeat (`updatedAt`) stay in .brainz/meta.db,
+   * so a heartbeat alone never makes a commit. Git vaults only.
+   */
+  async setLane(args: { id: string; lane?: TaskLanePatch; state?: LaneState | null }): Promise<Concept> {
+    const g = this.#requireGit("set_lane");
+    const now = new Date().toISOString();
+    await this.#commit<void>(async (ctx) => {
+      const cur = await ctx.readNode(args.id);
+      if (!cur) throw new Error(`unknown task: ${args.id}`);
+      const note = parseNote(cur.raw, { fallbackId: args.id });
+      if (note.meta.type !== "task") throw new Error(`not a task: ${args.id} (type ${note.meta.type})`);
+      const stored = normalizeLane(cur.doc.frontmatter.lane);
+      const next = splitLane(applyLanePatch(stored, args.lane ?? {}, now)).committed;
+      const tags = args.state !== undefined ? laneStateTags(note.meta.tags, args.state) : note.meta.tags;
+      if (sameJson(stored, next) && sameJson(note.meta.tags, tags)) return { result: undefined };
+      const data: Record<string, unknown> = { ...cur.doc.frontmatter, tags, updatedAt: now };
+      if (next) data.lane = next;
+      else delete data.lane;
+      return {
+        writes: [{ path: cur.path, content: canonicalNote(data, cur.doc.body) }],
+        op: "lane",
+        actor: next?.runner ?? this.actor,
+        summary: `Lane ${args.id}${args.state ? `: ${args.state}` : ""}`,
+        nodes: [args.id],
+        done: () => undefined,
+      };
+    });
+    // Host-private fields and the heartbeat: merged into the row as stored now.
+    g.meta.transaction(() => {
+      const cur = readLaneMeta(g.meta, args.id) ?? {};
+      const merged: LaneMeta = { ...cur, heartbeatAt: now };
+      for (const k of ["machine", "worktree", "terminal"] as const) {
+        const v = args.lane?.[k];
+        if (v === null) delete merged[k];
+        else if (typeof v === "string" && v.trim()) merged[k] = v.trim().slice(0, 500);
+      }
+      writeLaneMeta(g.meta, args.id, merged);
+    })();
+    return this.#savedConcept(args.id);
+  }
+
+  /** clear_lane: drop the task's lane (committed and private) and its `job-*` tags. Git vaults only. */
+  async clearLane(id: string): Promise<Concept> {
+    const g = this.#requireGit("clear_lane");
+    await this.#commit<void>(async (ctx) => {
+      const cur = await ctx.readNode(id);
+      if (!cur) throw new Error(`unknown task: ${id}`);
+      const note = parseNote(cur.raw, { fallbackId: id });
+      if (note.meta.type !== "task") throw new Error(`not a task: ${id} (type ${note.meta.type})`);
+      const tags = laneStateTags(note.meta.tags, null);
+      if (cur.doc.frontmatter.lane === undefined && sameJson(tags, note.meta.tags)) return { result: undefined };
+      const data: Record<string, unknown> = { ...cur.doc.frontmatter, tags, updatedAt: new Date().toISOString() };
+      delete data.lane;
+      return {
+        writes: [{ path: cur.path, content: canonicalNote(data, cur.doc.body) }],
+        op: "lane",
+        actor: this.actor,
+        summary: `Clear lane ${id}`,
+        nodes: [id],
+        done: () => undefined,
+      };
+    });
+    writeLaneMeta(g.meta, id, null);
+    return this.#savedConcept(id);
+  }
+
+  /**
+   * The task event feed (SPEC.md "Task event feed"), derived from the
+   * branch's commits. Cursor `tf2.<commit>[.<n>]`: the commit whose events
+   * were read and how many. A cursor this vault doesn't know (another
+   * store's, or a commit no longer on the branch) answers `reset` with the
+   * head. Git vaults only. An unknown `epic` throws UnknownScopeError.
+   */
+  async taskFeed(opts: TaskFeedOptions = {}): Promise<TaskFeedResult> {
+    this.#requireGit("task_events");
+    const head = await this.#syncIndex();
+    const headCursor = encodeGitFeedCursor({ sha: head });
+    const concepts = (this.#db.prepare("SELECT id, tags FROM concepts").all() as { id: string; tags: string }[]).map(
+      (r) => ({ id: r.id, tags: JSON.parse(r.tags) as string[] }),
+    );
+    const match = taskFeedFilter(opts, concepts, this.edges());
+    if (opts.since === "now") return { events: [], cursor: headCursor, hasMore: false };
+    let fromPos = 0;
+    let fromN = Number.MAX_SAFE_INTEGER;
+    if (opts.since !== undefined) {
+      const c = decodeGitFeedCursor(opts.since);
+      if (!c) return { events: [], cursor: headCursor, hasMore: false, reset: true };
+      if (c.sha !== null) {
+        const row = this.#db.prepare("SELECT pos FROM git_commit WHERE sha = ?").get(c.sha) as { pos: number } | undefined;
+        if (!row) return { events: [], cursor: headCursor, hasMore: false, reset: true };
+        fromPos = row.pos;
+        fromN = c.consumed === undefined ? Number.MAX_SAFE_INTEGER : c.consumed - 1;
+      }
+    }
+    type Row = {
+      pos: number;
+      n: number;
+      sha: string;
+      at: string;
+      task: string;
+      kind: string;
+      by: string | null;
+      scope: string | null;
+      points: number | null;
+      backfilled: number | null;
+      hidden: number | null;
+      data: string | null;
+    };
+    const rows = this.#db
+      .prepare(
+        `SELECT e.pos, e.n, c.sha, e.at, e.task, e.kind, e.by, e.scope, e.points, e.backfilled, e.hidden, e.data
+         FROM git_event e JOIN git_commit c ON c.pos = e.pos
+         WHERE e.pos > ? OR (e.pos = ? AND e.n > ?) ORDER BY e.pos, e.n LIMIT ?`,
+      )
+      .all(fromPos, fromPos, fromN, TASK_FEED_MAX_SCAN + 1) as Row[];
+    const entries: FeedEntry[] = rows.slice(0, TASK_FEED_MAX_SCAN).map((r, i) => {
+      const e: TaskFeedEvent = { at: r.at, task: r.task, kind: r.kind as TaskFeedEvent["kind"] };
+      if (r.by !== null) e.by = r.by;
+      if (r.scope !== null) e.scope = r.scope;
+      if (r.kind === "estimated") e.points = r.points === null ? null : Number(r.points);
+      if (r.backfilled) e.backfilled = true;
+      if (r.data) {
+        try {
+          const d = JSON.parse(r.data) as Partial<TaskFeedEvent>;
+          if (Array.isArray(d.fields)) e.fields = d.fields.map(String);
+          if (typeof d.concept === "string") e.concept = d.concept;
+          if (typeof d.change === "string") e.change = d.change;
+          if (typeof d.via === "string") e.via = d.via;
+          if (typeof d.from === "string") e.from = d.from;
+          if (typeof d.to === "string") e.to = d.to;
+          if (typeof d.note === "string") e.note = d.note;
+          if (r.kind === "lane") e.lane = d.lane ? (normalizeLane(d.lane) ?? null) : null;
+        } catch {
+          /* a mangled payload: the event keeps its kind */
+        }
+      } else if (r.kind === "lane") {
+        e.lane = null;
+      }
+      return { pos: i, event: e, ...(r.hidden ? { hidden: true } : {}) };
+    });
+    const page = selectFeedPage(entries, feedLimit(opts.limit), match);
+    const last = page.lastPos === undefined ? undefined : rows[page.lastPos];
+    const cursor = last
+      ? encodeGitFeedCursor({ sha: last.sha, consumed: last.n + 1 })
+      : (opts.since ?? encodeGitFeedCursor({ sha: null }));
+    return { events: page.events, cursor, hasMore: page.hasMore || rows.length > TASK_FEED_MAX_SCAN };
+  }
+
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
     this.#db.close();
+    if (this.#git) {
+      this.#git.meta.close();
+      this.#git.repo.close();
+    }
   }
 }
 
@@ -2094,4 +3892,87 @@ function abortedPlan(plan: DreamPlan, changed: readonly string[]): DreamPlan {
     applied: [],
     rejected: { ...plan.rejected, changed: (plan.rejected.changed ?? 0) + changed.length },
   };
+}
+
+/** Why an operation needs a git-backed vault, and how to get one. */
+export function gitStoreRequired(what: string): string {
+  return `${what} needs a git-backed vault: run \`brainz migrate\` to put this vault on git (see SPEC.md "Git-backed vaults")`;
+}
+
+/**
+ * An upsert with a stale `baseCommit` whose 3-way merge overlaps (SPEC.md
+ * "Vault format"): the node was not written. `conflict` is the
+ * `{conflict: "merge", nodes}` shape (engine MergeConflict).
+ */
+export class MergeConflictError extends Error {
+  readonly conflict: MergeConflict;
+  constructor(conflict: MergeConflict) {
+    super(
+      `the note changed since baseCommit and both edits touch the same lines: ${conflict.nodes.map((n) => n.id).join(", ")}; re-read it and retry`,
+    );
+    this.name = "MergeConflictError";
+    this.conflict = conflict;
+  }
+}
+
+/** A task body ready for an appended section: trailing blank lines collapsed to one newline. */
+function outcomeBase(body: string): string {
+  return body.endsWith("\n") ? body.replace(/\n+$/, "\n") : `${body}\n`;
+}
+
+/** The legacy task events a replayed history commit carries (one JSON object per line of its body). */
+function historyEvents(message: string): DerivedEvent[] {
+  const kinds = new Set<string>(TASK_EVENT_KINDS);
+  const out: DerivedEvent[] = [];
+  for (const line of message.split("\n")) {
+    if (!line.startsWith("{")) continue;
+    try {
+      const e = JSON.parse(line) as Partial<TaskEvent>;
+      if (typeof e.at === "string" && typeof e.task === "string" && typeof e.kind === "string" && kinds.has(e.kind)) {
+        if (e.backfilled !== undefined && e.backfilled !== true) delete e.backfilled;
+        out.push({ event: e as TaskFeedEvent, hidden: true });
+      }
+    } catch {
+      /* not an event line */
+    }
+  }
+  return out;
+}
+
+/** A create_task plan found the head moved past the one its guard checked: re-run the guard. */
+class HeadMoved extends Error {
+  constructor() {
+    super("head moved");
+  }
+}
+
+/** True when `.brainz/worktree.lock` names a process on this host that no longer runs. */
+function worktreeLockHolderGone(lockPath: string): boolean {
+  let pid: number;
+  let host: string;
+  try {
+    [pid, host] = ((raw) => [Number(raw[0]), raw[1] ?? ""] as [number, string])(fs.readFileSync(lockPath, "utf8").trim().split(" "));
+  } catch {
+    return false;
+  }
+  if (!Number.isInteger(pid) || pid <= 0 || host !== os.hostname()) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
+
+/**
+ * The branch a git vault reads and writes: the one `brainz migrate` recorded
+ * (config `branch`), else the branch HEAD names, else an existing `main` or
+ * `master`. Never a guess that would create a branch.
+ */
+function vaultBranch(config: VaultConfig, repo: GitRepo): string {
+  if (typeof config.branch === "string" && config.branch) return config.branch;
+  const head = repo.headBranch();
+  if (head) return head;
+  for (const b of ["main", "master"]) if (repo.refs.readSync(b) !== null) return b;
+  return "main";
 }

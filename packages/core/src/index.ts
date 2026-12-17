@@ -14,8 +14,15 @@ export type {
   VaultStats,
 } from "@brainz/engine";
 
-export { Vault } from "./vault.js";
-export type { DecisionNudge, TaskDecisionFields } from "./vault.js";
+export { Vault, MergeConflictError, gitStoreRequired, isNodePath } from "./vault.js";
+export type { DecisionNudge, NodeAt, TaskDecisionFields } from "./vault.js";
+export { migrateVault } from "./migrate.js";
+export type { MigrateOptions, MigrateResult } from "./migrate.js";
+export { GitRepo, enclosingRepo, findGitDirs, initRepo } from "./git/repo.js";
+export { FsObjectStore, blobSha } from "./git/fs-objects.js";
+export { FsRefStore, acquireLock, lockTimeoutMessage } from "./git/fs-refs.js";
+export { parseIndex, serializeIndex } from "./git/index-file.js";
+export type { TaskFeedEvent, TaskFeedOptions, TaskFeedResult, TaskLanePatch, LaneState, MergeConflict } from "@brainz/engine";
 export {
   ONBOARDING_NOTICE,
   ONBOARDING_NUDGE,

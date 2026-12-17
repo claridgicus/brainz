@@ -6,10 +6,11 @@
 import { json } from "@sveltejs/kit";
 import { conceptUpsertRequestSchema } from "@brainz/contracts";
 import { showsDone } from "@brainz/engine";
-import { guarded, parseBody, parseQuery, requirePlatform } from "$lib/server/api-util";
+import { HttpError, guarded, parseBody, parseQuery, requirePlatform } from "$lib/server/api-util";
 import { listQuerySchema } from "$lib/server/concept-list-query";
 import { requireVaultAccess } from "$lib/server/vault-access";
 import { guardNotes, vaultClient } from "$lib/server/vault-client";
+import { CLOUD_BASE_COMMIT_UNSUPPORTED } from "$lib/server/mcp";
 
 export const GET = guarded(async (event) => {
   const { vault } = await requireVaultAccess(event, event.params.vaultId!);
@@ -22,6 +23,7 @@ export const GET = guarded(async (event) => {
 export const POST = guarded(async (event) => {
   const { vault } = await requireVaultAccess(event, event.params.vaultId!, { role: "editor" });
   const input = await parseBody(event, conceptUpsertRequestSchema);
+  if (input.baseCommit !== undefined) throw new HttpError(400, CLOUD_BASE_COMMIT_UNSUPPORTED);
   const client = vaultClient(requirePlatform(event).env.VAULT_DO, vault.id);
   const { concept, ...notes } = await client.upsertConcept(input);
   // The orphan guard's notes ride along (conceptUpsertResponseSchema).

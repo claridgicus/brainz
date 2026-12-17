@@ -27,22 +27,23 @@ import {
   TransitionError,
   WorkflowConfigError,
   DECISION_FLOW_CONTEXT_TASKS,
-  decisionsMark,
   fitDecisionsSections,
   withDecisionsSection,
+  MergeConflictError,
+  gitStoreRequired,
+  type Concept,
   type ConceptMeta,
   type DreamLlm,
   type Vault,
 } from "@brainz/core";
 
 /**
- * The task event feed and lane state are cloud-only for now
- * (decision-task-feed-cloud-only-first): what the local stdio server (and the
- * CLI) answer for them.
+ * The task event feed and lanes need a git-backed vault (SPEC.md "Vault
+ * format"): what the stdio server (and the CLI) answer on a folder vault.
  */
-export const LOCAL_STORE_DESIGN_TASK = "local-store-design-safe-multi-process-writes-and-a-local-task-feed";
+export const LOCAL_STORE_DESIGN_TASK = "gitmodel-local-store-on-git-commit-pipeline-lockfile-cas-index-by-commit-local-feed";
 export function localFeedUnsupported(what: string): string {
-  return `${what} is not supported on local vaults yet (the task event feed and lanes are cloud-only for now); see the local-store-design task: ${LOCAL_STORE_DESIGN_TASK}`;
+  return gitStoreRequired(what);
 }
 
 export const SERVER_NAME = "brainz";
@@ -137,8 +138,18 @@ function compactMeta(c: ConceptMeta) {
     ...(c.estimate !== undefined ? { estimate: c.estimate } : {}),
     ...(c.state !== undefined ? { state: c.state } : {}),
     ...(c.refs !== undefined ? { refs: c.refs } : {}),
+    ...(c.lane !== undefined ? { lane: c.lane } : {}),
     ...(c.lastAccessedAt !== undefined ? { lastAccessedAt: c.lastAccessedAt } : {}),
     ...(c.lastAccessedBy !== undefined ? { lastAccessedBy: c.lastAccessedBy } : {}),
+  };
+}
+
+/** A task as set_lane / clear_lane return it (contracts taskMetaSchema: no body). */
+function taskWire(c: Concept) {
+  return {
+    ...compactMeta(c),
+    ...(c.createdAt !== undefined ? { createdAt: c.createdAt } : {}),
+    ...(c.updatedAt !== undefined ? { updatedAt: c.updatedAt } : {}),
   };
 }
 
@@ -216,6 +227,9 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
 
     get_concept: async ({ id, accessedBy }) =>
       guarded(() => {
+        // The rev first, then the note: the shared index only moves forward,
+        // so the note is never older than the rev a later baseCommit names.
+        const rev = vault.rev;
         const concept = vault.getConcept(id);
         if (!concept) {
           return fail(
@@ -238,6 +252,7 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
           ...(concept.updatedAt !== undefined ? { updatedAt: concept.updatedAt } : {}),
           filePath: concept.filePath,
           body: concept.body,
+          ...(rev ? { rev } : {}),
           neighbors,
           ...(decisions ?? {}),
         });
@@ -337,9 +352,12 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
       state,
       refs,
       relations,
+      baseCommit,
     }) =>
       guarded(async () => {
-        const saved = await vault.upsertConcept({
+        let saved: Awaited<ReturnType<Vault["upsertConcept"]>>;
+        try {
+          saved = await vault.upsertConcept({
           state,
           refs,
           id,
@@ -358,12 +376,21 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
           endDate,
           estimate,
           relations,
+          baseCommit,
         });
+        } catch (err) {
+          // A stale baseCommit whose merge overlaps: nothing was written.
+          if (err instanceof MergeConflictError) {
+            return { isError: true, content: [{ type: "text", text: `Error: ${err.message}\n${JSON.stringify(err.conflict, null, 2)}` }] };
+          }
+          throw err;
+        }
         // A decision linked to nothing (SPEC.md "Decision flow").
         const nudge = await vault.unlinkedDecisionNudge(saved);
         return ok({
           ...compactMeta(saved),
           filePath: saved.filePath,
+          ...(saved.rev ? { rev: saved.rev } : {}),
           ...(nudge.warning !== undefined
             ? {
                 warning: nudge.warning,
@@ -692,11 +719,28 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
         }
       }),
 
-    // The task event feed and lanes are cloud-only for now
-    // (decision-task-feed-cloud-only-first): a clear isError locally.
-    task_events: async () => guarded(() => fail(localFeedUnsupported("task_events"))),
-    set_lane: async () => guarded(() => fail(localFeedUnsupported("set_lane"))),
-    clear_lane: async () => guarded(() => fail(localFeedUnsupported("clear_lane"))),
+    // The task event feed and lanes: git-backed vaults (SPEC.md "Task event
+    // feed"); a folder vault answers isError with how to migrate.
+    task_events: async ({ since, limit, tags, epic }) =>
+      guarded(async () => {
+        if (!vault.isGit) return fail(localFeedUnsupported("task_events"));
+        try {
+          return ok(await vault.taskFeed({ since, limit, tags, epic }));
+        } catch (err) {
+          if (err instanceof UnknownScopeError) return fail(err.message);
+          throw err;
+        }
+      }),
+    set_lane: async ({ id, lane, state }) =>
+      guarded(async () => {
+        if (!vault.isGit) return fail(localFeedUnsupported("set_lane"));
+        return ok({ task: taskWire(await vault.setLane({ id, lane, state })) });
+      }),
+    clear_lane: async ({ id }) =>
+      guarded(async () => {
+        if (!vault.isGit) return fail(localFeedUnsupported("clear_lane"));
+        return ok({ task: taskWire(await vault.clearLane(id)) });
+      }),
 
     transition_task: async ({ id, to, note, by }) =>
       guarded(async () => {
@@ -714,43 +758,9 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
 
     take_task: async ({ id, takenBy }) =>
       guarded(async () => {
-        let target: ConceptMeta | undefined;
-        if (id) {
-          const concept = vault.getConcept(id);
-          if (!concept) return fail(`no task with id "${id}"`);
-          if (concept.type !== "task") return fail(`concept "${id}" is not a task`);
-          const status = concept.taskStatus ?? "open";
-          if (status !== "open") {
-            return fail(
-              `task "${id}" is already ${status}` +
-                (concept.takenBy ? ` (by ${concept.takenBy})` : ""),
-            );
-          }
-          target = concept;
-        } else {
-          const open = vault
-            .listConcepts({ type: "task" })
-            .filter((m) => (m.taskStatus ?? "open") === "open")
-            .sort(
-              (a, b) =>
-                (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id),
-            );
-          if (open.length === 0) return fail("no open tasks to take");
-          target = open[0];
-        }
-
-        // "New since" for this take is measured from the previous claim or ack.
-        const priorMark = decisionsMark(target, vault.decisionAck(target.id)?.at);
-        const takenAt = new Date().toISOString();
-        const saved = await vault.upsertConcept({
-          id: target.id,
-          title: target.title,
-          body: vault.getConcept(target.id)?.body ?? "",
-          type: "task",
-          taskStatus: "taken",
-          takenBy: takenBy?.trim() || "an agent",
-          takenAt,
-        });
+        // The claim is checked and written by core: in a git vault as one
+        // commit against the head, so two processes can't both take a task.
+        const { task: saved, priorMark } = await vault.takeTask({ id, takenBy });
 
         // Briefing: the task + its part_of domain + realizes / governed_by targets.
         const seedIds = [saved.id];
@@ -792,22 +802,7 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
 
     complete_task: async ({ id, outcome }) =>
       guarded(async () => {
-        const concept = vault.getConcept(id);
-        if (!concept) return fail(`no task with id "${id}"`);
-        if (concept.type !== "task") return fail(`concept "${id}" is not a task`);
-        if (!outcome?.trim()) return fail("complete_task requires a non-empty `outcome`");
-        const doneAt = new Date().toISOString();
-        const base = concept.body.endsWith("\n")
-          ? concept.body.replace(/\n+$/, "\n")
-          : `${concept.body}\n`;
-        const saved = await vault.upsertConcept({
-          id: concept.id,
-          title: concept.title,
-          body: `${base}\n## Outcome\n\n${outcome.trim()}\n`,
-          type: "task",
-          taskStatus: "done",
-          doneAt,
-        });
+        const saved = await vault.completeTask(id, outcome);
         return ok({
           task: {
             ...compactMeta(saved),
@@ -853,7 +848,15 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
         inputSchema: tool.inputSchema.shape,
         annotations: { title: tool.title, ...tool.annotations },
       },
-      async (args: Record<string, unknown>) => handler(args),
+      async (args: Record<string, unknown>) => {
+        // A git vault: see what other processes committed before every call.
+        try {
+          await vault.refresh();
+        } catch (err) {
+          return fail(err instanceof Error ? err.message : String(err));
+        }
+        return handler(args);
+      },
     );
   }
 

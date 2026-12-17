@@ -214,6 +214,13 @@ export const upsertConceptInputSchema = z.object({
     .describe(
       "Typed edges, e.g. {\"depends_on\": [\"auth-system\"]}. Conventions: part_of (feature/story/task → domain), realized_by (story → features), realizes (task → stories/features), governs (spec → what it constrains), governed_by (task → specs), depends_on, constrains, supersedes, related_to. For domain concepts, prefer linking to OTHER domains (related_to / depends_on) wherever they share a boundary or hand off responsibility — connected domains reveal how the product's areas overlap instead of floating as isolated islands.",
     ),
+  baseCommit: z
+    .string()
+    .regex(/^[0-9a-f]{40}$/)
+    .optional()
+    .describe(
+      "Optimistic concurrency (git-backed local vaults): the `rev` you read the note at (get_concept / upsert_concept return it). If the note changed since, your edit is 3-way merged onto it instead of overwriting it; edits to the same lines of the body are refused with {conflict: \"merge\"} (re-read and retry). Not supported on cloud vaults yet.",
+    ),
 });
 
 export const linkConceptsInputSchema = z.object({
@@ -601,6 +608,8 @@ export const getConceptOutputSchema = toolConceptMetaSchema.extend({
   updatedAt: z.string().optional(),
   filePath: z.string(),
   body: z.string(),
+  /** Git-backed vaults: the commit this read reflects (pass it back as upsert_concept `baseCommit`). */
+  rev: z.string().optional(),
   /** Tasks only (SPEC.md "Decision flow"): the decisions the task inherits. */
   decisions: decisionFlowFields.decisions.optional(),
   decisionsTotal: decisionFlowFields.decisionsTotal.optional(),
@@ -649,6 +658,8 @@ export const getContextOutputSchema = z
 
 export const upsertConceptOutputSchema = toolConceptMetaSchema.extend({
   filePath: z.string(),
+  /** Git-backed vaults: the commit the write landed as. */
+  rev: z.string().optional(),
   ...decisionNudgeFields,
   /** A new concept with no link: its one clear link suggestion was added for it (SPEC.md "Orphan guard"). */
   autoLinked: z.object({ id: z.string(), relation: z.string() }).strict().optional(),

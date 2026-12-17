@@ -4,6 +4,9 @@ import { ACCESS_TABLE_SQL, DECISION_ACK_TABLE_SQL } from "@brainz/engine";
 export function openDb(path: string): Database.Database {
   const db = new Database(path);
   db.pragma("journal_mode = WAL");
+  // Several processes (MCP stdio, CLI, web) share the index: wait out a
+  // writer instead of failing with SQLITE_BUSY.
+  db.pragma("busy_timeout = 5000");
   db.exec(`
     CREATE TABLE IF NOT EXISTS concepts (
       id         TEXT PRIMARY KEY,
@@ -79,6 +82,44 @@ export function openDb(path: string): Database.Database {
     }
   }
   if (added) db.exec(`UPDATE concepts SET hash = ''`);
+  // Git-backed vaults (SPEC.md "Vault format"): the committed part of a
+  // task's lane, and the index's position in history. `git_commit` lists the
+  // first-parent commits the index has applied, oldest first; `git_event`
+  // holds the task history and feed events derived from each (cursor
+  // `tf2.<sha>`). All of it is a cache of the commits: deleting .brainz/
+  // rebuilds it by replaying history.
+  try {
+    db.exec(`ALTER TABLE concepts ADD COLUMN lane_json TEXT`);
+    db.exec(`UPDATE concepts SET hash = ''`);
+  } catch {
+    /* column already exists */
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS git_state (
+      key   TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS git_commit (
+      pos INTEGER PRIMARY KEY,
+      sha TEXT NOT NULL UNIQUE,
+      at  TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS git_event (
+      pos        INTEGER NOT NULL,
+      n          INTEGER NOT NULL,
+      at         TEXT NOT NULL,
+      task       TEXT NOT NULL,
+      kind       TEXT NOT NULL,
+      by         TEXT,
+      scope      TEXT,
+      points     REAL,
+      backfilled INTEGER,
+      hidden     INTEGER,
+      data       TEXT,
+      PRIMARY KEY (pos, n)
+    );
+    CREATE INDEX IF NOT EXISTS idx_git_event_task ON git_event(task);
+  `);
   // Last accessed (SPEC.md "Last accessed"): side metadata, never in the notes.
   // Lives in the derived index, so deleting .brainz/ forgets it.
   db.exec(ACCESS_TABLE_SQL);

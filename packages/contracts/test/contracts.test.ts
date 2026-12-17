@@ -56,7 +56,12 @@ import {
 } from "../src/index.js";
 
 describe("CONTRACTS_VERSION", () => {
-  it('is "39"', () => {
+  it('is "40"', () => {
+    // 40: git-backed local vaults — upsert_concept input gains optional
+    //     `baseCommit` (a stale base 3-way merges; overlapping body edits are
+    //     refused with {conflict: "merge"}); get_concept / upsert_concept output
+    //     gain optional `rev`. Feed cursors from git vaults are `tf2.<sha>`.
+    //     Cloud refuses `baseCommit` until it stores vaults in git.
     // 39: connected apps — `connectedAppSchema` / `connectedAppsResponseSchema`
     //     for GET /api/account/connected-apps (a user's OAuth grants).
     // 38: task workflows — concept meta gains `state` / `refs` (taskRefSchema);
@@ -172,7 +177,7 @@ describe("CONTRACTS_VERSION", () => {
     //     MCP tool (remove a concept + its edges; idempotent no-op on missing id).
     // 8: Wave M — vault membership & email invites (role on vault shapes,
     //    member/invite schemas + endpoints).
-    expect(CONTRACTS_VERSION).toBe("39");
+    expect(CONTRACTS_VERSION).toBe("40");
   });
 });
 
