@@ -128,7 +128,7 @@ Prompts and resources: none.
 | `complete_task` | Complete a task | false | false | false | Task-state transition (→ done); appends an Outcome section. |
 | `onboard` | Onboard this vault | false | false | false | `start`/`status` read; `complete` stamps the onboarding time and writes the vault's own summary note. |
 | `sync` | Sync this vault to the current code | false | false | false | Same as onboard, for re-indexing after code changes. |
-| `dream` | Dream (nightly consolidation) | false | **true** | **true** | `run` can merge or tombstone duplicate concepts (`revert` restores them). The REM stage calls an LLM provider: Workers AI, or the vault owner's own Anthropic/OpenAI key. |
+| `dream` | Dream (nightly consolidation) | false | **true** | **true** | `run` can merge or tombstone duplicate concepts (`revert` restores them). The REM stage sends vault concept text to an LLM provider: Workers AI, or the vault owner's own Anthropic/OpenAI key unless the vault is pinned to Workers AI. |
 
 These tools are on other surfaces but **not** on `/mcp` for OAuth connections: `session_hook`
 (installs a persistent primer in a harness, which Anthropic would read as overriding system
@@ -220,6 +220,7 @@ Discovery, as verified live:
 | Whose API does the connector call? | **Our own, first-party.** The MCP server and the Brainz service are the same Cloudflare Worker on `brainz.brownmatter.ai`. Vault content lives in that vault's Durable Object, and the control plane in D1. |
 | Personal health data | **No.** |
 | Sponsored content | **No.** |
+| Does vault text go to other services? | **Behind the connector, yes: to an LLM provider.** Dreaming (the consolidation sweep, every 24 hours by default, on by default, off per vault in its settings or with `dream {action:"configure", enabled:false}`) sends excerpts of vault concepts, never conversation content, to Cloudflare Workers AI or, if the vault owner added their own key, to that Anthropic or OpenAI-compatible provider. A vault's owners and editors can pin it to Workers AI (`llm.provider: "workers-ai"`), and then that vault's text goes to Workers AI even though the owner has a key. Concept text is also embedded on Workers AI for search, whether or not dreaming is on. https://brownmatter.ai/privacy lists these processors. |
 
 ## Step 8 — Test & launch
 
@@ -263,7 +264,7 @@ connector in Claude. Do item 4 of the checklist first.
 | Financial transactions | No money, crypto or asset transfers, and nothing for sale (Brainz is free). |
 | AI media generation | No image, video or audio generation. `dream` produces text proposals only. |
 | Prompt injection | Tool descriptions and server instructions describe and don't steer. A contracts lint test rejects "THE tool", "every session", "do NOT stop" and similar. No hidden or encoded text, and no `session_hook` on `/mcp`. Advised fix: item 6 (notices in results). |
-| Conversation data collection | No tool accepts conversation history, memory or user files. `dream` sends only vault concepts to its LLM. |
+| Conversation data collection | No tool accepts conversation history, memory or user files. `dream` sends only vault concept text to its LLM provider (Workers AI, or the owner's own key; see Step 7). |
 | Public documentation | `https://brownmatter.ai/docs` (item 1 adds the Claude connection steps). |
 
 ## Step 10 — Review and submit

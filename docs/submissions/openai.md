@@ -128,7 +128,7 @@ bounded private account or workspace".
 | `complete_task` | F | F | F | Marks a task done and **appends** an Outcome section. Existing text is kept. |
 | `onboard` | F | F | F | `start`/`status` return a playbook or a coverage report; `complete` stamps the vault as onboarded and writes or appends the vault's own summary note. No user content is removed. |
 | `sync` | F | F | F | Same as onboard, for re-indexing after code changes. |
-| `dream` | F | **T** | **T** | `run` can merge duplicate concepts and tombstone the losers. A `revert` exists, but OpenAI says undo alone doesn't justify false, so destructive is true. The REM stage sends vault concept text (never conversation content) to an LLM provider outside Brainz: Cloudflare Workers AI, or the vault owner's own Anthropic/OpenAI key. That is why openWorld is true. `status`/`configure` don't merge. |
+| `dream` | F | **T** | **T** | `run` can merge duplicate concepts and tombstone the losers. A `revert` exists, but OpenAI says undo alone doesn't justify false, so destructive is true. The REM stage sends vault concept text (never conversation content) to an LLM provider outside Brainz: Cloudflare Workers AI, or the vault owner's own Anthropic/OpenAI key (a vault's owners and editors can pin it to Workers AI with `llm.provider: "workers-ai"`, even when the owner has a key). That is why openWorld is true. `status`/`configure` don't merge. |
 
 Not exposed on `/mcp` for OAuth connections: `session_hook`, `signup`, `sign_in` and `claim`.
 `signup` returns an API key in the tool result, and OpenAI forbids plugins that "collect, solicit,
