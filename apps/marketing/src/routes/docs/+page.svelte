@@ -528,7 +528,7 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
 	<h3 id="service-keys">Provision vaults from your backend</h3>
 	<p>
 		Running a platform with one vault per customer? Create a <strong>service key</strong>
-		(<code>bzs_…</code>) under <a href="{APP_URL}/settings">Account settings</a>.
+		(<code>bzs_…</code>) under <a href="{APP_URL}/account">Account settings</a>.
 		Pick its scopes (<code>vaults:create</code>, <code>keys:mint</code>,
 		<code>vaults:read-meta</code>) and, if you like, a vault prefix such as <code>acme-store-*</code>.
 		Your backend then provisions without anyone signing in:

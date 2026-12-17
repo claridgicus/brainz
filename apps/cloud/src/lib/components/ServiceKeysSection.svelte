@@ -3,9 +3,9 @@
 	import { ApiError, createApi } from "$lib/api";
 	import CopyButton from "$lib/components/CopyButton.svelte";
 	import Modal from "$lib/components/Modal.svelte";
-	import { onMount } from "svelte";
 
-	let { data } = $props();
+	/** The account's service keys from the page load; null = the load failed. */
+	let { initialKeys }: { initialKeys: ServiceKey[] | null } = $props();
 	const api = createApi(fetch);
 
 	const errMsg = (err: unknown, fallback: string) => (err instanceof ApiError ? err.message : fallback);
@@ -19,10 +19,8 @@
 		"vaults:read-meta": "list vaults and their keys (names only, never content)",
 	};
 
-	let hydrated = $state(false);
-	onMount(() => (hydrated = true));
-
-	let keys = $state<ServiceKey[] | null>(data.serviceKeys);
+	// svelte-ignore state_referenced_locally
+	let keys = $state<ServiceKey[] | null>(initialKeys);
 	let name = $state("");
 	let prefix = $state("");
 	let scopes = $state<Record<ServiceKeyScope, boolean>>({
@@ -89,94 +87,87 @@
 	}
 </script>
 
-<svelte:head><title>Account settings · Brainz</title></svelte:head>
+<section class="card service-keys" data-testid="service-keys">
+	<h2>Service keys</h2>
+	<p class="muted">
+		A service key (<code>bzs_…</code>) lets a backend create vaults and mint vault keys without
+		signing in: one vault per tenant, each with its own <code>bz_</code> key. It can never read
+		vault content, and it only reaches vaults made with a service key, never the vaults you
+		made here. Keys are hashed at rest and shown once.
+	</p>
 
-<main class="page" data-hydrated={hydrated ? "" : undefined}>
-	<nav class="crumbs muted"><a href="/dashboard">Dashboard</a> / Account</nav>
-	<h1>Account</h1>
+	<form onsubmit={create}>
+		<div class="row">
+			<input
+				class="input grow"
+				bind:value={name}
+				placeholder="Key name, e.g. new-funneled-prod"
+				aria-label="Service key name"
+				required
+			/>
+			<input
+				class="input grow"
+				bind:value={prefix}
+				placeholder="Vault prefix (optional), e.g. nf-store-*"
+				aria-label="Vault prefix"
+				pattern="[a-z0-9][a-z0-9\-]*\*?"
+			/>
+		</div>
+		<fieldset class="scopes">
+			<legend>Scopes</legend>
+			{#each SERVICE_KEY_SCOPES as s (s)}
+				<label class="check">
+					<input type="checkbox" bind:checked={scopes[s]} />
+					<span><code>{s}</code> <span class="muted">{SCOPE_HELP[s]}</span></span>
+				</label>
+			{/each}
+		</fieldset>
+		<button type="submit" class="btn btn-primary create" disabled={creating || !name.trim() || chosen.length === 0}>
+			{#if creating}<span class="spinner"></span>{/if}
+			Create service key
+		</button>
+	</form>
+	{#if error}<p class="error-text" role="alert">{error}</p>{/if}
 
-	<section class="card" data-testid="service-keys">
-		<h2>Service keys</h2>
-		<p class="muted">
-			A service key (<code>bzs_…</code>) lets a backend create vaults and mint vault keys without
-			signing in: one vault per tenant, each with its own <code>bz_</code> key. It can never read
-			vault content, and it only reaches vaults made with a service key, never the vaults you
-			made here. Keys are hashed at rest and shown once.
-		</p>
-
-		<form onsubmit={create}>
-			<div class="row">
-				<input
-					class="input grow"
-					bind:value={name}
-					placeholder="Key name, e.g. new-funneled-prod"
-					aria-label="Service key name"
-					required
-				/>
-				<input
-					class="input grow"
-					bind:value={prefix}
-					placeholder="Vault prefix (optional), e.g. nf-store-*"
-					aria-label="Vault prefix"
-					pattern="[a-z0-9][a-z0-9\-]*\*?"
-				/>
-			</div>
-			<fieldset class="scopes">
-				<legend>Scopes</legend>
-				{#each SERVICE_KEY_SCOPES as s (s)}
-					<label class="check">
-						<input type="checkbox" bind:checked={scopes[s]} />
-						<span><code>{s}</code> <span class="muted">{SCOPE_HELP[s]}</span></span>
-					</label>
-				{/each}
-			</fieldset>
-			<button type="submit" class="btn btn-primary create" disabled={creating || !name.trim() || chosen.length === 0}>
-				{#if creating}<span class="spinner"></span>{/if}
-				Create service key
-			</button>
-		</form>
-		{#if error}<p class="error-text" role="alert">{error}</p>{/if}
-
-		{#if keys === null}
-			<p class="error-text" role="alert">Couldn't load your service keys — reload to try again.</p>
-		{:else if keys.length === 0}
-			<p class="muted empty">No service keys yet.</p>
-		{:else}
-			<ul class="keylist">
-				{#each keys as k (k.id)}
-					<li class="skey" class:revoked={k.revokedAt !== null}>
-						<div class="skey-main">
-							<div class="skey-title">
-								<strong>{k.name}</strong>
-								<code>{k.keyPrefix}</code>
-								{#if k.revokedAt}<span class="tag">revoked</span>{/if}
-							</div>
-							<div class="skey-meta muted">
-								<span>{k.scopes.join(" · ")}</span>
-								<span>prefix {k.vaultPrefix ? `${k.vaultPrefix}*` : "any"}</span>
-								<span>
-									{#if k.revokedAt}revoked {fmtDate(k.revokedAt)}{:else}last used {k.lastUsedAt ? fmtDate(k.lastUsedAt) : "never"}{/if}
-								</span>
-							</div>
+	{#if keys === null}
+		<p class="error-text" role="alert">Couldn't load your service keys — reload to try again.</p>
+	{:else if keys.length === 0}
+		<p class="muted empty">No service keys yet.</p>
+	{:else}
+		<ul class="keylist">
+			{#each keys as k (k.id)}
+				<li class="skey" class:revoked={k.revokedAt !== null}>
+					<div class="skey-main">
+						<div class="skey-title">
+							<strong>{k.name}</strong>
+							<code>{k.keyPrefix}</code>
+							{#if k.revokedAt}<span class="tag">revoked</span>{/if}
 						</div>
-						<span class="row-actions">
-							<button type="button" class="btn btn-sm" onclick={() => showAudit(k)}>Activity</button>
-							{#if !k.revokedAt}
-								<button type="button" class="btn btn-danger btn-sm" onclick={() => (revokeTarget = k)}>
-									Revoke
-								</button>
-							{/if}
-						</span>
-					</li>
-				{/each}
-			</ul>
-		{/if}
-		<p class="muted note">
-			API: <code class="nowrap">POST /api/service/vaults</code> and <code class="nowrap">POST /api/service/vaults/:id/keys</code> with
-			<code class="nowrap">Authorization: Bearer bzs_…</code>. See the docs for every endpoint.
-		</p>
-	</section>
-</main>
+						<div class="skey-meta muted">
+							<span>{k.scopes.join(" · ")}</span>
+							<span>prefix {k.vaultPrefix ? `${k.vaultPrefix}*` : "any"}</span>
+							<span>
+								{#if k.revokedAt}revoked {fmtDate(k.revokedAt)}{:else}last used {k.lastUsedAt ? fmtDate(k.lastUsedAt) : "never"}{/if}
+							</span>
+						</div>
+					</div>
+					<span class="row-actions">
+						<button type="button" class="btn btn-sm" onclick={() => showAudit(k)}>Activity</button>
+						{#if !k.revokedAt}
+							<button type="button" class="btn btn-danger btn-sm" onclick={() => (revokeTarget = k)}>
+								Revoke
+							</button>
+						{/if}
+					</span>
+				</li>
+			{/each}
+		</ul>
+	{/if}
+	<p class="muted note">
+		API: <code class="nowrap">POST /api/service/vaults</code> and <code class="nowrap">POST /api/service/vaults/:id/keys</code> with
+		<code class="nowrap">Authorization: Bearer bzs_…</code>. See the docs for every endpoint.
+	</p>
+</section>
 
 {#if fresh}
 	<Modal title="Service key created" onclose={() => (fresh = null)}>
@@ -232,24 +223,12 @@
 {/if}
 
 <style>
-	.page {
-		max-width: 760px;
-		margin: 0 auto;
-		padding: 28px 24px 60px;
-		display: flex;
-		flex-direction: column;
-		gap: 18px;
+	.service-keys {
+		margin-top: 18px;
 	}
-	.crumbs {
-		font-size: 13.5px;
-	}
-	h1 {
-		font-size: clamp(40px, 7vw, 64px);
-		margin: 0;
-	}
+	/* Same heading as the page's other cards (Connected apps). */
 	h2 {
-		font-size: 22px;
-		margin-bottom: 12px;
+		margin-top: 0;
 	}
 	.row {
 		display: flex;

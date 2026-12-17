@@ -1109,7 +1109,7 @@ describe("directory surfaces", () => {
   });
 });
 
-describe("service provisioning shapes (contracts 39)", () => {
+describe("service provisioning shapes (contracts 40)", () => {
   it("normalizes a vault prefix and refuses bad ones", () => {
     expect(serviceKeyVaultPrefixSchema.parse("nf-store-*")).toBe("nf-store-");
     expect(serviceKeyVaultPrefixSchema.parse(" nf-store- ")).toBe("nf-store-");
