@@ -1,10 +1,16 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "55f334d20761c2d66ba0407f5531aab909d6bf42",
+  "mchangelog": "9f1aa522955f8e21539205325c6b53bb2be73d6e",
   "days": [
     {
       "date": "2026-12-17",
       "added": [
+        {
+          "text": "Per-vault task workflows, transitions and external refs",
+          "pr": 32,
+          "breaking": false,
+          "sha": "9f1aa522955f8e21539205325c6b53bb2be73d6e"
+        },
         {
           "text": "Keep plugin lanes on tasks and follow the task feed",
           "pr": 25,
