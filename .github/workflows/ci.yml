@@ -1,16 +1,41 @@
-# CI: run the full pre-deploy gate on every push/PR.
-# The same command developers (and deploys, via each app's `predeploy` hook)
-# run locally: typecheck → unit tests → svelte-check → build → E2E suites.
+# CI: run the full pre-deploy gate (scripts/test-all.mjs) on every pull
+# request and every push to main.
+#
+# The gate is cut into groups (scripts/gate-steps.mjs) that run as parallel
+# jobs: static (typecheck, svelte-check), unit (unit + integration + gate
+# script tests), e2e (build, marketing check-build, backend + UI E2E) and
+# graph (the graph E2E). Every step of `npm run test:all` is in exactly one
+# group and the matrix runs every group (scripts/gate.test.mjs checks both),
+# so CI runs the same gate developers and `predeploy` hooks run, only wider.
+# The `test-all` job is green only when every group is: it is the one check
+# to require, and the run's conclusion is what deploy.yml waits on.
 name: ci
 
 on:
+  # Branches are checked through their pull request; a branch push without a
+  # PR runs nothing. main runs on push: deploy.yml deploys main's green runs.
   push:
+    branches: [main]
   pull_request:
 
+# A newer push to a PR cancels its older run. main never cancels: every main
+# commit gets its own complete run (deploy.yml's guard reads them).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
 jobs:
-  test-all:
+  gate:
+    name: gate (${{ matrix.group }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [static, unit, e2e, graph]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -19,14 +44,36 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      # The cloud UI E2E drives a real browser and FAILS without one (CI never
-      # sets E2E_UI_ALLOW_SKIP). agent-browser is an apps/cloud devDependency;
-      # this fetches its Chrome plus the system libraries Chrome needs.
-      - name: Chrome for the cloud UI E2E (agent-browser)
-        run: npx agent-browser install --with-deps
+      # The cloud UI and graph E2E drive a real browser and FAIL without one
+      # (CI never sets E2E_UI_ALLOW_SKIP). agent-browser is an apps/cloud
+      # devDependency; this fetches its Chrome. The runner image already has
+      # the system libraries Chrome needs (it ships Google Chrome), so no
+      # `--with-deps` apt run; the gate's preflight launches Chrome headless
+      # and fails with the missing libraries if that ever changes.
+      - name: Chrome for the cloud UI/graph E2E (agent-browser)
+        if: matrix.group == 'e2e' || matrix.group == 'graph'
+        run: npx agent-browser install
       # Warn-only: a demo clip whose sources changed since it was recorded
       # (demos/README.md). Shows as a failed step; never fails the job.
       - name: demos are fresh
+        if: matrix.group == 'static'
         run: npm run demos:check
         continue-on-error: true
-      - run: npm run test:all
+      - run: npm run test:all -- --group ${{ matrix.group }}
+
+  test-all:
+    name: test-all
+    needs: gate
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every gate group passed
+        env:
+          RESULT: ${{ needs.gate.result }}
+        run: |
+          if [ "$RESULT" != "success" ]; then
+            echo "::error title=test:all failed::a gate group did not pass ($RESULT); see the gate (…) jobs."
+            exit 1
+          fi
+          echo "test:all PASSED in every group."

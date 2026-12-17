@@ -149,8 +149,9 @@ try {
 	step("Expand all opens clusters at any size, up to the node budget", s.expandPolicy === "all" && Number(s.rendered) > 300 && Number(s.rendered) <= 400, `rendered=${s.rendered} policy=${s.expandPolicy}`);
 	step("the active button is pressed", (await page.evaluate(`document.querySelector('.expand-ctl button[aria-pressed="true"]')?.textContent.trim()`)) === "Expand all");
 	await page.navigate(`${server.url}/?n=2000&mode=all&keep=1`);
-	await sleep(1500);
-	s = await stats();
+	// Poll (up to 10s) rather than read once after a fixed wait: on a loaded CI runner the
+	// reloaded graph had sometimes mounted only 99 nodes 1.5s in (ci, 2026-12-16/17).
+	s = (await until(() => stats().catch(() => null), (v) => v?.expandPolicy === "all" && Number(v.rendered) > 300)) ?? (await stats());
 	step("the choice survives a reload (per vault)", s.expandPolicy === "all" && Number(s.rendered) > 300, `policy=${s.expandPolicy} rendered=${s.rendered}`);
 	await clickCtl("Expand all");
 	s = await stats();

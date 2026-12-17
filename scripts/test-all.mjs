@@ -25,6 +25,10 @@
  * `--scope marketing` runs the marketing-only subset (check, build,
  * check-build) — used by apps/marketing's predeploy hook.
  *
+ * `--group <static|unit|e2e|graph>` runs one slice of the gate. CI
+ * (.github/workflows/ci.yml) runs every group as its own parallel job, so it
+ * still runs every step; the steps and groups live in scripts/gate-steps.mjs.
+ *
  * E2E prerequisites are handled here and inside the e2e scripts themselves:
  * both apply D1 migrations to a scratch --persist-to dir and boot their own
  * `wrangler dev --local`. If apps/cloud/.dev.vars is missing, a minimal one
@@ -38,115 +42,18 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { requireNode } from "./require-node.mjs";
 import { requireAgentBrowser } from "./e2e-preflight.mjs";
-import { COUNTS, checkCount } from "./gate-count.mjs";
+import { checkCount } from "./gate-count.mjs";
+import { GROUPS, selectSteps } from "./gate-steps.mjs";
 
 const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const cloudDir = path.join(root, "apps", "cloud");
-const scope = process.argv.includes("--scope")
-  ? process.argv[process.argv.indexOf("--scope") + 1]
-  : "all";
+const flag = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null);
+const scope = flag("--scope") ?? "all";
+/** `--group <name>`: one slice of the gate (scripts/gate-steps.mjs GROUPS); CI runs each as its own job. */
+const group = flag("--group");
 
 /** Minimum passed-step counts per E2E suite (see the header). */
 const BASELINE = JSON.parse(readFileSync(path.join(root, "scripts", "e2e-baseline.json"), "utf8"));
-
-/**
- * @typedef {{key: string, pattern: RegExp}} StepCount  the suite's baseline
- *   key, and a regex whose first group is its passed-step count
- * @type {{name: string, cmd: string, args: string[], cwd?: string, env?: Record<string,string>, count?: StepCount}[]}
- */
-const FULL_STEPS = [
-  {
-    name: "typecheck (all workspaces)",
-    cmd: "npm",
-    args: ["run", "typecheck", "--workspaces", "--if-present"],
-  },
-  {
-    name: "unit tests (packages/* + apps/cloud + demos)",
-    cmd: "npm",
-    args: [
-      "test",
-      // Everything except brainz-marketing, whose `test` is a post-build
-      // check — it runs as its own step after the build.
-      "-w", "@brainz/engine",
-      "-w", "@brainz/contracts",
-      "-w", "@brainz/core",
-      "-w", "@brainz/mcp-server",
-      "-w", "@brainz/cli",
-      "-w", "@brainz/web",
-      "-w", "@brainz/cloud",
-      "-w", "@brainz/demos",
-    ],
-  },
-  {
-    name: "integration tests (Claude plugins)",
-    cmd: "npm",
-    args: ["run", "test:integrations"],
-  },
-  {
-    name: "gate script tests (scripts/*.test.mjs)",
-    cmd: "npm",
-    args: ["run", "test:scripts"],
-  },
-  {
-    // apps/cloud's svelte-check already ran in step 1 (its `typecheck` IS
-    // `svelte-kit sync && svelte-check`); marketing's check only lives here.
-    name: "svelte-check (apps/marketing; cloud's ran in typecheck)",
-    cmd: "npm",
-    args: ["run", "check", "-w", "brainz-marketing"],
-  },
-  {
-    name: "build (all workspaces)",
-    cmd: "npm",
-    args: ["run", "build", "--workspaces", "--if-present"],
-  },
-  {
-    name: "marketing check-build (post-build E2E-ish assertions)",
-    cmd: "npm",
-    args: ["test", "-w", "brainz-marketing"],
-  },
-  {
-    name: "cloud backend E2E (wrangler dev journey)",
-    cmd: "npm",
-    args: ["run", "e2e", "-w", "@brainz/cloud"],
-    count: COUNTS.backend,
-  },
-  {
-    name: "cloud UI E2E (SSR journey)",
-    cmd: "node",
-    args: ["scripts/e2e-ui.mjs"],
-    cwd: cloudDir,
-    // The build step above already produced .svelte-kit/cloudflare/_worker.js.
-    env: { E2E_UI_SKIP_BUILD: "1" },
-    count: COUNTS.ui,
-  },
-  {
-    // The real Graph.svelte over synthetic vaults in headless Chrome (bench
-    // harness, no wrangler): clusters, LOD, bundling, ?focus= centring on a
-    // clustered vault. Fails when no Chrome is found.
-    name: "cloud graph E2E (bench harness)",
-    cmd: "npm",
-    args: ["run", "e2e:graph", "-w", "@brainz/cloud"],
-    count: COUNTS.graph,
-  },
-];
-
-const MARKETING_STEPS = [
-  {
-    name: "marketing svelte-check",
-    cmd: "npm",
-    args: ["run", "check", "-w", "brainz-marketing"],
-  },
-  {
-    name: "marketing build",
-    cmd: "npm",
-    args: ["run", "build", "-w", "brainz-marketing"],
-  },
-  {
-    name: "marketing check-build",
-    cmd: "npm",
-    args: ["test", "-w", "brainz-marketing"],
-  },
-];
 
 function ensureDevVars() {
   const devVars = path.join(cloudDir, ".dev.vars");
@@ -166,13 +73,20 @@ function fmt(ms) {
   return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
 }
 
-const steps = scope === "marketing" ? MARKETING_STEPS : FULL_STEPS;
+let steps;
+try {
+  steps = selectSteps(scope, group);
+} catch (err) {
+  console.error(`test:all: ${err.message}`);
+  process.exit(2);
+}
 // Stop now with a clear message on an older Node, rather than minutes in.
 requireNode("test:all");
 // The UI E2E's browser, checked (and its Chrome fetched, once per box) before
 // minutes of build. The gate never skips it: E2E_UI_ALLOW_SKIP doesn't apply.
-if (scope !== "marketing") requireAgentBrowser("test:all (cloud UI E2E)", { skippable: false });
-console.log(`== Brainz test:all gate (scope: ${scope}) — ${steps.length} steps ==\n`);
+if (steps.some((s) => s.browser)) requireAgentBrowser("test:all (cloud UI/graph E2E)", { skippable: false });
+const label = group ? `scope: ${scope}, group: ${group}` : `scope: ${scope}`;
+console.log(`== Brainz test:all gate (${label}) — ${steps.length} steps ==\n`);
 if (scope !== "marketing") console.log(`-- ${ensureDevVars()}\n`);
 
 /**
@@ -242,4 +156,6 @@ if (failedStep) {
   console.error("Deploys are blocked until the gate is green.");
   process.exit(1);
 }
-console.log("\ntest:all PASSED — safe to deploy.");
+console.log(group
+  ? `\ntest:all --group ${group} PASSED (the gate is green only when every group is: ${Object.keys(GROUPS).join(", ")}).`
+  : "\ntest:all PASSED — safe to deploy.");

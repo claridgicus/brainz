@@ -1,5 +1,6 @@
 // node --test (npm run test:scripts): the gate logic that decides whether
-// test:all goes red: the step-count floor and the E2E port picker.
+// test:all goes red: the step-count floor, the E2E port picker, and the
+// groups CI splits the gate into.
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -8,6 +9,7 @@ import * as path from "node:path";
 import { test } from "node:test";
 import { claimPort, pickPort, portFree } from "./e2e-preflight.mjs";
 import { COUNTS, checkCount } from "./gate-count.mjs";
+import { FULL_STEPS, GROUPS, selectSteps } from "./gate-steps.mjs";
 
 const BASELINE = JSON.parse(readFileSync(new URL("./e2e-baseline.json", import.meta.url), "utf8"));
 
@@ -95,4 +97,28 @@ test("claimPort refuses a port a live process holds and takes over a dead one's"
   writeFileSync(file, "2147483646"); // no such pid
   assert.equal(claimPort(9, lockDir), file);
   assert.equal(readFileSync(file, "utf8"), String(process.pid));
+});
+
+test("the gate's groups cover every step of the full gate exactly once", () => {
+  const grouped = Object.values(GROUPS).flatMap((g) => g.steps);
+  assert.equal(grouped.length, FULL_STEPS.length, "a step is in two groups, or in none");
+  assert.deepEqual(new Set(grouped), new Set(FULL_STEPS));
+  for (const g of Object.values(GROUPS)) for (const p of g.prep) assert.ok(!FULL_STEPS.includes(p), `prep "${p.name}" is a gate step`);
+});
+
+test("CI's matrix runs every group of the gate", () => {
+  // .github/workflows/ci.yml: `group: [static, unit, e2e, graph]`. A group left
+  // out of the matrix would drop its steps from CI while the job still passes.
+  const ci = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const m = ci.match(/^\s*group:\s*\[([^\]]*)\]/m);
+  assert.ok(m, "ci.yml has no `group: [...]` matrix line");
+  const matrix = m[1].split(",").map((s) => s.trim()).filter(Boolean);
+  assert.deepEqual([...matrix].sort(), Object.keys(GROUPS).sort());
+});
+
+test("selectSteps: no group is the whole gate, a group is its prep then its steps", () => {
+  assert.equal(selectSteps("all", null), FULL_STEPS);
+  assert.deepEqual(selectSteps("all", "graph"), [...GROUPS.graph.prep, ...GROUPS.graph.steps]);
+  assert.throws(() => selectSteps("all", "nope"), /unknown --group "nope"/);
+  assert.throws(() => selectSteps("marketing", "unit"), /--group applies to the full gate/);
 });

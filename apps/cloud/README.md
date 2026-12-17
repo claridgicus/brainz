@@ -146,7 +146,8 @@ The run is named `deploy <sha>` after the CI'd sha. A run that ends
 **success** means that sha is LIVE in production (the summary names the
 deployed sha, which may be a later skip-ci tip, ends `Result: LIVE` and lists
 the version ids); **cancelled** means it was superseded; **failure** is annotated on the
-run. Dispatch it by hand from main with `gh workflow run deploy.yml --ref main`:
+run; **skipped** means it never ran (the ci run was red or a PR's, or the
+one-time setup below isn't done). Dispatch it by hand from main with `gh workflow run deploy.yml --ref main`:
 it deploys main's newest commit whose `ci` run passed (plus any changelog-only
 commits after it), and refuses if that run failed or is still going.
 
@@ -168,8 +169,11 @@ commits after it), and refuses if that run failed or is still going.
      --body "$(age-keygen -y ~/.config/brainz/d1-backup.key)"
    ```
 
-Until all three exist, every run fails at its first step with a
-"Deploy not configured" annotation and touches nothing.
+`D1_BACKUP_AGE_RECIPIENT` is the switch: until it exists every deploy run
+ends **skipped** (the job's `if` reads it; a job-level `if` can't read
+secrets) and touches nothing, so set it last. Once it is set, a run with
+either secret missing fails at its first step with a "Deploy not
+configured" annotation.
 
 ### Restoring a backup
 
