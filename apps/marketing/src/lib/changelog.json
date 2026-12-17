@@ -1,6 +1,6 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "75361e17e6fd5f0998bb5ad3ee9ebabc6c9af6b6",
+  "mchangelog": "7960422b6cd185b7fd73059db9174979e95f7bba",
   "days": [
     {
       "date": "2026-12-18",
@@ -12,7 +12,14 @@
           "sha": "75361e17e6fd5f0998bb5ad3ee9ebabc6c9af6b6"
         }
       ],
-      "fixed": [],
+      "fixed": [
+        {
+          "text": "Run the demo stack on a pinned Node 26 image with CA certs",
+          "pr": 36,
+          "breaking": false,
+          "sha": "7960422b6cd185b7fd73059db9174979e95f7bba"
+        }
+      ],
       "improved": [],
       "changed": []
     },
