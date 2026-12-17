@@ -15,6 +15,8 @@ export type {
   UpsertInput,
   VaultStats,
   TaskLane,
+  TaskRef,
+  TaskRefKind,
 } from "./types.js";
 
 export { slugify } from "./slugify.js";
@@ -216,7 +218,37 @@ export type {
   TaskFeedOptions,
   TaskFeedResult,
   TaskLanePatch,
+  TransitionContext,
 } from "./task-feed.js";
+
+export {
+  DEFAULT_TASK_WORKFLOW,
+  TASK_BUCKETS,
+  TASK_REFS_MAX,
+  TASK_REF_KINDS,
+  TASK_STATES_ENUM,
+  TaskFieldsError,
+  TransitionError,
+  WORKFLOW_MAX_STATES,
+  WorkflowConfigError,
+  allowedTransitions,
+  assertTaskFields,
+  checkTransition,
+  defaultStateFor,
+  effectiveTaskState,
+  isDefaultWorkflow,
+  normalizeRefs,
+  parseWorkflow,
+  resolveTaskWrite,
+  storedStateAfterWrite,
+  transitionLifecycle,
+  validateTaskFields,
+  workflowEnums,
+  workflowErrors,
+  workflowOrDefault,
+  workflowState,
+} from "./workflow.js";
+export type { FieldError, TaskFieldsInput, TaskWorkflow, WorkflowState } from "./workflow.js";
 
 export {
   DEFAULT_MCP_SERVER_NAME,

@@ -751,7 +751,11 @@ describe("task history + burndown", () => {
       ["deleted", null],
     ]);
     const raw = await readFile(path.join(vault.dir, "history", "task-events.jsonl"), "utf8");
-    expect(raw.trim().split("\n")).toHaveLength(7);
+    // Plus the two workflow `transition` lines (open → taken → done), which
+    // burndown's taskEvents() skips (SPEC.md "Task workflows").
+    const lines = raw.trim().split("\n").map((l) => JSON.parse(l) as { kind: string; from?: string; to?: string });
+    expect(lines).toHaveLength(9);
+    expect(lines.filter((e) => e.kind === "transition").map((e) => `${e.from}>${e.to}`)).toEqual(["open>taken", "taken>done"]);
     // Non-task writes record nothing; the iteration keeps its dates.
     expect(vault.getConcept("s1")).toMatchObject({ startDate: "2026-11-02", endDate: "2026-11-13", type: "iteration" });
   });

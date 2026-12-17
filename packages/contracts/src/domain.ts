@@ -14,6 +14,7 @@ import type {
   Edge,
   RelatedNode,
   SearchHit,
+  TaskRef,
   TaskStatus,
   VaultStats,
 } from "@brainz/engine";
@@ -29,6 +30,8 @@ export type {
   Edge,
   RelatedNode,
   SearchHit,
+  TaskRef,
+  TaskRefKind,
   TaskStatus,
   VaultStats,
 } from "@brainz/engine";
@@ -248,6 +251,18 @@ export const taskLaneSchema = z
   })
   .strict();
 
+/** What a task ref points at (SPEC.md "Task workflows"). */
+export const TASK_REF_KINDS = ["workitem", "pr", "preview", "url"] as const;
+
+/** A task's typed external ref: `{kind, id?, url}` (frontmatter `refs`). */
+export const taskRefSchema = z
+  .object({
+    kind: z.enum(TASK_REF_KINDS),
+    id: z.string().max(2000).optional(),
+    url: z.string().url().max(2000),
+  })
+  .strict();
+
 /** Full concept metadata as the local vault emits it (includes absolute filePath). */
 export const conceptMetaSchema = z
   .object({
@@ -266,6 +281,8 @@ export const conceptMetaSchema = z
     endDate: z.string().optional(),
     estimate: z.number().optional(),
     lane: taskLaneSchema.optional(),
+    state: z.string().optional(),
+    refs: z.array(taskRefSchema).optional(),
     filePath: z.string(),
     createdAt: z.string().optional(),
     updatedAt: z.string().optional(),
@@ -326,6 +343,7 @@ type MutuallyAssignable<A, B> = [A] extends [B] ? ([B] extends [A] ? true : fals
 type Expect<T extends true> = T;
 
 type _EdgeInSync = Expect<MutuallyAssignable<z.infer<typeof edgeSchema>, Edge>>;
+type _TaskRefInSync = Expect<MutuallyAssignable<z.infer<typeof taskRefSchema>, TaskRef>>;
 type _ConceptMetaInSync = Expect<MutuallyAssignable<z.infer<typeof conceptMetaSchema>, ConceptMeta>>;
 type _ConceptInSync = Expect<MutuallyAssignable<z.infer<typeof conceptSchema>, Concept>>;
 type _SearchHitInSync = Expect<MutuallyAssignable<z.infer<typeof searchHitSchema>, SearchHit>>;

@@ -22,6 +22,9 @@ import {
   syncPlaybook,
   BurndownInputError,
   UnknownScopeError,
+  TaskFieldsError,
+  TransitionError,
+  WorkflowConfigError,
   Vault,
 } from "@brainz/core";
 import { Command, CommanderError, InvalidArgumentError, Option } from "commander";
@@ -571,6 +574,7 @@ export function buildProgram(ctx: Ctx): Command {
     .option("--reopen", "with --duplicate-of: reopen that task if it is done")
     .option("--force", "create anyway: unique id, related_to the conflicting tasks")
     .option("--allow-orphan", "admin / migration only: create it even when it links to no existing concept (logged)")
+    .option("--state <state>", "initial workflow state (an open state of the vault's workflow)")
     .action(
       async (
         title: string,
@@ -587,6 +591,7 @@ export function buildProgram(ctx: Ctx): Command {
           reopen?: boolean;
           force?: boolean;
           allowOrphan?: boolean;
+          state?: string;
         },
         cmd: Command,
       ) => {
@@ -605,6 +610,7 @@ export function buildProgram(ctx: Ctx): Command {
             duplicateOf: opts.duplicateOf,
             reopen: opts.reopen,
             force: opts.force,
+            ...(opts.state !== undefined ? { state: opts.state } : {}),
           }, { allowOrphan: opts.allowOrphan === true });
           if (!outcome.ok) {
             if (!("conflict" in outcome)) throw new CliError(outcome.invalid);
@@ -843,6 +849,72 @@ export function buildProgram(ctx: Ctx): Command {
         "task-events is not supported on local vaults yet (the task event feed and lanes are cloud-only for now); " +
           "see the local-store-design task: local-store-design-safe-multi-process-writes-and-a-local-task-feed",
       );
+    });
+
+  // ---- transition / workflow -------------------------------------------------
+  // Task workflows (SPEC.md "Task workflows").
+  withGlobals(
+    program
+      .command("transition <id> <to>")
+      .description("move a task to another state of the vault's task workflow"),
+  )
+    .option("--note <text>", "why: recorded with the transition")
+    .option("--by <label>", "who is moving it (default: local)")
+    .action(async (id: string, to: string, opts: { note?: string; by?: string }, cmd: Command) => {
+      const g = getGlobals(cmd);
+      await withVault(g.vaultDir, async (vault) => {
+        let r: Awaited<ReturnType<typeof vault.transitionTask>>;
+        try {
+          r = await vault.transitionTask({ id, to, note: opts.note, by: opts.by });
+        } catch (err) {
+          if (err instanceof TransitionError) throw new CliError(err.message);
+          if (err instanceof TaskFieldsError) throw new CliError(err.message);
+          throw err;
+        }
+        if (g.json) {
+          printJson(ctx, { task: r.task.id, from: r.from, to: r.to, taskStatus: r.task.taskStatus ?? "open" });
+          return;
+        }
+        ctx.out(`${pc.green("✓")} ${pc.cyan(r.task.id)}: ${r.from} → ${pc.bold(r.to)} (${r.task.taskStatus ?? "open"})\n`);
+      });
+    });
+
+  withGlobals(
+    program
+      .command("workflow")
+      .description("show the vault's task workflow, or replace it from a JSON file (--set) or reset it (--reset)"),
+  )
+    .option("--set <file>", "JSON file holding {states: [{id, label?, bucket}], transitions?}")
+    .option("--reset", "go back to the default open/taken/done workflow")
+    .action(async (opts: { set?: string; reset?: boolean }, cmd: Command) => {
+      const g = getGlobals(cmd);
+      if (opts.set && opts.reset) throw new CliError("--set and --reset conflict: pass one");
+      await withVault(g.vaultDir, async (vault) => {
+        let wf = vault.taskWorkflow();
+        if (opts.reset) wf = await vault.configureTaskWorkflow(null);
+        if (opts.set) {
+          let raw: unknown;
+          try {
+            raw = JSON.parse(await fsp.readFile(path.resolve(opts.set), "utf8"));
+          } catch (err) {
+            throw new CliError(`cannot read ${opts.set}: ${err instanceof Error ? err.message : String(err)}`);
+          }
+          try {
+            wf = await vault.configureTaskWorkflow(raw);
+          } catch (err) {
+            if (err instanceof WorkflowConfigError) throw new CliError(err.message);
+            throw err;
+          }
+        }
+        if (g.json) {
+          printJson(ctx, { workflow: wf, isDefault: vault.hasDefaultWorkflow });
+          return;
+        }
+        for (const st of wf.states) {
+          const moves = wf.transitions ? (wf.transitions[st.id] ?? []).join(", ") || "(none)" : "any";
+          ctx.out(`${pc.cyan(st.id)}  ${pc.dim(st.bucket)}${st.label ? `  ${st.label}` : ""}  → ${moves}\n`);
+        }
+      });
     });
 
   // ---- link ------------------------------------------------------------------

@@ -67,6 +67,21 @@ export interface TaskLane {
   updatedAt?: string;
 }
 
+/** What a task ref points at (SPEC.md "Task workflows"). */
+export type TaskRefKind = "workitem" | "pr" | "preview" | "url";
+
+/**
+ * A typed link from a task to something outside the vault: a work item in
+ * another tracker, a pull request, a preview deployment, any URL. Frontmatter
+ * `refs`.
+ */
+export interface TaskRef {
+  kind: TaskRefKind;
+  /** The external system's id for it (ticket key, PR number…), when it has one. */
+  id?: string;
+  url: string;
+}
+
 export interface ConceptMeta {
   id: string;
   title: string;
@@ -92,6 +107,14 @@ export interface ConceptMeta {
   estimate?: number;
   /** Orchestration lane state (frontmatter `lane`, tasks; SPEC.md "Orchestration protocol"). */
   lane?: TaskLane;
+  /**
+   * The task's workflow state (frontmatter `state`; SPEC.md "Task workflows"):
+   * one of the vault's states, whose bucket is `taskStatus`. Hosts read it as
+   * the effective state (engine effectiveTaskState), so every task has one.
+   */
+  state?: string;
+  /** Typed external refs (frontmatter `refs`), tasks. */
+  refs?: TaskRef[];
   filePath: string; // absolute path
   createdAt?: string; // ISO dates from frontmatter if present
   updatedAt?: string;
@@ -188,6 +211,14 @@ export interface UpsertInput {
   estimate?: number | null;
   /** Orchestration lane state (frontmatter `lane`); null clears it, absent keeps it. */
   lane?: TaskLane | null;
+  /**
+   * Workflow state (frontmatter `state`), validated against the vault's
+   * workflow; sets `taskStatus` to its bucket. null clears it, absent keeps it
+   * while it still fits the task's bucket.
+   */
+  state?: string | null;
+  /** External refs (frontmatter `refs`); null clears them, absent keeps them. */
+  refs?: TaskRef[] | null;
   relations?: Record<string, string[]>;
 }
 

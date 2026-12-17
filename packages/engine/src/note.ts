@@ -1,5 +1,6 @@
 import matter from "gray-matter";
 import { slugify } from "./slugify.js";
+import { normalizeRefs } from "./workflow.js";
 import type { ConceptMeta, ConceptStatus, ConceptType, TaskStatus } from "./types.js";
 
 const CONCEPT_TYPES: readonly ConceptType[] = [
@@ -125,6 +126,9 @@ export function parseNote(markdown: string, opts: ParseNoteOptions): ParsedNote 
   const startDate = normalizeDay(fm.start_date);
   const endDate = normalizeDay(fm.end_date);
   const estimate = normalizeEstimate(fm.estimate);
+  // Workflow state (raw: hosts read it through effectiveTaskState) and refs.
+  const state = typeof fm.state === "string" && fm.state.trim() ? fm.state.trim() : undefined;
+  const refs = normalizeRefs(fm.refs);
 
   const meta: NoteMeta = {
     id,
@@ -141,6 +145,8 @@ export function parseNote(markdown: string, opts: ParseNoteOptions): ParsedNote 
     ...(startDate !== undefined ? { startDate } : {}),
     ...(endDate !== undefined ? { endDate } : {}),
     ...(estimate !== undefined ? { estimate } : {}),
+    ...(type === "task" && state !== undefined ? { state } : {}),
+    ...(type === "task" && refs !== undefined ? { refs } : {}),
     createdAt: asIso(fm.createdAt),
     updatedAt: asIso(fm.updatedAt),
   };
@@ -185,6 +191,7 @@ export const CANONICAL_KEY_ORDER: readonly string[] = [
   "tags",
   "code_areas",
   "task_status",
+  "state",
   "taken_by",
   "taken_at",
   "done_at",
@@ -195,6 +202,7 @@ export const CANONICAL_KEY_ORDER: readonly string[] = [
   "updatedAt",
   "relations",
   "lane",
+  "refs",
 ];
 
 const DAY_KEYS = new Set(["start_date", "end_date"]);

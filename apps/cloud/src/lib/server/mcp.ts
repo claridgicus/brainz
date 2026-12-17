@@ -70,6 +70,14 @@ export async function guarded(fn: () => ToolResult | Promise<ToolResult>): Promi
   try {
     return await fn();
   } catch (err) {
+    // A typed refusal from the VaultDO keeps its details as JSON after the
+    // error line (SPEC.md "Task workflows"): fieldErrors, or from/to/allowed.
+    if (err instanceof VaultDoError && err.details) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: `Error: ${err.message}\n${JSON.stringify({ error: err.message, ...err.details }, null, 2)}` }],
+      };
+    }
     return fail(err instanceof Error ? err.message : String(err));
   }
 }
@@ -322,10 +330,14 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
       startDate,
       endDate,
       estimate,
+      state,
+      refs,
       relations,
     }) =>
       guarded(async () => {
         const { concept, warning, suggestedScopes, suggestedLinks, autoLinked } = await vault.upsertConcept({
+          state,
+          refs,
           id,
           title,
           body,
@@ -675,10 +687,24 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
         return ok(await vault.dreamStatus());
       }),
 
-    list_tasks: async ({ taskStatus, domain, includeDone }) =>
+    list_tasks: async ({ taskStatus, state, domain, includeDone }) =>
       guarded(async () => {
-        const result = await vault.listTasks({ taskStatus, domain, includeDone: includeDone === true });
+        const result = await vault.listTasks({ taskStatus, state, domain, includeDone: includeDone === true });
         return ok(result);
+      }),
+
+    // Task workflows (SPEC.md "Task workflows"): a refused move keeps its
+    // allowed list (guarded passes VaultDoError details through).
+    transition_task: async ({ id, to, note, by }) =>
+      guarded(async () => {
+        const actor = by?.trim() || (hooks.accessor ? await hooks.accessor() : undefined);
+        const { task, from, to: entered } = await vault.transitionTask({
+          id,
+          to,
+          ...(note !== undefined ? { note } : {}),
+          ...(actor ? { by: actor } : {}),
+        });
+        return ok({ task: laneTaskMeta(task), from, to: entered });
       }),
 
     burndown: async ({ scope, from, to, bucket, unit, staleAfterHours, metrics }) =>
@@ -782,6 +808,8 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
           ...(concept.takenBy !== undefined ? { takenBy: concept.takenBy } : {}),
           ...(concept.takenAt !== undefined ? { takenAt: concept.takenAt } : {}),
           ...(concept.doneAt !== undefined ? { doneAt: concept.doneAt } : {}),
+          ...(concept.state !== undefined ? { state: concept.state } : {}),
+          ...(concept.refs !== undefined ? { refs: concept.refs } : {}),
           ...(concept.createdAt !== undefined ? { createdAt: concept.createdAt } : {}),
           ...(concept.updatedAt !== undefined ? { updatedAt: concept.updatedAt } : {}),
           filePath: syntheticFilePath(concept.id),

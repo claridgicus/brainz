@@ -69,12 +69,13 @@ describe("VaultDO task feed", () => {
     expect(kinds(first)).toEqual(["t1:created", "t1:scope_added"]);
     expect(first.hasMore).toBe(true);
     const rest = vault.taskFeed({ since: first.cursor });
-    expect(kinds(rest)).toEqual(["t1:edited", "t1:taken"]);
+    expect(kinds(rest)).toEqual(["t1:edited", "t1:taken", "t1:transition"]);
     expect(rest.events[0]).toMatchObject({ fields: ["body"] });
     expect(vault.taskFeed({ since: rest.cursor })).toEqual({ events: [], cursor: rest.cursor, hasMore: false });
     await vault.completeTask({ id: "t1", outcome: "shipped" });
-    // complete_task appends the Outcome section: done, then the body edit.
-    expect(kinds(vault.taskFeed({ since: rest.cursor }))).toEqual(["t1:done", "t1:edited"]);
+    // complete_task appends the Outcome section: done, then the body edit and
+    // the workflow transition (taken → done, SPEC.md "Task workflows").
+    expect(kinds(vault.taskFeed({ since: rest.cursor }))).toEqual(["t1:done", "t1:edited", "t1:transition"]);
     expect(vault.taskEvents().map((e) => e.kind)).toEqual(["created", "scope_added", "taken", "done"]);
     const now = vault.taskFeed({ since: "now" });
     expect(now.events).toEqual([]);
@@ -324,7 +325,7 @@ describe("VaultDO writes are one transaction with their history", () => {
     await vault.upsertConcept({ id: "other", title: "Other", body: "", type: "task", relations: { related_to: ["old"] } });
     const c = vault.taskFeed({ since: "now" }).cursor;
     vault.reopenTask({ id: "old" });
-    expect(kinds(vault.taskFeed({ since: c }))).toEqual(["old:reopened"]);
+    expect(kinds(vault.taskFeed({ since: c }))).toEqual(["old:reopened", "old:transition"]);
     // Burndown still sees the reconstructed past.
     expect(vault.taskEvents("old").map((e) => e.kind)).toContain("done");
   });

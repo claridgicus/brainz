@@ -3,7 +3,17 @@
 // spec-board-grouping-client): the tasks endpoint returns one flat list and the
 // board derives lanes from the task set + the concept graph payload.
 import type { GraphPayload, TaskMeta } from "@brainz/contracts";
-import { LANE_STATE_TAGS, laneStateOf, nearestContainer, scopeClosure, type LaneState } from "@brainz/engine";
+import {
+	LANE_STATE_TAGS,
+	allowedTransitions,
+	effectiveTaskState,
+	isDefaultWorkflow,
+	laneStateOf,
+	nearestContainer,
+	scopeClosure,
+	type LaneState,
+	type TaskWorkflow,
+} from "@brainz/engine";
 
 export const STATUSES = ["open", "taken", "done"] as const;
 export type Status = (typeof STATUSES)[number];
@@ -13,6 +23,8 @@ export interface Lane {
 	id: string;
 	label: string;
 	status?: Status;
+	/** Status grouping under a custom workflow: the workflow state this column holds. */
+	state?: string;
 	tasks: TaskMeta[];
 }
 
@@ -46,6 +58,20 @@ export const edgesFromIn = (graph: GraphPayload, id: string, rel: string): strin
 export const conceptOf = (graph: GraphPayload, t: TaskMeta): string | undefined =>
 	edgesFromIn(graph, t.id, "part_of")[0] ?? edgesFromIn(graph, t.id, "realizes")[0];
 
+/** A task's workflow state (SPEC.md "Task workflows"): the server's, else derived from its bucket. */
+export const stateOf = (t: TaskMeta, workflow: TaskWorkflow): string =>
+	effectiveTaskState({ taskStatus: statusOf(t), ...(t.state ? { state: t.state } : {}) }, workflow);
+
+/** True when the board should show the vault's own states (a custom workflow). */
+export const hasCustomWorkflow = (workflow: TaskWorkflow | null | undefined): workflow is TaskWorkflow =>
+	!!workflow && !isDefaultWorkflow(workflow);
+
+/** The states a card may move to from its current one (custom workflow), in column order. */
+export function cardMoves(t: TaskMeta, workflow: TaskWorkflow): { id: string; label: string }[] {
+	const allowed = new Set(allowedTransitions(workflow, stateOf(t, workflow)));
+	return workflow.states.filter((s) => allowed.has(s.id)).map((s) => ({ id: s.id, label: s.label ?? s.id }));
+}
+
 /**
  * The status columns the board shows: Done only when "Show done" is on
  * (done tasks are hidden by default, SPEC.md "Orphan guard").
@@ -57,15 +83,30 @@ export const visibleStatuses = (showDone: boolean): Status[] =>
  * Group tasks into lanes for the given grouping. Status mode returns the fixed
  * columns (open/taken, and done unless `showDone` is false) with a `status`
  * that drives move-targets; every other mode returns alphabetically-sorted
- * swimlanes (without done tasks when `showDone` is false).
+ * swimlanes (without done tasks when `showDone` is false). Under a custom
+ * workflow (`workflow`), Status mode returns one column per workflow state in
+ * its order, with that `state` and its bucket as `status` (done-bucket states
+ * only when `showDone`).
  */
 export function computeLanes(
 	tasks: TaskMeta[],
 	graph: GraphPayload,
 	groupBy: GroupBy,
-	opts: { showDone?: boolean } = {},
+	opts: { showDone?: boolean; workflow?: TaskWorkflow | null } = {},
 ): Lane[] {
 	const showDone = opts.showDone ?? true;
+	const workflow = opts.workflow;
+	if (groupBy === "status" && hasCustomWorkflow(workflow)) {
+		return workflow.states
+			.filter((st) => showDone || st.bucket !== "done")
+			.map((st) => ({
+				id: `state:${st.id}`,
+				label: st.label ?? st.id,
+				status: st.bucket,
+				state: st.id,
+				tasks: tasks.filter((t) => stateOf(t, workflow) === st.id),
+			}));
+	}
 	if (groupBy === "status") {
 		return visibleStatuses(showDone).map((s) => ({
 			id: s,

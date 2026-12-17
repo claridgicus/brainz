@@ -96,6 +96,7 @@ describe("tool registration", () => {
       "sync",
       "take_task",
       "task_events",
+      "transition_task",
       "upsert_concept",
       "vault_stats",
     ]);
@@ -894,5 +895,49 @@ describe("last accessed (SPEC.md \"Last accessed\")", () => {
     expect(taken.task.lastAccessedAt).toBeUndefined();
     const { tasks } = await callJson("list_tasks", {});
     expect(tasks.find((t: any) => t.id === "access-task").lastAccessedBy).toBe("herdr:t");
+  });
+});
+
+describe("transition_task (task workflows)", () => {
+  it("moves a task, refuses an illegal move with the allowed list, and filters list_tasks by state", async () => {
+    await vault.configureTaskWorkflow({
+      states: [
+        { id: "new", bucket: "open" },
+        { id: "in_progress", bucket: "taken" },
+        { id: "done", bucket: "done" },
+        { id: "rejected", bucket: "done" },
+      ],
+      transitions: { new: ["in_progress", "rejected"], in_progress: ["done"] },
+    });
+    try {
+      await callJson("upsert_concept", {
+        id: "wf-ticket",
+        title: "Workflow ticket",
+        body: "x",
+        type: "task",
+        relations: { realizes: ["contact-import"] },
+        refs: [{ kind: "workitem", id: "NF-9", url: "https://tickets.test/NF-9" }],
+      });
+      const moved = await callJson("transition_task", { id: "wf-ticket", to: "in_progress", note: "go" });
+      expect(moved).toMatchObject({ from: "new", to: "in_progress" });
+      expect(moved.task).toMatchObject({ state: "in_progress", taskStatus: "taken", takenBy: "test-client" });
+
+      const refused = await callTool("transition_task", { id: "wf-ticket", to: "rejected" });
+      expect(refused.isError).toBe(true);
+      const details = JSON.parse(refused.content[0].text.split("\n").slice(1).join("\n"));
+      expect(details).toMatchObject({ from: "in_progress", to: "rejected", allowed: ["done"] });
+
+      const listed = await callJson("list_tasks", { state: "in_progress" });
+      // Other taken tasks in the shared vault read as the taken bucket's first state too.
+      expect(listed.tasks.map((t: { id: string }) => t.id)).toContain("wf-ticket");
+      expect(listed.tasks.every((t: { state: string }) => t.state === "in_progress")).toBe(true);
+      expect(listed.workflow.states).toHaveLength(4);
+
+      const bad = await callTool("upsert_concept", { id: "wf-ticket", title: "Workflow ticket", body: "x", state: "ghost" });
+      expect(bad.isError).toBe(true);
+      expect(bad.content[0].text).toContain("fieldErrors");
+    } finally {
+      await vault.configureTaskWorkflow(null);
+    }
   });
 });

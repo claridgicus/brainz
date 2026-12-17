@@ -54,6 +54,15 @@ export type { DreamDiaryEntry, DreamLlm, DreamOptions, DreamTrigger } from "@bra
 export type { LocalDreamOp, LocalDreamRecord } from "./dream.js";
 export { UnknownScopeError, BurndownInputError } from "@brainz/engine";
 export {
+  DEFAULT_TASK_WORKFLOW,
+  TaskFieldsError,
+  TransitionError,
+  WorkflowConfigError,
+  effectiveTaskState,
+  parseWorkflow,
+} from "@brainz/engine";
+export type { FieldError, TaskRef, TaskWorkflow, WorkflowState } from "@brainz/engine";
+export {
   DECISION_FLOW_CONTEXT_TASKS,
   DecisionGraph,
   decisionsMark,

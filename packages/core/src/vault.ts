@@ -70,6 +70,15 @@ import {
   orphanWarning,
   planOrphanAttach,
   rankLinkSuggestions,
+  TASK_BUCKETS,
+  checkTransition,
+  effectiveTaskState,
+  isDefaultWorkflow,
+  normalizeRefs,
+  parseWorkflow,
+  resolveTaskWrite,
+  transitionLifecycle,
+  workflowOrDefault,
 } from "@brainz/engine";
 import type {
   BurndownOptions,
@@ -105,6 +114,8 @@ import type {
   TaskGuardRecord,
   TaskGuardSettings,
   TaskSnapshot,
+  TaskWorkflow,
+  TransitionContext,
   UpsertInput,
   VaultStats,
 } from "@brainz/engine";
@@ -130,6 +141,8 @@ interface VaultConfig {
   dreaming?: Partial<DreamSettings>;
   /** Per-vault create_task guard settings (engine TaskGuardSettings; defaults apply). */
   taskGuard?: Partial<TaskGuardSettings>;
+  /** Per-vault task workflow (engine TaskWorkflow; SPEC.md "Task workflows"); absent = open/taken/done. */
+  taskWorkflow?: unknown;
   [key: string]: unknown;
 }
 
@@ -148,6 +161,8 @@ interface ConceptRow {
   start_date: string | null;
   end_date: string | null;
   estimate: number | null;
+  state: string | null;
+  refs: string | null;
   file_path: string;
   created_at: string | null;
   updated_at: string | null;
@@ -291,8 +306,8 @@ export class Vault {
 
     this.#db
       .prepare(
-        `INSERT INTO concepts (id, title, type, status, product, tags, code_areas, task_status, taken_by, taken_at, done_at, start_date, end_date, estimate, file_path, created_at, updated_at, body, hash)
-         VALUES (@id, @title, @type, @status, @product, @tags, @code_areas, @task_status, @taken_by, @taken_at, @done_at, @start_date, @end_date, @estimate, @file_path, @created_at, @updated_at, @body, @hash)
+        `INSERT INTO concepts (id, title, type, status, product, tags, code_areas, task_status, taken_by, taken_at, done_at, start_date, end_date, estimate, state, refs, file_path, created_at, updated_at, body, hash)
+         VALUES (@id, @title, @type, @status, @product, @tags, @code_areas, @task_status, @taken_by, @taken_at, @done_at, @start_date, @end_date, @estimate, @state, @refs, @file_path, @created_at, @updated_at, @body, @hash)
          ON CONFLICT(id) DO UPDATE SET
            title = excluded.title, type = excluded.type, status = excluded.status,
            product = excluded.product, tags = excluded.tags, code_areas = excluded.code_areas,
@@ -300,6 +315,7 @@ export class Vault {
            taken_at = excluded.taken_at, done_at = excluded.done_at,
            start_date = excluded.start_date, end_date = excluded.end_date,
            estimate = excluded.estimate,
+           state = excluded.state, refs = excluded.refs,
            file_path = excluded.file_path,
            created_at = excluded.created_at, updated_at = excluded.updated_at,
            body = excluded.body, hash = excluded.hash`,
@@ -319,6 +335,8 @@ export class Vault {
         start_date: concept.startDate ?? null,
         end_date: concept.endDate ?? null,
         estimate: concept.estimate ?? null,
+        state: concept.state ?? null,
+        refs: concept.refs ? JSON.stringify(concept.refs) : null,
         file_path: filePath,
         created_at: concept.createdAt ?? null,
         updated_at: concept.updatedAt ?? null,
@@ -592,6 +610,21 @@ export class Vault {
     if (row.start_date !== null && row.start_date !== undefined) meta.startDate = row.start_date;
     if (row.end_date !== null && row.end_date !== undefined) meta.endDate = row.end_date;
     if (row.estimate !== null && row.estimate !== undefined) meta.estimate = Number(row.estimate);
+    if (row.type === "task") {
+      // The effective workflow state (SPEC.md "Task workflows"): every task has one.
+      meta.state = effectiveTaskState(
+        { ...(meta.taskStatus ? { taskStatus: meta.taskStatus } : {}), ...(row.state ? { state: row.state } : {}) },
+        this.taskWorkflow(),
+      );
+      if (row.refs) {
+        try {
+          const refs = normalizeRefs(JSON.parse(row.refs));
+          if (refs) meta.refs = refs;
+        } catch {
+          /* mangled refs read as none */
+        }
+      }
+    }
     if (row.product !== null) meta.product = row.product;
     if (row.created_at !== null) meta.createdAt = row.created_at;
     if (row.updated_at !== null) meta.updatedAt = row.updated_at;
@@ -829,7 +862,7 @@ export class Vault {
    */
   async upsertConcept(
     input: UpsertInput,
-    opts: { allowOrphan?: boolean } = {},
+    opts: { allowOrphan?: boolean } & TransitionContext = {},
   ): Promise<Concept & { autoLinked?: { id: string; relation: string } }> {
     return this.#serialized(() => this.#upsertConceptLocked(input, opts));
   }
@@ -853,7 +886,7 @@ export class Vault {
 
   async #upsertConceptLocked(
     input: UpsertInput,
-    opts: { allowOrphan?: boolean },
+    opts: { allowOrphan?: boolean } & TransitionContext,
   ): Promise<Concept & { autoLinked?: { id: string; relation: string } }> {
     const title = input.title?.trim();
     if (!title) throw new Error("upsertConcept requires a non-empty title");
@@ -902,7 +935,7 @@ export class Vault {
     await fsp.mkdir(path.dirname(filePath), { recursive: true });
     await fsp.writeFile(filePath, serializeNote(data, body));
     await this.#reindexFile(filePath);
-    this.#recordTaskDiff(before, this.#taskState(id));
+    this.#recordTaskDiff(before, this.#taskState(id), { ...(opts.by ? { by: opts.by } : {}), ...(opts.note ? { note: opts.note } : {}) });
 
     const saved = this.getConcept(id);
     if (!saved) throw new Error(`failed to index upserted concept: ${id}`);
@@ -929,6 +962,35 @@ export class Vault {
     }
   }
 
+  /**
+   * Move a task to another workflow state (SPEC.md "Task workflows"): checks
+   * the move against the vault's workflow (throws TransitionError with the
+   * allowed list), sets the state's bucket as taskStatus (entering taken
+   * records takenBy/takenAt, entering done doneAt) and records a `transition`
+   * line in the task history with `by`, the time and `note`.
+   */
+  async transitionTask(args: { id: string; to: string; note?: string; by?: string }): Promise<{
+    task: Concept;
+    from: string;
+    to: string;
+  }> {
+    const task = this.getConcept(args.id);
+    if (!task) throw new Error(`no task with id "${args.id}"`);
+    if (task.type !== "task") throw new Error(`concept "${args.id}" is not a task`);
+    const wf = this.taskWorkflow();
+    const from = task.state ?? effectiveTaskState(task, wf);
+    const target = checkTransition(wf, from, args.to);
+    const by = args.by?.trim() || "local";
+    const now = new Date().toISOString();
+    const lifecycle = transitionLifecycle(target, task.taskStatus ?? "open", by, now);
+    const note = args.note?.trim();
+    const saved = await this.upsertConcept(
+      { id: task.id, title: task.title, body: task.body, state: target.id, ...lifecycle },
+      { by, ...(note ? { note } : {}) },
+    );
+    return { task: saved, from, to: target.id };
+  }
+
   /** Write an upsert's fields into frontmatter `data` (undefined keeps, null clears dates/estimate). */
   #applyUpsertFields(data: Record<string, unknown>, input: UpsertInput, id: string, title: string): void {
     data.id = id;
@@ -940,7 +1002,21 @@ export class Vault {
     if (input.product !== undefined) data.product = input.product;
     if (input.tags !== undefined) data.tags = input.tags;
     if (input.codeAreas !== undefined) data.code_areas = input.codeAreas;
-    if (input.taskStatus !== undefined) data.task_status = input.taskStatus;
+    // Workflow state + refs (SPEC.md "Task workflows"): validated against the
+    // vault's workflow (throws TaskFieldsError); an explicit state sets the
+    // bucket, and a bucket change by any other path clears a stale state.
+    const resolved = resolveTaskWrite(this.taskWorkflow(), {
+      type: String(data.type),
+      prevStatus: TASK_BUCKETS.includes(data.task_status as TaskStatus) ? (data.task_status as TaskStatus) : null,
+      prevState: typeof data.state === "string" ? data.state : null,
+      input,
+    });
+    if (resolved.taskStatus !== null) data.task_status = resolved.taskStatus;
+    if (resolved.state !== null) data.state = resolved.state;
+    else delete data.state;
+    if (input.refs === null || data.type !== "task") delete data.refs;
+    else if (input.refs !== undefined) data.refs = input.refs.length > 0 ? input.refs : undefined;
+    if (data.refs === undefined) delete data.refs;
     if (input.takenBy !== undefined) data.taken_by = input.takenBy;
     if (input.takenAt !== undefined) data.taken_at = input.takenAt;
     if (input.doneAt !== undefined) data.done_at = input.doneAt;
@@ -1056,9 +1132,26 @@ export class Vault {
 
   #recordTaskDiff(
     before: { meta: ConceptMeta; edges: Edge[]; snap: TaskSnapshot | null } | null,
-    after: { snap: TaskSnapshot | null } | null,
+    after: { meta: ConceptMeta; snap: TaskSnapshot | null } | null,
+    ctx: TransitionContext = {},
   ): void {
-    const events = diffTaskEvents(before?.snap ?? null, after?.snap ?? null, new Date().toISOString());
+    const at = new Date().toISOString();
+    const events: object[] = diffTaskEvents(before?.snap ?? null, after?.snap ?? null, at);
+    // A workflow state change (SPEC.md "Task workflows"), whichever path made
+    // it: a `transition` line burndown ignores (taskEvents() filters by kind).
+    const from = before?.meta.type === "task" ? before.meta.state : undefined;
+    const to = after?.meta.type === "task" ? after.meta.state : undefined;
+    if (before?.snap && after?.snap && to !== undefined && from !== to) {
+      events.push({
+        at,
+        task: after.meta.id,
+        kind: "transition",
+        ...(from !== undefined ? { from } : {}),
+        to,
+        ...(ctx.by ? { by: ctx.by } : {}),
+        ...(ctx.note ? { note: ctx.note } : {}),
+      });
+    }
     if (events.length === 0) return;
     // Any recorded change overwrites (or deletes) the frontmatter backfill
     // reads: status, claim, memberships, estimate. First persist the history
@@ -1333,6 +1426,34 @@ export class Vault {
     return next;
   }
 
+  // ---------------------------------------------------------- task workflow
+
+  /** The vault's task workflow (brainz.config.json `taskWorkflow`; an absent or invalid one is the default). */
+  taskWorkflow(): TaskWorkflow {
+    return workflowOrDefault(this.#config.taskWorkflow);
+  }
+
+  /** Whether the vault uses the built-in open/taken/done workflow. */
+  get hasDefaultWorkflow(): boolean {
+    return isDefaultWorkflow(this.taskWorkflow());
+  }
+
+  /**
+   * Replace the task workflow in brainz.config.json (validated; throws
+   * WorkflowConfigError), or with null go back to the default. Tasks keep
+   * their stored state; one the new workflow lacks reads as its bucket's
+   * first state.
+   */
+  async configureTaskWorkflow(raw: unknown): Promise<TaskWorkflow> {
+    if (raw === null) {
+      delete this.#config.taskWorkflow;
+    } else {
+      this.#config.taskWorkflow = parseWorkflow(raw);
+    }
+    await this.#writeConfig();
+    return this.taskWorkflow();
+  }
+
   // -------------------------------------------------------------- task guard
 
   /** The create_task guard settings (brainz.config.json `taskGuard`), defaults filled in. */
@@ -1369,7 +1490,7 @@ export class Vault {
         commitMerge: (id, plan) => this.#withTaskLock(id, () => this.#serialized(() => this.#commitTaskMerge(id, plan))),
         serialize: this.#createQueue,
       },
-      { settings: this.taskGuardSettings(), allowOrphan: opts.allowOrphan === true },
+      { settings: this.taskGuardSettings(), allowOrphan: opts.allowOrphan === true, workflow: this.taskWorkflow() },
     );
     // The orphan guard's escape hatch is logged (SPEC.md "Orphan guard").
     if (outcome.ok && outcome.unlinked) console.warn(`brainz: create_task wrote an unlinked task (allowOrphan): ${outcome.task.id}`);

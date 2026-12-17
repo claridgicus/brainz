@@ -39,6 +39,13 @@ export function serializeDreamConcept(c: DreamConcept, priorRaw: string | null):
   setOrDelete("product", c.product, c.product !== undefined);
   data.tags = c.tags;
   setOrDelete("code_areas", c.codeAreas, c.codeAreas.length > 0);
+  // A dream that moves a task to another bucket drops its stored workflow
+  // state, so it reads as the new bucket's first state (SPEC.md "Task workflows").
+  if ((data.task_status ?? "open") !== (c.taskStatus ?? "open")) delete data.state;
+  if (c.type !== "task") {
+    delete data.state;
+    delete data.refs;
+  }
   setOrDelete("task_status", c.taskStatus, c.taskStatus !== undefined);
   setOrDelete("taken_by", c.takenBy, c.takenBy !== undefined);
   setOrDelete("taken_at", c.takenAt, c.takenAt !== undefined);

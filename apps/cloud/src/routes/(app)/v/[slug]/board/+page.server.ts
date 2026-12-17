@@ -20,9 +20,10 @@ export const load: PageServerLoad = async ({ fetch, parent, url }) => {
   const group = url.searchParams.get("group");
   const initialGroup = group && GROUPS.includes(group) ? group : prefs?.["board.groupBy"];
   const includeDone = prefs?.[`vault:${vault.id}:board.showDone`] === true || initialGroup === "epic";
-  const [tasks, graph] = await Promise.all([
-    api.listTasks(vault.id, { includeDone }),
+  const [{ tasks, workflow }, graph] = await Promise.all([
+    api.taskPile(vault.id, { includeDone }),
     api.graph(vault.id, { includeDone }),
   ]);
-  return { tasks, graph, group, scope: url.searchParams.get("scope") };
+  // `workflow`: the vault's task states, the Status grouping's columns (SPEC.md "Task workflows").
+  return { tasks, workflow, graph, group, scope: url.searchParams.get("scope") };
 };
