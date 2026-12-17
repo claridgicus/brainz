@@ -1,6 +1,6 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "b49174b656ba5ef05f2c6dd97867fff539230ff8",
+  "mchangelog": "7bdd7bcae74e4fadd7f9aaa8f220ed1a45ea525a",
   "days": [
     {
       "date": "2026-12-17",
@@ -25,6 +25,12 @@
         }
       ],
       "fixed": [
+        {
+          "text": "Follow-up sweep 2 (near-duplicate creates, feed poll cost, last reader, burndown replay)",
+          "pr": 27,
+          "breaking": false,
+          "sha": "7bdd7bcae74e4fadd7f9aaa8f220ed1a45ea525a"
+        },
         {
           "text": "Restore the 5k Gource frame budget on software WebGL",
           "pr": 22,
