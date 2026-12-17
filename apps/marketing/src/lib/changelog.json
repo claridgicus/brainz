@@ -1,10 +1,16 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "1359fb2fe8439b431b65febe74e44ae0f93793b7",
+  "mchangelog": "b49174b656ba5ef05f2c6dd97867fff539230ff8",
   "days": [
     {
       "date": "2026-12-17",
       "added": [
+        {
+          "text": "Keep plugin lanes on tasks and follow the task feed",
+          "pr": 25,
+          "breaking": false,
+          "sha": "b49174b656ba5ef05f2c6dd97867fff539230ff8"
+        },
         {
           "text": "Require task links, flag orphans and hide done tasks",
           "pr": 21,
