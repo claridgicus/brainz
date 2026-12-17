@@ -12,7 +12,13 @@
  * - `cut`: the recorded clips (`<clips>/<shot>.<aspect>.mp4`) cut, captioned
  *   and encoded to Twitter's spec.
  *
- * Both write `brainz-<aspect>[-animatic].mp4` and a poster JPEG into `--out`
+ * - `snapshot --base <origin> --vault <id>`: a read-only snapshot of the vault
+ *   (`snapshot.ts`: GETs only, the key from `BRAINZ_DEMO_KEY`, never printed)
+ *   into `--snapshot` (default `<out>/.data/snapshot.json`), then `picks`.
+ * - `picks [--snapshot <file>]`: what the snapshot holds and the film's
+ *   candidate picks (the densest replay window, the hub).
+ *
+ * `animatic` and `cut` write `brainz-<aspect>[-animatic].mp4` and a poster JPEG into `--out`
  * (default `~/Videos/brainz-twitter`: large binaries stay out of git), then
  * check each file against Twitter's limits with ffprobe. Run it through
  * `mheavy`.
@@ -21,12 +27,13 @@ import { execFileSync } from "node:child_process";
 import { existsSync, openSync, readSync, closeSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { root } from "../stack.js";
 import { loadFilmFonts, renderCaption } from "./captions.js";
 import { cutArgs, moovFirst, posterArgs, probeProblems, type Probe } from "./cut.js";
 import { renderEndCard } from "./end-card.js";
 import { renderSlate } from "./slate.js";
+import { actorsOf, densestWindow, hubCandidates, takeSnapshot, vaultReader, type Snapshot } from "./snapshot.js";
 import { terminalClip, type Transcript } from "./terminal.js";
 import { FILM_FPS, STORYBOARD, clipLength, cuesOf, startsOf, storyboardProblems, type Aspect } from "./storyboard.js";
 
@@ -38,6 +45,9 @@ interface Flags {
   readonly clips: string | undefined;
   readonly stills: string | undefined;
   readonly transcript: string | undefined;
+  readonly base: string | undefined;
+  readonly vault: string | undefined;
+  readonly snapshot: string | undefined;
   readonly out: string;
 }
 
@@ -55,6 +65,9 @@ const parse = (argv: ReadonlyArray<string>): Flags => {
     clips: value("--clips"),
     stills: value("--stills"),
     transcript: value("--transcript"),
+    base: value("--base"),
+    vault: value("--vault"),
+    snapshot: value("--snapshot"),
     out: value("--out") ?? join(homedir(), "Videos/brainz-twitter"),
   };
 };
@@ -94,9 +107,49 @@ const check = (file: string, aspect: Aspect): ReadonlyArray<string> => {
   return probeProblems(probe, aspect, moovFirst(head.subarray(0, read)));
 };
 
+/** Default snapshot file: beside the cuts, outside git. */
+const snapshotFile = (flags: Flags): string => flags.snapshot ?? join(flags.out, ".data/snapshot.json");
+
+/**
+ * `snapshot --base <origin> --vault <vaultId>`: read the vault (GETs only,
+ * key from BRAINZ_DEMO_KEY, never printed) into `--snapshot` (default
+ * `<out>/.data/snapshot.json`), then print what is in it.
+ */
+const snapshot = async (flags: Flags): Promise<number> => {
+  const key = process.env.BRAINZ_DEMO_KEY?.trim();
+  if (!key) throw new Error("set BRAINZ_DEMO_KEY to the vault's key (it is read from the environment only)");
+  if (flags.base === undefined || flags.vault === undefined) throw new Error("snapshot needs --base <origin> and --vault <vaultId>");
+  const file = snapshotFile(flags);
+  await mkdir(dirname(file), { recursive: true });
+  const taken = await takeSnapshot(vaultReader(flags.base, flags.vault, key), flags.vault);
+  await writeFile(file, JSON.stringify(taken), { mode: 0o600 });
+  say(`snapshot written: ${file}`);
+  return picks({ ...flags, snapshot: file });
+};
+
+/** `picks [--snapshot <file>]`: what a snapshot holds, and the film's candidate picks from it. */
+const picks = async (flags: Flags): Promise<number> => {
+  const taken = JSON.parse(await readFile(snapshotFile(flags), "utf8")) as Snapshot;
+  const tasks = taken.graph.nodes.filter((n) => n.type === "task");
+  say(`vault ${taken.vault.name}: ${taken.graph.nodes.length} concepts (${tasks.length} tasks), ${taken.graph.edges.length} edges, ${taken.events.length} events`);
+  const actors = actorsOf(taken.events);
+  say(`actors: ${actors.length} (${actors.filter((a) => a.includes(":")).length} agent lanes)`);
+  const span = taken.events.length > 0 ? `${taken.events[0]!.at} → ${taken.events.at(-1)!.at}` : "no events";
+  say(`history: ${span}`);
+  for (const days of [28, 42]) {
+    const window = densestWindow(taken.events, days);
+    if (window) say(`densest ${days} days: ${window.from} → ${window.to} (${window.count} events)`);
+  }
+  say("hub candidates:");
+  for (const node of hubCandidates(taken.graph.nodes)) say(`  ${node.degree}\t${node.type}\t${node.id}`);
+  return 0;
+};
+
 const run = async (flags: Flags): Promise<number> => {
+  if (flags.command === "snapshot") return snapshot(flags);
+  if (flags.command === "picks") return picks(flags);
   if (flags.command !== "animatic" && flags.command !== "cut") {
-    say("usage: demos:film -- animatic|cut [--aspect wide|square|both] [--clips <dir>] [--stills <dir>] [--out <dir>]");
+    say("usage: demos:film -- animatic|cut|snapshot|picks [--aspect wide|square|both] [--clips <dir>] [--stills <dir>] [--transcript <json>] [--base <origin> --vault <id>] [--snapshot <file>] [--out <dir>]");
     return 2;
   }
   const problems = storyboardProblems(STORYBOARD);

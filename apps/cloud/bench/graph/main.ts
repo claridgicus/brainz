@@ -17,10 +17,14 @@
 // best-connected concept; hops=2 for the second ring). Gource: bursts=k squeezes the
 // history into k bursts with quiet days between; icon=<url> is the project favicon
 // at the centre (none: the vault name). Radial: icon=<url> too.
+// snapshot=<url> (with view=gource) plays a real vault instead: a JSON file with
+// the vault's `graph` (GET /graph?includeDone=true), `events` (its task feed) and
+// `vault.name`, as the demos film's read-only `snapshot` writes it (demos/src/film).
 import { mount } from "svelte";
 import "../../src/app.css";
 import Bench from "./Bench.svelte";
 import BenchGource from "./BenchGource.svelte";
+import type { GraphPayload, TaskFeedResultWire } from "@brainz/contracts";
 import { parseShare } from "../../src/lib/gource/share";
 import { chainGraph, fanGraph, pairsGraph, singleDomainGraph, syntheticGraph, withHistory, withIsolated } from "./synthetic";
 
@@ -49,7 +53,17 @@ const focus = params.get("focus");
 const panel = params.get("panel") === "1";
 const layout = params.get("layout") === "radial" ? "radial" : "force";
 const target = document.getElementById("app")!;
-if (params.get("view") === "gource") {
+const snapshotUrl = params.get("snapshot");
+if (params.get("view") === "gource" && snapshotUrl) {
+	void fetch(snapshotUrl)
+		.then((r) => (r.ok ? r.json() : Promise.reject(new Error(`snapshot ${r.status}`))))
+		.then((snap: { graph: GraphPayload; events: TaskFeedResultWire["events"]; vault?: { name?: string } }) => {
+			mount(BenchGource, {
+				target,
+				props: { graph: snap.graph, events: snap.events, initial: parseShare(params), iconUrl: params.get("icon"), vaultName: snap.vault?.name ?? "Vault" },
+			});
+		});
+} else if (params.get("view") === "gource") {
 	const h = withHistory(graph, Number(params.get("actors") ?? 24), 60, 7, Number(params.get("bursts") ?? 0));
 	mount(BenchGource, { target, props: { graph: h.graph, events: h.events, initial: parseShare(params), iconUrl: params.get("icon") } });
 } else {
