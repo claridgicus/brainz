@@ -67,14 +67,14 @@ a concept you save) to brainz.brownmatter.ai, and only for the vaults you
 ticked when you signed in. Brainz never receives your conversation.
 
 Behind the connector, Brainz itself also sends vault text to an LLM provider.
-Dreaming, the sweep that tidies each vault every 24 hours (on by default,
-switched off per vault in its settings or with the `dream` tool), sends
-excerpts of the vault's concepts, never your conversation, to Cloudflare
+Dreaming, the sweep that tidies each vault (every 24 hours by default, on by
+default, switched off per vault in its settings or with the `dream` tool),
+sends excerpts of the vault's concepts, never your conversation, to Cloudflare
 Workers AI (Brainz's host) or, if the vault owner added their own key, to that
-Anthropic or OpenAI-compatible provider. An owner with a key can pin a vault
-to Workers AI in its dreaming settings, and then that vault's text goes to
-Workers AI. Concept text is also embedded on Workers AI for search, whether or
-not dreaming is on. Privacy policy: <https://brownmatter.ai/privacy>. Terms:
+Anthropic or OpenAI-compatible provider. A vault's owners and editors can pin
+it to Workers AI in its dreaming settings, and then that vault's text goes to
+Workers AI even though the owner has a key. Concept text is also embedded on
+Workers AI for search, whether or not dreaming is on. Privacy policy: <https://brownmatter.ai/privacy>. Terms:
 <https://brownmatter.ai/terms>. Support: support@brownmatter.ai.
 
 ## Ownership and license
