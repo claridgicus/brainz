@@ -41,7 +41,7 @@ import {
   diffFeedEvents,
   feedSnapshot,
   applyLanePatch,
-  claimHeartbeat,
+  isClaimStale,
   TASK_CLAIM_TTL_MS,
   decodeFeedCursor,
   encodeFeedCursor,
@@ -172,7 +172,6 @@ import {
   buildGraphPayload,
   compactMeta,
   graphPayloadFor,
-  isClaimStale,
   isEmbedRateLimited,
   keywordScore,
   makeSnippet,
@@ -190,7 +189,7 @@ import {
   type KillSwitch,
 } from "./dream-budget";
 
-const SCHEMA_VERSION = 14;
+const SCHEMA_VERSION = 15;
 const EMBEDDING_MODEL = "@cf/baai/bge-base-en-v1.5";
 
 /**
@@ -233,7 +232,13 @@ interface VaultDOEnv extends DreamSpendEnv {
   DB?: D1Like;
 }
 
-/** Preimage of one concept a dream wrote: the full prior row (null ⇒ created) + the after-state fingerprint. */
+/**
+ * Preimage of one concept a dream wrote: the prior row (null ⇒ created) + the
+ * after-state fingerprint. The row is stored WITHOUT its lane (`lane_json`
+ * null): a lane is never the dream's, and its machine, worktree and terminal
+ * must not outlive the lane in the diary (SPEC-CLOUD.md "Lane details in
+ * history"). Revert takes the lane from the row as it is then.
+ */
 interface DreamPreimage {
   id: string;
   before: ConceptRow | null;
@@ -355,6 +360,11 @@ export interface DecisionNudge {
 async function sha256Hex(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** A concept row with no lane, as a dream preimage stores it. */
+function withoutLane(row: ConceptRow): ConceptRow {
+  return row.lane_json == null ? row : { ...row, lane_json: null };
 }
 
 function json(data: unknown, status = 200): Response {
@@ -549,6 +559,12 @@ export class VaultDO {
         // side table like concept_access: a read receipt, never content.
         this.#sql.exec(DECISION_ACK_TABLE_SQL);
       }
+      if (version < 15) {
+        // v14 → v15: dream preimages no longer keep a task's lane (privacy,
+        // SPEC-CLOUD.md "Lane details in history"). Drop it from the ones
+        // already stored; revert never reads it.
+        this.#stripDreamPreimageLanes();
+      }
     }
     // Idempotent seed: if the registry table exists but is empty (fresh vault or
     // just-backfilled), populate the built-ins. Safe to run every init.
@@ -601,6 +617,25 @@ export class VaultDO {
       reverted_at TEXT,
       pending_json TEXT
     )`);
+  }
+
+  /** Null `before.lane_json` in every stored dream preimage (schema v15). */
+  #stripDreamPreimageLanes(): void {
+    const rows = this.#sql
+      .exec<{ id: string; preimage_json: string }>(
+        `SELECT id, preimage_json FROM dream WHERE preimage_json LIKE '%"lane_json":"%'`,
+      )
+      .toArray();
+    for (const r of rows) {
+      let preimages: DreamPreimage[];
+      try {
+        preimages = JSON.parse(r.preimage_json) as DreamPreimage[];
+      } catch {
+        continue;
+      }
+      const stripped = preimages.map((p) => (p.before ? { ...p, before: withoutLane(p.before) } : p));
+      this.#sql.exec(`UPDATE dream SET preimage_json = ? WHERE id = ?`, JSON.stringify(stripped), r.id);
+    }
   }
 
   #metaDelete(key: string): void {
@@ -1594,7 +1629,7 @@ export class VaultDO {
       .map((m) => {
         const compact = compactMeta(m);
         const stale =
-          m.taskStatus === "taken" && isClaimStale(claimHeartbeat(m.takenAt, m.lane), now, CLAIM_TTL_MS);
+          m.taskStatus === "taken" && isClaimStale(m.takenAt, m.lane, now, CLAIM_TTL_MS);
         return stale ? { ...compact, staleClaim: true } : compact;
       });
     // Decision flow counts (SPEC.md "Decision flow"), present when non-zero.
@@ -1607,9 +1642,12 @@ export class VaultDO {
     return { count: withCounts.length, tasks: withCounts };
   }
 
-  /** A row's claim heartbeat: the later of taken_at and its lane's updatedAt (engine claimHeartbeat). */
-  #claimHeartbeat(row: ConceptRow): string | undefined {
-    return claimHeartbeat(row.taken_at ?? undefined, this.#rowToMeta(row).lane);
+  /**
+   * Is a row's claim stale (engine isClaimStale): its heartbeat, the later of
+   * taken_at and its lane's updatedAt, is past the TTL or missing.
+   */
+  #claimStale(row: ConceptRow, now: number): boolean {
+    return isClaimStale(row.taken_at ?? undefined, this.#rowToMeta(row).lane, now, CLAIM_TTL_MS);
   }
 
   /**
@@ -1637,7 +1675,7 @@ export class VaultDO {
       const status = (row.task_status as TaskStatus | null) ?? "open";
       // Open is always claimable; a `taken` task past the claim TTL is a stale
       // claim (holder likely crashed) and may be reclaimed. `done` never is.
-      const stale = status === "taken" && isClaimStale(this.#claimHeartbeat(row), now, CLAIM_TTL_MS);
+      const stale = status === "taken" && this.#claimStale(row, now);
       if (status !== "open" && !stale) {
         throw new Error(`task "${args.id}" is already ${status}` + (row.taken_by ? ` (by ${row.taken_by})` : ""));
       }
@@ -1650,7 +1688,7 @@ export class VaultDO {
         .filter((r) => {
           const status = (r.task_status as TaskStatus | null) ?? "open";
           if (status === "open") return true;
-          return status === "taken" && isClaimStale(this.#claimHeartbeat(r), now, CLAIM_TTL_MS);
+          return status === "taken" && this.#claimStale(r, now);
         })
         .sort(
           (a, b) =>
@@ -2966,7 +3004,7 @@ export class VaultDO {
       const after = this.#getRow(op.id);
       preimages.push({
         id: op.id,
-        before,
+        before: before ? withoutLane(before) : null,
         afterUpdatedAt: after?.updated_at ?? null,
         afterHash: after?.hash ?? null,
       });
@@ -3226,7 +3264,10 @@ export class VaultDO {
       // A revert restores the preimages as they were: never refused by the orphan guard.
       if (p.before === null) this.#atomic(() => this.#deleteConceptNow(p.id));
       else {
-        this.#putRow(p.before);
+        // The preimage has no lane: a task the dream kept keeps the lane it
+        // has now; one the dream deleted or retyped comes back without one.
+        const current = this.#getRow(p.id);
+        this.#putRow({ ...p.before, lane_json: current?.type === "task" ? (current.lane_json ?? null) : null });
         await this.#reembedIfStale(p.id);
       }
     }

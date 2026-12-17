@@ -4,6 +4,7 @@ import {
   applyLanePatch,
   claimHeartbeat,
   isClaimFresh,
+  isClaimStale,
   decodeFeedCursor,
   diffFeedEvents,
   encodeFeedCursor,
@@ -175,6 +176,28 @@ describe("isClaimFresh", () => {
     // The boundary is exclusive, as on the server: stale at exactly the TTL.
     expect(isClaimFresh(AT, undefined, now + 30 * 60 * 1000 - 1)).toBe(true);
     expect(isClaimFresh(AT, undefined, now + 30 * 60 * 1000)).toBe(false);
+  });
+});
+
+describe("isClaimStale", () => {
+  it("is exactly not fresh: past the TTL, or no heartbeat at all", () => {
+    const now = Date.parse(AT);
+    const old = "2026-11-19T00:00:00.000Z";
+    const cases: [string | undefined, { updatedAt?: string } | undefined, number][] = [
+      [old, undefined, now],
+      [old, { updatedAt: "2026-11-19T23:45:00.000Z" }, now],
+      [AT, undefined, now + 30 * 60 * 1000 - 1],
+      [AT, undefined, now + 30 * 60 * 1000],
+      [undefined, undefined, now],
+      ["not-a-date", undefined, now],
+      [undefined, { updatedAt: "garbage" }, now],
+    ];
+    for (const [takenAt, lane, at] of cases) {
+      expect(isClaimStale(takenAt, lane, at)).toBe(!isClaimFresh(takenAt, lane, at));
+    }
+    // A claim nothing dates shows no life: stale, so it can be reclaimed.
+    expect(isClaimStale(undefined, undefined, now)).toBe(true);
+    expect(isClaimStale(undefined, { updatedAt: AT }, now)).toBe(false);
   });
 });
 

@@ -373,7 +373,6 @@ function jaccard(a: Set<string>, b: Set<string>): number {
   return inter / (a.size + b.size - inter);
 }
 
-/** Lexical similarity: identical title slugs ⇒ 1, else token Jaccard over title + body. */
 /** The DreamConcept fields a dream write can change. */
 const DREAM_CONCEPT_FIELDS = [
   "title",
@@ -416,6 +415,7 @@ export function mergeDreamConcept(
   return merged as unknown as DreamConcept;
 }
 
+/** Lexical similarity: identical title slugs ⇒ 1, else token Jaccard over title + body. */
 export function lexicalSimilarity(a: DreamConcept, b: DreamConcept): number {
   if (slugify(a.title) !== "" && slugify(a.title) === slugify(b.title)) return 1;
   return jaccard(tokens(`${a.title} ${a.body}`), tokens(`${b.title} ${b.body}`));

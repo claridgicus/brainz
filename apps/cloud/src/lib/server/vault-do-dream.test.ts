@@ -13,6 +13,21 @@ import { VaultDO } from "./vault-do";
 import { VAULT_ID_HEADER } from "./do-helpers";
 import { KILL_SWITCH_FLAG, recordDreamSpend, saveLlmKey, utcDay } from "./dream-budget";
 import { fakeD1, seedOwner } from "./fake-d1.testutil";
+import type { DreamPlan } from "@brainz/engine";
+
+/** Test seam: lets a test edit the plan planDeep returns (a dream write the planner can't produce yet, e.g. a retype). */
+const planHook = vi.hoisted(() => ({ edit: null as ((plan: DreamPlan) => void) | null }));
+vi.mock("@brainz/engine", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@brainz/engine")>();
+  return {
+    ...actual,
+    planDeep: (...args: Parameters<typeof actual.planDeep>) => {
+      const plan = actual.planDeep(...args);
+      planHook.edit?.(plan);
+      return plan;
+    },
+  };
+});
 
 function fakeState() {
   const db = new Database(":memory:");
@@ -547,6 +562,137 @@ describe("VaultDO per-vault dreaming settings", () => {
   });
 });
 
+describe("VaultDO dreaming: lane details never outlive the lane (privacy)", () => {
+  const where = { branch: "b", machine: "james-box", worktree: "/home/james/code/x", terminal: "%3", runner: "herdr" };
+  const rawLane = /james-box|\/home\/james|%3/;
+  const preimagesOf = (db: Database.Database, id: string) =>
+    (db.prepare("SELECT preimage_json FROM dream WHERE id = ?").get(id) as { preimage_json: string }).preimage_json;
+  const laneEvents = (vault: VaultDO, task: string) =>
+    vault.taskFeed().events.filter((e) => e.task === task && e.kind === "lane");
+  const expectScrubbed = (vault: VaultDO, task: string) => {
+    const events = laneEvents(vault, task);
+    expect(events.length).toBeGreaterThan(0);
+    for (const e of events) expect(JSON.stringify(e.lane ?? null)).not.toMatch(rawLane);
+  };
+
+  afterEach(() => {
+    planHook.edit = null;
+  });
+
+  it("a dream write that retypes a task drops its lane, scrubs its history and keeps no lane in the preimage", async () => {
+    const { vault, db } = await seededVault(billed({ AI: fakeAi() }).env);
+    // The task takes login-flow's place in the redirect (keeps the dream inside the default loss rail).
+    vault.deleteConcept("login-flow");
+    await vault.upsertConcept({
+      id: "login-task",
+      title: "Login task",
+      type: "task",
+      body: "Uses [[session-refreshing]].",
+      relations: { depends_on: ["session-refreshing"] },
+    });
+    vault.setLane({ id: "login-task", lane: where });
+    planHook.edit = (plan) => {
+      for (const op of plan.ops) if (op.id === "login-task" && op.after) op.after = { ...op.after, type: "story" };
+    };
+    const cursor = vault.taskFeed({ since: "now" }).cursor;
+
+    const run = await vault.dreamRun();
+    expect(run.entry?.status).toBe("applied");
+    const t = vault.getConcept("login-task").concept!;
+    expect(t.type).toBe("story");
+    expect(t).not.toHaveProperty("lane");
+    expect(vault.taskFeed({ since: cursor }).events.filter((e) => e.kind === "lane")).toEqual([
+      expect.objectContaining({ task: "login-task", lane: null }),
+    ]);
+    expectScrubbed(vault, "login-task");
+    expect(preimagesOf(db, run.id!)).not.toMatch(rawLane);
+
+    // Revert brings the task back, without the lane the retype cleared.
+    expect(await vault.dreamRevert(run.id!)).toMatchObject({ reverted: true, conflicts: [] });
+    const back = vault.getConcept("login-task").concept!;
+    expect(back.type).toBe("task");
+    expect(back).not.toHaveProperty("lane");
+  });
+
+  it("a dream that deletes a task holding a lane keeps no lane in the preimage; revert restores it without one", async () => {
+    const { vault, db } = await seededVault(billed({ AI: fakeAi() }).env);
+    // The task and its lane exist before the snapshot; linked to a domain that
+    // keeps other edges, so deleting it orphans nothing.
+    await vault.upsertConcept({
+      id: "lane-task",
+      title: "Lane task",
+      type: "task",
+      body: "Held by a runner.",
+      relations: { part_of: ["auth"] },
+    });
+    vault.setLane({ id: "lane-task", lane: where });
+    // The planner never drops a task (tasks aren't mergeable), so the plan gets the delete.
+    planHook.edit = (plan) => {
+      plan.ops.push({ id: "lane-task", before: null, after: null });
+    };
+    const run = await vault.dreamRun();
+    expect(run.entry?.status).toBe("applied");
+    expect(vault.getConcept("lane-task").concept).toBeNull();
+    expectScrubbed(vault, "lane-task");
+    expect(preimagesOf(db, run.id!)).toContain('"id":"lane-task"');
+    expect(preimagesOf(db, run.id!)).not.toMatch(rawLane);
+
+    expect(await vault.dreamRevert(run.id!)).toMatchObject({ reverted: true, conflicts: [] });
+    const back = vault.getConcept("lane-task").concept!;
+    expect(back.type).toBe("task");
+    expect(back.neighbors).toContainEqual(expect.objectContaining({ id: "auth", relation: "part_of" }));
+    expect(back).not.toHaveProperty("lane");
+  });
+
+  it("a dream that only edits a task keeps its live lane through the dream and the revert", async () => {
+    const { vault, db } = await seededVault(billed({ AI: fakeAi() }).env);
+    vault.deleteConcept("login-flow");
+    await vault.upsertConcept({
+      id: "login-task",
+      title: "Login task",
+      type: "task",
+      body: "Uses [[session-refreshing]].",
+      relations: { depends_on: ["session-refreshing"] },
+    });
+    vault.setLane({ id: "login-task", lane: where });
+    const run = await vault.dreamRun();
+    expect(run.entry?.status).toBe("applied");
+    expect(vault.getConcept("login-task").concept?.lane).toMatchObject(where);
+    expect(preimagesOf(db, run.id!)).not.toMatch(rawLane);
+    expect(await vault.dreamRevert(run.id!)).toMatchObject({ reverted: true, conflicts: [] });
+    expect(vault.getConcept("login-task").concept?.lane).toMatchObject(where);
+  });
+});
+
+describe("VaultDO schema v15 migration", () => {
+  it("drops the lane from dream preimages already stored", async () => {
+    const fake = fakeState();
+    new VaultDO(fake.state as never, {});
+    await fake.ready();
+    const lane = JSON.stringify({ branch: "b", machine: "james-box", worktree: "/home/james/x" });
+    const preimages = [
+      { id: "t1", before: { id: "t1", type: "task", lane_json: lane, title: "T1" }, afterUpdatedAt: null, afterHash: null },
+      { id: "c1", before: null, afterUpdatedAt: "x", afterHash: "y" },
+    ];
+    fake.db
+      .prepare(
+        `INSERT INTO dream (id, started_at, finished_at, trigger, status, diary_json, preimage_json) VALUES ('d1', 'a', 'b', 'manual', 'applied', '{}', ?)`,
+      )
+      .run(JSON.stringify(preimages));
+    fake.db.prepare(`UPDATE meta SET value = '14' WHERE key = 'schema_version'`).run();
+    new VaultDO(fake.state as never, {});
+    await fake.ready();
+    const stored = JSON.parse(
+      (fake.db.prepare(`SELECT preimage_json FROM dream WHERE id = 'd1'`).get() as { preimage_json: string }).preimage_json,
+    );
+    expect(stored).toEqual([
+      { ...preimages[0], before: { ...preimages[0].before, lane_json: null } },
+      preimages[1],
+    ]);
+    expect(fake.db.prepare(`SELECT value FROM meta WHERE key = 'schema_version'`).get()).toEqual({ value: "15" });
+  });
+});
+
 describe("VaultDO schema v8 migration", () => {
   it("adds dream.pending_json to a v7 vault and keeps its settings defaults", async () => {
     const fake = fakeState();
@@ -559,7 +705,7 @@ describe("VaultDO schema v8 migration", () => {
     const cols = fake.db.prepare(`PRAGMA table_info(dream)`).all() as { name: string }[];
     expect(cols.map((c) => c.name)).toContain("pending_json");
     // Migrations run to the latest schema (v10 since epics).
-    expect(fake.db.prepare(`SELECT value FROM meta WHERE key = 'schema_version'`).get()).toEqual({ value: "14" });
+    expect(fake.db.prepare(`SELECT value FROM meta WHERE key = 'schema_version'`).get()).toEqual({ value: "15" });
     expect((await vault.dreamStatus()).settings.mode).toBe("apply");
   });
 });

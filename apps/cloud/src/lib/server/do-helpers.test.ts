@@ -4,7 +4,6 @@ import { describe, expect, it } from "vitest";
 import {
   buildGraphPayload,
   compactMeta,
-  isClaimStale,
   isEmbedRateLimited,
   keywordScore,
   makeSnippet,
@@ -157,27 +156,6 @@ describe("isEmbedRateLimited", () => {
 
   it("is never limited with no prior calls", () => {
     expect(isEmbedRateLimited([], now, HOUR, CAP)).toBe(false);
-  });
-});
-
-describe("isClaimStale", () => {
-  const TTL = 30 * 60 * 1000;
-  const now = Date.parse("2026-07-11T12:00:00.000Z");
-
-  it("is false for a fresh claim and true past the TTL", () => {
-    const fresh = new Date(now - 60_000).toISOString(); // 1 min ago
-    expect(isClaimStale(fresh, now, TTL)).toBe(false);
-    const stale = new Date(now - TTL - 1).toISOString(); // just past TTL
-    expect(isClaimStale(stale, now, TTL)).toBe(true);
-    // Exactly at the TTL boundary counts as stale (>=).
-    expect(isClaimStale(new Date(now - TTL).toISOString(), now, TTL)).toBe(true);
-  });
-
-  it("fails closed on missing/unparseable takenAt (never reclaims)", () => {
-    expect(isClaimStale(null, now, TTL)).toBe(false);
-    expect(isClaimStale(undefined, now, TTL)).toBe(false);
-    expect(isClaimStale("not-a-date", now, TTL)).toBe(false);
-    expect(isClaimStale("", now, TTL)).toBe(false);
   });
 });
 
