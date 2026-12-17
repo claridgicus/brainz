@@ -12,6 +12,7 @@
  * derived from the same name, so two worktrees record side by side.
  */
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
@@ -55,10 +56,36 @@ const readProcStatus = (): string => {
   }
 };
 
+/** The Dockerfile the stack's container image is built from: Node 26 pinned by digest, plus CA certificates. */
+export const dockerfile = join(root, "demos/stack/Dockerfile");
+
+/**
+ * The image's tag: a hash of the Dockerfile, so a changed Dockerfile gets an
+ * image of its own and worktrees on different versions never share one.
+ */
+export const imageTag = (content: string): string =>
+  `brainz-demos-cloud:${createHash("sha256").update(content).digest("hex").slice(0, 12)}`;
+
+const image = (): string => imageTag(readFileSync(dockerfile, "utf8"));
+
+/**
+ * Build the stack's image with a plain `docker build` (compose's own build
+ * needs buildx >= 0.17, which not every docker host has). An image already
+ * built from this Dockerfile is a cache hit.
+ */
+const buildImage = (): void => {
+  execFileSync("docker", ["build", "--quiet", "--tag", image(), join(root, "demos/stack")], {
+    cwd: root,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+};
+
 const composeEnv = (): NodeJS.ProcessEnv => {
   const cpus = process.env.DEMOS_CPUS ?? allowedCpus();
   return {
     ...process.env,
+    BRAINZ_DEMOS_IMAGE: image(),
     BRAINZ_DEMOS_PORT: String(stackPort()),
     BRAINZ_DEMOS_UID: String(process.getuid?.() ?? 1000),
     BRAINZ_DEMOS_GID: String(process.getgid?.() ?? 1000),
@@ -108,8 +135,8 @@ export const up = async (say: (line: string) => void): Promise<void> => {
   if (!existsSync(builtWorker)) throw new Error(`${builtWorker} is missing: build the cloud app first`);
   down();
   say(`demos: starting ${projectName()} on ${origin()}…`);
-  // --build: the image comes from demos/stack/Dockerfile; unchanged, it is a cache hit.
-  compose("up", "-d", "--build", "cloud");
+  buildImage();
+  compose("up", "-d", "cloud");
   const deadline = Date.now() + 120_000;
   while (Date.now() < deadline) {
     if (await reachable()) return;

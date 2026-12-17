@@ -89,8 +89,9 @@ flow whose screen moves while it should be still.
 
 - `stack.ts` — the compose stack: project and port per worktree, the CPU
   block handed to the container (`cpuset`), up/down/logs. The container's
-  image is built from `stack/Dockerfile`: Node 26 pinned by digest, plus the
-  CA certificates workerd needs to start (the slim image ships none).
+  image is built from `stack/Dockerfile` (Node 26 pinned by digest, plus the
+  CA certificates workerd needs to start; the slim image ships none) with a
+  plain `docker build` at `up`, tagged by the Dockerfile's hash.
 - `tenant.ts` — the demo account: sign-up by magic link, the seeded vaults.
 - `clock.ts` — the take's clock: real time plus the still part of every
   hold, credited rather than slept, with frames stamped by when the browser

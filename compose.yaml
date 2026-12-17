@@ -9,15 +9,15 @@
 # tmpfs: every `up` starts empty, every `down` forgets.
 #
 # The image is built from demos/stack/Dockerfile (Node 26 pinned by digest, with
-# CA certificates); stack.ts passes `--build`, so a changed Dockerfile is
-# picked up and an unchanged one is a cache hit.
+# CA certificates) by stack.ts, with a plain `docker build`, and tagged with a
+# hash of the Dockerfile: compose only runs it. (Compose's own `build:` needs
+# buildx >= 0.17, which not every docker host has.)
 #
 # The dev secrets below are the insecure ones from apps/cloud/.dev.vars.example.
 services:
   cloud:
-    build:
-      context: demos/stack
-    image: brainz-demos-cloud:local
+    image: "${BRAINZ_DEMOS_IMAGE:?stack.ts builds the image and sets BRAINZ_DEMOS_IMAGE}"
+    pull_policy: never
     user: "${BRAINZ_DEMOS_UID:-1000}:${BRAINZ_DEMOS_GID:-1000}"
     cpuset: "${BRAINZ_DEMOS_CPUS:-8-15}"
     # Docker's default bridge: one service needs no network of its own, and a

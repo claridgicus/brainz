@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allowedCpus, projectName, stackPort } from "../src/stack.js";
+import { allowedCpus, imageTag, projectName, stackPort } from "../src/stack.js";
 import { emlPathsIn, verifyPathIn } from "../src/tenant.js";
 
 describe("the demo stack's name and port", () => {
@@ -19,6 +19,15 @@ describe("the demo stack's name and port", () => {
   it("reads the CPU block it runs on", () => {
     expect(allowedCpus("Name:\tnode\nCpus_allowed_list:\t8-15\n")).toBe("8-15");
     expect(allowedCpus("")).toBeUndefined();
+  });
+});
+
+describe("the stack's image", () => {
+  it("is tagged by its Dockerfile's content", () => {
+    const tag = imageTag("FROM node:26\n");
+    expect(tag).toMatch(/^brainz-demos-cloud:[0-9a-f]{12}$/);
+    expect(imageTag("FROM node:26\n")).toBe(tag);
+    expect(imageTag("FROM node:26\nRUN true\n")).not.toBe(tag);
   });
 });
 
