@@ -1,6 +1,6 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "7bdd7bcae74e4fadd7f9aaa8f220ed1a45ea525a",
+  "mchangelog": "01091c3965417f96fcdb267ed539d327c1a9d5b3",
   "days": [
     {
       "date": "2026-12-17",
@@ -25,6 +25,12 @@
         }
       ],
       "fixed": [
+        {
+          "text": "Keep lane details out of dream revert copies",
+          "pr": 26,
+          "breaking": false,
+          "sha": "01091c3965417f96fcdb267ed539d327c1a9d5b3"
+        },
         {
           "text": "Follow-up sweep 2 (near-duplicate creates, feed poll cost, last reader, burndown replay)",
           "pr": 27,
