@@ -77,6 +77,18 @@ describe("fingerprint", () => {
     const unrelated = blobs.map((b) => (b.path === "packages/cli/src/bin.ts" || b.path === "README.md" ? { ...b, oid: "zz" } : b));
     expect(fingerprint(deps, unrelated)).toBe(a);
   });
+
+  it("leaves the Twitter film's cut out: no clip is made from it", () => {
+    const deps = ["apps/cloud/src/routes/oauth/**"];
+    const withFilm = [...blobs, { path: "demos/src/film/cut.ts", oid: "g1" }];
+    const a = fingerprint(deps, withFilm);
+    expect(fingerprint(deps, blobs)).toBe(a);
+    const edited = withFilm.map((b) => (b.path === "demos/src/film/cut.ts" ? { ...b, oid: "zz" } : b));
+    expect(fingerprint(deps, edited)).toBe(a);
+    // The rest of the recorder still counts.
+    const recorder = withFilm.map((b) => (b.path === "demos/src/take.ts" ? { ...b, oid: "zz" } : b));
+    expect(fingerprint(deps, recorder)).not.toBe(a);
+  });
 });
 
 describe("gitBlobOid", () => {
