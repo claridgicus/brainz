@@ -9,7 +9,8 @@ import { requireUser } from "$lib/server/vault-access";
 
 export const DELETE = guarded(async (event) => {
   const user = requireUser(event);
-  const revoked = await revokeConnectedApp(requirePlatform(event).env.DB, user.id, event.params.grantId, new Date());
+  const grantId = event.params.grantId ?? "";
+  const revoked = await revokeConnectedApp(requirePlatform(event).env.DB, user.id, grantId, new Date());
   if (!revoked) throw new HttpError(404, "connected app not found");
   return new Response(null, { status: 204 });
 });
