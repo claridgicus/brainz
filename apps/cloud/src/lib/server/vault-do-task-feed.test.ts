@@ -112,14 +112,15 @@ describe("VaultDO task feed", () => {
 
   it("an epic-filtered cursor keeps a removal after its scope leaves the epic", async () => {
     const { vault } = await freshVault();
-    await vault.upsertConcept({ id: "e1", title: "E1", body: "", type: "epic" });
+    await vault.upsertConcept({ id: "d1", title: "D1", body: "", type: "domain" });
+    await vault.upsertConcept({ id: "e1", title: "E1", body: "", type: "epic", relations: { part_of: ["d1"] } });
     await vault.upsertConcept({ id: "f1", title: "F1", body: "", type: "feature", relations: { part_of: ["e1"] } });
     await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task", relations: { realizes: ["f1"] } });
     const c = vault.taskFeed({ since: "now", epic: "e1" }).cursor;
-    // The task leaves F1, then F1 leaves E1: the removal happened inside E1.
-    await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task", relations: {} });
-    await vault.upsertConcept({ id: "f1", title: "F1", body: "", type: "feature", relations: {} });
-    expect(kinds(vault.taskFeed({ since: c }))).toEqual(["t1:scope_removed"]);
+    // The task leaves F1 (for D1), then F1 leaves E1: the removal happened inside E1.
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task", relations: { part_of: ["d1"] } });
+    await vault.upsertConcept({ id: "f1", title: "F1", body: "", type: "feature", relations: { part_of: ["d1"] } });
+    expect(kinds(vault.taskFeed({ since: c }))).toContain("t1:scope_removed");
     const r = vault.taskFeed({ since: c, epic: "e1" });
     expect(kinds(r)).toEqual(["t1:scope_removed"]);
     // `within` stays internal: the wire event is the contracts shape.
