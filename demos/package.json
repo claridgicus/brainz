@@ -13,7 +13,8 @@
     "record": "tsx src/cli.ts record",
     "check": "tsx src/cli.ts check",
     "stack": "tsx src/cli.ts stack",
-    "film": "tsx src/film/cli.ts"
+    "film": "tsx src/film/cli.ts",
+    "film-record": "tsx src/film/record.ts"
   },
   "dependencies": {
     "@napi-rs/canvas": "^0.1.80",
