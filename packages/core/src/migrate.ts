@@ -156,7 +156,8 @@ function applyEvent(fm: Record<string, unknown> | undefined, e: TaskEvent, title
 
 /** Put the folder vault at `dir` on git. Idempotent: an already migrated vault answers `already`. */
 export async function migrateVault(dir: string, opts: MigrateOptions = {}): Promise<MigrateResult> {
-  const abs = path.resolve(dir);
+  // The real path, as Vault.open uses: paths are computed relative to it.
+  const abs = fs.realpathSync(path.resolve(dir));
   const configPath = path.join(abs, "brainz.config.json");
   let config: Record<string, unknown> = {};
   if (fs.existsSync(configPath)) config = JSON.parse(fs.readFileSync(configPath, "utf8")) as Record<string, unknown>;
@@ -202,7 +203,7 @@ export async function migrateVault(dir: string, opts: MigrateOptions = {}): Prom
     rawHistory = fs.existsSync(path.join(abs, HISTORY_FILE)) ? fs.readFileSync(path.join(abs, HISTORY_FILE), "utf8") : "";
     for (const m of legacy.listConcepts()) {
       titles.set(m.id, m.title);
-      paths.set(m.id, path.relative(abs, m.filePath).split(path.sep).join("/"));
+      paths.set(m.id, path.relative(legacy.dir, m.filePath).split(path.sep).join("/"));
     }
   } finally {
     legacy.close();

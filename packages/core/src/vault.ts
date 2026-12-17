@@ -410,7 +410,7 @@ export class Vault {
 
   /** Open (creating dirs/config if missing) and reindex a vault directory. */
   static async open(dir: string): Promise<Vault> {
-    const abs = path.resolve(dir);
+    let abs = path.resolve(dir);
     await fsp.mkdir(path.join(abs, "concepts"), { recursive: true });
     await fsp.mkdir(path.join(abs, ".brainz"), { recursive: true });
 
@@ -428,6 +428,9 @@ export class Vault {
       await fsp.writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`);
     }
 
+    // A git vault has one spelling: a symlink and the real path index the
+    // same rows (its index stores absolute paths).
+    if (config.store === "git") abs = await fsp.realpath(abs);
     const db = openDb(path.join(abs, ".brainz", "index.db"));
     const vault = new Vault(abs, db, config);
     if (config.store === "git") {
@@ -2648,6 +2651,17 @@ export class Vault {
   async #syncIndex(): Promise<string | null> {
     const g = this.#git!;
     const objects = g.repo.objects;
+    // The index holds absolute paths: built for another location (the vault
+    // was moved, copied or cloned with its .brainz/), it is rebuilt from history.
+    if (this.#gitStateGet("vault_root") !== this.dir) {
+      this.#db
+        .transaction(() => {
+          if (this.#gitStateGet("vault_root") === this.dir) return;
+          this.#clearGitIndex();
+          this.#gitStateSet("vault_root", this.dir);
+        })
+        .immediate();
+    }
     for (let round = 0; round < 32; round++) {
       const head = g.repo.refs.readSync(g.branch);
       const indexed = this.#gitStateGet("indexed_commit");

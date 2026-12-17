@@ -5,7 +5,7 @@
  * committed, and a rebuild from history that keeps cursors valid.
  */
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, mkdirSync, realpathSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync, mkdirSync, realpathSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,7 +34,8 @@ afterEach(() => {
 });
 
 function tmp(): string {
-  const d = mkdtempSync(path.join(tmpdir(), "brainz-gitvault-"));
+  // The real path: a git vault opens by its real path (macOS's /var is a symlink).
+  const d = realpathSync(mkdtempSync(path.join(tmpdir(), "brainz-gitvault-")));
   cleanups.push(() => rmSync(d, { recursive: true, force: true }));
   return d;
 }
@@ -733,5 +734,46 @@ describe("review regressions", () => {
     expect(vault.getConcept("t")!.state).toBe("doing");
     await vault.completeTask("t", "Shipped.");
     expect(vault.getConcept("t")!.state).toBe("shipped");
+  });
+
+  it("a moved vault writes its existing notes and leaves no ghosts", async () => {
+    const { dir, vault } = await gitVault();
+    await vault.upsertConcept({ id: "hub", title: "Hub", body: "h", type: "domain" });
+    await vault.upsertConcept({ id: "a", title: "A", body: "see [[hub]]", type: "concept" });
+    await vault.upsertConcept({ id: "b", title: "B", body: "see [[hub]]", type: "concept" });
+    vault.close();
+    cleanups.pop();
+    const moved = `${dir}-moved`;
+    renameSync(dir, moved);
+    cleanups.push(() => rmSync(moved, { recursive: true, force: true }));
+    const v = await open(moved);
+    expect(v.getConcept("a")!.filePath.startsWith(moved + path.sep)).toBe(true);
+    await v.upsertConcept({ id: "a", title: "A", body: "edited after the move, see [[hub]]", type: "concept" });
+    await v.link("a", "b", "related_to");
+    await v.deleteConcept("b");
+    expect(v.getConcept("b")).toBeNull();
+    expect(v.listConcepts().map((c) => c.id).sort()).toEqual(["a", "hub"]);
+    expect(readFileSync(path.join(moved, "concept", "a.md"), "utf8")).toContain("edited after the move");
+  });
+
+  it("a copied vault (cp -r, .brainz/ included) writes in both copies independently", async () => {
+    const { dir, vault } = await gitVault();
+    await vault.upsertConcept({ id: "hub", title: "Hub", body: "h", type: "domain" });
+    await vault.upsertConcept({ id: "a", title: "A", body: "see [[hub]]", type: "concept" });
+    vault.close();
+    cleanups.pop();
+    const copy = `${dir}-copy`;
+    cpSync(dir, copy, { recursive: true });
+    cleanups.push(() => rmSync(copy, { recursive: true, force: true }));
+    const one = await open(dir);
+    const two = await open(copy);
+    await one.upsertConcept({ id: "a", title: "A", body: "one's edit, see [[hub]]", type: "concept" });
+    await two.upsertConcept({ id: "a", title: "A", body: "two's edit, see [[hub]]", type: "concept" });
+    await two.deleteConcept("a");
+    expect(one.getConcept("a")!.body).toContain("one's edit");
+    expect(one.getConcept("a")!.filePath.startsWith(dir + path.sep)).toBe(true);
+    expect(two.getConcept("a")).toBeNull();
+    expect(existsSync(path.join(dir, "concept", "a.md"))).toBe(true);
+    expect(existsSync(path.join(copy, "concept", "a.md"))).toBe(false);
   });
 });

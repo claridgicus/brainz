@@ -7,7 +7,7 @@
  * the CLI and the MCP server do.
  */
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -134,6 +134,52 @@ describe.skipIf(!existsSync(CORE_DIST))("two processes on one git vault", () => 
       for (const id of expected) expect(vault.getConcept(id)?.body).toContain(`from ${id[0]}`);
     } finally {
       vault.close();
+    }
+  }, 60_000);
+
+  it("a symlinked path and the real path, in two processes, see one vault with no ghosts", async () => {
+    const dir = realpathSync(await setup());
+    const link = `${dir}-link`;
+    symlinkSync(dir, link);
+    cleanups.push(() => rmSync(link, { force: true }));
+    const seed = await Vault.open(dir);
+    await seed.upsertConcept({ id: "hub", title: "Hub", body: "h", type: "domain" });
+    await seed.upsertConcept({ id: "gone", title: "Gone", body: "see [[hub]]", type: "concept" });
+    await seed.upsertConcept({ id: "kept", title: "Kept", body: "see [[hub]]", type: "concept" });
+    // This process keeps the vault open by its real path while another opens it by the link.
+    const script = path.join(dir, "..", "child-link.mjs");
+    writeFileSync(
+      script,
+      `const [coreUrl, dir] = process.argv.slice(2);
+const { Vault } = await import(coreUrl);
+const vault = await Vault.open(dir);
+const made = await vault.upsertConcept({ id: "made", title: "Made", body: "see [[hub]]", type: "concept" });
+await vault.upsertConcept({ id: "kept", title: "Kept", body: "edited via the link, see [[hub]]", type: "concept" });
+await vault.deleteConcept("gone");
+process.stdout.write(JSON.stringify({ dir: vault.dir, made: made.filePath, ids: vault.listConcepts().map((c) => c.id).sort() }));
+vault.close();
+`,
+    );
+    const r = await runChild(script, [pathToFileURL(CORE_DIST).href, link]);
+    expect(r.code, r.err).toBe(0);
+    const child = JSON.parse(r.out) as { dir: string; made: string; ids: string[] };
+    expect(child.dir).toBe(dir);
+    expect(child.made).toBe(path.join(dir, "concept", "made.md"));
+    expect(child.ids).toEqual(["hub", "kept", "made"]);
+    await seed.refresh();
+    expect(seed.listConcepts().map((c) => c.id).sort()).toEqual(["hub", "kept", "made"]);
+    expect(seed.getConcept("gone")).toBeNull();
+    expect(seed.getConcept("kept")!.body).toContain("edited via the link");
+    // And back: this process writes, the linked one would see it at the same rows.
+    await seed.upsertConcept({ id: "kept", title: "Kept", body: "edited via the real path, see [[hub]]", type: "concept" });
+    seed.close();
+    const viaLink = await Vault.open(link);
+    try {
+      expect(viaLink.getConcept("kept")!.body).toContain("edited via the real path");
+      expect(viaLink.getConcept("kept")!.filePath.startsWith(dir + path.sep)).toBe(true);
+      expect(viaLink.listConcepts().map((c) => c.id).sort()).toEqual(["hub", "kept", "made"]);
+    } finally {
+      viaLink.close();
     }
   }, 60_000);
 });
