@@ -489,6 +489,34 @@ export function decodeFeedCursor(raw: string): FeedCursor | null {
   return { store, pos, ...(m[3] ? { check: m[3] } : {}) };
 }
 
+/**
+ * A cursor into a feed derived from commits (git-native stores): the commit
+ * whose events were read and how many of them. `consumed` undefined = all of
+ * the commit's events. `sha` null = before the first commit.
+ */
+export interface GitFeedCursor {
+  sha: string | null;
+  consumed?: number;
+}
+
+const GIT_CURSOR_RE = /^tf2\.(root|[0-9a-f]{40})(?:\.([0-9a-z]+))?$/;
+
+/** Encode a commit cursor: `tf2.<sha>`, `tf2.<sha>.<n>` (n events of that commit read), or `tf2.root`. */
+export function encodeGitFeedCursor(c: GitFeedCursor): string {
+  if (c.sha === null) return "tf2.root";
+  return c.consumed === undefined ? `tf2.${c.sha}` : `tf2.${c.sha}.${Math.max(0, Math.floor(c.consumed)).toString(36)}`;
+}
+
+/** Decode a commit cursor; null when it is not one (a `tf1.` cursor included: those answer reset). */
+export function decodeGitFeedCursor(raw: string): GitFeedCursor | null {
+  const m = GIT_CURSOR_RE.exec(raw.trim());
+  if (!m) return null;
+  if (m[1] === "root") return m[2] === undefined ? { sha: null } : null;
+  if (m[2] === undefined) return { sha: m[1] };
+  const n = Number.parseInt(m[2], 36);
+  return Number.isSafeInteger(n) && n >= 0 ? { sha: m[1], consumed: n } : null;
+}
+
 /** FNV-1a 32-bit of a log line, base 36: the `log` cursor's rewrite check. */
 export function feedLineCheck(line: string): string {
   let h = 0x811c9dc5;

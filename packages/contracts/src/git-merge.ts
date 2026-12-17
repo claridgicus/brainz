@@ -5,9 +5,10 @@
  * body, or null when the node does not exist on that side. Mirrors engine's
  * `MergeConflict` (drift-guarded below).
  *
- * Not re-exported from index.ts yet: the tools that return it (`merge_branch`,
- * `resolve_merge`, `complete_task` with `merge`) arrive in phase 5 of the
- * git-native data model, and the shape goes public with them.
+ * Public since contracts 40: `upsert_concept` with a stale `baseCommit` on a
+ * git-backed local vault refuses with it (after the `Error:` line of its
+ * isError text). The branch tools that also return it (`merge_branch`,
+ * `resolve_merge`, `complete_task` with `merge`) arrive in phase 5.
  */
 import { z } from "zod";
 import type { MergeConflict, MergeConflictNode } from "@brainz/engine";

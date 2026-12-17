@@ -26,7 +26,7 @@ describe("merge conflict shape", () => {
     expect(mergeConflictSchema.safeParse({ conflict: "merge", nodes: [] }).success).toBe(false);
   });
 
-  it("stays out of the public contracts until the merge tools ship", () => {
-    expect(Object.keys(contracts)).not.toContain("mergeConflictSchema");
+  it("is public since contracts 40 (upsert_concept's stale-baseCommit refusal)", () => {
+    expect(Object.keys(contracts)).toContain("mergeConflictSchema");
   });
 });

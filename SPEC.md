@@ -55,6 +55,33 @@ relation "references". [[jwt-tokens|display text]] also supported.
 
 Edge types: `references` (inline links) plus any key under `relations:` (conventional: `depends_on`, `part_of`, `constrains`, `supersedes`, `related_to`). Edges are directed; traversal may follow both directions.
 
+### Git-backed vaults
+
+Phase 3 of the git-native data model (vault spec `spec-git-native-datamodel`, sections 4–7 and 9, local half). A vault is **git-backed** when its root has its own `.git` and `brainz.config.json` says `"store": "git"`; `brainz migrate` (or `brainz init --git`) makes one. Every other vault is a **folder vault** and behaves as before (writes go straight to the files, task history in `history/task-events.jsonl`). Opt-in: nothing turns a folder vault into a git one by itself.
+
+```
+my-vault/
+  .git/                   # the store: refs/heads/<branch> is the source of truth
+  brainz.config.json      # committed; "store": "git"
+  .gitignore              # .brainz/ and .dreams/
+  concepts/…              # notes imported as they were (no re-layout)
+  <type>/<id>.md          # new notes; tasks under task/<YYYY-MM>/<id>.md (engine nodePath)
+  .brainz/index.db        # derived: the index, keyed by the commit it reflects
+  .brainz/meta.db         # side metadata, never committed (below)
+```
+
+- **The vault's branch** is recorded by `brainz migrate` in `brainz.config.json` (`"branch"`; the branch HEAD named then). Writes go to it only while HEAD names it: on a detached HEAD (a rebase, a bisect, a tag checked out) or another branch, every write is refused with *"HEAD is detached: check out <branch> …"* / *"HEAD is on <x>, but this vault writes <branch> …"*, and reads keep working from the recorded branch. Brainz never creates or moves another branch, and a missing branch ref never clears the index.
+- **Every write is one commit** on the vault's branch, written with plumbing: blobs, trees and the commit as loose objects in `.git/objects`, then the ref moves by **compare-and-swap through `refs/heads/<b>.lock`** (create it exclusively, check the ref still holds the head the write planned against, write, fsync, rename; the same protocol as `git update-ref <new> <old>`, reflog included). Upsert, delete, link, `create_task` (and its duplicate merge), `take_task`, `complete_task`, `set_lane`/`clear_lane`, settings changes and dreams all go through this one pipeline: plan against the head, commit, CAS, and **re-plan against the new head when another writer won**. So the MCP stdio server, the CLI, the web app and a human's `git commit` can write at once with no daemon and no lost write, and a check (a task still open, a near-duplicate absent) is always made against the head the write lands on. A crash mid-write leaves only unreachable objects. Messages carry the trailers of "Git object model" (`Brainz-Actor`, `Brainz-Op`, `Brainz-Node`). A held lock is never broken, however old (git itself holds `index.lock` while a commit's editor is open): a writer waits up to 10 s, then fails naming the lock file; a lock left by a crash is deleted by hand, as with git. Only brainz's own `.brainz/worktree.lock` is broken, when the process it names is gone. When git holds `.git/index` locked, the files are still written and the paths are staged by a later sync.
+- **The orphan invariant holds across processes** ("Orphan guard"): upsert, delete (with `reparentTo`'s links in the same commit), `create_task` and a dream's deletes check it inside the commit's plan, against the head the commit lands on, so two processes can't each pass the check and together leave an orphan.
+- **`take_task` is atomic across processes.** The claim's status check and its write are one commit: of two processes racing for a task, the loser re-plans, sees it taken and is refused (`already taken (by <who>)`). A `taken` claim whose heartbeat (`max(takenAt, lane heartbeat)`) is past the 30-minute claim TTL is reclaimable, as in the cloud. Folder vaults keep the old check-then-write.
+- **The index follows the branch.** `.brainz/index.db` records `indexed_commit`. A reader that sees the ref elsewhere brings the index forward one first-parent commit at a time (a tree diff that skips unchanged subtrees, so the cost is the changed nodes), each in one SQLite transaction that first checks no other process got there first. History the index can't connect to (a rewritten branch) rebuilds it from the root commit. The stdio MCP server refreshes before every tool call; `watch()` polls the ref.
+- **Derived history.** Each applied commit's changed nodes give the task history and the feed (below) by the same diff rules the cloud applies per write (lifecycle, feed-only kinds, decision fan-out), stored in the index (`git_commit`, `git_event`). Deleting `.brainz/` rebuilds them from history, identically, so feed cursors stay valid. Event times are commit times (seconds).
+- **Side metadata** (`.brainz/meta.db`, gitignored, loss acceptable): last access and decision acknowledgements, a lane's host-private fields (`machine`, `worktree`, `terminal`) and its heartbeat (`lane.updatedAt`), and which commit the working tree was last synced to.
+- **The working tree** is kept in step: after each commit the changed files are written (a note the branch dropped is removed, whoever dropped it, so a delete stays a delete; another file the branch dropped is removed only while git tracks it, so a file untracked with `git rm --cached` is kept) and their `.git/index` entries updated (so `git status` stays clean and a human's `git commit -a` never reverts brainz's writes), unless HEAD names another branch. A note git ignores (`.gitignore` files at any depth, `.git/info/exclude`, `core.excludesFile`; asked of `git check-ignore`, so the git binary is needed for it) is never committed, neither by `brainz migrate` nor as a hand edit, so it never reaches the index or search either. A note **edited by hand** is committed by `reindex` (every `Vault.open`, `brainz reindex`) and by `watch()`: each node file that differs from the commit the working tree was synced to becomes one commit (actor `BRAINZ_ACTOR`, else `local`), planned against the head; if the head changed that note meanwhile it 3-way merges (engine `mergeNode`: base = the synced commit, ours = head, theirs = the file), and on overlapping body edits the hand edit wins.
+- **`baseCommit`** (optimistic concurrency, contracts 40). `get_concept` and `upsert_concept` return `rev`, the commit the read or write reflects. `upsert_concept {…, baseCommit: <rev>}` 3-way merges the edit onto the note as it is now when it changed since `rev` (per-field frontmatter, set merges, diff3 body: see "Node merge"), and when both changed the same body lines it writes nothing and answers `isError`: `Error: …` then the `{conflict: "merge", nodes: [{id, base, ours, theirs}]}` JSON (contracts `mergeConflictSchema`). An unknown `baseCommit` is an error. A folder vault refuses `baseCommit`; so does the cloud until it stores vaults in git.
+- **Dreams** commit their ops as one `dream` commit planned against the head: when the head moved since the dream's snapshot, the snapshot is retaken and the plan re-made (deterministically, no second LLM call) before it commits. `dream revert` is one `revert` commit whose conflict check (each file still exactly as the dream wrote it) runs against the head it commits on. Dream diaries stay in `.dreams/` (not committed yet).
+- **`brainz migrate`**: `git init` (no git binary needed) unless the vault root already is a repository; then `history/task-events.jsonl` replays as an orphan chain of history commits, one per task and instant (author = the event's `by`, date = its `at`), each rewriting only that task's lifecycle frontmatter and carrying its events verbatim in the message (trailer `Brainz-History: legacy`); then one **import commit** (trailer `Brainz-Import: legacy`) with every note as-is, the config with `"store": "git"` and the `.gitignore`. Its first parent is the history chain, its second the repository's previous head, if any. The JSONL is removed, `.git/index` written and the vault reopened. Burndown reads the replayed events, and a task that predates the log gets its history rebuilt from its fields (hidden from the feed, like the cloud's reconciled rows). Idempotent (`already`); a run interrupted after its import commit (a crash, or git holding `index.lock`) is finished by running it again. Task events the folder vault logged in between are not replayed (the notes they changed are committed as hand edits); their lines are kept verbatim in an untracked `history/task-events.unmigrated.jsonl`. Stop other brainz processes on the vault (MCP servers, `brainz web`) before migrating: one that still has it open as a folder vault keeps writing files directly. An existing repository is refused before anything changes when HEAD is detached, a merge is unfinished, or its `.git/index` can't be rewritten faithfully (index version 4, a split index, sparse directories). A vault inside another repository needs `--standalone` (its own nested repository); `--embedded` (committing into the enclosing repository) is phase 8 and is refused.
+
 ## `@brainz/core` public API (exact contract — other packages import this)
 
 ```ts
@@ -111,11 +138,19 @@ export class Vault {
   listConcepts(filter?: { product?: string; type?: ConceptType; tag?: string; notAccessedSince?: string }): ConceptMeta[];
   recordAccess(ids: Iterable<string>, by?: string, now?: Date): void;  // see Last accessed
   assembleContext(opts: ContextOptions): Promise<ContextBundle>;
-  upsertConcept(input: UpsertInput): Promise<Concept>;   // writes/updates the .md file, reindexes it
+  upsertConcept(input: UpsertInput & { baseCommit?: string }): Promise<Concept>;   // writes/updates the .md file (a commit in a git-backed vault), reindexes it; a stale baseCommit merges or throws MergeConflictError
   link(from: string, to: string, relation?: string): Promise<void>; // default "related_to"; edits frontmatter of `from`
+  takeTask(args: { id?: string; takenBy?: string }): Promise<{ task: Concept; priorMark?: string }>;  // atomic in a git-backed vault
+  completeTask(id: string, outcome: string): Promise<Concept>;
+  setLane(args: { id: string; lane?: TaskLanePatch; state?: LaneState | null }): Promise<Concept>;   // git-backed vaults only
+  clearLane(id: string): Promise<Concept>;                                                       // git-backed vaults only
+  taskFeed(opts: TaskFeedOptions): Promise<TaskFeedResult>;                                      // git-backed vaults only
+  refresh(): Promise<void>;                    // git-backed: bring the index up to the branch head
+  readonly isGit: boolean; readonly rev: string | null; readonly branch: string | null;
   stats(): VaultStats;
   close(): void;
 }
+export function migrateVault(dir: string, opts?: { standalone?: boolean; embedded?: boolean }): Promise<MigrateResult>;  // brainz migrate
 ```
 
 ### Index & search internals
@@ -140,10 +175,10 @@ Env/arg: vault dir via `--vault <dir>` or `BRAINZ_VAULT` (default cwd). Binary: 
 | `link_concepts` | `{from, to, relation?}` | ok |
 | `list_concepts` | `{product?, type?, tag?, notAccessedSince?}` | metas |
 | `burndown` | `{scope?, from?, to?, bucket?, unit?, staleAfterHours?, metrics?}` | BurndownResult (see Burndown) |
-| `task_events` | `{since?, limit?, tags?, epic?}` | `{events, cursor, hasMore, reset?}` (see Task event feed). Cloud vaults only for now: the stdio server answers `isError` "not supported on local vaults yet" |
-| `set_lane` | `{id, lane?, state?}` | `{task}` (see Orchestration protocol). Cloud only for now, as above |
+| `task_events` | `{since?, limit?, tags?, epic?}` | `{events, cursor, hasMore, reset?}` (see Task event feed). Cloud vaults and git-backed local vaults; on a folder vault the stdio server answers `isError` "task_events needs a git-backed vault: run `brainz migrate` …" |
+| `set_lane` | `{id, lane?, state?}` | `{task}` (see Orchestration protocol). Cloud and git-backed local vaults, as above |
 | `transition_task` | `{id, to, note?, by?}` | `{task, from, to}`; a refused move is `isError` with `{error, from, to, allowed}` (see Task workflows) |
-| `clear_lane` | `{id}` | `{task}`. Cloud only for now, as above |
+| `clear_lane` | `{id}` | `{task}`. Cloud and git-backed local vaults, as above |
 | `vault_stats` | `{}` | VaultStats |
 
 Tool descriptions must tell an orchestrator **when** to call them (e.g. get_context: "Call before delegating a coding task; inject result into the subagent prompt."). All responses are JSON text content; get_context returns the markdown directly.
@@ -173,7 +208,7 @@ Every tool in every registry (`MCP_TOOLS`, `PUBLIC_MCP_TOOLS`, `CLOUD_MCP_TOOLS`
 ## `@brainz/cli` — `brainz` binary (commander)
 
 ```
-brainz init [dir]                      # scaffold vault + config + sample note
+brainz init [dir] [--git [--standalone]]  # scaffold vault + config + sample note; --git also puts it on git (--standalone inside another repository, like migrate)
 brainz add <title> [--type --product --tags --body|--stdin]
 brainz search <query> [--mode --product --limit]
 brainz show <id>
@@ -182,7 +217,8 @@ brainz link <from> <to> [--relation]
 brainz context (--query <q> | --ids a,b) [--budget N]
 brainz reindex | validate              # validate: broken links, dup ids, bad frontmatter → exit 1 on errors
 brainz burndown [scope] [--from --to --bucket --unit --stale-hours --metrics]  # task burndown/velocity/projection (see Burndown)
-brainz task-events                     # cloud-only for now: exits 1 "not supported on local vaults yet" (see Task event feed)
+brainz task-events [--since <cursor>|now --limit --tags a,b --epic <id>]  # the task event feed (git-backed vaults; a folder vault exits 1 "… needs a git-backed vault: run `brainz migrate` …")
+brainz migrate [--standalone]          # put a folder vault on git (see "Git-backed vaults"); --embedded is refused (not supported yet)
 brainz create-task <title> [--body|--stdin --domain --epic --realizes --governed-by --tags --code-areas --duplicate-of [--reopen] --force --state]  # create_task guard; a refusal exits 1
 brainz transition <id> <to> [--note --by]  # move a task to another workflow state (see Task workflows)
 brainz workflow [--set <file.json> | --reset]  # show / replace / reset the vault's task workflow
@@ -206,14 +242,14 @@ Global `--vault <dir>` (default cwd). Human-readable output; `--json` flag for m
 
 ## Known limitations
 
-- **The task event feed and lanes are cloud-only for now** (`decision-task-feed-cloud-only-first`, James, 2026-12-01). Local vaults keep their existing behaviour: `task_events`, `set_lane` and `clear_lane` on the stdio server return `isError` *"… is not supported on local vaults yet (the task event feed and lanes are cloud-only for now); see the local-store-design task: local-store-design-safe-multi-process-writes-and-a-local-task-feed"*, and `brainz task-events` exits 1 with the same text. Safe multi-process local writes and a local feed are that task.
-- **Planned: a git-native data model** (`decision-git-native-datamodel`, `decision-git-in-the-do-lifecycle-on-main`, James, 2026-12-13). Every node becomes a markdown file in git and every change a commit on a branch. In the cloud, a pure-TS git core lives in each VaultDO; locally it runs over a real `.git`. Task lifecycle writes commit to `main`, and a lane's content edits go to `lane/<lane>`. The current stores (the VaultDO's SQLite, and the local vault files plus `history/task-events.jsonl`) are unchanged until that lands. Design: the Brainz spec `spec-git-native-datamodel`; build: epic `epic-git-native-datamodel`.
+- **The task event feed and lanes need a git-backed vault locally.** Git-backed local vaults ("Git-backed vaults" above) have both. On a **folder vault**, `task_events`, `set_lane` and `clear_lane` on the stdio server return `isError` *"<tool> needs a git-backed vault: run `brainz migrate` to put this vault on git (see SPEC.md "Git-backed vaults")"*, and `brainz task-events` exits 1 with the same text. A folder vault's writes are also not safe across processes (MCP stdio, CLI and web write files with no lock, and two `take_task` calls can both claim one task): migrate it.
+- **The git-native data model is in progress** (`decision-git-native-datamodel`, `decision-git-in-the-do-lifecycle-on-main`, James, 2026-12-13). Local vaults can be on git now (phase 3). The cloud store is still the VaultDO's SQLite (phase 4), only one branch is written (no `branch` parameter, lane branches or merges yet: phase 5), and dreams are commits on the branch, not `dream/<id>` branches (phase 6). Design: the Brainz spec `spec-git-native-datamodel`; build: epic `epic-git-native-datamodel`.
 - **Planned: provenance reads and propose/approve** (on the git data model; approved by James, `decision-proposals-defaults`, 2026-12-17). Each field's writer, source, trust and approver are read from commit trailers; a `read_facts` data mode returns fields as JSON with provenance; untrusted text is wrapped in a `<brainz-data trust="untrusted">` envelope in prose reads. Drastic writes (deletes, key-field overwrites, bulk edits, per a per-vault policy that is on by default and owners can turn off) become `proposal/<id>` branches that an approver merges (which also makes their text trusted) or rejects. Nothing of this exists yet. Design: the Brainz spec `spec-provenance-and-proposals`; build: epic `epic-platform-store`.
 - **Dream and revert concurrency.** A dream plans from a snapshot. In the cloud a dream write merges only the fields it changed onto the row as it is now (`mergeDreamConcept`), so a lane, claim or tag written meanwhile is kept; but a link redirect replaces the whole body (an Outcome appended meanwhile can be lost), a planned promotion or edit doesn't re-check that the concept still exists or is still eligible, a dream that fails half-way has no revert record yet, and revert checks conflicts before it protects the restore. That is the task `dream-concurrency-dream-merge-redirect-promote-and-revert-never-erase-concurrent-writes` (cloud first).
 
 ## Orchestration protocol (runner-agnostic)
 
-Per the decision `decision-graph-run-orchestration` (James, 2026-11-20): **the graph is the orchestrator's state.** An orchestrator ("runner") keeps lane state on the Brainz task, reads it back at the start of every loop, and reacts to the task event feed rather than to its own memory, so compaction, a crash or a second runner loses nothing. Brainz defines the protocol and imposes no runner: herdr's `m*` toolkit is the first adapter and the `brainz-orchestrate` plugin (below) is another. Everything here is reachable over MCP (`task_events`, `set_lane`, `clear_lane` plus the task tools) and over REST with an API key, so a bash client with `curl` and `jq` can implement it. **Cloud vaults only for now** (see "Known limitations"): the herdr orchestrators run on cloud vaults.
+Per the decision `decision-graph-run-orchestration` (James, 2026-11-20): **the graph is the orchestrator's state.** An orchestrator ("runner") keeps lane state on the Brainz task, reads it back at the start of every loop, and reacts to the task event feed rather than to its own memory, so compaction, a crash or a second runner loses nothing. Brainz defines the protocol and imposes no runner: herdr's `m*` toolkit is the first adapter and the `brainz-orchestrate` plugin (below) is another. Everything here is reachable over MCP (`task_events`, `set_lane`, `clear_lane` plus the task tools) and over REST with an API key, so a bash client with `curl` and `jq` can implement it. **Cloud vaults and git-backed local vaults** (see "Known limitations"): the herdr orchestrators run on cloud vaults. On a git-backed local vault a lane's `machine`, `worktree`, `terminal` and heartbeat (`updatedAt`) live in `.brainz/meta.db`, never in a commit, so a heartbeat-only `set_lane` makes no commit and no feed event.
 
 ### Task state
 
@@ -355,11 +391,11 @@ curl -fsS -X PUT -H "$AUTH" -H 'content-type: application/json' \
 curl -fsS -X DELETE -H "$AUTH" "$ORIGIN/api/vaults/$VAULT/tasks/$TASK/lane"   # after complete_task
 ```
 
-Local vaults don't have the feed or lanes yet (see "Known limitations").
+Folder vaults don't have the feed or lanes (see "Known limitations"); git-backed local vaults do, over MCP stdio and `brainz task-events`.
 
 ## Task event feed
 
-**Cloud vaults only for now** (see "Known limitations"). One log, two readers: the feed is burndown's task history in the VaultDO's `task_event` table ("Task history (events)" below) plus four **feed-only kinds** burndown never replays. Every VaultDO write path that records the burndown diff also records them, in the same synchronous section (lifecycle events first). Shapes: contracts `taskFeedEventSchema` / `taskFeedResultSchema`; engine `task-feed.ts` (pure).
+**Cloud vaults and git-backed local vaults** (see "Known limitations"). On a git-backed local vault the log is derived from the branch's commits (see "Git-backed vaults"); the rest of this section holds for both. One log, two readers: the feed is burndown's task history in the VaultDO's `task_event` table ("Task history (events)" below) plus four **feed-only kinds** burndown never replays. Every VaultDO write path that records the burndown diff also records them, in the same synchronous section (lifecycle events first). Shapes: contracts `taskFeedEventSchema` / `taskFeedResultSchema`; engine `task-feed.ts` (pure).
 
 | kind | fields | when |
 |---|---|---|
@@ -373,10 +409,10 @@ Local vaults don't have the feed or lanes yet (see "Known limitations").
 
 Every event has `at` (ISO) and `task`. Events are returned in **append order** (the order they were recorded), which is the cursor order; `at` normally rises with it. Synthesized pre-log events that burndown persists (`backfilled: true`) never appear in the feed.
 
-- **Input.** MCP `task_events {since?, limit?, tags?, epic?}`; REST `GET /api/vaults/:vaultId/task-events?since=&limit=&tags=a,b&epic=` (session or bearer, viewers allowed). (Locally, `task_events` and `brainz task-events` answer "not supported on local vaults yet".) `limit` 1–500, default 100. `since` omitted = from the oldest retained event; `since: "now"` = the head, no events.
+- **Input.** MCP `task_events {since?, limit?, tags?, epic?}`; REST `GET /api/vaults/:vaultId/task-events?since=&limit=&tags=a,b&epic=` (session or bearer, viewers allowed); `brainz task-events --since --limit --tags --epic [--json]` on a git-backed local vault. (On a folder vault, `task_events` and `brainz task-events` answer "… needs a git-backed vault".) `limit` 1–500, default 100. `since` omitted = from the oldest retained event; `since: "now"` = the head, no events. On a git-backed local vault, history replayed by `brainz migrate` (the `Brainz-History` commits) and task history rebuilt from a note's fields are hidden from `task_events` (like `backfilled` events): burndown counts them, the feed never returns them, so a read from the start begins with what happened after the migration.
 - **Output.** `{events, cursor, hasMore, reset?}`. At most 5,000 log entries are scanned per call, so a filtered read over a long gap returns early with `hasMore: true`.
 - **Poll cost.** Bounded by the page, not the log: the head and oldest rows are two `seq` (rowid) lookups, and the graph is read only when `tags` or `epic` is given. An idle unfiltered poll at the head reads two index entries.
-- **Cursor** (opaque; clients only store and return it): `tf1.do.<seq>` (the `task_event.seq` after the last row read). Monotonic. **Reset** when it doesn't decode or isn't exactly that shape (`tf1.do.1.extra` is not a cursor), points past the head, or points before the oldest retained row. (The engine also defines a `tf1.log.<offset>.<check>` shape for a future local store.)
+- **Cursor** (opaque; clients only store and return it): cloud `tf1.do.<seq>` (the `task_event.seq` after the last row read). Monotonic. **Reset** when it doesn't decode or isn't exactly that shape (`tf1.do.1.extra` is not a cursor), points past the head, or points before the oldest retained row. A git-backed local vault's cursor is `tf2.<commit>[.<n>]`: the first-parent commit whose events were read and how many of them (`tf2.<commit>` = all, `tf2.root` = before the first commit; engine `encodeGitFeedCursor`). It resets when it doesn't decode (a `tf1.` cursor included) or names a commit not on the branch's first-parent history; events within a commit are in a fixed order, so a cursor survives an index rebuild.
 - **Retention.** The VaultDO keeps the whole log today (burndown needs it); the reset rule covers a future prune.
 - **Filters** (AND-ed). `tags`: the task carries one of them now, or the event adds/removes one (`scope: "tag:<t>"`). `epic` (any container id): the task is in its burndown closure now, or the event moves it in or out: its `scope` is in the closure now, or was inside it when recorded (each container `scope_added` / `scope_removed` row stores the scope's ancestors then, `within`, internal to the store and never on the wire), so removing a task from feature F and then F from the epic still shows the removal. An unknown `epic` is an error (MCP `isError`, REST 404). A deleted task's events match only through a scope event.
 - **Annotations.** `task_events`: readOnly ✓, destructive —, openWorld —. It is not in `PUBLIC_VAULT_READ_TOOL_NAMES` (like `list_tasks`).
@@ -470,7 +506,7 @@ The plugin writes the protocol's states ("Orchestration protocol" → "Task stat
 
 **Lease.** The plugin keeps a claim leased by heartbeating its lane: `watch` wakes the orchestrator with `heartbeat` (and the `set_lane` call) at least every `heartbeatMinutes` (default 25, at most 29: under the cloud's 30-minute claim TTL) while the worker's pane is alive, and whenever the worker's HEAD moves. A gone worker is never heartbeated, so its claim lapses. A PR lane (its job already `done`) is kept leased by the orchestrator's loop until the merge. Stale = the heartbeat (the later of `takenAt` and `lane.updatedAt`) is older than `leaseMinutes`; `job list` also marks a job `stale` after `leaseMinutes` without commits or file changes. The orchestrator then peeks the worker: alive ⇒ heartbeat or nudge it; dead ⇒ release the task and run `done --force` after the user confirms. Lanes whose `runner` is not `brainz-orchestrate` or whose `machine` is another host belong to another orchestrator and are left alone.
 
-**Local vaults** (no lanes or feed yet): `set_lane`, `clear_lane` and `task_events` answer `isError`, and the orchestrator falls back to tags: `job-review`, `job-stuck` and `job-pr` written with `upsert_concept` (title and body unchanged), `complete_task` with the `job-*` tags removed, and the lease from `job list` activity alone.
+**Folder vaults** (local vaults not on git: no lanes or feed; `brainz migrate` puts one on git, after which it works as on cloud): `set_lane`, `clear_lane` and `task_events` answer `isError` ("… needs a git-backed vault: run `brainz migrate`"), and the orchestrator falls back to tags: `job-review`, `job-stuck` and `job-pr` written with `upsert_concept` (title and body unchanged), `complete_task` with the `job-*` tags removed, and the lease from `job list` activity alone.
 
 ### Per-repo config (the `orchestrate-config` vault concept)
 

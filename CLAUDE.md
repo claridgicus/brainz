@@ -46,7 +46,8 @@ any package builds its workspace dependencies first — build order does not mat
 - All ids are slugs (lowercase alnum + dashes); `slugify()` lives in engine (re-exported by core).
 - Never throw raw exceptions across the MCP boundary — return `isError` content.
 - Broken wiki-links are *pending* concepts: `validate` warnings, never errors.
-- `.brainz/` dirs are derived SQLite state — gitignored, safe to delete, rebuilt on `Vault.open`.
+- `.brainz/` dirs are gitignored. `index.db` is derived (safe to delete, rebuilt on `Vault.open`; in a git-backed vault it replays the branch's history). A git-backed vault's `meta.db` is side metadata, not derived: access marks, decision acks, lane heartbeats and host fields, and the working-tree base plus hand-edit pins. Losing it is tolerated but loses those (a pending hand edit then replaces the whole note instead of merging), so don't delete it casually.
+- Git-backed local vaults (`brainz migrate`, SPEC.md "Git-backed vaults"): every write goes through `Vault.#commit` (plan against the head, then lockfile CAS). Code never writes a note file or the index of a git vault directly (people's hand edits are fine: reindex commits them), and never breaks a lock file by age.
 
 Quick smoke test: `node packages/cli/dist/bin.js validate --vault examples/demo-vault`
 (expect exit 0, 2 warnings, 13 concepts, 54 edges).

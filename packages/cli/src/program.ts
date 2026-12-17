@@ -26,6 +26,8 @@ import {
   TransitionError,
   WorkflowConfigError,
   Vault,
+  gitStoreRequired,
+  migrateVault,
 } from "@brainz/core";
 import { Command, CommanderError, InvalidArgumentError, Option } from "commander";
 import * as fs from "node:fs";
@@ -436,7 +438,10 @@ export function buildProgram(ctx: Ctx): Command {
     program
       .command("init [dir]")
       .description("scaffold a new vault (config, concepts/, sample note)"),
-  ).action(async (dirArg: string | undefined, _opts, cmd: Command) => {
+  )
+    .option("--git", "put the new vault on git (its own repository; see `brainz migrate`)")
+    .option("--standalone", "with --git, inside another git repository: give the vault its own repository")
+    .action(async (dirArg: string | undefined, opts: { git?: boolean; standalone?: boolean }, cmd: Command) => {
     const g = getGlobals(cmd);
     const dir = dirArg ? path.resolve(dirArg) : g.vaultDir;
     const created: string[] = [];
@@ -457,14 +462,24 @@ export function buildProgram(ctx: Ctx): Command {
     await writeIfMissing("brainz.config.json", `${JSON.stringify(config, null, 2)}\n`);
     await writeIfMissing(path.join("concepts", "welcome.md"), SAMPLE_NOTE);
     await writeIfMissing(".gitignore", ".brainz/\n");
+    let git: { commit: string | null; branch: string } | undefined;
+    if (opts.git) {
+      try {
+        const r = await migrateVault(dir, { standalone: opts.standalone });
+        git = { commit: r.commit, branch: r.branch };
+      } catch (err) {
+        throw new CliError(err instanceof Error ? err.message : String(err));
+      }
+    }
 
     if (g.json) {
-      printJson(ctx, { dir, created, skipped });
+      printJson(ctx, { dir, created, skipped, ...(git ? { git } : {}) });
       return;
     }
     ctx.out(`Initialized brainz vault in ${pc.bold(dir)}\n`);
     for (const f of created) ctx.out(`  ${pc.green("created")}  ${f}\n`);
     for (const f of skipped) ctx.out(`  ${pc.dim("skipped")}  ${f} (already exists)\n`);
+    if (git) ctx.out(`  ${pc.green("git")}      branch ${git.branch}, commit ${git.commit?.slice(0, 12)}\n`);
     const inPlace = dir === process.cwd();
     const vaultFlag = inPlace ? "" : ` --vault ${dirArg ?? dir}`;
     ctx.out(
@@ -523,7 +538,7 @@ export function buildProgram(ctx: Ctx): Command {
         await withVault(g.vaultDir, async (vault) => {
           const body = opts.stdin ? await ctx.readStdin() : (opts.body ?? "");
           const existed = vault.getConcept(slugify(title)) !== null;
-          const { autoLinked, ...saved } = await vault.upsertConcept({
+          const { autoLinked, rev: _rev, ...saved } = await vault.upsertConcept({
             title,
             body,
             type: opts.type,
@@ -835,19 +850,77 @@ export function buildProgram(ctx: Ctx): Command {
     );
 
   // ---- task-events -----------------------------------------------------------
-  // The task event feed and lanes are cloud-only for now
-  // (decision-task-feed-cloud-only-first); same wording as the stdio server's
-  // localFeedUnsupported.
+  // The task event feed (SPEC.md "Task event feed"): git-backed vaults; a
+  // folder vault exits 1 with how to migrate (same wording as the stdio server).
   withGlobals(
     program
       .command("task-events")
-      .description("task event feed (cloud vaults only for now: not supported on local vaults yet)"),
+      .description("task event feed since a cursor (git-backed vaults: see `brainz migrate`)"),
   )
-    .allowUnknownOption()
-    .action(async () => {
-      throw new CliError(
-        "task-events is not supported on local vaults yet (the task event feed and lanes are cloud-only for now); " +
-          "see the local-store-design task: local-store-design-safe-multi-process-writes-and-a-local-task-feed",
+    .option("--since <cursor>", 'cursor from a previous call, or "now" for the head')
+    .option("--limit <n>", "most events (1-500, default 100)", parsePositiveInt)
+    .option("--tags <tags>", "only tasks carrying any of these tags (comma-separated)")
+    .option("--epic <id>", "only tasks inside this epic (or any container)")
+    .action(async (opts: { since?: string; limit?: number; tags?: string; epic?: string }, cmd: Command) => {
+      const g = getGlobals(cmd);
+      await withVault(g.vaultDir, async (vault) => {
+        if (!vault.isGit) throw new CliError(gitStoreRequired("task-events"));
+        let r;
+        try {
+          r = await vault.taskFeed({
+            since: opts.since,
+            limit: opts.limit,
+            tags: opts.tags ? opts.tags.split(",").map((t) => t.trim()).filter(Boolean) : undefined,
+            epic: opts.epic,
+          });
+        } catch (err) {
+          if (err instanceof UnknownScopeError) throw new CliError(err.message);
+          throw err;
+        }
+        if (g.json) {
+          printJson(ctx, r);
+          return;
+        }
+        if (r.reset) ctx.out(`${pc.yellow("reset")}: the cursor is unknown here; reconcile, then continue from the cursor below\n`);
+        for (const e of r.events) {
+          const extra = [e.by && `by ${e.by}`, e.scope, e.concept && `${e.change} ${e.concept}`, e.fields?.join(",")]
+            .filter(Boolean)
+            .join(" ");
+          ctx.out(`${e.at}  ${e.kind.padEnd(13)} ${e.task}${extra ? `  ${pc.dim(extra)}` : ""}\n`);
+        }
+        ctx.out(`cursor ${r.cursor}${r.hasMore ? " (more: call again)" : ""}\n`);
+      });
+    });
+
+  // ---- migrate ---------------------------------------------------------------
+  // Put a folder vault on git (SPEC.md "Vault format").
+  withGlobals(
+    program
+      .command("migrate")
+      .description("put this vault on git: git init, replay the task history, one import commit"),
+  )
+    .option("--standalone", "the vault sits inside another git repository: give it its own repository")
+    .option("--embedded", "commit into the enclosing repository (not supported yet)")
+    .action(async (opts: { standalone?: boolean; embedded?: boolean }, cmd: Command) => {
+      const g = getGlobals(cmd);
+      requireVault(g.vaultDir);
+      let r;
+      try {
+        r = await migrateVault(g.vaultDir, { standalone: opts.standalone, embedded: opts.embedded });
+      } catch (err) {
+        throw new CliError(err instanceof Error ? err.message : String(err));
+      }
+      if (g.json) {
+        printJson(ctx, r);
+        return;
+      }
+      if (r.status === "already") {
+        ctx.out(`${pc.bold(r.dir)} is already on git (branch ${r.branch}, head ${r.commit?.slice(0, 12) ?? "none"})\n`);
+        return;
+      }
+      ctx.out(
+        `Migrated ${pc.bold(r.dir)} to git: branch ${r.branch}, import commit ${r.commit?.slice(0, 12)}\n` +
+          `  ${r.concepts} concepts, ${r.edges} edges; ${r.historyCommits} history commit(s) from ${r.events} task event(s)\n`,
       );
     });
 
