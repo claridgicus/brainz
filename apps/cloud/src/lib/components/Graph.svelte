@@ -758,12 +758,21 @@
 			if (!edgeLayer.warm(ds, EDGE_SYNC_MS)) scheduleEdges(true);
 			return;
 		}
-		if (edgesDirty) {
-			edgesDirty = false;
-			syncEdges();
-		}
 		edgeLayer.draw(view, svgW(), svgH(), Math.min(2, window.devicePixelRatio || 1));
+		// Re-read the paths just after this frame has rendered: its styles are then computed,
+		// so reading new keys' looks forces no recalc (in the frame, after a mount or a route
+		// landing, it forced one of the whole new map: a layout switch's long task).
+		if (edgesDirty && !edgeSyncTimer) {
+			edgeSyncTimer = setTimeout(() => {
+				edgeSyncTimer = null;
+				if (!edgeLayer || !edgesDirty) return;
+				edgesDirty = false;
+				syncEdges();
+				edgeLayer.draw(view, svgW(), svgH(), Math.min(2, window.devicePixelRatio || 1));
+			}, 0);
+		}
 	}
+	let edgeSyncTimer: ReturnType<typeof setTimeout> | null = null;
 	/** Redraw the GPU edges next frame; `dirty` re-reads the paths first. */
 	function scheduleEdges(dirty: boolean): void {
 		if (dirty) edgesDirty = true;
@@ -3457,6 +3466,7 @@
 			scheme?.removeEventListener("change", retheme);
 			edgeWatch = null;
 			if (edgeRaf) cancelAnimationFrame(edgeRaf);
+			if (edgeSyncTimer) clearTimeout(edgeSyncTimer);
 			edgeLayer?.dispose();
 			edgeLayer = null;
 		};
