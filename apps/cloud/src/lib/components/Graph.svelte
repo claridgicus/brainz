@@ -2430,8 +2430,8 @@
 		circle.style.fill = colorForType(n.type, colors);
 
 		const label = document.createElementNS(SVG_NS, "text");
-		// Its own class: the zoom's labels-hidden rule then restyles node labels only, not
-		// every text in the graph (weight and bubble labels: ~1.2k at 5k).
+		// Its own class: the view's state rules (labels-hidden, hovering, focusing) then restyle
+		// node labels only, not every text in the graph (weight, bubble and sector labels).
 		label.classList.add("lbl");
 		label.textContent = truncateLabel(n.title);
 		const t = radial ? rl?.angle.get(id) : undefined;
@@ -3972,7 +3972,7 @@
 	svg:global(.hovering) :global(g.node.nbr) {
 		opacity: 1;
 	}
-	svg:global(.hovering) :global(g.node.active text) {
+	svg:global(.hovering) :global(g.node.active text.lbl) {
 		fill: var(--text);
 	}
 	svg:global(.hovering) :global(path.edge) {
@@ -3996,7 +3996,7 @@
 		stroke: var(--accent);
 		stroke-width: 2.5;
 	}
-	svg:global(.focusing) :global(g.node.focused text) {
+	svg:global(.focusing) :global(g.node.focused text.lbl) {
 		fill: var(--text);
 	}
 	/* ---- radial layout (vault-centred rings, domain sectors) ---- */
