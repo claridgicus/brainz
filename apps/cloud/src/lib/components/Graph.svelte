@@ -2241,10 +2241,6 @@
 		if (svg.classList.contains("gl-edges") !== gl) {
 			svg.classList.toggle("gl-edges", gl);
 			edgeCanvas.style.display = gl ? "" : "none";
-			// What the edges are drawn over sits under the canvas only while the canvas draws
-			// them; otherwise back at the bottom of the main SVG (one layer, as without the GPU).
-			if (gl && underViewport) underViewport.append(backG, hullsG);
-			else viewport.prepend(backG, hullsG);
 			if (gl) scheduleEdges(true);
 		}
 		if (radial) radialScreenUnits();
@@ -3337,6 +3333,13 @@
 		// position), so a resize can't pan back to an older target.
 		centerHold = posOf(id) ? id : null;
 		centreOn(id);
+		// Its first pass ~50ms into the glide, when the ease-out has already zoomed in far enough
+		// for the cluster to open (a pass in the first frame is too early, and would hold the
+		// next one back a whole LOD_ANIM_MS).
+		lastLod = performance.now() - LOD_ANIM_MS + 50;
+		if (lodTimer) clearTimeout(lodTimer);
+		lodTimer = null;
+		scheduleLod();
 	}
 
 	/** Animate the view so `id` is centred; leaves the hold alone (resize re-centres). */
@@ -3421,7 +3424,9 @@
 		underViewport = null;
 		if (edgeLayer) {
 			underViewport = document.createElementNS(SVG_NS, "g");
-			underViewport.append(backG, hullsG);
+			// Force's hulls (what its GPU-drawn edges go over); Radial's backdrop stays at the bottom
+			// of the main SVG, under its SVG-painted chords (nothing moves on a layout switch).
+			underViewport.append(hullsG);
 			underSvg.append(underViewport);
 			underViewport.setAttribute("style", viewport.getAttribute("style") ?? "");
 		}
