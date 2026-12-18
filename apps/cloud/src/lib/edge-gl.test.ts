@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { packSegments, tessellate } from "./edge-gl";
+import { packSegments, sameStrokes, tessellate } from "./edge-gl";
 
 describe("tessellate", () => {
 	it("keeps straight lines and chevrons as their points", () => {
@@ -49,5 +49,18 @@ describe("packSegments", () => {
 		// A cached path isn't re-read: the cache's geometry is what gets packed.
 		cache.set("M0,0L1,0", new Float32Array([5, 5, 6, 6]));
 		expect(Array.from(packSegments([{ d: "M0,0L1,0", rgba: [1, 1, 1, 1], width: 1 }], cache).slice(0, 4))).toEqual([5, 5, 6, 6]);
+	});
+});
+
+describe("sameStrokes", () => {
+	const a = { d: "M0,0L1,0", rgba: [1, 0, 0, 1] as [number, number, number, number], width: 1, widthSw: 0.5, round: false };
+	it("matches the same paths with the same look", () => {
+		expect(sameStrokes([a], [{ ...a, rgba: [1, 0, 0, 1] }])).toBe(true);
+	});
+	it("notices a moved path, a restyle or a different count", () => {
+		expect(sameStrokes([a], [{ ...a, d: "M0,0L2,0" }])).toBe(false);
+		expect(sameStrokes([a], [{ ...a, rgba: [1, 0, 0, 0.5] }])).toBe(false);
+		expect(sameStrokes([a], [{ ...a, round: true }])).toBe(false);
+		expect(sameStrokes([a], [a, a])).toBe(false);
 	});
 });

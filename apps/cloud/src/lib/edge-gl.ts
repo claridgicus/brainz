@@ -140,6 +140,17 @@ export function packSegments(strokes: readonly EdgeStroke[], cache?: Map<string,
 	return out;
 }
 
+/** Same paths with the same look, in the same order? */
+export function sameStrokes(a: readonly EdgeStroke[], b: readonly EdgeStroke[]): boolean {
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) {
+		const x = a[i]!, y = b[i]!;
+		if (x.d !== y.d || x.width !== y.width || x.widthSw !== y.widthSw || x.round !== y.round) return false;
+		if (x.rgba !== y.rgba && (x.rgba[0] !== y.rgba[0] || x.rgba[1] !== y.rgba[1] || x.rgba[2] !== y.rgba[2] || x.rgba[3] !== y.rgba[3])) return false;
+	}
+	return true;
+}
+
 /** Polylines as flat segments (x0, y0, x1, y1 each). */
 function segmentsOf(lines: number[][]): Float32Array {
 	let n = 0;
@@ -224,6 +235,8 @@ export class EdgeLayer {
 	private tess = new Map<string, Float32Array>();
 	/** The instance data last uploaded (reused when the next one is the same size). */
 	private data: Float32Array | null = null;
+	/** The strokes last drawn in full (null after a partial sync). */
+	private drawn: readonly EdgeStroke[] | null = null;
 	private uView: WebGLUniformLocation | null = null;
 	private uSize: WebGLUniformLocation | null = null;
 	private uSw: WebGLUniformLocation | null = null;
@@ -288,6 +301,8 @@ export class EdgeLayer {
 	 */
 	setStrokes(strokes: readonly EdgeStroke[], budgetMs = Infinity): boolean {
 		if (!this.ok) return true;
+		// The same edges as drawn (a pass that touched nothing the layer shows): nothing to do.
+		if (this.drawn && sameStrokes(this.drawn, strokes)) return true;
 		const gl = this.gl!;
 		const t0 = performance.now();
 		const cache = new Map<string, Float32Array>();
@@ -315,7 +330,23 @@ export class EdgeLayer {
 		const data = packSegments(ready ?? strokes, cache, this.data);
 		this.count = data.length / STRIDE;
 		if (data.length) gl.bufferSubData(gl.ARRAY_BUFFER, 0, data);
+		this.drawn = ready === null ? strokes : null;
 		return ready === null;
+	}
+
+	/**
+	 * Tessellate these paths ahead of their first draw (within `budgetMs`; false: more to
+	 * do), keeping what's cached: a hidden map's edges are ready when it shows.
+	 */
+	warm(ds: Iterable<string>, budgetMs: number): boolean {
+		if (!this.ok) return true;
+		const t0 = performance.now();
+		for (const d of ds) {
+			if (this.tess.has(d)) continue;
+			if (performance.now() - t0 > budgetMs) return false;
+			this.tess.set(d, segmentsOf(tessellate(d)));
+		}
+		return true;
 	}
 
 	/** Draw at a view (CSS px translate + scale) on a canvas of cssW × cssH at dpr. */

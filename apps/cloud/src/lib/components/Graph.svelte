@@ -637,46 +637,71 @@
 		colours.set(css, c);
 		return c;
 	}
+	/** Per width key (classes + the path's own stroke-width): its width as `width + widthSw × sw`. */
+	const strokeWidths = new Map<string, { width: number; widthSw: number }>();
 	/**
-	 * An edge path's stroke as drawn, from its computed style, cached per class/state key.
-	 * Widths are linear in the view's --sw (1/k: `calc(var(--sw) * c)`, or fixed), so the
-	 * width is read at two --sw values once per key and drawn as `width + widthSw × sw`:
-	 * the zoom is a shader uniform, never a re-read of every path.
+	 * The edge paths as strokes, their look from their computed style, cached per
+	 * class/state key. Widths are linear in the view's --sw (1/k: `calc(var(--sw) * c)`, or
+	 * fixed), so a new width key's width is read at two --sw values once and drawn as
+	 * `width + widthSw × sw`: the zoom is a shader uniform, never a re-read of every path.
+	 * New keys are read in batches (all reads, then one --sw write per new width key, the
+	 * second reads, then the writes undone), so a sync costs two style recalcs, not two a key.
 	 */
-	function strokeOf(el: SVGPathElement): EdgeStyle | null {
-		const key = `${svg.getAttribute("class")}|${el.getAttribute("class")}|${el.getAttribute("style") ?? ""}`;
-		let st = strokeStyles.get(key);
-		if (st !== undefined) return st;
-		const cs = getComputedStyle(el);
-		const col = cs.display === "none" ? null : colourOf(cs.stroke);
-		st = null;
-		if (col) {
-			const sw1 = parseFloat(viewport.style.getPropertyValue("--sw")) || 1 / view.k;
-			const w1 = parseFloat(cs.strokeWidth) || 0;
-			const own = el.style.getPropertyValue("--sw");
-			const sw2 = sw1 * 2 + 1;
-			el.style.setProperty("--sw", `${sw2}px`);
-			const w2 = parseFloat(getComputedStyle(el).strokeWidth) || 0;
-			if (own) el.style.setProperty("--sw", own);
-			else el.style.removeProperty("--sw");
-			// The probe's own style writes aren't changes to redraw for (this sync reads everything).
-			edgeWatch?.takeRecords();
-			const widthSw = (w2 - w1) / (sw2 - sw1);
-			st = { rgba: [col[0], col[1], col[2], col[3] * Number(cs.opacity) * Number(cs.strokeOpacity)], width: w1 - widthSw * sw1, widthSw, round: cs.strokeLinecap === "round" };
-		}
-		if (strokeStyles.size > 4000) strokeStyles.clear();
-		strokeStyles.set(key, st);
-		return st;
-	}
 	function syncEdges(): void {
-		const strokes: EdgeStroke[] = [];
+		const svgClass = svg.getAttribute("class") ?? "";
+		const els: SVGPathElement[] = [];
+		const keys: string[] = [];
+		const newKeys = new Map<string, SVGPathElement>();
 		for (const g of [edgesG, tiesG]) {
 			for (const el of g.children) {
 				if (el.tagName !== "path") continue;
-				const d = el.getAttribute("d");
-				const st = d ? strokeOf(el as SVGPathElement) : null;
-				if (d && st && st.rgba[3] > 0.003 && (st.width > 0 || st.widthSw > 0)) strokes.push({ d, rgba: st.rgba, width: st.width, widthSw: st.widthSw, round: st.round });
+				const key = `${svgClass}|${el.getAttribute("class")}|${el.getAttribute("style") ?? ""}`;
+				els.push(el as SVGPathElement);
+				keys.push(key);
+				if (!strokeStyles.has(key) && !newKeys.has(key)) newKeys.set(key, el as SVGPathElement);
 			}
+		}
+		if (newKeys.size) {
+			if (strokeStyles.size + newKeys.size > 4000) strokeStyles.clear();
+			const sw1 = parseFloat(viewport.style.getPropertyValue("--sw")) || 1 / view.k;
+			const sw2 = sw1 * 2 + 1;
+			// 1. Reads: colour, opacity, cap and the width at today's --sw (one style recalc).
+			const read: Array<{ key: string; el: SVGPathElement; wkey: string; w1: number; st: Omit<EdgeStyle, "width" | "widthSw"> | null }> = [];
+			for (const [key, el] of newKeys) {
+				const cs = getComputedStyle(el);
+				const col = cs.display === "none" ? null : colourOf(cs.stroke);
+				const wkey = `${svgClass}|${el.getAttribute("class")}|${el.style.strokeWidth}`;
+				read.push({ key, el, wkey, w1: parseFloat(cs.strokeWidth) || 0, st: col ? { rgba: [col[0], col[1], col[2], col[3] * Number(cs.opacity) * Number(cs.strokeOpacity)], round: cs.strokeLinecap === "round" } : null });
+			}
+			// 2. A width key not seen yet: its width at a second --sw (one write each, one recalc).
+			const probes = new Map<string, { el: SVGPathElement; w1: number; own: string }>();
+			for (const r of read) {
+				if (r.st && !strokeWidths.has(r.wkey) && !probes.has(r.wkey)) probes.set(r.wkey, { el: r.el, w1: r.w1, own: r.el.style.getPropertyValue("--sw") });
+			}
+			if (probes.size) {
+				for (const p of probes.values()) p.el.style.setProperty("--sw", `${sw2}px`);
+				for (const [wkey, p] of probes) {
+					const w2 = parseFloat(getComputedStyle(p.el).strokeWidth) || 0;
+					const widthSw = (w2 - p.w1) / (sw2 - sw1);
+					strokeWidths.set(wkey, { width: p.w1 - widthSw * sw1, widthSw });
+				}
+				for (const p of probes.values()) {
+					if (p.own) p.el.style.setProperty("--sw", p.own);
+					else p.el.style.removeProperty("--sw");
+				}
+				// The probe's own style writes aren't changes to redraw for (this sync reads everything).
+				edgeWatch?.takeRecords();
+			}
+			for (const r of read) {
+				const w = r.st ? strokeWidths.get(r.wkey) : undefined;
+				strokeStyles.set(r.key, r.st && w ? { ...r.st, ...w } : null);
+			}
+		}
+		const strokes: EdgeStroke[] = [];
+		for (let i = 0; i < els.length; i++) {
+			const st = strokeStyles.get(keys[i]!);
+			const d = st ? els[i]!.getAttribute("d") : null;
+			if (d && st && st.rgba[3] > 0.003 && (st.width > 0 || st.widthSw > 0)) strokes.push({ d, rgba: st.rgba, width: st.width, widthSw: st.widthSw, round: st.round });
 		}
 		// New paths past the frame's budget are tessellated next frame (a switch: ~1k at once).
 		if (!edgeLayer!.setStrokes(strokes, EDGE_SYNC_MS)) scheduleEdges(true);
@@ -688,6 +713,14 @@
 		if (!edgeLayer) return;
 		// Hidden with the map (a fresh mount), shown with it.
 		edgeCanvas.style.visibility = viewport.style.visibility;
+		// A hidden map (mounting over several frames, its routes landing) isn't drawn: only
+		// its new paths are tessellated, within the frame budget, and it syncs once it shows.
+		if (edgesDirty && viewport.style.visibility === "hidden") {
+			const ds: string[] = [];
+			for (const g of [edgesG, tiesG]) for (const el of g.children) { const d = el.getAttribute("d"); if (d) ds.push(d); }
+			if (!edgeLayer.warm(ds, EDGE_SYNC_MS)) scheduleEdges(true);
+			return;
+		}
 		if (edgesDirty) {
 			edgesDirty = false;
 			syncEdges();
@@ -1737,7 +1770,30 @@
 	 *  - Edges map their endpoints to whatever represents them (node, bubble or
 	 *    an off-screen ghost) and aggregate duplicates with a weight.
 	 */
+	/**
+	 * One LOD pass. The edge layer's observer is off while it runs: a pass that swaps the
+	 * render set removes and adds hundreds of paths, one mutation record each (garbage, and
+	 * a far jump's long task); the pass marks the edges dirty once instead.
+	 */
 	function lodPass(): void {
+		if (!edgeWatch) return lodPassBody();
+		edgeWatch.disconnect();
+		try {
+			lodPassBody();
+		} finally {
+			watchEdges();
+			scheduleEdges(true);
+		}
+	}
+	/** Watch the edge paths and the view's classes for changes the GPU layer must re-read. */
+	function watchEdges(): void {
+		if (!edgeWatch) return;
+		edgeWatch.observe(edgesG, { childList: true, subtree: true, attributes: true, attributeFilter: ["d", "class", "style"] });
+		edgeWatch.observe(tiesG, { childList: true, subtree: true, attributes: true, attributeFilter: ["d", "class", "style"] });
+		// The view's state classes (hovering, focusing, radial) restyle every edge.
+		edgeWatch.observe(svg, { attributes: true, attributeFilter: ["class"] });
+	}
+	function lodPassBody(): void {
 		// The force map is still settling (hidden): the pass after it settles mounts it.
 		if (!nodesG || treeSettling) return;
 		// The clustered layout is budgeted: a pass that would mount more goes on next frame
@@ -3135,10 +3191,7 @@
 			scheduleEdges(false);
 		});
 		if (edgeLayer) {
-			edgeWatch.observe(edgesG, { childList: true, subtree: true, attributes: true, attributeFilter: ["d", "class", "style"] });
-			edgeWatch.observe(tiesG, { childList: true, subtree: true, attributes: true, attributeFilter: ["d", "class", "style"] });
-			// The view's state classes (hovering, focusing, radial) restyle every edge.
-			edgeWatch.observe(svg, { attributes: true, attributeFilter: ["class"] });
+			watchEdges();
 			viewWatch.observe(viewport, { attributes: true, attributeFilter: ["style"] });
 		}
 		applyView();
