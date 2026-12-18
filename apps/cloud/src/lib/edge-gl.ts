@@ -25,7 +25,9 @@ export interface EdgeStroke {
 
 /**
  * Tessellate SVG path data (absolute M, L, C, Q; Z closes) into polylines of
- * [x0, y0, x1, y1, …]. Curves are split into `perCurve` straight pieces.
+ * [x0, y0, x1, y1, …]. Curves are split into `perCurve` straight pieces. Any other
+ * command (relative, H/V/S/T/A) gives no geometry at all rather than misread numbers:
+ * the edge generators write only absolute M/L/C/Q (a new one must extend this).
  */
 export function tessellate(d: string, perCurve = 12): number[][] {
 	const out: number[][] = [];
@@ -34,13 +36,17 @@ export function tessellate(d: string, perCurve = 12): number[][] {
 	let y = 0;
 	let sx = 0;
 	let sy = 0;
-	const tokens = d.match(/[MLCQZmlcqz]|-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/g) ?? [];
+	const tokens = d.match(/[A-Za-z]|-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/g) ?? [];
 	let i = 0;
 	const num = (): number => Number(tokens[i++]);
 	const isNum = (): boolean => i < tokens.length && !/^[A-Za-z]$/.test(tokens[i]!);
 	let cmd = "";
 	while (i < tokens.length) {
-		if (/^[A-Za-z]$/.test(tokens[i]!)) cmd = tokens[i++]!.toUpperCase();
+		if (/^[A-Za-z]$/.test(tokens[i]!)) {
+			cmd = tokens[i++]!;
+			if (!"MLCQZz".includes(cmd)) return [];
+			if (cmd === "z") cmd = "Z";
+		}
 		switch (cmd) {
 			case "M":
 				x = num();
@@ -94,7 +100,7 @@ export function tessellate(d: string, perCurve = 12): number[][] {
 				cur = null;
 				break;
 			default:
-				i++; // an unsupported command: skip its token
+				return []; // numbers before any command
 		}
 	}
 	return out.filter((p) => p.length >= 4);

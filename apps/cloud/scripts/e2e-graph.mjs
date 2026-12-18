@@ -131,6 +131,16 @@ try {
 		return { webgl2, on: svg.classList.contains('gl-edges'), drawn: Number(svg.dataset.glEdges || 0), paths: svg.querySelectorAll('path.edge, path.tie, path.tie-core').length,
 			under: !!svg.parentElement.querySelector('svg.under g.hulls') }; })()`);
 	step("with hardware WebGL2 the edges are drawn by the GPU layer (the SVG keeps the paths, the hulls go under it); else the SVG paints them", gl.webgl2 ? gl.on && gl.drawn > 0 && gl.drawn <= gl.paths && gl.under : !gl.on, JSON.stringify(gl));
+	if (gl.on) {
+		// A theme switch re-reads every edge colour (they are theme variables), not the old theme's.
+		const before = await page.evaluate(`${SVG}.dataset.glTheme`);
+		const next = await page.evaluate(`document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'`);
+		await sleep(300);
+		const after = await page.evaluate(`${SVG}.dataset.glTheme`);
+		await page.evaluate(`delete document.documentElement.dataset.theme`);
+		await sleep(300);
+		step("a theme switch re-reads the GPU edges' colours", before !== after && after.startsWith(`${next}|`), `${before} -> ${after}`);
+	}
 
 	console.log("expand on click, collapse on zoom out");
 	const target = await page.evaluate(`(() => {

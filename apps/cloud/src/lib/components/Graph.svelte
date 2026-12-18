@@ -611,6 +611,13 @@
 	let edgeRaf = 0;
 	type EdgeStyle = { rgba: [number, number, number, number]; width: number; widthSw: number; round: boolean };
 	const strokeStyles = new Map<string, EdgeStyle | null>();
+	/** The theme the edge styles were read under (part of every style and width key). */
+	function themeKey(): string {
+		const root = document.documentElement;
+		const dark = typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches;
+		return `${root.getAttribute("data-theme") ?? ""}|${root.getAttribute("class") ?? ""}|${root.getAttribute("style") ?? ""}|${dark ? "dark" : "light"}`;
+	}
+	let edgeTheme = typeof document === "undefined" ? "" : themeKey();
 	/** Watches the edge paths and the view's classes (set up with the layer). */
 	let edgeWatch: MutationObserver | null = null;
 	const colours = new Map<string, [number, number, number, number] | null>();
@@ -648,7 +655,8 @@
 	 * second reads, then the writes undone), so a sync costs two style recalcs, not two a key.
 	 */
 	function syncEdges(): void {
-		const svgClass = svg.getAttribute("class") ?? "";
+		// The theme leads every key: a light/dark switch reads every look afresh.
+		const svgClass = `${edgeTheme}|${svg.getAttribute("class") ?? ""}`;
 		const els: SVGPathElement[] = [];
 		const keys: string[] = [];
 		const newKeys = new Map<string, SVGPathElement>();
@@ -706,6 +714,8 @@
 		// New paths past the frame's budget are tessellated next frame (a switch: ~1k at once).
 		if (!edgeLayer!.setStrokes(strokes, EDGE_SYNC_MS)) scheduleEdges(true);
 		svg.dataset["glEdges"] = String(strokes.length);
+		// For the e2e: the theme these colours were read under.
+		svg.dataset["glTheme"] = edgeTheme;
 		svg.dataset["glSegments"] = String(edgeLayer!.segments);
 	}
 	function edgesFrame(): void {
@@ -3189,15 +3199,25 @@
 			underSvg.append(underViewport);
 			underViewport.setAttribute("style", viewport.getAttribute("style") ?? "");
 		}
-		edgeWatch = new MutationObserver(() => scheduleEdges(true));
+		edgeWatch = edgeLayer ? new MutationObserver(() => scheduleEdges(true)) : null;
 		// The viewport's style: --sw (a uniform in the shader: no re-read) and the hidden mount.
 		const viewWatch = new MutationObserver(() => {
 			underViewport?.setAttribute("style", viewport.getAttribute("style") ?? "");
 			scheduleEdges(false);
 		});
+		// The theme (<html data-theme>, or the OS colour scheme): every edge colour is a theme
+		// variable, so a switch re-reads them (the theme is part of each style key).
+		const themeWatch = new MutationObserver(() => retheme());
+		const scheme = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
+		const retheme = (): void => {
+			edgeTheme = themeKey();
+			scheduleEdges(true);
+		};
 		if (edgeLayer) {
 			watchEdges();
 			viewWatch.observe(viewport, { attributes: true, attributeFilter: ["style"] });
+			themeWatch.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "class", "style"] });
+			scheme?.addEventListener("change", retheme);
 		}
 		applyView();
 
@@ -3255,6 +3275,8 @@
 			if (revealTimer) clearTimeout(revealTimer);
 			edgeWatch?.disconnect();
 			viewWatch.disconnect();
+			themeWatch.disconnect();
+			scheme?.removeEventListener("change", retheme);
 			edgeWatch = null;
 			if (edgeRaf) cancelAnimationFrame(edgeRaf);
 			edgeLayer?.dispose();

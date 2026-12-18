@@ -25,6 +25,11 @@ describe("tessellate", () => {
 		expect(z!.slice(-2)).toEqual([0, 0]);
 	});
 
+	it("gives no geometry for a command it doesn't draw, rather than misreading it", () => {
+		expect(tessellate("M0,0l10,0")).toEqual([]);
+		expect(tessellate("M0,0H10")).toEqual([]);
+		expect(tessellate("M0,0A5,5 0 0 1 10,0")).toEqual([]);
+	});
 	it("reads the number forms the edge generators write", () => {
 		expect(tessellate("M-1.5,2.25L.5,-3e1")).toEqual([[-1.5, 2.25, 0.5, -30]]);
 	});
