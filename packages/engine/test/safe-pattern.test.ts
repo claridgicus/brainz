@@ -36,6 +36,11 @@ const CASES: Array<[string, string[]]> = [
   ["^[]$", ["", "x"]],
   ["^[^]$", ["x", "\n", ""]],
   ["^\\w+@\\w+\\.\\w+$", ["a@b.co", "a@b", "@b.co"]],
+  ["^\\uD83D\\uDE00$", ["😀", "x", ""]],
+  ["^(?:^)?a(?:\\b)*$", ["a", "b", "aa"]],
+  ["^(?:$){2}x", ["x", ""]],
+  ["^(?<ñ>a)$", ["a", "b"]],
+  ["^(?:){5}a$", ["a", "aa"]],
 ];
 
 describe("compileSafePattern", () => {
@@ -65,6 +70,17 @@ describe("compileSafePattern", () => {
       re.test(input);
       expect(performance.now() - t0, source).toBeLessThan(2_000);
     }
+  });
+
+  it("compiles nested zero-width repetitions without hanging", () => {
+    // Repeated empty groups collapse to nothing (it matches anything).
+    let t0 = performance.now();
+    expect(compileSafePattern("((((){1000}){1000}){1000}){1000}").test("x")).toBe(true);
+    expect(performance.now() - t0).toBeLessThan(500);
+    // Anything else that multiplies compile work hits the step budget.
+    t0 = performance.now();
+    expect(() => compileSafePattern("(?:(?:(?:a{0}){1000}){1000}){1000}")).toThrow(/too complex/);
+    expect(performance.now() - t0).toBeLessThan(500);
   });
 
   it("refuses backreferences and lookarounds", () => {
@@ -114,7 +130,9 @@ describe("schema patterns", () => {
       version: 1,
       fields: { type: "object", properties: { code: { type: "string", pattern: "(a)\\1" } } },
     };
-    expect(validateConceptFields(schema, { code: "aa" }, "").map((e) => e.keyword)).toEqual(["pattern"]);
+    const errors = validateConceptFields(schema, { code: "aa" }, "");
+    expect(errors.map((e) => e.keyword)).toEqual(["pattern"]);
+    expect(errors[0]!.message).toMatch(/is not supported .*backreferences.*edit the type's schema/);
   });
 
   it("refuses an oversized fields map before checking values", () => {

@@ -555,8 +555,15 @@ function checkValue(
       // regexes can take exponential time (ReDoS). safePattern runs in
       // time linear in the value (see safe-pattern.ts).
       const compiled = safePattern(schema.pattern);
-      const ok = !(compiled instanceof Error) && compiled.test(v);
-      if (!ok) errors.push({ path, keyword: "pattern", message: `must match /${schema.pattern}/` });
+      if (compiled instanceof Error) {
+        // A stored pattern from before safe matching (a lookaround, a
+        // backreference) fails closed, and says the schema is what to fix.
+        errors.push({
+          path,
+          keyword: "pattern",
+          message: `the type's schema pattern /${schema.pattern}/ is not supported (${compiled.message}); edit the type's schema`,
+        });
+      } else if (!compiled.test(v)) errors.push({ path, keyword: "pattern", message: `must match /${schema.pattern}/` });
     }
     if (schema.format !== undefined && !checkFormat(schema.format, v)) {
       errors.push({ path, keyword: "format", message: `must be a valid ${schema.format}` });

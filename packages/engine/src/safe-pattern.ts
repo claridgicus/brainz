@@ -31,6 +31,12 @@
 export const MAX_PATTERN_PROGRAM = 2_000;
 /** Cap on a counted quantifier's bounds (`{n,m}`). */
 const MAX_REPEAT = 1_000;
+/**
+ * Cap on compile steps (nodes visited while expanding). Bounds the compile
+ * itself: a zero-width repetition such as `((){1000}){1000}` emits no states,
+ * so the state cap alone would never stop it.
+ */
+const MAX_COMPILE_STEPS = 20_000;
 
 /** Thrown by `compileSafePattern` for a pattern it refuses or can't parse. */
 export class SafePatternError extends Error {
@@ -141,11 +147,13 @@ class Parser {
       return atom;
     }
     if (this.#peek() === "?") this.#i++; // lazy: same answer for test()
-    if (atom.t === "assert") throw new SafePatternError("an anchor can't be quantified");
     const next = this.#peek();
     if (next === "*" || next === "+" || next === "?" || next === "{") {
       throw new SafePatternError(`nothing to repeat at ${this.#i}`);
     }
+    // A repeated zero-width node (an anchor, an empty group) holds or not
+    // whatever the count: with min 0 it may always be skipped.
+    if (atom.t === "assert" || atom.t === "empty") return min === 0 ? { t: "empty" } : atom;
     return { t: "rep", node: atom, min, max };
   }
 
@@ -193,7 +201,7 @@ class Parser {
       } else if (rest.startsWith("?=") || rest.startsWith("?!") || rest === "?<=" || rest === "?<!") {
         throw new SafePatternError("lookarounds are not supported in a schema pattern");
       } else if (rest.startsWith("?<")) {
-        const m = /^\?<[A-Za-z_$][\w$]*>/.exec(s.slice(this.#i));
+        const m = /^\?<[^>]+>/.exec(s.slice(this.#i)); // validated by RegExp already
         if (!m) throw new SafePatternError(`bad group name at ${this.#i}`);
         this.#i += m[0].length;
       } else {
@@ -243,6 +251,13 @@ class Parser {
       end = close + 1;
     } else if (c === "u") {
       end += 4;
+      // `\uD83D\uDE00` is one escape (a surrogate pair) in unicode mode.
+      const hi = parseInt(s.slice(this.#i + 2, end), 16);
+      const lo = /^\\u([0-9a-fA-F]{4})/.exec(s.slice(end));
+      if (hi >= 0xd800 && hi <= 0xdbff && lo) {
+        const loCode = parseInt(lo[1]!, 16);
+        if (loCode >= 0xdc00 && loCode <= 0xdfff) end += 6;
+      }
     } else if (c === "x") {
       end += 2;
     } else if (c === "c") {
@@ -257,6 +272,7 @@ class Parser {
 
 class Compiler {
   readonly prog: Inst[] = [];
+  #steps = 0;
 
   #emit(inst: Inst): number {
     if (this.prog.length >= MAX_PATTERN_PROGRAM) {
@@ -267,6 +283,9 @@ class Compiler {
   }
 
   compile(node: Node): void {
+    if (++this.#steps > MAX_COMPILE_STEPS) {
+      throw new SafePatternError(`pattern is too complex (over ${MAX_COMPILE_STEPS} compile steps)`);
+    }
     switch (node.t) {
       case "empty":
         return;
