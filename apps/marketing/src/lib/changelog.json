@@ -1,6 +1,6 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "77b38d90de79b1ead4ec6615d40e59e5e4daaddf",
+  "mchangelog": "aa8166ffb66db9907fbce961cd6089d61e4dc94c",
   "days": [
     {
       "date": "2026-12-18",
@@ -37,6 +37,12 @@
         }
       ],
       "fixed": [
+        {
+          "text": "End 429 lockouts and limit service revokes to own keys",
+          "pr": 40,
+          "breaking": false,
+          "sha": "aa8166ffb66db9907fbce961cd6089d61e4dc94c"
+        },
         {
           "text": "Match type-schema patterns in linear time",
           "pr": 39,
