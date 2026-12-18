@@ -110,9 +110,11 @@
 		<span class="count">{ring1Count} linked{hops === 2 ? ` · ${layout.total2} at 2 hops${layout.hidden2 ? ` (${layout.hidden2} not drawn)` : ""}` : ""}</span>
 	</div>
 
-	<svg viewBox="{-extent} {-extent} {extent * 2} {extent * 2}" preserveAspectRatio="xMidYMid meet" role="group" aria-label="Neighbours of {title(center)}">
-		{#key center}
-		<g class="burst">
+	<!-- The burst animates the whole <svg> box, not a group inside it: the compositor scales
+	     and fades one layer instead of re-rasterising every node each frame (decision-graph-60fps). -->
+	{#key center}
+	<svg class="burst" viewBox="{-extent} {-extent} {extent * 2} {extent * 2}" preserveAspectRatio="xMidYMid meet" role="group" aria-label="Neighbours of {title(center)}">
+		<g>
 		<!-- relation sectors, tinted by relation -->
 		{#each layout.groups as g (g.relation)}
 			{@const mid = (g.a0 + g.a1) / 2}
@@ -201,8 +203,8 @@
 			{/if}
 		{/each}
 		</g>
-		{/key}
 	</svg>
+	{/key}
 
 	{#if ring1Count === 0}
 		<p class="empty">No links yet. <button type="button" class="link" onclick={onexit}>Back to the graph</button></p>
@@ -363,7 +365,8 @@
 	/* Re-centring bursts the new neighbourhood out from the centre. */
 	.burst {
 		animation: ego-burst 360ms var(--ease) both;
-		transform-origin: 0 0;
+		/* The viewBox is centred on the concept: the box's centre is its centre. */
+		transform-origin: 50% 50%;
 	}
 	@keyframes ego-burst {
 		from {
