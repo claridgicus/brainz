@@ -28,7 +28,7 @@
  */
 
 /** Cap on compiled program states (bounds per-character matching work). */
-export const MAX_PATTERN_PROGRAM = 2_000;
+export const MAX_PATTERN_PROGRAM = 1_000;
 /** Cap on a counted quantifier's bounds (`{n,m}`). */
 const MAX_REPEAT = 1_000;
 /**
@@ -64,7 +64,14 @@ type Inst =
 /** A compiled pattern: `test(s)` answers like `new RegExp(p, "u").test(s)`. */
 export interface SafePattern {
   readonly source: string;
+  /** Compiled program size (at most `MAX_PATTERN_PROGRAM`). */
+  readonly states: number;
   test(input: string): boolean;
+  /**
+   * `test`, also counting the matcher's work: one step per state visited and
+   * per character test. Never more than `2 × states × (code points + 1)`.
+   */
+  measure(input: string): { matched: boolean; steps: number };
 }
 
 const LINE_TERMINATORS = new Set([0x0a, 0x0d, 0x2028, 0x2029]);
@@ -76,7 +83,25 @@ function atomRegexTest(src: string): CharTest {
   } catch {
     throw new SafePatternError(`invalid atom ${src}`);
   }
-  return (cp) => re.test(String.fromCodePoint(cp));
+  // Memoized per code point: the regex runs at most once per distinct
+  // character, so the matcher's inner loop is a table lookup.
+  const ascii = new Int8Array(128).fill(-1);
+  const other = new Map<number, boolean>();
+  return (cp) => {
+    if (cp < 128) {
+      const hit = ascii[cp]!;
+      if (hit >= 0) return hit === 1;
+      const ok = re.test(String.fromCodePoint(cp));
+      ascii[cp] = ok ? 1 : 0;
+      return ok;
+    }
+    let ok = other.get(cp);
+    if (ok === undefined) {
+      ok = re.test(String.fromCodePoint(cp));
+      other.set(cp, ok);
+    }
+    return ok;
+  };
 }
 
 class Parser {
@@ -341,7 +366,8 @@ function isWordChar(cp: number | undefined): boolean {
   return (cp >= 0x30 && cp <= 0x39) || (cp >= 0x41 && cp <= 0x5a) || (cp >= 0x61 && cp <= 0x7a) || cp === 0x5f;
 }
 
-function run(prog: readonly Inst[], input: string): boolean {
+function run(prog: readonly Inst[], input: string): { matched: boolean; steps: number } {
+  let steps = 0;
   const cps = Array.from(input, (ch) => ch.codePointAt(0)!);
   const n = cps.length;
   const size = prog.length;
@@ -355,15 +381,17 @@ function run(prog: readonly Inst[], input: string): boolean {
   let gen = 0;
 
   // Follow epsilon edges from `pc0` at input position `i`, adding char/match
-  // states to `list`. Returns true when a match state is reachable.
-  const add = (list: Int32Array, count: number, pc0: number, i: number): [number, boolean] => {
+  // states to `list`. Returns the new count; sets `matched` when a match
+  // state is reachable.
+  let matched = false;
+  const add = (list: Int32Array, count: number, pc0: number, i: number): number => {
     let sp = 0;
     stack[sp++] = pc0;
-    let matched = false;
     while (sp > 0) {
       const pc = stack[--sp]!;
       if (seen[pc] === gen) continue;
       seen[pc] = gen;
+      steps++;
       const inst = prog[pc]!;
       switch (inst.op) {
         case "jmp":
@@ -392,14 +420,13 @@ function run(prog: readonly Inst[], input: string): boolean {
           break;
       }
     }
-    return [count, matched];
+    return count;
   };
 
   for (let i = 0; i <= n; i++) {
     // Unanchored search: a fresh thread starts at every position.
-    let matched: boolean;
-    [ccount, matched] = add(clist, ccount, 0, i);
-    if (matched) return true;
+    ccount = add(clist, ccount, 0, i);
+    if (matched) return { matched, steps };
     if (i === n) break;
     gen++;
     ncount = 0;
@@ -407,15 +434,16 @@ function run(prog: readonly Inst[], input: string): boolean {
     for (let k = 0; k < ccount; k++) {
       const pc = clist[k]!;
       const inst = prog[pc] as { op: "char"; test: CharTest };
+      steps++;
       if (inst.test(cp)) {
-        [ncount, matched] = add(nlist, ncount, pc + 1, i + 1);
-        if (matched) return true;
+        ncount = add(nlist, ncount, pc + 1, i + 1);
+        if (matched) return { matched, steps };
       }
     }
     [clist, nlist] = [nlist, clist];
     ccount = ncount;
   }
-  return false;
+  return { matched: false, steps };
 }
 
 /**
@@ -435,7 +463,12 @@ export function compileSafePattern(source: string): SafePattern {
   compiler.compile(ast);
   compiler.prog.push({ op: "match" });
   const prog = compiler.prog;
-  return { source, test: (input) => run(prog, input) };
+  return {
+    source,
+    states: prog.length,
+    test: (input) => run(prog, input).matched,
+    measure: (input) => run(prog, input),
+  };
 }
 
 const cache = new Map<string, SafePattern | SafePatternError>();

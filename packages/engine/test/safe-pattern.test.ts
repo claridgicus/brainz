@@ -52,35 +52,49 @@ describe("compileSafePattern", () => {
     });
   }
 
+  /** The matcher's linear bound: work never exceeds 2 × states × (code points + 1). */
+  const bound = (states: number, input: string) => 2 * states * ([...input].length + 1);
+
   it("runs the classic (a+)+$ payload in linear time", () => {
     // RegExp.test of this takes exponential time (2^40 paths): it would hang.
     const safe = compileSafePattern("^(a+)+$");
-    const payload = `${"a".repeat(40)}!`;
-    const t0 = performance.now();
-    expect(safe.test(payload)).toBe(false);
+    for (const payload of [`${"a".repeat(40)}!`, `${"a".repeat(32_000)}!`]) {
+      const { matched, steps } = safe.measure(payload);
+      expect(matched).toBe(false);
+      expect(steps).toBeLessThanOrEqual(bound(safe.states, payload));
+    }
     expect(safe.test("a".repeat(40))).toBe(true);
-    expect(performance.now() - t0).toBeLessThan(200);
   });
 
-  it("stays fast on other catastrophic shapes over a 32 KB input", () => {
+  it("does linear work on other catastrophic shapes over a 32 KB input", () => {
     const input = `${"a".repeat(32_000)}!`;
     for (const source of ["(a|aa)+$", "(a*)*b", "^(\\w+\\s?)*$", "(.*a){20}", "\\d*\\d*\\d*x"]) {
       const re = compileSafePattern(source);
-      const t0 = performance.now();
-      re.test(input);
-      expect(performance.now() - t0, source).toBeLessThan(2_000);
+      expect(re.measure(input).steps, source).toBeLessThanOrEqual(bound(re.states, input));
     }
+  });
+
+  it("bounds a near-cap class program against a ~32 KB value", () => {
+    // Every position keeps ~1000 live threads, each testing a \p{L} class:
+    // the worst case the state cap allows.
+    const re = compileSafePattern("\\p{L}{990}x");
+    expect(re.states).toBeGreaterThan(MAX_PATTERN_PROGRAM - 20);
+    expect(re.states).toBeLessThanOrEqual(MAX_PATTERN_PROGRAM);
+    const input = "a".repeat(32_000);
+    const { matched, steps } = re.measure(input);
+    expect(matched).toBe(false);
+    expect(steps).toBeGreaterThan(32_000 * 900); // really is the worst case
+    expect(steps).toBeLessThanOrEqual(bound(re.states, input));
+    expect(() => compileSafePattern(`\\p{L}{${MAX_PATTERN_PROGRAM}}x`)).toThrow(/too complex/);
   });
 
   it("compiles nested zero-width repetitions without hanging", () => {
     // Repeated empty groups collapse to nothing (it matches anything).
-    let t0 = performance.now();
-    expect(compileSafePattern("((((){1000}){1000}){1000}){1000}").test("x")).toBe(true);
-    expect(performance.now() - t0).toBeLessThan(500);
-    // Anything else that multiplies compile work hits the step budget.
-    t0 = performance.now();
-    expect(() => compileSafePattern("(?:(?:(?:a{0}){1000}){1000}){1000}")).toThrow(/too complex/);
-    expect(performance.now() - t0).toBeLessThan(500);
+    const empty = compileSafePattern("((((){1000}){1000}){1000}){1000}");
+    expect(empty.states).toBe(1);
+    expect(empty.test("x")).toBe(true);
+    // Anything else that multiplies compile work hits the compile-step budget.
+    expect(() => compileSafePattern("(?:(?:(?:a{0}){1000}){1000}){1000}")).toThrow(/compile steps/);
   });
 
   it("refuses backreferences and lookarounds", () => {
@@ -118,9 +132,7 @@ describe("schema patterns", () => {
       version: 1,
       fields: { type: "object", properties: { code: { type: "string", pattern: "^(a+)+$" } } },
     };
-    const t0 = performance.now();
     const errors = validateConceptFields(schema, { code: `${"a".repeat(5_000)}!` }, "");
-    expect(performance.now() - t0).toBeLessThan(1_000);
     expect(errors).toEqual([{ path: "fields.code", keyword: "pattern", message: "must match /^(a+)+$/" }]);
     expect(validateConceptFields(schema, { code: "aaaa" }, "")).toEqual([]);
   });
