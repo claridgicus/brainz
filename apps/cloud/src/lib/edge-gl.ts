@@ -10,8 +10,13 @@ export interface EdgeStroke {
 	d: string;
 	/** sRGB 0..1, alpha already including the stroke's opacity. */
 	rgba: [number, number, number, number];
-	/** Stroke width in graph units (the SVG's user units). */
+	/** Stroke width in graph units (the SVG's user units): `width + widthSw × sw`. */
 	width: number;
+	/**
+	 * The part of the width that scales with `sw`, the view's screen-pixel size in graph
+	 * units (1/k: the graph's `--sw`), so a zoom changes a uniform, not every instance.
+	 */
+	widthSw?: number;
 }
 
 /**
@@ -91,8 +96,8 @@ export function tessellate(d: string, perCurve = 12): number[][] {
 	return out.filter((p) => p.length >= 4);
 }
 
-/** Floats per segment instance: x0, y0, x1, y1, width, r, g, b, a. */
-const STRIDE = 9;
+/** Floats per segment instance: x0, y0, x1, y1, width, widthSw, r, g, b, a. */
+const STRIDE = 10;
 
 /** Pack strokes into segment instances (pure: the renderer uploads the result). */
 export function packSegments(strokes: readonly EdgeStroke[], cache?: Map<string, Float32Array>, reuse?: Float32Array): Float32Array {
@@ -106,11 +111,13 @@ export function packSegments(strokes: readonly EdgeStroke[], cache?: Map<string,
 		n += g.length / 4;
 		return g;
 	});
-	const out = reuse && reuse.length === n * STRIDE ? reuse : new Float32Array(n * STRIDE);
+	// Into the front of a big enough buffer (no 2MB allocation per restyle), or a new one.
+	const out = reuse && reuse.length >= n * STRIDE ? reuse.subarray(0, n * STRIDE) : new Float32Array(n * STRIDE);
 	let o = 0;
 	strokes.forEach((s, k) => {
 		const [r, g, b, a] = s.rgba;
 		const w = s.width;
+		const ws = s.widthSw ?? 0;
 		const seg = segs[k]!;
 		for (let j = 0; j < seg.length; j += 4) {
 			out[o] = seg[j]!;
@@ -118,10 +125,11 @@ export function packSegments(strokes: readonly EdgeStroke[], cache?: Map<string,
 			out[o + 2] = seg[j + 2]!;
 			out[o + 3] = seg[j + 3]!;
 			out[o + 4] = w;
-			out[o + 5] = r;
-			out[o + 6] = g;
-			out[o + 7] = b;
-			out[o + 8] = a;
+			out[o + 5] = ws;
+			out[o + 6] = r;
+			out[o + 7] = g;
+			out[o + 8] = b;
+			out[o + 9] = a;
 			o += STRIDE;
 		}
 	});
@@ -148,10 +156,11 @@ function segmentsOf(lines: number[][]): Float32Array {
 const VS = `#version 300 es
 in vec2 corner;
 in vec4 seg;
-in float width;
+in vec2 width;      // graph units: fixed part, part per sw
 in vec4 color;
 uniform vec3 view;  // translate x, translate y (CSS px), scale k
 uniform vec2 size;  // canvas size (CSS px)
+uniform float sw;   // one screen pixel in graph units (1/k)
 out vec4 vColor;
 out float vAcross;
 out float vHalf;
@@ -163,7 +172,7 @@ void main() {
 	vec2 t = dir / len;
 	vec2 n = vec2(-t.y, t.x);
 	// At least one CSS px wide, plus a pixel of anti-aliasing either side.
-	float half_ = max(width * view.z, 1.0) * 0.5;
+	float half_ = max((width.x + width.y * sw) * view.z, 1.0) * 0.5;
 	vHalf = half_;
 	float w = half_ + 1.0;
 	vec2 p = mix(a, b, corner.x) + n * (corner.y * w) + t * ((corner.x * 2.0 - 1.0) * 0.5);
@@ -197,6 +206,7 @@ export class EdgeLayer {
 	private data: Float32Array | null = null;
 	private uView: WebGLUniformLocation | null = null;
 	private uSize: WebGLUniformLocation | null = null;
+	private uSw: WebGLUniformLocation | null = null;
 
 	constructor(readonly canvas: HTMLCanvasElement) {
 		this.gl = canvas.getContext("webgl2", { antialias: false, premultipliedAlpha: true, alpha: true });
@@ -222,6 +232,7 @@ export class EdgeLayer {
 		this.prog = prog;
 		this.uView = gl.getUniformLocation(prog, "view");
 		this.uSize = gl.getUniformLocation(prog, "size");
+		this.uSw = gl.getUniformLocation(prog, "sw");
 		this.vao = gl.createVertexArray();
 		gl.bindVertexArray(this.vao);
 		// The unit quad: x along the segment (0..1), y across it (-1..1).
@@ -241,31 +252,49 @@ export class EdgeLayer {
 			gl.vertexAttribDivisor(loc, 1);
 		};
 		attr("seg", 4, 0);
-		attr("width", 1, 4);
-		attr("color", 4, 5);
+		attr("width", 2, 4);
+		attr("color", 4, 6);
 		gl.bindVertexArray(null);
 		return true;
 	}
 
-	/** Replace the edges (only when they change: routes, styles, the render set). */
-	setStrokes(strokes: readonly EdgeStroke[]): void {
-		if (!this.ok) return;
+	/**
+	 * Replace the edges (only when they change: routes, styles, the render set). Paths
+	 * that didn't change keep their tessellation (a hover or a class change re-reads every
+	 * path, but only restyles). New paths are tessellated within `budgetMs`: past it the
+	 * rest wait, undrawn, and this returns false (call again next frame), so a layout
+	 * switch's thousand new paths are a few frames' work, not one long task.
+	 */
+	setStrokes(strokes: readonly EdgeStroke[], budgetMs = Infinity): boolean {
+		if (!this.ok) return true;
 		const gl = this.gl!;
-		// Paths that didn't change keep their tessellation (a hover or a class change
-		// re-reads every path, but only restyles); the cache holds today's paths only.
+		const t0 = performance.now();
 		const cache = new Map<string, Float32Array>();
-		for (const st of strokes) {
-			const g = this.tess.get(st.d);
-			if (g) cache.set(st.d, g);
+		let ready: EdgeStroke[] | null = null;
+		let need = 0;
+		for (let k = 0; k < strokes.length; k++) {
+			const st = strokes[k]!;
+			let g = this.tess.get(st.d) ?? cache.get(st.d);
+			if (!g && performance.now() - t0 > budgetMs) {
+				ready ??= strokes.slice(0, k);
+				continue;
+			}
+			g ??= segmentsOf(tessellate(st.d));
+			cache.set(st.d, g);
+			need += (g.length / 4) * STRIDE;
+			ready?.push(st);
 		}
-		const data = packSegments(strokes, cache, this.data ?? undefined);
 		this.tess = cache;
-		this.count = data.length / STRIDE;
 		gl.bindBuffer(gl.ARRAY_BUFFER, this.inst);
-		// Same size as last time (a restyle): overwrite in place.
-		if (data === this.data) gl.bufferSubData(gl.ARRAY_BUFFER, 0, data);
-		else gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
-		this.data = data;
+		// The GPU buffer grows (with headroom) and is otherwise overwritten in place.
+		if (!this.data || this.data.length < need) {
+			this.data = new Float32Array(Math.ceil(need * 1.5) + STRIDE);
+			gl.bufferData(gl.ARRAY_BUFFER, this.data.byteLength, gl.DYNAMIC_DRAW);
+		}
+		const data = packSegments(ready ?? strokes, cache, this.data);
+		this.count = data.length / STRIDE;
+		if (data.length) gl.bufferSubData(gl.ARRAY_BUFFER, 0, data);
+		return ready === null;
 	}
 
 	/** Draw at a view (CSS px translate + scale) on a canvas of cssW × cssH at dpr. */
@@ -287,6 +316,7 @@ export class EdgeLayer {
 		gl.useProgram(this.prog);
 		gl.uniform3f(this.uView, view.x, view.y, view.k);
 		gl.uniform2f(this.uSize, cssW, cssH);
+		gl.uniform1f(this.uSw, 1 / view.k);
 		gl.bindVertexArray(this.vao);
 		gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.count);
 		gl.bindVertexArray(null);

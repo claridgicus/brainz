@@ -601,10 +601,15 @@
 	// their classes or the view's state classes re-reads them; their look is the
 	// computed CSS, so every edge rule (relation colours, hover, focus, radial) applies.
 	let edgeCanvas: HTMLCanvasElement;
+	/** Per frame, the most time tessellating new edge paths (the rest go next frame). */
+	const EDGE_SYNC_MS = 6;
 	let edgeLayer: EdgeLayer | null = null;
 	let edgesDirty = true;
 	let edgeRaf = 0;
-	const strokeStyles = new Map<string, { rgba: [number, number, number, number]; width: number } | null>();
+	type EdgeStyle = { rgba: [number, number, number, number]; width: number; widthSw: number };
+	const strokeStyles = new Map<string, EdgeStyle | null>();
+	/** Watches the edge paths and the view's classes (set up with the layer). */
+	let edgeWatch: MutationObserver | null = null;
 	const colours = new Map<string, [number, number, number, number] | null>();
 	let colourCtx: CanvasRenderingContext2D | null = null;
 	/** A CSS colour as sRGB 0..1 (any syntax the browser computes: rgb(), color(), oklch()…). */
@@ -629,14 +634,33 @@
 		colours.set(css, c);
 		return c;
 	}
-	/** An edge path's stroke as drawn: from its computed style, cached per class/state key. */
-	function strokeOf(el: SVGPathElement): { rgba: [number, number, number, number]; width: number } | null {
-		const key = `${svg.getAttribute("class")}|${el.getAttribute("class")}|${el.getAttribute("style") ?? ""}|${viewport.getAttribute("style") ?? ""}`;
+	/**
+	 * An edge path's stroke as drawn, from its computed style, cached per class/state key.
+	 * Widths are linear in the view's --sw (1/k: `calc(var(--sw) * c)`, or fixed), so the
+	 * width is read at two --sw values once per key and drawn as `width + widthSw × sw`:
+	 * the zoom is a shader uniform, never a re-read of every path.
+	 */
+	function strokeOf(el: SVGPathElement): EdgeStyle | null {
+		const key = `${svg.getAttribute("class")}|${el.getAttribute("class")}|${el.getAttribute("style") ?? ""}`;
 		let st = strokeStyles.get(key);
 		if (st !== undefined) return st;
 		const cs = getComputedStyle(el);
 		const col = cs.display === "none" ? null : colourOf(cs.stroke);
-		st = col ? { rgba: [col[0], col[1], col[2], col[3] * Number(cs.opacity) * Number(cs.strokeOpacity)], width: parseFloat(cs.strokeWidth) || 0 } : null;
+		st = null;
+		if (col) {
+			const sw1 = parseFloat(viewport.style.getPropertyValue("--sw")) || 1 / view.k;
+			const w1 = parseFloat(cs.strokeWidth) || 0;
+			const own = el.style.getPropertyValue("--sw");
+			const sw2 = sw1 * 2 + 1;
+			el.style.setProperty("--sw", `${sw2}px`);
+			const w2 = parseFloat(getComputedStyle(el).strokeWidth) || 0;
+			if (own) el.style.setProperty("--sw", own);
+			else el.style.removeProperty("--sw");
+			// The probe's own style writes aren't changes to redraw for (this sync reads everything).
+			edgeWatch?.takeRecords();
+			const widthSw = (w2 - w1) / (sw2 - sw1);
+			st = { rgba: [col[0], col[1], col[2], col[3] * Number(cs.opacity) * Number(cs.strokeOpacity)], width: w1 - widthSw * sw1, widthSw };
+		}
 		if (strokeStyles.size > 4000) strokeStyles.clear();
 		strokeStyles.set(key, st);
 		return st;
@@ -648,10 +672,11 @@
 				if (el.tagName !== "path") continue;
 				const d = el.getAttribute("d");
 				const st = d ? strokeOf(el as SVGPathElement) : null;
-				if (d && st && st.rgba[3] > 0.003 && st.width > 0) strokes.push({ d, rgba: st.rgba, width: st.width });
+				if (d && st && st.rgba[3] > 0.003 && (st.width > 0 || st.widthSw > 0)) strokes.push({ d, rgba: st.rgba, width: st.width, widthSw: st.widthSw });
 			}
 		}
-		edgeLayer!.setStrokes(strokes);
+		// New paths past the frame's budget are tessellated next frame (a switch: ~1k at once).
+		if (!edgeLayer!.setStrokes(strokes, EDGE_SYNC_MS)) scheduleEdges(true);
 		svg.dataset["glEdges"] = String(strokes.length);
 		svg.dataset["glSegments"] = String(edgeLayer!.segments);
 	}
@@ -1501,6 +1526,13 @@
 		if (want === "radial") structureSkeleton = skeleton;
 		return true;
 	}
+	/** Is this the cluster of the selected, centred or about-to-be-centred concept? */
+	function targetedCluster(cid: string): boolean {
+		for (const id of [selectedId, centerHold, pendingCenter]) if (id && index.clusterOf.get(id) === cid) return true;
+		return false;
+	}
+	/** Clusters whose members posOf placed at the centre while the worker lays them out. */
+	const provisional = new Set<string>();
 	/** Clusters asked of the fast worker ahead of the queue (see askNow), per generation. */
 	const memberUrgent = new Set<string>();
 	/** Ask the fast worker to lay this cluster out next; false when there is none (lay it out here). */
@@ -1519,6 +1551,7 @@
 	}
 	function clearLocal(): void {
 		memberUrgent.clear();
+		provisional.clear();
 		local.clear();
 		memberGen++;
 		memberAsked.clear();
@@ -1586,6 +1619,12 @@
 						return;
 					}
 					local.set(r.cid, toPositions(r));
+					// Its members were at the centre meanwhile: positions moved (bundles, backbone), and
+					// a view held on one of them goes to where it really is.
+					if (provisional.delete(r.cid)) {
+						posVersion++;
+						if (centerHold !== null && index.clusterOf.get(centerHold) === r.cid) centreOn(centerHold);
+					}
 					// For the e2e: member layouts the worker delivered.
 					svg.dataset["workerLayouts"] = String(Number(svg.dataset["workerLayouts"] ?? 0) + 1);
 					// A cluster the LOD pass deferred for want of its layout can open now.
@@ -1668,6 +1707,14 @@
 		const cid = index.clusterOf.get(id);
 		const u = cid ? units.get(cid) : undefined;
 		if (!cid || !u) return null;
+		// A cluster not laid out yet (one the user jumps into, or a selected concept's
+		// neighbour's) is laid out by the fast worker, not here (one big cluster was a
+		// 60-110ms task on a 4-core box): until it lands its members sit at the cluster's
+		// centre, and the reply moves them (and re-centres a view held on one).
+		if (!local.has(cid) && u.size > 1 && askNow(cid)) {
+			provisional.add(cid);
+			return { x: u.x ?? 0, y: u.y ?? 0 };
+		}
 		const p = ensureLocal(cid).get(id);
 		return p ? { x: (u.x ?? 0) + p.x, y: (u.y ?? 0) + p.y } : null;
 	}
@@ -1770,10 +1817,7 @@
 				// 50-160ms on a 4-core box). One the user targeted (clicked open, or holding the
 				// selected or centred concept) jumps the queue: the fast worker lays it out next,
 				// and it opens when that lands (a frame or two). Without a worker, here, as before.
-				const targeted =
-					manualOpen.has(c.id) ||
-					(selectedId !== null && selectedId !== undefined && index.clusterOf.get(selectedId) === c.id) ||
-					(centerHold !== null && index.clusterOf.get(centerHold) === c.id);
+				const targeted = manualOpen.has(c.id) || targetedCluster(c.id);
 				if (memberWorker && memberAsked.has(c.id) && !targeted) return false;
 				if (targeted && askNow(c.id)) return false;
 				if (performance.now() - t0 < LOCAL_MS_PER_PASS) return true;
@@ -3069,14 +3113,15 @@
 		edgeLayer = new EdgeLayer(edgeCanvas);
 		if (!edgeLayer.ok) edgeLayer = null;
 		svg.classList.toggle("gl-edges", edgeLayer !== null);
-		const edgeWatch = new MutationObserver(() => scheduleEdges(true));
+		edgeWatch = new MutationObserver(() => scheduleEdges(true));
+		// The viewport's style: --sw (a uniform in the shader: no re-read) and the hidden mount.
+		const viewWatch = new MutationObserver(() => scheduleEdges(false));
 		if (edgeLayer) {
 			edgeWatch.observe(edgesG, { childList: true, subtree: true, attributes: true, attributeFilter: ["d", "class", "style"] });
 			edgeWatch.observe(tiesG, { childList: true, subtree: true, attributes: true, attributeFilter: ["d", "class", "style"] });
-			// The view's state classes (hovering, focusing, radial) restyle every edge; the
-			// viewport's style carries --sw (stroke widths) and the hidden mount.
+			// The view's state classes (hovering, focusing, radial) restyle every edge.
 			edgeWatch.observe(svg, { attributes: true, attributeFilter: ["class"] });
-			edgeWatch.observe(viewport, { attributes: true, attributeFilter: ["style"] });
+			viewWatch.observe(viewport, { attributes: true, attributeFilter: ["style"] });
 		}
 		applyView();
 
@@ -3132,7 +3177,9 @@
 			settleToken++;
 			if (prewarmHandle && typeof cancelIdleCallback === "function") cancelIdleCallback(prewarmHandle);
 			if (revealTimer) clearTimeout(revealTimer);
-			edgeWatch.disconnect();
+			edgeWatch?.disconnect();
+			viewWatch.disconnect();
+			edgeWatch = null;
 			if (edgeRaf) cancelAnimationFrame(edgeRaf);
 			edgeLayer?.dispose();
 			edgeLayer = null;
