@@ -1870,11 +1870,12 @@
 		const cid = index.clusterOf.get(id);
 		const u = cid ? units.get(cid) : undefined;
 		if (!cid || !u) return null;
-		// A cluster not laid out yet (one the user jumps into, or a selected concept's
-		// neighbour's) is laid out by the fast worker, not here (one big cluster was a
+		// A cluster not laid out yet is laid out by a worker, not here (one big cluster was a
 		// 60-110ms task on a 4-core box): until it lands its members sit at the cluster's
 		// centre, and the reply moves them (and re-centres a view held on one).
-		if (!local.has(cid) && u.size > 1 && askNow(cid)) {
+		// Only a cluster the user is going to (a jump, a click-open, the selection's) jumps the
+		// queue; any other (an off-screen edge end, a neighbour) waits for its queued reply.
+		if (!local.has(cid) && u.size > 1 && (targetedCluster(cid) || manualOpen.has(cid) ? askNow(cid) : memberWorker !== null && memberWorker !== undefined && memberAsked.has(cid))) {
 			provisional.add(cid);
 			return { x: u.x ?? 0, y: u.y ?? 0 };
 		}
