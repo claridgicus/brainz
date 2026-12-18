@@ -1,10 +1,16 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "b528d6240c3e01e448eb32715a7614a8902e1590",
+  "mchangelog": "42f47908ec1edf9e9a30faed61694f184660ebaa",
   "days": [
     {
       "date": "2026-12-18",
       "added": [
+        {
+          "text": "Typed concept fields validated against per-type schemas",
+          "pr": 31,
+          "breaking": false,
+          "sha": "42f47908ec1edf9e9a30faed61694f184660ebaa"
+        },
         {
           "text": "Store local vaults in git with an atomic commit pipeline",
           "pr": 33,
