@@ -658,6 +658,22 @@ async function featuresTreeBrowserSteps() {
   step("browser: Esc leaves the ego view for the graph, focused and centred on the node", focused === "centred", focused ?? `${whyNot()} ${browserDiagnostics()}`);
   const noFocusParam = await browserUntil(`new URLSearchParams(location.search).has('focus') ? '' : 'dropped'`);
   step("browser: leaving the ego view drops ?focus from the address bar", noFocusParam === "dropped", noFocusParam ?? browserDiagnostics());
+  // A live update reaches the graph without a reload: the workspace holds the graph as raw
+  // state (replaced whole on every refresh), so a save must still redraw it.
+  agentBrowser(["eval", `[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '+ New concept')?.click()`]);
+  const editorOpen = await browserUntil(`document.querySelector('#ce-title') ? 'open' : ''`);
+  if (editorOpen) {
+    agentBrowser(["fill", "#ce-title", "Live update probe"]);
+    agentBrowser(["select", "#ce-type", "feature"]);
+    agentBrowser(["fill", "#ce-body", "Linked to [[checkout-epic]]."]);
+    agentBrowser(["click", '[aria-modal="true"] button[type=submit]']);
+  }
+  const liveNode = await browserUntil(`(() => {
+    const g = document.querySelector('svg g.node[data-id="live-update-probe"]');
+    const edge = [...document.querySelectorAll('svg path.edge')].some((p) => (p.dataset.key ?? '').includes('live-update-probe'));
+    return g && edge ? 'drawn' : '';
+  })()`);
+  step("browser: a concept saved in the workspace appears in its graph, with its link, without a reload", liveNode === "drawn", liveNode ?? browserDiagnostics());
 
   // Gource: the third layout reads the vault's real task feed and is stored as graph.layoutKind.
   agentBrowser(["eval", `document.querySelector('[data-testid="layout-gource"]')?.click()`]);

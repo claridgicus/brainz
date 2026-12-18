@@ -38,11 +38,15 @@
 		/** The radial centre's project favicon (null: the vault name). */
 		vaultIcon?: string | null;
 	} = $props();
-	// ?proxied=1: hand the Graph reactive state, as the workspace does (`$state(data.graph)`),
-	// so the bench exercises what the real page posts to the layout worker.
-	const proxied = new URLSearchParams(location.search).get("proxied") === "1";
+	// ?proxied=1: hand the Graph its graph as the workspace does (`$state.raw(data.graph)`);
+	// ?proxied=deep: as deeply reactive state (a proxy postMessage refuses), the fallback path.
+	const proxiedMode = new URLSearchParams(location.search).get("proxied");
+	const proxied = proxiedMode === "1" || proxiedMode === "deep";
 	// svelte-ignore state_referenced_locally
-	const proxiedGraph = $state(graph);
+	const deepGraph = $state(graph);
+	// ?proxied=1 is the prop itself: like the workspace's raw state, never proxied, and a
+	// refresh (a reassignment: __bench.refresh / grow) still reaches the Graph.
+	const proxiedGraph = $derived(proxiedMode === "deep" ? deepGraph : graph);
 	// svelte-ignore state_referenced_locally
 	let egoTrail = $state<string[]>(initialEgo ? [initialEgo] : []);
 	// svelte-ignore state_referenced_locally
@@ -50,6 +54,8 @@
 	const egoIdx = $derived(egoIndex(graph.nodes, graph.edges));
 	const egoCenter = $derived(egoTrail.at(-1) ?? null);
 	let selectedId = $state<string | null>(null);
+	/** The workspace's type chips (manual filter): __bench.setTypes. */
+	let typesOverride = $state<string[] | null>(null);
 	// svelte-ignore state_referenced_locally
 	let layout = $state<LayoutKind>(initialLayout);
 	// The workspace selects the ?focus= concept in onMount, after the Graph's
@@ -71,6 +77,10 @@
 			selectedId = null;
 		},
 		selected: () => selectedId,
+		/** Toggle type chips like the workspace (null: back to the mode's default set). */
+		setTypes: (types: string[] | null) => {
+			typesOverride = types;
+		},
 		/** A data refresh (the workspace's refresh() after a save): same concepts, a new payload object. */
 		refresh: () => {
 			graph = { ...graph, nodes: [...graph.nodes], edges: [...graph.edges] };
@@ -107,7 +117,7 @@
 	<Graph
 		bind:this={graphRef}
 		graph={proxied ? proxiedGraph : graph}
-		enabledTypes={mode === "all" ? [...ALL_TYPES] : ["domain", "feature", "spec", "story", "task"]}
+		enabledTypes={typesOverride ?? (mode === "all" ? [...ALL_TYPES] : ["domain", "feature", "spec", "story", "task"])}
 		vaultId="bench"
 		filterMode={mode === "all" ? "manual" : "auto"}
 		{selectedId}

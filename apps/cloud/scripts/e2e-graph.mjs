@@ -375,11 +375,18 @@ try {
 	const switched = await settledFresh();
 	const switchedGap = await page.evaluate(minGap);
 	step("switching layouts mid-settle reopens Force on a settled, spread map", switched !== null && switchedGap.discs === cleanGap.discs && switchedGap.gap >= cleanGap.gap * 0.9, `clean ${JSON.stringify(cleanGap)} switched ${JSON.stringify(switchedGap)}`);
-	// The workspace hands Graph reactive state (a proxy postMessage refuses): it must still reach the worker.
-	await page.navigate(`${server.url}/?n=5000&mode=all&proxied=1`);
+	// The workspace's raw graph state: a refresh that adds concepts and links still redraws.
+	await page.navigate(`${server.url}/?n=2000&mode=all&proxied=1`);
+	await settledFresh();
+	const grewFrom = await page.evaluate(`window.__bench.discs().find((d) => d.id === '@c:domain-0')?.R ?? 0`);
+	await page.evaluate(`window.__bench.grow('domain-0', 30)`);
+	const grew = await until(() => page.evaluate(`(() => { const d = window.__bench.discs().find((x) => x.id === '@c:domain-0'); return { R: d?.R ?? 0, settled: ${SVG}?.dataset.settled }; })()`), (v) => v.R > grewFrom && v.settled === "1", 100);
+	step("a refresh of the raw graph (30 new concepts and links) reaches the map", grew !== null, `R ${Math.round(grewFrom)}→${Math.round(grew?.R ?? 0)}`);
+	// Deeply reactive state (a proxy postMessage refuses; the workspace itself passes raw state) must still reach the worker.
+	await page.navigate(`${server.url}/?n=5000&mode=all&proxied=deep`);
 	const proxiedLoad = await settledFresh();
 	const structureFrom = await page.evaluate(`${SVG}?.dataset.structureFrom ?? null`);
-	step("a reactive (proxied) graph's layout structure still comes from the worker", proxiedLoad !== null && structureFrom === "worker", JSON.stringify({ ...proxiedLoad, structureFrom }));
+	step("a deeply reactive graph's layout structure still comes from the worker", proxiedLoad !== null && structureFrom === "worker", JSON.stringify({ ...proxiedLoad, structureFrom }));
 
 	console.log("radial layout: small vault (100 concepts)");
 	await open("n=100&mode=all&layout=radial");

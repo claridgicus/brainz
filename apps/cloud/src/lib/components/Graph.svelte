@@ -635,6 +635,8 @@
 	}
 	/** A LOD pass in the next frame (a hidden fresh mount continuing), sharing the throttle's handle. */
 	function lodNextFrame(): void {
+		// Mid wheel-zoom: wait for the gesture to pause, like every other pass.
+		if (performance.now() < wheelUntil) return scheduleLod();
 		if (lodRaf) return;
 		lodRaf = requestAnimationFrame(() => {
 			lodRaf = 0;
@@ -1398,7 +1400,6 @@
 				return false; // still not cloneable: built on the main thread instead
 			}
 		}
-		svg.dataset["structureFrom"] = "worker";
 		structureFor[want] = graph;
 		structureSeq[want] = job.structure;
 		return true;
@@ -1446,6 +1447,8 @@
 							else if (radialMemo.wedges?.skeleton !== s.skeleton) radialMemo.wedges = { skeleton: s.skeleton, w: s.wedges };
 						}
 						if (s.clusters && clusterMemo?.graph !== graph) clusterMemo = { graph, index: s.clusters };
+						// For the e2e: the layout structure in use came from the worker.
+						svg.dataset["structureFrom"] = "worker";
 						// A render was waiting for it: go on.
 						if (structureWaiting) {
 							structureWaiting = false;
@@ -1642,7 +1645,11 @@
 				expandPolicy,
 				radial ? { minAutoK: RADIAL_MIN_AUTO_K, expandPx: RADIAL_EXPAND_PX, collapsePx: RADIAL_COLLAPSE_PX } : undefined,
 			).filter((c) => {
-				if (local.has(c.id) || performance.now() - t0 < LOCAL_MS_PER_PASS) return true;
+				if (local.has(c.id)) return true;
+				// Queued in the worker: open it when its reply lands (the reply schedules a pass),
+				// not here (one big cluster's run was 50-100ms on a 4-core box).
+				if (memberWorker && memberAsked.has(c.id)) return false;
+				if (performance.now() - t0 < LOCAL_MS_PER_PASS) return true;
 				deferred = true;
 				return false;
 			});
