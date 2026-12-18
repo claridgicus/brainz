@@ -27,6 +27,7 @@
 		type SimulationNodeDatum,
 	} from "d3-force";
 	import type { ConceptTypeEntry, Edge, GraphNode, GraphPayload } from "@brainz/contracts";
+	import { packInputs, transferables, unpackResult } from "$lib/bundle-wire";
 	import { EdgeLayer, type EdgeStroke } from "$lib/edge-gl";
 	import { memberLayout, type MemberLayoutInput, type MemberLayoutJob, type MemberLayoutReply, type StructureJob, type StructureReply, type BundleJob, type BundleReply } from "$lib/member-layout";
 	import { usePrefs } from "$lib/prefs";
@@ -1623,7 +1624,7 @@
 			if (memberWorker) {
 				memberWorker.onmessage = (ev: MessageEvent<MemberLayoutReply | StructureReply | BundleReply>) => {
 					if ("bundle" in ev.data) {
-						const { bundle, res } = ev.data;
+						const { bundle, wire } = ev.data;
 						const p = bundlePending;
 						if (!p || p.token !== bundle) return;
 						bundlePending = null;
@@ -1673,6 +1674,7 @@
 						// One the user is waiting on goes back to the front of the queue.
 						(memberUrgent.has(r.cid) && fastWorker ? fastWorker : memberWorker)?.postMessage({ gen: memberGen, cid: r.cid, input: memberInput(r.cid, memberEdgesOf(r.cid)) } satisfies MemberLayoutJob);
 						return;
+						const res = unpackResult(wire);
 					}
 					local.set(r.cid, toPositions(r));
 					// Its members were at the centre meanwhile: positions moved (bundles, backbone), and
@@ -2549,7 +2551,8 @@
 		if (!bundleHere && startMemberWorker() && memberWorker) {
 			const token = `${cacheKey}#${view.k}#${edgeEls.size}`;
 			try {
-				(fastWorker ?? memberWorker).postMessage({ bundle: token, inputs, opts } satisfies BundleJob);
+				const wire = packInputs(inputs);
+				(fastWorker ?? memberWorker).postMessage({ bundle: token, wire, opts } satisfies BundleJob, transferables(wire));
 				bundlePending = { token, whole, cacheKey, t0 };
 				bundleDirty = false;
 				if (bundleTimer) clearTimeout(bundleTimer);

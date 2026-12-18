@@ -10,7 +10,8 @@
 import type { Edge, GraphNode } from "@brainz/contracts";
 import type { ClusterIndex } from "./graph-lod";
 import type { buildWedges, RadialLayout } from "./graph-radial";
-import type { BundleInput, BundleOptions, BundleResult } from "./graph-bundle";
+import type { BundleOptions } from "./graph-bundle";
+import type { PackedInputs, PackedResult } from "./bundle-wire";
 import { forceCollide, forceLink, forceManyBody, forceSimulation, forceX, forceY, type SimulationLinkDatum, type SimulationNodeDatum } from "d3-force";
 
 export interface MemberLayoutInput {
@@ -119,13 +120,15 @@ export interface StructureReply {
 /** A worker request: bundle a fresh map's first edges (graph-bundle.ts), tagged with its draw's state. */
 export interface BundleJob {
 	bundle: string;
-	inputs: BundleInput[];
+	/** the inputs, packed (bundle-wire.ts: flat arrays, not ~1.5k objects to clone) */
+	wire: PackedInputs;
 	opts: BundleOptions;
 }
 /** Its reply. */
 export interface BundleReply {
 	bundle: string;
-	res: BundleResult;
+	/** the routes, packed (bundle-wire.ts) */
+	wire: PackedResult;
 }
 /** A worker reply: one cluster's layout. */
 export interface MemberLayoutReply {
