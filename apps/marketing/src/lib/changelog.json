@@ -1,6 +1,6 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "aa8166ffb66db9907fbce961cd6089d61e4dc94c",
+  "mchangelog": "b499a725b38426165c07b33ceca5542f7e462ff0",
   "days": [
     {
       "date": "2026-12-18",
@@ -57,6 +57,12 @@
         }
       ],
       "improved": [
+        {
+          "text": "Smooth Force/Radial load, layout switch and pan at 5k concepts",
+          "pr": 38,
+          "breaking": false,
+          "sha": "b499a725b38426165c07b33ceca5542f7e462ff0"
+        },
         {
           "text": "Hold 60fps in every graph view at 5k concepts",
           "pr": 30,
