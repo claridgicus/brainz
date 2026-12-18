@@ -1,10 +1,16 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "42f47908ec1edf9e9a30faed61694f184660ebaa",
+  "mchangelog": "933fe1560810eb7a04ff5735a9e810b30bd891ea",
   "days": [
     {
       "date": "2026-12-18",
       "added": [
+        {
+          "text": "Provision vaults and vault keys with bzs_ service keys",
+          "pr": 34,
+          "breaking": false,
+          "sha": "933fe1560810eb7a04ff5735a9e810b30bd891ea"
+        },
         {
           "text": "Typed concept fields validated against per-type schemas",
           "pr": 31,
