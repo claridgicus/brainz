@@ -708,6 +708,30 @@ try {
 	const gone = await until(() => page.evaluate(`${E} === null`), (v) => v === true);
 	step("Esc returns to the full graph", gone === true);
 
+	console.log("search jump into a far cluster not laid out yet (2000 concepts)");
+	await open("n=2000&layout=force");
+	const farId = await page.evaluate(`(() => { const ds = window.__bench.discs(); const g = window.__bench.graph();
+		const d = [...ds].sort((a, b) => Math.hypot(b.x, b.y) - Math.hypot(a.x, a.y))[0];
+		const dom = d.id.replace('@c:', ''); const m = g.nodes.find((n) => n.id !== dom && g.edges.some((e) => e.from === n.id && e.to === dom));
+		return m?.id ?? dom; })()`);
+	const layoutsBefore = Number((await stats()).workerLayouts ?? 0);
+	await page.evaluate(`window.__bench.select(${JSON.stringify(farId)})`);
+	const farShown = await until(() => page.evaluate(`!!document.querySelector('g.node[data-id="${farId}"]')`), (v) => v === true, 60);
+	await sleep(1200);
+	const farJump = await page.evaluate(`(() => { const svg = ${SVG}; const r = svg.querySelector('g.node[data-id="${farId}"] circle.mark')?.getBoundingClientRect(); const b = svg.getBoundingClientRect();
+		return { layouts: Number(svg.dataset.workerLayouts ?? 0), off: r ? Math.round(Math.hypot(r.x + r.width / 2 - (b.x + b.width / 2), r.y + r.height / 2 - (b.y + b.height / 2))) : null }; })()`);
+	step("a jump into a far cluster opens it from the worker and centres the concept", farShown === true && farJump.layouts > layoutsBefore && farJump.off !== null && farJump.off < 60, JSON.stringify({ far: farId, before: layoutsBefore, ...farJump }));
+
+	console.log("a pan right after a save waits for the new map (2000 concepts)");
+	await open("n=2000&layout=force");
+	const dom2 = await page.evaluate(`window.__bench.graph().nodes.find((n) => n.type === 'domain').id`);
+	await page.evaluate(`(() => { window.__bench.grow(${JSON.stringify(dom2)}, 3); window.__bench.select('grown-1'); })()`);
+	await until(() => page.evaluate(`!!document.querySelector('g.node[data-id="grown-1"]') && ${SVG}.dataset.settled === '1'`), (v) => v === true, 80);
+	await sleep(1500);
+	const saved = await page.evaluate(`(() => { const svg = ${SVG}; const r = svg.querySelector('g.node[data-id="grown-1"] circle.mark')?.getBoundingClientRect(); const b = svg.getBoundingClientRect();
+		return r ? Math.round(Math.hypot(r.x + r.width / 2 - (b.x + b.width / 2), r.y + r.height / 2 - (b.y + b.height / 2))) : null; })()`);
+	step("the saved concept is centred on the new map", saved !== null && saved < 60, `off-centre ${saved}px`);
+
 	step("no uncaught page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
 } finally {
 	await page.close();

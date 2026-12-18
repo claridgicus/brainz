@@ -1546,6 +1546,12 @@
 	const memberAsked = new Map<string, number>();
 	/** Each cluster's internal edges, from the current generation's queueing pass. */
 	let memberEdges = new Map<string, Edge[]>();
+	/** The member-layout generation memberEdges was built for. */
+	let memberEdgesGen = -1;
+	/** A cluster's internal edges for a layout job: the cached list if it is this generation's, else the graph's (read whole). */
+	function memberEdgesOf(cid: string): readonly Edge[] | undefined {
+		return memberEdgesGen === memberGen ? (memberEdges.get(cid) ?? []) : undefined;
+	}
 	/** Per structure kind: the graph the worker was last asked about, and that job's number. */
 	const structureFor: Record<"radial" | "clusters", GraphPayload | null> = { radial: null, clusters: null };
 	const structureSeq: Record<"radial" | "clusters", number> = { radial: 0, clusters: 0 };
@@ -1592,7 +1598,7 @@
 		memberUrgent.add(cid);
 		memberAsked.set(cid, anchorsVersion);
 		try {
-			fastWorker.postMessage({ gen: memberGen, cid, input: memberInput(cid, memberEdges.get(cid)) } satisfies MemberLayoutJob);
+			fastWorker.postMessage({ gen: memberGen, cid, input: memberInput(cid, memberEdgesOf(cid)) } satisfies MemberLayoutJob);
 		} catch {
 			memberUrgent.delete(cid);
 			return false;
@@ -1665,7 +1671,7 @@
 						if (!index.clusters.has(r.cid)) return;
 						memberAsked.set(r.cid, anchorsVersion);
 						// One the user is waiting on goes back to the front of the queue.
-						(memberUrgent.has(r.cid) && fastWorker ? fastWorker : memberWorker)?.postMessage({ gen: memberGen, cid: r.cid, input: memberInput(r.cid, memberEdges.get(r.cid) ?? []) } satisfies MemberLayoutJob);
+						(memberUrgent.has(r.cid) && fastWorker ? fastWorker : memberWorker)?.postMessage({ gen: memberGen, cid: r.cid, input: memberInput(r.cid, memberEdgesOf(r.cid)) } satisfies MemberLayoutJob);
 						return;
 					}
 					local.set(r.cid, toPositions(r));
@@ -1731,6 +1737,7 @@
 			// Each cluster's internal edges, in one pass (in graph order, as the layout reads them).
 			// Kept for re-asks after an anchor moves (no full edge scan per reply).
 			const edgesOf = (memberEdges = new Map<string, Edge[]>());
+			memberEdgesGen = gen;
 			for (const e of graph.edges) {
 				const ca = index.clusterOf.get(e.from);
 				if (!ca || ca !== index.clusterOf.get(e.to)) continue;
@@ -3271,6 +3278,9 @@
 			const h = svg.clientHeight;
 			if (w === size.w && h === size.h) return;
 			size = { w, h };
+			// The edge canvas is sized in its draw: redraw it at the new size (a panel opening
+			// or closing resizes the graph without a pan or zoom to do it).
+			scheduleEdges(false);
 			if (centerHold !== null) centreOn(centerHold);
 		});
 		resizeObserver.observe(svg);
