@@ -83,23 +83,17 @@ function atomRegexTest(src: string): CharTest {
   } catch {
     throw new SafePatternError(`invalid atom ${src}`);
   }
-  // Memoized per code point: the regex runs at most once per distinct
-  // character, so the matcher's inner loop is a table lookup.
+  // ASCII answers are memoized in a fixed 128-entry table, so the common
+  // case is a lookup. Other code points always run the (quantifier-free)
+  // atom regex: a per-character cache there would grow with the input
+  // (memory shared by every vault in the isolate), so there is none.
   const ascii = new Int8Array(128).fill(-1);
-  const other = new Map<number, boolean>();
   return (cp) => {
-    if (cp < 128) {
-      const hit = ascii[cp]!;
-      if (hit >= 0) return hit === 1;
-      const ok = re.test(String.fromCodePoint(cp));
-      ascii[cp] = ok ? 1 : 0;
-      return ok;
-    }
-    let ok = other.get(cp);
-    if (ok === undefined) {
-      ok = re.test(String.fromCodePoint(cp));
-      other.set(cp, ok);
-    }
+    if (cp >= 128) return re.test(String.fromCodePoint(cp));
+    const hit = ascii[cp]!;
+    if (hit >= 0) return hit === 1;
+    const ok = re.test(String.fromCodePoint(cp));
+    ascii[cp] = ok ? 1 : 0;
     return ok;
   };
 }
@@ -377,6 +371,7 @@ function run(prog: readonly Inst[], input: string): { matched: boolean; steps: n
   let ncount = 0;
   // Generation marks: a pc is on the list being built for step `gen` iff seen[pc] === gen.
   const seen = new Int32Array(size).fill(-1);
+  const seenAtoms = new Map<CharTest, boolean>();
   const stack = new Int32Array(size + 1);
   let gen = 0;
 
@@ -431,11 +426,24 @@ function run(prog: readonly Inst[], input: string): { matched: boolean; steps: n
     gen++;
     ncount = 0;
     const cp = cps[i]!;
+    // Every thread tests the same character, and a counted repeat shares one
+    // atom: answer each distinct atom once per position (bounded by the
+    // pattern's atoms, cleared every step).
+    if (cp >= 128) seenAtoms.clear();
     for (let k = 0; k < ccount; k++) {
       const pc = clist[k]!;
       const inst = prog[pc] as { op: "char"; test: CharTest };
       steps++;
-      if (inst.test(cp)) {
+      let ok: boolean | undefined;
+      if (cp < 128) ok = inst.test(cp);
+      else {
+        ok = seenAtoms.get(inst.test);
+        if (ok === undefined) {
+          ok = inst.test(cp);
+          seenAtoms.set(inst.test, ok);
+        }
+      }
+      if (ok) {
         ncount = add(nlist, ncount, pc + 1, i + 1);
         if (matched) return { matched, steps };
       }

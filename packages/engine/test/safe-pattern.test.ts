@@ -88,6 +88,16 @@ describe("compileSafePattern", () => {
     expect(() => compileSafePattern(`\\p{L}{${MAX_PATTERN_PROGRAM}}x`)).toThrow(/too complex/);
   });
 
+  it("answers class tests over many distinct non-ASCII characters like RegExp", () => {
+    // Non-ASCII answers are not cached (a cache would grow with hostile input).
+    const source = "^\\D*\\p{L}\\D*$";
+    const re = new RegExp(source, "u");
+    const safe = compileSafePattern(source);
+    let input = "";
+    for (let cp = 0x4e00; cp < 0x4e00 + 2_000; cp++) input += String.fromCodePoint(cp);
+    for (const v of [input, `${input}1`, "1", "1é1", "١٢٣"]) expect(safe.test(v), v.slice(0, 8)).toBe(re.test(v));
+  });
+
   it("compiles nested zero-width repetitions without hanging", () => {
     // Repeated empty groups collapse to nothing (it matches anything).
     const empty = compileSafePattern("((((){1000}){1000}){1000}){1000}");
