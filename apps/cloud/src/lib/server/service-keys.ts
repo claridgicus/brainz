@@ -18,10 +18,12 @@
  * - Every authenticated call writes one `service_key_event` row (the audit
  *   log) BEFORE it runs, then the rolling-hour count of those rows is the
  *   per-key rate limit (insert-then-count, so concurrent calls can't overshoot).
+ *   Calls refused with a 429 (`rate_limited`) don't count, so a client that
+ *   keeps retrying is let back in once its allowed calls leave the window.
  */
 import type { RequestEvent } from "@sveltejs/kit";
 import { serviceKeyScopeSchema, type ServiceKeyScope } from "@brainz/contracts";
-import { and, count, eq, gt, isNotNull, isNull } from "drizzle-orm";
+import { and, count, eq, gt, isNotNull, isNull, ne } from "drizzle-orm";
 import { hashApiKey, parseBearer } from "./api-keys";
 import { guarded, HttpError, requirePlatform } from "./api-util";
 import { createDb, schema } from "./db";
@@ -198,6 +200,9 @@ export function serviceRoute(
         and(
           eq(schema.serviceKeyEvent.serviceKeyId, key.id),
           gt(schema.serviceKeyEvent.createdAt, new Date(now.getTime() - RATE_WINDOW_MS)),
+          // A refused retry must not extend the lockout (this call's own row is
+          // still "pending", so it counts).
+          ne(schema.serviceKeyEvent.outcome, "rate_limited"),
         ),
       );
     const limit = serviceKeyRateLimitFromEnv(env);
