@@ -222,9 +222,11 @@
 	 * removing them all at once, and the style recalc after it, was a 60-150ms task).
 	 */
 	const REMOVE_PER_PASS = 100;
+	/** During a view animation, at most one LOD pass per this many ms (see scheduleLod). */
+	const LOD_ANIM_MS = 150;
 	/** In a zoom's motion, the screen-px units are rewritten only past this drift (see applyView). */
 	const MOTION_UNITS_DRIFT = Math.log(16);
-	/** Units a pass on a shown map mounts (half a hidden fresh mount's: a jump's mount spreads over more frames). */
+	/** Units a pass on a shown map mounts (less than a hidden fresh mount: a jump spreads its mount over more frames). */
 	const MOUNT_SHOWN_BUDGET = 90;
 	/** The longest a render waits for the worker's layout structure (see awaitStructure). */
 	const STRUCTURE_WAIT_MS = 3000;
@@ -825,10 +827,11 @@
 		const wait = Math.max(0, lastLod + throttle - now, wheelUntil - now);
 		lodTimer = setTimeout(() => {
 			lodTimer = null;
-			// A view animation (a jump, a centring) runs no passes: their render sets show for
-			// a few frames of a 380ms glide, and each re-aggregated the vault's edges (a far
-			// jump's long tasks). The pass waits for it to end (or be cancelled), never dropped.
-			if (animating) {
+			// A view animation (a jump, a centring) runs at most one pass per LOD_ANIM_MS: the
+			// clicked or searched cluster opens during the glide (as fast as before), but its
+			// render sets don't re-aggregate the vault's edges every 100ms (a far jump's long
+			// tasks). A pass held back waits (it is never dropped).
+			if (animating && performance.now() - lastLod < LOD_ANIM_MS) {
 				lodTimer = setTimeout(() => {
 					lodTimer = null;
 					scheduleLod();
@@ -847,8 +850,8 @@
 	}
 	/** A LOD pass in the next frame (a hidden fresh mount continuing), sharing the throttle's handle. */
 	function lodNextFrame(): void {
-		// Mid wheel-zoom or view animation: wait for it to end, like every other pass.
-		if (animating || performance.now() < wheelUntil) return scheduleLod();
+		// Mid wheel-zoom, or a view animation's pass too soon: wait, like every other pass.
+		if ((animating && performance.now() - lastLod < LOD_ANIM_MS) || performance.now() < wheelUntil) return scheduleLod();
 		if (lodRaf) return;
 		lodRaf = requestAnimationFrame(() => {
 			lodRaf = 0;
@@ -1602,6 +1605,12 @@
 	let memberWorker: Worker | null | undefined;
 	/** The worker for structure and first-bundle jobs (see startMemberWorker). */
 	let fastWorker: Worker | null = null;
+	/**
+	 * A third worker for the clusters the user is waiting on (askNow): right after a load the
+	 * fast worker is still busy with the layouts' structure and bundles, and a jump queued
+	 * behind them expanded 2-3x later than one laid out inline. Falls back to the fast one.
+	 */
+	let urgentWorker: Worker | null = null;
 	/** The layout generation the worker's jobs belong to (bumped whenever `local` is cleared). */
 	let memberGen = 0;
 	/** The generation whose jobs are queued. */
@@ -1658,12 +1667,13 @@
 	const memberUrgent = new Set<string>();
 	/** Ask the fast worker to lay this cluster out next; false when there is none (lay it out here). */
 	function askNow(cid: string): boolean {
-		if (!fastWorker || !index.clusters.has(cid)) return false;
+		const worker = urgentWorker ?? fastWorker;
+		if (!worker || !index.clusters.has(cid)) return false;
 		if (memberUrgent.has(cid)) return true;
 		memberUrgent.add(cid);
 		memberAsked.set(cid, anchorsVersion);
 		try {
-			fastWorker.postMessage({ gen: memberGen, cid, input: memberInput(cid, memberEdgesOf(cid)) } satisfies MemberLayoutJob);
+			worker.postMessage({ gen: memberGen, cid, input: memberInput(cid, memberEdgesOf(cid)) } satisfies MemberLayoutJob);
 		} catch {
 			memberUrgent.delete(cid);
 			return false;
@@ -1737,7 +1747,7 @@
 						if (!index.clusters.has(r.cid)) return;
 						memberAsked.set(r.cid, anchorsVersion);
 						// One the user is waiting on goes back to the front of the queue.
-						(memberUrgent.has(r.cid) && fastWorker ? fastWorker : memberWorker)?.postMessage({ gen: memberGen, cid: r.cid, input: memberInput(r.cid, memberEdgesOf(r.cid)) } satisfies MemberLayoutJob);
+						(memberUrgent.has(r.cid) ? (urgentWorker ?? fastWorker ?? memberWorker) : memberWorker)?.postMessage({ gen: memberGen, cid: r.cid, input: memberInput(r.cid, memberEdgesOf(r.cid)) } satisfies MemberLayoutJob);
 						return;
 					}
 					local.set(r.cid, toPositions(r));
@@ -1749,8 +1759,14 @@
 					}
 					// For the e2e: member layouts the worker delivered.
 					svg.dataset["workerLayouts"] = String(Number(svg.dataset["workerLayouts"] ?? 0) + 1);
-					// A cluster the LOD pass deferred for want of its layout can open now.
-					if (mode === "tree") scheduleLod();
+					// A cluster the LOD pass deferred for want of its layout can open now; one the user
+					// is waiting on (a jump, a click-open) in the very next frame, mid-glide or not.
+					if (mode === "tree") {
+						if (memberUrgent.delete(r.cid)) {
+							lastLod = -Infinity;
+							lodNextFrame();
+						} else scheduleLod();
+					}
 				};
 				memberWorker.onerror = () => {
 					memberWorker?.terminate();
@@ -1783,6 +1799,21 @@
 					};
 				} catch {
 					fastWorker = null;
+				}
+				try {
+					urgentWorker = new Worker(new URL("../member-layout.worker.ts", import.meta.url), { type: "module" });
+					urgentWorker.onmessage = memberWorker.onmessage;
+					urgentWorker.onerror = () => {
+						urgentWorker?.terminate();
+						urgentWorker = null;
+						// Its clusters go to the fast worker (or here) when next asked.
+						memberUrgent.clear();
+						provisional.clear();
+						posVersion++;
+						scheduleLod();
+					};
+				} catch {
+					urgentWorker = null;
 				}
 			}
 		}
@@ -2203,6 +2234,19 @@
 		svg.dataset["mode"] = mode;
 		svg.dataset["layout"] = radial ? "radial" : "force";
 		svg.classList.toggle("radial", radial);
+		// The GPU edge layer draws the force layout's edges (~1k bundled paths: its pans and
+		// zooms were the SVG repaint cost); Radial's ~250 chords paint in the SVG as before
+		// (a third full-screen layer cost more than it saved there: 50ms pan frames).
+		const gl = edgeLayer !== null && !radial;
+		if (svg.classList.contains("gl-edges") !== gl) {
+			svg.classList.toggle("gl-edges", gl);
+			edgeCanvas.style.display = gl ? "" : "none";
+			// What the edges are drawn over sits under the canvas only while the canvas draws
+			// them; otherwise back at the bottom of the main SVG (one layer, as without the GPU).
+			if (gl && underViewport) underViewport.append(backG, hullsG);
+			else viewport.prepend(backG, hullsG);
+			if (gl) scheduleEdges(true);
+		}
 		if (radial) radialScreenUnits();
 		svg.dataset["rendered"] = String(nodeEls.size);
 		svg.dataset["bubbles"] = String(bubbleEls.size);
@@ -2234,19 +2278,6 @@
 			const h = svgH();
 			let best: Unit | null = null;
 			let bestD = Infinity;
-		// The GPU edge layer draws the force layout's edges (~1k bundled paths: its pans and
-		// zooms were the SVG repaint cost); Radial's ~250 chords paint in the SVG as before
-		// (a third full-screen layer cost more than it saved there: 50ms pan frames).
-		const gl = edgeLayer !== null && !radial;
-		if (svg.classList.contains("gl-edges") !== gl) {
-			svg.classList.toggle("gl-edges", gl);
-			edgeCanvas.style.display = gl ? "" : "none";
-			// What the edges are drawn over sits under the canvas only while the canvas draws
-			// them; otherwise back at the bottom of the main SVG (one layer, as without the GPU).
-			if (gl && underViewport) underViewport.append(backG, hullsG);
-			else viewport.prepend(backG, hullsG);
-			if (gl) scheduleEdges(true);
-		}
 			for (const u of units.values()) {
 				if (u.size < 2 || local.has(u.id)) continue;
 				const sx = (u.x ?? 0) * view.k + view.x - w / 2;
@@ -3172,6 +3203,10 @@
 		const k = expandScaleFor(u.R, view.k);
 		manualOpen.set(cid, k);
 		animateView(rect.width / 2 - (u.x ?? 0) * k, rect.height / 2 - (u.y ?? 0) * k, k);
+		// Its pass goes in the next frame, not after the glide's throttle: it asks for the
+		// cluster's layout (when not cached) and opens it as soon as that can be.
+		lastLod = -Infinity;
+		lodNextFrame();
 	}
 
 	// ------------------------------------------------------------ pan + zoom
@@ -3476,6 +3511,8 @@
 			memberWorker = null;
 			fastWorker?.terminate();
 			fastWorker = null;
+			urgentWorker?.terminate();
+			urgentWorker = null;
 			// A settle in flight or an idle prewarm must not outlive the graph.
 			settleToken++;
 			if (prewarmHandle && typeof cancelIdleCallback === "function") cancelIdleCallback(prewarmHandle);
