@@ -375,6 +375,20 @@ try {
 	const switched = await settledFresh();
 	const switchedGap = await page.evaluate(minGap);
 	step("switching layouts mid-settle reopens Force on a settled, spread map", switched !== null && switchedGap.discs === cleanGap.discs && switchedGap.gap >= cleanGap.gap * 0.9, `clean ${JSON.stringify(cleanGap)} switched ${JSON.stringify(switchedGap)}`);
+	// Quick switches (Force → Radial → Force → Radial → Force, 40ms apart) end on exactly the clean load's map.
+	await page.navigate(`${server.url}/?n=5000&mode=all&proxied=1`);
+	await settledFresh();
+	const discAt = `Object.fromEntries(window.__bench.discs().map((d) => [d.id, [Math.round(d.x), Math.round(d.y)]]))`;
+	const cleanMap = await page.evaluate(discAt);
+	await page.navigate(`${server.url}/?n=5000&mode=all&proxied=1`);
+	for (const l of ["radial", "force", "radial", "force"]) {
+		await page.evaluate(`window.__bench.setLayout(${JSON.stringify(l)})`);
+		await sleep(40);
+	}
+	await settledFresh();
+	const quickMap = await page.evaluate(discAt);
+	const quickMoved = Object.keys(cleanMap).filter((k) => !quickMap[k] || Math.hypot(quickMap[k][0] - cleanMap[k][0], quickMap[k][1] - cleanMap[k][1]) > 1);
+	step("quick layout switches (40ms apart) settle on the same map as a clean load", Object.keys(cleanMap).length > 0 && quickMoved.length === 0, `${quickMoved.length} of ${Object.keys(cleanMap).length} discs differ`);
 	// The workspace's raw graph state: a refresh that adds concepts and links still redraws.
 	await page.navigate(`${server.url}/?n=2000&mode=all&proxied=1`);
 	await settledFresh();

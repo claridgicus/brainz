@@ -820,7 +820,10 @@
 		else buildTree();
 		clearDom();
 		if (radial) drawBackdrop();
-		lodPass();
+		// A fresh map is hidden: its first pass goes in the next frame, so the rebuild and the
+		// first mount are two tasks, not one (a layout switch was one ~55ms task here).
+		if (freshMount) lodNextFrame();
+		else lodPass();
 		prewarmOtherLayout();
 	}
 
@@ -1001,13 +1004,15 @@
 		sim = null;
 		simNodeList = [];
 		const cached = loadLayout();
-		const prev = units;
 		// The last build's settle was superseded before it finished: its discs are only
-		// part-way spread, so this build settles them again in full.
+		// part-way spread, and where they'd end would depend on when it was cut. Start again
+		// from where a clean load starts (the cached map, else the seeds), so it settles to
+		// the same arrangement as a clean load.
 		const resume = !unitsSettled;
+		const prev = resume ? new Map<string, Unit>() : units;
 		// Back from Radial (whose units are its wedges): the force map as it was left, so a
 		// layout switch reopens it settled instead of settling it again.
-		const memo = forceUnits;
+		const memo = resume ? new Map<string, Unit>() : forceUnits;
 		const list = [...index.clusters.values()];
 		const radii = list.map((c) => clusterFootprint(c.members.map((m) => nodeCR.get(m) ?? 20)));
 		const seeds = spiralSeed(radii);
@@ -1063,7 +1068,7 @@
 					.iterations(3),
 			)
 			// A map restored from the cache only needs a short, gentle settle.
-			.alpha(fresh > unitList.length / 2 || resume ? 1 : 0.15)
+			.alpha(fresh > unitList.length / 2 ? 1 : 0.15)
 			.alphaDecay(0.03)
 			.stop();
 		// Settle synchronously: a few hundred discs settle in a few ms, so the map
@@ -1449,11 +1454,15 @@
 						if (s.clusters && clusterMemo?.graph !== graph) clusterMemo = { graph, index: s.clusters };
 						// For the e2e: the layout structure in use came from the worker.
 						svg.dataset["structureFrom"] = "worker";
-						// A render was waiting for it: go on.
+						// A render was waiting for it: go on, in the next frame (receiving the reply,
+						// a structured clone of the whole layout, is a task of its own).
 						if (structureWaiting) {
-							structureWaiting = false;
 							if (structureTimer) clearTimeout(structureTimer);
-							renderGraph();
+							structureTimer = null;
+							requestAnimationFrame(() => {
+								structureWaiting = false;
+								renderGraph();
+							});
 						}
 						return;
 					}
@@ -1646,9 +1655,15 @@
 				radial ? { minAutoK: RADIAL_MIN_AUTO_K, expandPx: RADIAL_EXPAND_PX, collapsePx: RADIAL_COLLAPSE_PX } : undefined,
 			).filter((c) => {
 				if (local.has(c.id)) return true;
-				// Queued in the worker: open it when its reply lands (the reply schedules a pass),
-				// not here (one big cluster's run was 50-100ms on a 4-core box).
-				if (memberWorker && memberAsked.has(c.id)) return false;
+				// Queued in the worker: a cluster that only opens because it scrolled or zoomed into
+				// view waits for its reply (the reply schedules a pass; one big cluster's run was
+				// 50-100ms on a 4-core box). One the user targeted (clicked open, or holding the
+				// selected or centred concept) is laid out here now, as before.
+				const targeted =
+					manualOpen.has(c.id) ||
+					(selectedId !== null && selectedId !== undefined && index.clusterOf.get(selectedId) === c.id) ||
+					(centerHold !== null && index.clusterOf.get(centerHold) === c.id);
+				if (memberWorker && memberAsked.has(c.id) && !targeted) return false;
 				if (performance.now() - t0 < LOCAL_MS_PER_PASS) return true;
 				deferred = true;
 				return false;
@@ -2284,7 +2299,9 @@
 		setScreenUnits();
 		const opts = { gap: 3.2 / view.k, arrowSize: 6 / view.k, trunkWidth: 18 / view.k, tiePad: 3.5 / view.k, backbone };
 		// A fresh map's first bundle (~30ms of routing at 5k) is computed in the worker.
-		if (bundleViaWorker && !bundleHere && startMemberWorker() && memberWorker) {
+		// Every bundle goes to the worker when there is one (a re-bundle mid zoomed-pan was
+		// ~60ms of routing at 5k on a 4-core box); the edges keep their routes until it lands.
+		if (!bundleHere && startMemberWorker() && memberWorker) {
 			const token = `${cacheKey}#${view.k}#${edgeEls.size}`;
 			try {
 				(fastWorker ?? memberWorker).postMessage({ bundle: token, inputs, opts } satisfies BundleJob);
