@@ -747,6 +747,8 @@
 	function edgesFrame(): void {
 		edgeRaf = 0;
 		if (!edgeLayer || radial) return;
+		// Hidden with the map (a fresh mount), shown with it: before any draw below.
+		edgeCanvas.style.visibility = viewport.style.visibility;
 		// An LOD pass just ran in this frame (it is the frame's heavy task): re-read the paths
 		// in the next one, so the two never add up to one long task. The draw still goes now.
 		if (edgesDirty && performance.now() - lodRanAt < 8) {
@@ -754,8 +756,6 @@
 			edgeRaf = requestAnimationFrame(edgesFrame);
 			return;
 		}
-		// Hidden with the map (a fresh mount), shown with it.
-		edgeCanvas.style.visibility = viewport.style.visibility;
 		// A hidden map (mounting over several frames, its routes landing) isn't drawn: only
 		// its new paths are tessellated, within the frame budget, and it syncs once it shows.
 		if (edgesDirty && viewport.style.visibility === "hidden") {
