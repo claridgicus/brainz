@@ -125,7 +125,8 @@ describe("typed concept schemas", () => {
     await vault.upsertConcept({ title: "Note", body: "text", fields: { score: 3 } });
     const { markdown } = await vault.context({ ids: ["note"] });
     expect(markdown).toContain('Fields (data):\n\n```json\n{"score":3}\n```');
-    await vault.createTask({ title: "Ship it", body: "do it", fields: { points: 2 } });
+    const created = await vault.createTask({ title: "Ship it", body: "do [[note]]", fields: { points: 2 } });
+    expect(created.ok).toBe(true);
     const taken = await vault.takeTask({ id: "ship-it" });
     expect(taken.context.markdown).toContain('{"points":2}');
   });
