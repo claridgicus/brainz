@@ -1,6 +1,6 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "933fe1560810eb7a04ff5735a9e810b30bd891ea",
+  "mchangelog": "77b38d90de79b1ead4ec6615d40e59e5e4daaddf",
   "days": [
     {
       "date": "2026-12-18",
@@ -37,6 +37,12 @@
         }
       ],
       "fixed": [
+        {
+          "text": "Match type-schema patterns in linear time",
+          "pr": 39,
+          "breaking": false,
+          "sha": "77b38d90de79b1ead4ec6615d40e59e5e4daaddf"
+        },
         {
           "text": "Run the demo stack on a pinned Node 26 image with CA certs",
           "pr": 36,
