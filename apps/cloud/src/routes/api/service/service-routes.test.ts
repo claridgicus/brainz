@@ -12,7 +12,7 @@
  *   account's service vaults.
  */
 import type { RequestEvent } from "@sveltejs/kit";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   serviceKeyCreateResponseSchema,
   serviceKeyEventListResponseSchema,
@@ -27,6 +27,7 @@ import { fakeD1, seedOwner } from "$lib/server/fake-d1.testutil";
 import * as accountKeys from "../account/service-keys/+server";
 import * as accountKey from "../account/service-keys/[keyId]/+server";
 import * as accountKeyEvents from "../account/service-keys/[keyId]/events/+server";
+import * as sessionKey from "../keys/[keyId]/+server";
 import * as keySelf from "../keys/self/+server";
 import * as vaultConcepts from "../vaults/[vaultId]/concepts/+server";
 import * as vaultKeysSession from "../vaults/[vaultId]/keys/+server";
@@ -233,6 +234,38 @@ describe("service vaults", () => {
     expect((await call(vaults.GET, { bearer: other.key })).status).toBe(200);
   });
 
+  describe("with a clock", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("a client that keeps retrying after a 429 recovers once the window passes", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const t0 = new Date("2026-12-18T00:00:00.000Z").getTime();
+      const minute = 60_000;
+      vi.setSystemTime(t0);
+      env.SERVICE_KEY_RATE_LIMIT = "2";
+      const sk = await mintServiceKey("u1");
+      expect((await call(vaults.GET, { bearer: sk.key })).status).toBe(200);
+      expect((await call(vaults.GET, { bearer: sk.key })).status).toBe(200);
+      // Retrying every 10 minutes through the hour: every one is refused...
+      for (let t = 10; t <= 50; t += 10) {
+        vi.setSystemTime(t0 + t * minute);
+        expect((await call(vaults.GET, { bearer: sk.key })).status).toBe(429);
+      }
+      // ...but the refusals don't count, so once the two allowed calls leave
+      // the window the client is let back in.
+      vi.setSystemTime(t0 + 61 * minute);
+      expect((await call(vaults.GET, { bearer: sk.key })).status).toBe(200);
+      expect(rows(`SELECT outcome FROM service_key_event ORDER BY created_at`).map((r) => r.outcome)).toEqual([
+        "ok",
+        "ok",
+        ...Array(5).fill("rate_limited"),
+        "ok",
+      ]);
+    });
+  });
+
   it("service caps are counted apart from personal vaults", async () => {
     env.SERVICE_MAX_VAULTS_PER_USER = "2";
     env.MAX_VAULTS_PER_USER = "1"; // u1 is already at the personal cap
@@ -266,6 +299,35 @@ describe("vault-scoped keys minted by a service key", () => {
     expect((await call(key.DELETE, { bearer: sk.key, method: "DELETE", params: { vaultId: "personal", keyId: viewer.id } })).status).toBe(404);
     expect((await call(key.DELETE, { bearer: sk.key, method: "DELETE", params: { vaultId: v.id, keyId: viewer.id } })).status).toBe(204);
     expect((await call(keySelf.GET, { bearer: viewer.key })).status).toBe(401);
+  });
+
+  it("a service key revokes only keys it minted, never a dashboard key", async () => {
+    const sk = await mintServiceKey("u1");
+    const sibling = await mintServiceKey("u1");
+    const v = serviceVaultSchema.parse((await createServiceVault(sk.key, { name: "Store" })).body);
+    // The owner makes a key for the service vault in the dashboard (session).
+    const dash = await call(vaultKeysSession.POST, { user: "u1", method: "POST", params: { vaultId: v.id }, body: { name: "mine" } });
+    expect(dash.status).toBe(201);
+    const dashKey = dash.body as { id: string; key: string };
+    const mine = await mintVaultKey(sk.key, v.id, "editor");
+
+    for (const bearer of [sk.key, sibling.key]) {
+      const res = await call(key.DELETE, { bearer, method: "DELETE", params: { vaultId: v.id, keyId: dashKey.id } });
+      expect(res.status).toBe(403);
+      expect(String(res.body?.error)).toContain("only revoke keys it minted");
+    }
+    // Another service key of the same account can't revoke it either.
+    expect((await call(key.DELETE, { bearer: sibling.key, method: "DELETE", params: { vaultId: v.id, keyId: mine.id } })).status).toBe(403);
+    expect((await call(keySelf.GET, { bearer: dashKey.key })).body).toMatchObject({ vaultId: v.id });
+    expect((await call(keySelf.GET, { bearer: mine.key })).body).toMatchObject({ vaultId: v.id });
+
+    // The minting service key can; the owner's session revokes the dashboard key.
+    expect((await call(key.DELETE, { bearer: sk.key, method: "DELETE", params: { vaultId: v.id, keyId: mine.id } })).status).toBe(204);
+    expect((await call(sessionKey.DELETE, { user: "u1", method: "DELETE", params: { keyId: dashKey.id } })).status).toBe(204);
+    expect(rows(`SELECT id FROM api_key WHERE vault_id = ?`, v.id)).toEqual([]);
+    const refused = rows(`SELECT outcome, status, api_key_id FROM service_key_event WHERE action = 'keys.revoke' AND status = 403`);
+    expect(refused).toHaveLength(3);
+    expect(refused.every((r) => r.outcome === "denied")).toBe(true);
   });
 
   it("a vault-scoped key can't touch another vault, and a viewer key can't write", async () => {
