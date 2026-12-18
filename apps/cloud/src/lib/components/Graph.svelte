@@ -216,6 +216,12 @@
 	const LOD_THROTTLE_MS = 100;
 	/** Units a hidden fresh map mounts per frame (see mountAllowed). */
 	const MOUNT_FRESH_BUDGET = 180;
+	/**
+	 * Clustered layout: at most this many elements removed per LOD pass, the rest next
+	 * frame (a far jump swaps the overview's bubbles and edges for a cluster's nodes:
+	 * removing them all at once, and the style recalc after it, was a 60-150ms task).
+	 */
+	const REMOVE_PER_PASS = 100;
 	/** The longest a render waits for the worker's layout structure (see awaitStructure). */
 	const STRUCTURE_WAIT_MS = 3000;
 	/** The longest a bundle waits for the worker before it is routed here (see bundleLost). */
@@ -350,6 +356,16 @@
 		return !hot && !structureWaiting && !freshMount && !mountIncomplete && !bundlePending && routeQueue.size === 0;
 	}
 	/** Can reconcile create an element of this weight this pass? (Spends the budget.) */
+	/** Per LOD pass, elements it may still remove (see REMOVE_PER_PASS). */
+	let removeBudget = Infinity;
+	function removeAllowed(): boolean {
+		if (removeBudget <= 0) {
+			mountIncomplete = true;
+			return false;
+		}
+		removeBudget--;
+		return true;
+	}
 	function mountAllowed(weight: number): boolean {
 		if (mountBudget < weight) {
 			mountIncomplete = true;
@@ -725,6 +741,13 @@
 	function edgesFrame(): void {
 		edgeRaf = 0;
 		if (!edgeLayer) return;
+		// An LOD pass just ran in this frame (it is the frame's heavy task): re-read the paths
+		// in the next one, so the two never add up to one long task. The draw still goes now.
+		if (edgesDirty && performance.now() - lodRanAt < 8) {
+			edgeLayer.draw(view, svgW(), svgH(), Math.min(2, window.devicePixelRatio || 1));
+			edgeRaf = requestAnimationFrame(edgesFrame);
+			return;
+		}
 		// Hidden with the map (a fresh mount), shown with it.
 		edgeCanvas.style.visibility = viewport.style.visibility;
 		// A hidden map (mounting over several frames, its routes landing) isn't drawn: only
@@ -749,6 +772,11 @@
 
 	function applyView(): void {
 		viewport.setAttribute("transform", `translate(${view.x},${view.y}) scale(${view.k})`);
+		// In motion, the screen-px units follow only a 2x drift (see scheduleScreenUnits).
+		if (unitsK > 0 && Math.abs(Math.log(view.k / unitsK)) > Math.LN2) {
+			applyScreenUnits();
+			if (radial) radialScreenUnits(true);
+		}
 		underViewport?.setAttribute("transform", `translate(${view.x},${view.y}) scale(${view.k})`);
 		scheduleEdges(false);
 		svg.classList.toggle("labels-hidden", view.k < 0.45);
@@ -780,6 +808,16 @@
 		const wait = Math.max(0, lastLod + throttle - now, wheelUntil - now);
 		lodTimer = setTimeout(() => {
 			lodTimer = null;
+			// A view animation (a jump, a centring) runs no passes: their render sets show for
+			// a few frames of a 380ms glide, and each re-aggregated the vault's edges (a far
+			// jump's long tasks). The pass waits for it to end (or be cancelled), never dropped.
+			if (animating) {
+				lodTimer = setTimeout(() => {
+					lodTimer = null;
+					scheduleLod();
+				}, 50);
+				return;
+			}
 			// The wheel moved again while waiting: wait for it to settle.
 			if (performance.now() < wheelUntil) return scheduleLod();
 			if (lodRaf) cancelAnimationFrame(lodRaf);
@@ -792,8 +830,8 @@
 	}
 	/** A LOD pass in the next frame (a hidden fresh mount continuing), sharing the throttle's handle. */
 	function lodNextFrame(): void {
-		// Mid wheel-zoom: wait for the gesture to pause, like every other pass.
-		if (performance.now() < wheelUntil) return scheduleLod();
+		// Mid wheel-zoom or view animation: wait for it to end, like every other pass.
+		if (animating || performance.now() < wheelUntil) return scheduleLod();
 		if (lodRaf) return;
 		lodRaf = requestAnimationFrame(() => {
 			lodRaf = 0;
@@ -1047,6 +1085,8 @@
 	}
 
 	function clearDom(): void {
+		// A new map's ring room: --r1s is worked out afresh.
+		r1sK = 0;
 		posVersion++;
 		routeQueue = new Map();
 		bundlePending = null;
@@ -1474,13 +1514,20 @@
 		backG.dataset["rings"] = String(rl.ringRadii.length - 1);
 	}
 
+	/** The zoom --r1s was last written for. */
+	let r1sK = 0;
 	/** Radial chrome sized in screen px: the vault tile and sector labels hold their size as you zoom out. */
-	function radialScreenUnits(): void {
+	function radialScreenUnits(now = false): void {
 		if (!vaultEl) return;
 		vaultEl.setAttribute("transform", `scale(${Math.max(1, 1 / view.k)})`);
-		// Domain marks keep a readable screen size far out, as far as ring 1 has room.
-		const room = rl ? (rl.ringArc[1] ?? 0) * 0.42 / 14 : 1;
-		viewport.style.setProperty("--r1s", String(Math.max(1, Math.min(RING1_MIN_PX / (14 * view.k), room))));
+		// Domain marks keep a readable screen size far out, as far as ring 1 has room. Like
+		// --sw, a write restyles the whole graph: written in its own frame at rest (see
+		// scheduleScreenUnits), or here when that frame asks (`now`) or on a first build.
+		if (r1sK !== view.k && (now || r1sK === 0)) {
+			r1sK = view.k;
+			const room = rl ? (rl.ringArc[1] ?? 0) * 0.42 / 14 : 1;
+			viewport.style.setProperty("--r1s", String(Math.max(1, Math.min(RING1_MIN_PX / (14 * view.k), room))));
+		}
 		for (const l of sectorLabels) l.el.style.display = l.arc * view.k >= l.w * 0.8 ? "" : "none";
 		for (const r of ringEls) r.el.classList.toggle("solid", r.r * view.k > RING_DASH_MAX_PX);
 	}
@@ -1627,6 +1674,7 @@
 						const { bundle, wire } = ev.data;
 						const p = bundlePending;
 						if (!p || p.token !== bundle) return;
+						const res = unpackResult(wire);
 						bundlePending = null;
 						if (bundleTimer) clearTimeout(bundleTimer);
 						bundleTimer = null;
@@ -1674,7 +1722,6 @@
 						// One the user is waiting on goes back to the front of the queue.
 						(memberUrgent.has(r.cid) && fastWorker ? fastWorker : memberWorker)?.postMessage({ gen: memberGen, cid: r.cid, input: memberInput(r.cid, memberEdgesOf(r.cid)) } satisfies MemberLayoutJob);
 						return;
-						const res = unpackResult(wire);
 					}
 					local.set(r.cid, toPositions(r));
 					// Its members were at the centre meanwhile: positions moved (bundles, backbone), and
@@ -1801,17 +1848,37 @@
 	 *  - Edges map their endpoints to whatever represents them (node, bubble or
 	 *    an off-screen ghost) and aggregate duplicates with a weight.
 	 */
+	/** Per edge list: each edge's key as a bubble-to-bubble aggregate of its two clusters ("" if none). */
+	let pairKeyCache: { list: readonly Edge[]; index: unknown; keys: string[] } | null = null;
+	function bubblePairKeys(list: readonly Edge[]): string[] {
+		if (pairKeyCache?.list === list && pairKeyCache.index === index) return pairKeyCache.keys;
+		const keys = list.map((e) => {
+			const a = index.clusterOf.get(e.from);
+			const b = index.clusterOf.get(e.to);
+			if (!a || !b || a === b) return "";
+			const ka = `bubble:${a}`;
+			const kb = `bubble:${b}`;
+			return ka < kb ? `~${ka}|${kb}` : `~${kb}|${ka}`;
+		});
+		pairKeyCache = { list, index, keys };
+		return keys;
+	}
 	/**
 	 * One LOD pass. The edge layer's observer is off while it runs: a pass that swaps the
 	 * render set removes and adds hundreds of paths, one mutation record each (garbage, and
 	 * a far jump's long task); the pass marks the edges dirty once instead.
 	 */
+	/** When the last LOD pass ended (see edgesFrame). */
+	let lodRanAt = -Infinity;
 	function lodPass(): void {
+		// The exact screen-px units once a zoom has come to rest, in a frame of their own.
+		if (viewport && !inMotion()) scheduleScreenUnits();
 		if (!edgeWatch) return lodPassBody();
 		edgeWatch.disconnect();
 		try {
 			lodPassBody();
 		} finally {
+			lodRanAt = performance.now();
 			watchEdges();
 			scheduleEdges(true);
 		}
@@ -1830,6 +1897,7 @@
 		// The clustered layout is budgeted: a pass that would mount more goes on next frame
 		// (a flat vault, at most FLAT_MAX_NODES concepts, mounts in one pass as before).
 		mountBudget = mode === "tree" ? MOUNT_FRESH_BUDGET : Infinity;
+		removeBudget = mode === "tree" ? REMOVE_PER_PASS : Infinity;
 		mountIncomplete = false;
 		const t0 = performance.now();
 		const width = svgW();
@@ -1902,7 +1970,8 @@
 				expandPolicy,
 				radial ? { minAutoK: RADIAL_MIN_AUTO_K, expandPx: RADIAL_EXPAND_PX, collapsePx: RADIAL_COLLAPSE_PX } : undefined,
 			).filter((c) => {
-				if (local.has(c.id)) return true;
+				// Radial wedges have fixed positions: nothing to lay out or wait for.
+				if (radial || local.has(c.id)) return true;
 				// Queued in the worker: a cluster that only opens because it scrolled or zoomed into
 				// view waits for its reply (the reply schedules a pass; one big cluster's run was
 				// 50-160ms on a 4-core box). One the user targeted (clicked open, or holding the
@@ -2001,15 +2070,25 @@
 		}
 
 		// --- edges: endpoints → representative, aggregated by rep pair.
+		// Per pass, each concept's representative is worked out once, and a bubble is one
+		// object (the aggregation below asks for both ends of every vault edge: at 5k
+		// that was ~20k fresh objects a pass, and a far jump's long task).
+		const reps = new Map<string, EndRef | null>();
+		const bubbleRefs = new Map<string, EndRef>();
 		const repOf = (id: string): EndRef | null => {
-			if (nodes.has(id)) return { kind: "node", id };
-			if (mode === "tree") {
-				const cid = index.clusterOf.get(id)!;
-				// Folded into a "+N" bubble, or inside a collapsed cluster's bubble.
-				if (residual.has(id) || (!nextExpanded.has(cid) && bubbles.has(cid))) return { kind: "bubble", id: cid };
+			let r = reps.get(id);
+			if (r !== undefined) return r;
+			const cid = mode === "tree" && !nodes.has(id) ? index.clusterOf.get(id)! : null;
+			if (nodes.has(id)) r = { kind: "node", id };
+			// Folded into a "+N" bubble, or inside a collapsed cluster's bubble.
+			else if (cid !== null && (residual.has(id) || (!nextExpanded.has(cid) && bubbles.has(cid)))) {
+				r = bubbleRefs.get(cid);
+				if (!r) bubbleRefs.set(cid, (r = { kind: "bubble", id: cid }));
 			}
-			// Off-screen (known position) — unless the type LOD hides it outright.
-			return eligible.has(id) ? { kind: "ghost", id } : null;
+			// Off-screen (known position), unless the type LOD hides it outright.
+			else r = eligible.has(id) ? { kind: "ghost", id } : null;
+			reps.set(id, r);
+			return r;
 		};
 		const endPos = (r: EndRef): P | null => (r.kind === "bubble" ? bubbles.get(r.id) ?? null : posOf(r.id));
 		// Map every edge to its endpoints' representatives and aggregate — only
@@ -2019,7 +2098,10 @@
 		if (sig !== edgeCache.sig) {
 			const all = new Map<string, RenderEdge>();
 			const relCounts = new Map<string, Map<string, number>>();
-			for (const e of mode === "tree" ? clusterableEdges : eligibleEdges) {
+			const list = mode === "tree" ? clusterableEdges : eligibleEdges;
+			const pairs = mode === "tree" ? bubblePairKeys(list) : null;
+			for (let i = 0; i < list.length; i++) {
+				const e = list[i]!;
 				const a = repOf(e.from);
 				const b = repOf(e.to);
 				if (!a || !b) continue;
@@ -2030,9 +2112,13 @@
 					const key = `${e.from}|${e.relation}|${e.to}`;
 					all.set(key, { key, a, b, weight: 1, relation: e.relation, rel: e.relation, from: e.from, to: e.to });
 				} else {
-					const ka = `${a.kind}:${a.id}`;
-					const kb = `${b.kind}:${b.id}`;
-					const key = ka < kb ? `~${ka}|${kb}` : `~${kb}|${ka}`;
+					// Two collapsed clusters (the overview's usual case): the pair's key, made once per edge list.
+					let key = a.kind === "bubble" && b.kind === "bubble" && pairs ? pairs[i]! : "";
+					if (!key) {
+						const ka = `${a.kind}:${a.id}`;
+						const kb = `${b.kind}:${b.id}`;
+						key = ka < kb ? `~${ka}|${kb}` : `~${kb}|${ka}`;
+					}
 					const agg = all.get(key);
 					if (agg) agg.weight++;
 					else all.set(key, { key, a, b, weight: 1, relation: null, rel: e.relation, from: e.from, to: e.to });
@@ -2153,7 +2239,7 @@
 		let changed = false;
 		// nodes
 		for (const [id, el] of nodeEls) {
-			if (!nodes.has(id)) {
+			if (!nodes.has(id) && removeAllowed()) {
 				el.remove();
 				nodeEls.delete(id);
 				changed = true;
@@ -2173,7 +2259,7 @@
 		// bubbles
 		for (const [cid, el] of bubbleEls) {
 			const b = bubbles.get(cid);
-			if (!b || b.residual !== el.classList.contains("residual")) {
+			if ((!b || b.residual !== el.classList.contains("residual")) && removeAllowed()) {
 				el.remove();
 				bubbleEls.delete(cid);
 				changed = true;
@@ -2217,6 +2303,7 @@
 		for (const [key, entry] of edgeEls) {
 			const next = edges.get(key);
 			if (!next) {
+				if (!removeAllowed()) continue;
 				entry.el.remove();
 				entry.label?.remove();
 				edgeEls.delete(key);
@@ -2285,6 +2372,9 @@
 		circle.style.fill = colorForType(n.type, colors);
 
 		const label = document.createElementNS(SVG_NS, "text");
+		// Its own class: the zoom's labels-hidden rule then restyles node labels only, not
+		// every text in the graph (weight and bubble labels: ~1.2k at 5k).
+		label.classList.add("lbl");
 		label.textContent = truncateLabel(n.title);
 		const t = radial ? rl?.angle.get(id) : undefined;
 		if (t !== undefined) {
@@ -2447,19 +2537,32 @@
 	 * still moving (or a node is being dragged) and are re-routed as bundles once
 	 * it settles — bundling runs only when the render set or layout changed.
 	 */
+	/**
+	 * Write an attribute / a style property only when it changes: every write is a
+	 * style + layout invalidation even with the same value, and draw() runs per frame over
+	 * every bubble, node and edge (a far jump's long tasks were partly ~1k such no-op writes).
+	 */
+	function setAttr(el: Element, name: string, value: string): void {
+		if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+	}
+	function setStyle(el: SVGElement, prop: string, value: string): void {
+		if (el.style.getPropertyValue(prop) === value) return;
+		if (value) el.style.setProperty(prop, value);
+		else el.style.removeProperty(prop);
+	}
 	function draw(): void {
 		routeBudget = ROUTES_PER_FRAME;
 		for (const [id, g] of nodeEls) {
 			const p = posOf(id);
-			if (p) g.setAttribute("transform", `translate(${p.x},${p.y})`);
+			if (p) setAttr(g, "transform", `translate(${p.x},${p.y})`);
 		}
 		for (const [cid, g] of bubbleEls) {
 			const b = rBubbles.get(cid);
-			if (b) g.setAttribute("transform", `translate(${b.x},${b.y})`);
+			if (b) setAttr(g, "transform", `translate(${b.x},${b.y})`);
 		}
 		for (const [cid, g] of hullEls) {
 			const u = units.get(cid);
-			if (u) g.setAttribute("transform", `translate(${u.x ?? 0},${u.y ?? 0})`);
+			if (u) setAttr(g, "transform", `translate(${u.x ?? 0},${u.y ?? 0})`);
 		}
 		if (radial) {
 			drawRadialEdges();
@@ -2528,13 +2631,12 @@
 			for (const inp of inputs) {
 				const entry = edgeEls.get(inp.key)!;
 				if (!entry) continue;
-				entry.el.setAttribute("d", straightPath(inp.a, inp.b, !hot && inp.arrow ? 6 / view.k : 0));
-				if (inp.strands > 1) entry.el.style.strokeWidth = `calc(var(--sw, 1px) * ${1 + Math.log2(inp.strands)})`;
-				else entry.el.style.removeProperty("stroke-width");
+				setAttr(entry.el, "d", straightPath(inp.a, inp.b, !hot && inp.arrow ? 6 / view.k : 0));
+				setStyle(entry.el, "stroke-width", inp.strands > 1 ? `calc(var(--sw, 1px) * ${1 + Math.log2(inp.strands)})` : "");
 				if (entry.label) {
-					entry.label.style.display = entry.edge.weight >= 2 ? "" : "none";
-					entry.label.setAttribute("x", String((inp.a.x + inp.b.x) / 2));
-					entry.label.setAttribute("y", String((inp.a.y + inp.b.y) / 2));
+					setStyle(entry.label, "display", entry.edge.weight >= 2 ? "" : "none");
+					setAttr(entry.label, "x", String((inp.a.x + inp.b.x) / 2));
+					setAttr(entry.label, "y", String((inp.a.y + inp.b.y) / 2));
 				}
 			}
 			svg.dataset["bundles"] = "0";
@@ -2676,13 +2778,13 @@
 			routeBudget--;
 			entry.el.setAttribute("d", d);
 		}
-		entry.el.style.removeProperty("stroke-width");
+		setStyle(entry.el, "stroke-width", "");
 		if (entry.label) {
 			// Edges riding a backbone trunk are counted on the trunk instead.
-			entry.label.style.display = m && entry.edge.weight >= 2 ? "" : "none";
+			setStyle(entry.label, "display", m && entry.edge.weight >= 2 ? "" : "none");
 			if (m) {
-				entry.label.setAttribute("x", String(m.x));
-				entry.label.setAttribute("y", String(m.y));
+				setAttr(entry.label, "x", String(m.x));
+				setAttr(entry.label, "y", String(m.y));
 			}
 		}
 	}
@@ -2690,6 +2792,41 @@
 	/** Screen-px sizing for strokes + weight labels at the current zoom. */
 	function setScreenUnits(): void {
 		bundleK = view.k;
+		scheduleScreenUnits();
+	}
+	/** The zoom the screen-px units (--sw, the weight labels' font size) were last written for. */
+	let unitsK = 0;
+	/** A zoom animation or wheel gesture is under way. */
+	function inMotion(): boolean {
+		return animating || performance.now() < wheelUntil;
+	}
+	let unitsRaf = 0;
+	/**
+	 * Write the screen-px units for the current zoom (--sw, the weight labels' font size,
+	 * Radial's --r1s). They are inherited by every element of the graph, so each write
+	 * restyles all of them (~2.9k elements, 22-36ms on a 4-core box), which on top of an LOD
+	 * pass was a far jump's long task. So: at rest, in a frame of their own; in a zoom's
+	 * motion, only once the zoom has drifted 2x (see applyView: a few writes a jump, in
+	 * frames that run no pass; units 200x stale on a deep zoom drew strokes hundreds of px
+	 * wide); a first write at once. The GPU edges use the exact zoom.
+	 */
+	function scheduleScreenUnits(): void {
+		if (unitsK === 0) {
+			applyScreenUnits();
+			if (radial) radialScreenUnits(true);
+			return;
+		}
+		if (unitsRaf || (unitsK === view.k && (!radial || r1sK === view.k))) return;
+		unitsRaf = requestAnimationFrame(() => {
+			unitsRaf = 0;
+			if (inMotion() || !viewport) return;
+			applyScreenUnits();
+			if (radial) radialScreenUnits(true);
+		});
+	}
+	function applyScreenUnits(): void {
+		if (unitsK === view.k) return;
+		unitsK = view.k;
 		viewport.style.setProperty("--sw", `${1 / view.k}px`);
 		labelsG.setAttribute("font-size", String(10 / view.k));
 	}
@@ -3174,6 +3311,8 @@
 			else {
 				animating = false;
 				onZoomed();
+				// The pass the animation held back (see scheduleLod).
+				scheduleLod();
 			}
 		};
 		requestAnimationFrame(step);
@@ -3661,7 +3800,7 @@
 	svg :global(text) {
 		text-rendering: geometricPrecision;
 	}
-	svg:global(.labels-hidden) :global(g.node text) {
+	svg:global(.labels-hidden) :global(g.node text.lbl) {
 		display: none;
 	}
 	/* Far from the viewport centre: simplified mark — smaller, no glow, no label. */

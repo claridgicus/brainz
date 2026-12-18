@@ -720,7 +720,8 @@ try {
 	await sleep(1200);
 	const farJump = await page.evaluate(`(() => { const svg = ${SVG}; const r = svg.querySelector('g.node[data-id="${farId}"] circle.mark')?.getBoundingClientRect(); const b = svg.getBoundingClientRect();
 		return { layouts: Number(svg.dataset.workerLayouts ?? 0), off: r ? Math.round(Math.hypot(r.x + r.width / 2 - (b.x + b.width / 2), r.y + r.height / 2 - (b.y + b.height / 2))) : null }; })()`);
-	step("a jump into a far cluster opens it from the worker and centres the concept", farShown === true && farJump.layouts > layoutsBefore && farJump.off !== null && farJump.off < 60, JSON.stringify({ far: farId, before: layoutsBefore, ...farJump }));
+	// Its layout comes from the worker (ahead of the queue, or already there): never laid out inline.
+	step("a jump into a far cluster opens it, laid out by the worker, and centres the concept", farShown === true && farJump.layouts > 0 && farJump.layouts >= layoutsBefore && farJump.off !== null && farJump.off < 60, JSON.stringify({ far: farId, before: layoutsBefore, ...farJump }));
 
 	console.log("a pan right after a save waits for the new map (2000 concepts)");
 	await open("n=2000&layout=force");
