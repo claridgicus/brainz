@@ -92,7 +92,7 @@ Concept writes parse the submitted markdown body with engine's `parseNote` (wiki
 - SvelteKit integration per Better Auth docs: mount handler in `src/hooks.server.ts`, expose session in `locals`. Client: better-auth/svelte client for the UI.
 - **Production domain: `https://brainz.brownmatter.ai`** — the user-facing dashboard AND the MCP/API host. `BETTER_AUTH_URL=https://brainz.brownmatter.ai` in production (localhost in `.dev.vars`), Better Auth `trustedOrigins` includes it, and wrangler.jsonc declares the custom domain route (`routes: [{ pattern: "brainz.brownmatter.ai", custom_domain: true }]`). MCP setup snippets/docs use `https://brainz.brownmatter.ai/mcp`.
 - Secrets via wrangler: `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`. Provide `.dev.vars.example`.
-- API keys: either Better Auth's apiKey plugin or the custom `api_key` table above — agent's call, but requirements hold: per-vault scope, hashed at rest, shown once, revocable from UI, `last_used_at` updated on use.
+- API keys: either Better Auth's apiKey plugin or the custom `api_key` table above — agent's call, but requirements hold: per-vault scope, hashed at rest, shown once, revocable from UI, `last_used_at` updated on use. Vault keys carry a role (`editor`, or `viewer` when a service key mints one); account-level `bzs_` service keys are described in "Service provisioning".
 
 ### REST API (`src/routes/api/**` — session cookie OR bearer key; bearer is scoped to its vault only)
 
@@ -110,6 +110,7 @@ Concept writes parse the submitted markdown body with engine's `parseNote` (wiki
 - `GET /api/keys/self` (bearer only) → `{vaultId, vaultSlug, vaultName, keyName}`: the vault a key belongs to, for scripts that hold only a key
 - `POST .../tasks` (session, editor+) runs the create_task guard: 201 created/forced, 200 merged, 409 with `createTaskConflictSchema` (it carries `error`, so it is also an `{error}` body); `GET/PATCH .../task-guard` reads (viewer+) / changes (editor+) the guard settings (see "create_task guard (cloud)")
 - `GET/POST /api/vaults/:vaultId/keys`, `DELETE /api/keys/:keyId` (session only — keys can't mint keys)
+- `GET/POST /api/account/service-keys`, `DELETE /api/account/service-keys/:keyId`, `GET .../:keyId/events` (session only) and `/api/service/**` (bearer `bzs_` only): see "Service provisioning"
 - `POST .../import` (multipart of .md files) and `GET .../export` (zip or concatenated markdown) — nice-to-have, skip if time
 - JSON errors `{error}`, proper status codes, zod-validated bodies. Never leak other users' vaults (every query filters by owner/vault binding).
 
@@ -134,6 +135,27 @@ An orchestrator agent must be able to provision a workspace straight from the MC
 - **Rate limiting**: per-IP (CF-Connecting-IP) counter, max 5 signups/hour — D1 `signup_events`; 429-style isError beyond it.
 - Provisional accounts EXPIRE unclaimed: bearer auth (REST + MCP) rejects keys whose owner is past `expires_at` with a clear "workspace expired unclaimed — sign up again" message. Persistence requires the Wave G claim flow.
 - Contract: the `signup` tool schema lives in `@brainz/contracts` as `PUBLIC_MCP_TOOLS` (same shape as MCP_TOOLS; NOT added to the vault tools — the local stdio server has no accounts). Docs (app MCP snippets + the self-onboard skill, Wave G) mention the flow.
+
+### Service provisioning (`bzs_` service keys)
+
+A backend (new-funneled's vault-per-tenant store, [[epic-platform-store]]) must create vaults and hand each tenant a vault key **without a session**. `/mcp/agent` signup makes unclaimed workspaces, which doesn't fit. Limits and reach are James's call: [[decision-service-provisioning-limits]].
+
+- **Service keys** (`bzs_` + 32 base62, D1 `service_key`): minted by a signed-in account on `/account` ("Service keys", under "Connected apps"; `/settings` redirects there) (`POST /api/account/service-keys {name, scopes, vaultPrefix?}`, session only; at most 20 active per account). SHA-256 hashed at rest, plaintext shown once, `last_used_at` touched on use, soft-revoked (`revoked_at`, so the audit trail keeps its key). A key whose account is a provisional workspace past `expires_at` is a 401 like a `bz_` key.
+- **Scopes**: `vaults:create` (create, archive, unarchive), `keys:mint` (mint and revoke vault keys), `vaults:read-meta` (list vaults and keys). A missing scope is a 403. Optional **vault prefix** (`nf-store-*`, stored as `nf-store-`): every vault the key creates must have a slug starting with it (403 otherwise), and vaults outside it are invisible to it.
+- **Reach**: a service key acts only on vaults its account created through ANY of its service keys (`vault.provisioned_by` set) inside its prefix. The account's personal vaults (dashboard, OAuth, `/mcp/agent`) and every other account's vaults are 404s.
+- **Never content**: `bzs_` is not a `bz_` key, so every `/api/vaults/**` route, `/api/keys/self` and `/mcp` refuse it (401). The service routes return metadata only.
+- **REST** (bearer `bzs_`, shapes in `@brainz/contracts`, contracts 42):
+  - `GET /api/service/self` → `serviceSelfResponseSchema` (any scope).
+  - `GET /api/service/vaults` (`vaults:read-meta`) → `serviceVaultListResponseSchema`; `GET /api/service/vaults/:vaultId` → `serviceVaultSchema`.
+  - `POST /api/service/vaults` (`vaults:create`) `{name, slug?, metadata?}` → 201 `serviceVaultSchema`. Owned by the key's account (with its `owner` member row), `provisioned_by` = the key, `metadata` (≤ 32 string keys) stored as `metadata_json`. Same slug rules as `POST /api/vaults` (409 on a taken slug; the slug namespace is shared with personal vaults).
+  - `POST|DELETE /api/service/vaults/:vaultId/archive` (`vaults:create`): archive / unarchive. While archived the vault's `bz_` keys are 401s on REST and MCP and minting is a 409; content is kept and the owner still sees it in the dashboard.
+  - `GET /api/service/vaults/:vaultId/keys` (`vaults:read-meta`) → `serviceVaultKeyListResponseSchema`; `POST` (`keys:mint`) `{role: viewer|editor, label}` → 201 with the `bz_` key, shown once (`api_key.minted_by` = the service key); `DELETE .../keys/:keyId` (`keys:mint`) revokes one.
+- **Vault keys carry a role** (`api_key.role`, default `editor`, so every older key is unchanged). An `editor` key works as before; a `viewer` key gets read routes only (403 on writes) and the read tools only on `/mcp` (the public-vault read list). Any key on a service vault gets **no account tools** over MCP (`claim`, `create_vault`), so a tenant's key never reaches the account. Revoking a service key does not revoke the vault keys it minted.
+- **Caps** (counted apart from personal vaults, decision-service-provisioning-limits): `SERVICE_MAX_VAULTS_PER_USER` (default 500) owned and `SERVICE_VAULT_CREATE_RATE_LIMIT` (default 60) per rolling hour, inside the same atomic D1 batch as personal creates; personal `MAX_VAULTS_PER_USER` / `VAULT_CREATE_RATE_LIMIT` now count personal vaults only. Production values are wrangler vars James sets.
+- **Audit and rate limit**: every authenticated service call inserts a `service_key_event` row (action, outcome `ok|denied|rate_limited|error`, status, vault, minted key, IP) before it runs; the rolling-hour count of a key's rows is its rate limit (`SERVICE_KEY_RATE_LIMIT`, default 600/hour; 429). The owner reads the last 100 at `GET /api/account/service-keys/:keyId/events` (the Activity view on `/account`).
+- **Privacy**: `/privacy` lists service keys (stored like API keys) and their activity log with the caller's IP, kept until the account is deleted (wording approved by James, 2026-12-17).
+- **MCP**: no service tools yet (`provision_vault` / `mint_vault_key` were optional); when added they go on an authenticated service surface only, never on `/mcp` or `/mcp/agent`.
+- Tests: `apps/cloud/src/routes/api/service/service-routes.test.ts` (isolation: cross-vault keys, service keys on content routes, prefix, personal and foreign vaults, archive, scopes, audit, rate limit, caps) and `src/lib/server/mcp-endpoint-keys.test.ts` (MCP tool surfaces by key role and vault kind).
 
 ### Onboarding (`onboard` tool + CLI command)
 

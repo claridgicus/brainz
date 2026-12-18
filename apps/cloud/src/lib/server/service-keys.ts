@@ -1,0 +1,316 @@
+/**
+ * Service provisioning (SPEC-CLOUD.md "Service provisioning"): account-level
+ * `bzs_` service keys that create vaults and mint vault-scoped `bz_` keys
+ * without a session.
+ *
+ * - A service key is minted by a signed-in account in settings (session only,
+ *   `/api/account/service-keys`), hashed at rest (SHA-256, like `bz_` keys),
+ *   shown once, soft-revoked (`revoked_at`) so the audit trail keeps it.
+ * - Scopes: `vaults:create` (create, archive, unarchive), `keys:mint` (mint and
+ *   revoke vault keys), `vaults:read-meta` (list vaults and keys). An optional
+ *   `vault_prefix` holds every vault it creates or manages to a slug prefix.
+ * - Reach (decision-service-provisioning-limits): a service key acts only on
+ *   vaults the SAME account created through ANY of its service keys
+ *   (`vault.provisioned_by` set) that match its prefix. The account's
+ *   personal vaults are never reachable.
+ * - It never reads vault content: `bzs_` is not a `bz_` key, so every vault
+ *   route and `/mcp` refuse it, and the service routes return metadata only.
+ * - Every authenticated call writes one `service_key_event` row (the audit
+ *   log) BEFORE it runs, then the rolling-hour count of those rows is the
+ *   per-key rate limit (insert-then-count, so concurrent calls can't overshoot).
+ */
+import type { RequestEvent } from "@sveltejs/kit";
+import { serviceKeyScopeSchema, type ServiceKeyScope } from "@brainz/contracts";
+import { and, count, eq, gt, isNotNull, isNull } from "drizzle-orm";
+import { hashApiKey, parseBearer } from "./api-keys";
+import { guarded, HttpError, requirePlatform } from "./api-util";
+import { createDb, schema } from "./db";
+import { RATE_WINDOW_MS } from "./rate-limit";
+import { isOwnerExpired, WORKSPACE_EXPIRED_MESSAGE } from "./vault-access";
+import type { VaultLimits } from "./vaults";
+
+export const SERVICE_KEY_PREFIX = "bzs_";
+const RANDOM_LENGTH = 32;
+const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+/** Active (unrevoked) service keys one account may hold. */
+export const MAX_SERVICE_KEYS_PER_USER = 20;
+
+/** Default service vaults one account may own (wrangler var SERVICE_MAX_VAULTS_PER_USER). */
+export const DEFAULT_SERVICE_MAX_VAULTS_PER_USER = 500;
+/** Default service vaults one account may create per rolling hour (SERVICE_VAULT_CREATE_RATE_LIMIT). */
+export const DEFAULT_SERVICE_VAULT_CREATE_RATE_LIMIT = 60;
+/** Default authenticated calls per service key per rolling hour (SERVICE_KEY_RATE_LIMIT). */
+export const DEFAULT_SERVICE_KEY_RATE_LIMIT = 600;
+
+/** Generate a plaintext service key: bzs_<32 base62 chars>. */
+export function generateServiceKey(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(RANDOM_LENGTH));
+  let out = SERVICE_KEY_PREFIX;
+  for (const b of bytes) out += ALPHABET[b % ALPHABET.length];
+  return out;
+}
+
+/** Does this look like a service key? (`bz_` keys never match, and vice versa.) */
+export function isServiceKeyFormat(token: string): boolean {
+  return /^bzs_[A-Za-z0-9]{32}$/.test(token);
+}
+
+/** Display prefix stored alongside the hash (e.g. "bzs_a1B2c…"), never enough to use. */
+export function serviceKeyPrefixOf(key: string): string {
+  return `${key.slice(0, SERVICE_KEY_PREFIX.length + 5)}…`;
+}
+
+/** The scopes stored on a row; unknown entries are dropped (fail closed). */
+export function parseScopes(json: string): ServiceKeyScope[] {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(json);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((s) => {
+    const parsed = serviceKeyScopeSchema.safeParse(s);
+    return parsed.success ? [parsed.data] : [];
+  });
+}
+
+/** Does a vault slug fall inside a key's prefix? A null prefix allows any slug. */
+export function slugMatchesPrefix(slug: string, prefix: string | null): boolean {
+  return prefix === null || slug.startsWith(prefix);
+}
+
+function positiveInt(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const n = Number(raw);
+  return Number.isInteger(n) && n > 0 ? n : fallback;
+}
+
+export interface ServiceEnv {
+  SERVICE_MAX_VAULTS_PER_USER?: string;
+  SERVICE_VAULT_CREATE_RATE_LIMIT?: string;
+  SERVICE_KEY_RATE_LIMIT?: string;
+}
+
+/** The service-vault caps, counted apart from personal vaults (decision-service-provisioning-limits). */
+export function serviceVaultLimitsFromEnv(env: ServiceEnv): VaultLimits {
+  return {
+    maxVaultsPerUser: positiveInt(env.SERVICE_MAX_VAULTS_PER_USER, DEFAULT_SERVICE_MAX_VAULTS_PER_USER),
+    createsPerHour: positiveInt(env.SERVICE_VAULT_CREATE_RATE_LIMIT, DEFAULT_SERVICE_VAULT_CREATE_RATE_LIMIT),
+  };
+}
+
+export function serviceKeyRateLimitFromEnv(env: ServiceEnv): number {
+  return positiveInt(env.SERVICE_KEY_RATE_LIMIT, DEFAULT_SERVICE_KEY_RATE_LIMIT);
+}
+
+type ServiceKeyRow = typeof schema.serviceKey.$inferSelect;
+type Db = ReturnType<typeof createDb>;
+
+/** The wire shape of a service key (never the hash or plaintext). */
+export function serviceKeyToWire(k: ServiceKeyRow) {
+  return {
+    id: k.id,
+    name: k.name,
+    keyPrefix: k.keyPrefix,
+    scopes: parseScopes(k.scopesJson),
+    vaultPrefix: k.vaultPrefix ?? null,
+    createdAt: k.createdAt.toISOString(),
+    lastUsedAt: k.lastUsedAt ? k.lastUsedAt.toISOString() : null,
+    revokedAt: k.revokedAt ? k.revokedAt.toISOString() : null,
+  };
+}
+
+/** An authenticated service-key call. Routes set `vaultId` / `apiKeyId` for the audit row. */
+export interface ServiceCall {
+  key: ServiceKeyRow;
+  userId: string;
+  scopes: ServiceKeyScope[];
+  db: Db;
+  vaultId: string | null;
+  apiKeyId: string | null;
+}
+
+/** Resolve the `bzs_` bearer to an active key whose account is not expired; null when none. */
+export async function resolveServiceKey(db: Db, token: string | null): Promise<ServiceKeyRow | null> {
+  if (!token || !isServiceKeyFormat(token)) return null;
+  const rows = await db
+    .select({ key: schema.serviceKey, ownerExpiresAt: schema.user.expiresAt })
+    .from(schema.serviceKey)
+    .innerJoin(schema.user, eq(schema.serviceKey.userId, schema.user.id))
+    .where(and(eq(schema.serviceKey.keyHash, await hashApiKey(token)), isNull(schema.serviceKey.revokedAt)))
+    .limit(1);
+  if (rows.length === 0) return null;
+  if (isOwnerExpired(rows[0].ownerExpiresAt, new Date())) {
+    throw new HttpError(401, WORKSPACE_EXPIRED_MESSAGE);
+  }
+  return rows[0].key;
+}
+
+async function finishEvent(
+  db: Db,
+  eventId: string,
+  outcome: "ok" | "denied" | "rate_limited" | "error",
+  status: number,
+  call?: Pick<ServiceCall, "vaultId" | "apiKeyId">,
+): Promise<void> {
+  await db
+    .update(schema.serviceKeyEvent)
+    .set({ outcome, status, vaultId: call?.vaultId ?? null, apiKeyId: call?.apiKeyId ?? null })
+    .where(eq(schema.serviceKeyEvent.id, eventId));
+}
+
+/**
+ * A service route: authenticate the `bzs_` bearer (401), record the audit row,
+ * apply the per-key rate limit (429), check `scope` (403; null = any), then run `fn`. The
+ * audit row's outcome and status follow what `fn` returned or threw.
+ */
+export function serviceRoute(
+  action: string,
+  scope: ServiceKeyScope | null,
+  fn: (call: ServiceCall, event: RequestEvent) => Promise<Response>,
+): (event: RequestEvent) => Promise<Response> {
+  return guarded(async (event) => {
+    const platform = requirePlatform(event);
+    const env = platform.env;
+    const db = createDb(platform.env.DB);
+    const key = await resolveServiceKey(db, parseBearer(event.request.headers.get("authorization")));
+    if (!key) throw new HttpError(401, "provide a Bearer bzs_ service key");
+
+    const now = new Date();
+    const eventId = crypto.randomUUID();
+    await db.insert(schema.serviceKeyEvent).values({
+      id: eventId,
+      serviceKeyId: key.id,
+      action,
+      outcome: "pending",
+      status: null,
+      vaultId: null,
+      apiKeyId: null,
+      ip: event.request.headers.get("cf-connecting-ip"),
+      createdAt: now,
+    });
+    const [{ n }] = await db
+      .select({ n: count() })
+      .from(schema.serviceKeyEvent)
+      .where(
+        and(
+          eq(schema.serviceKeyEvent.serviceKeyId, key.id),
+          gt(schema.serviceKeyEvent.createdAt, new Date(now.getTime() - RATE_WINDOW_MS)),
+        ),
+      );
+    const limit = serviceKeyRateLimitFromEnv(env);
+    if (n > limit) {
+      await finishEvent(db, eventId, "rate_limited", 429).catch(() => {});
+      throw new HttpError(429, `rate limited: a service key may make ${limit} calls per hour; try again later`);
+    }
+
+    // Touch last_used_at out of band; never block or fail the request on it.
+    platform.context?.waitUntil?.(
+      db
+        .update(schema.serviceKey)
+        .set({ lastUsedAt: now })
+        .where(eq(schema.serviceKey.id, key.id))
+        .then(
+          () => {},
+          () => {},
+        ),
+    );
+
+    const scopes = parseScopes(key.scopesJson);
+    if (scope !== null && !scopes.includes(scope)) {
+      await finishEvent(db, eventId, "denied", 403).catch(() => {});
+      throw new HttpError(403, `forbidden: this service key lacks the ${scope} scope`);
+    }
+
+    const call: ServiceCall = { key, userId: key.userId, scopes, db, vaultId: null, apiKeyId: null };
+    try {
+      const res = await fn(call, event);
+      // Best effort: the work is saved, so a failed audit update must not turn
+      // the response (which may carry a once-only plaintext key) into a 500.
+      await finishEvent(db, eventId, res.status < 400 ? "ok" : "denied", res.status, call).catch(() => {});
+      return res;
+    } catch (err) {
+      const status = err instanceof HttpError ? err.status : 500;
+      await finishEvent(db, eventId, status < 500 ? "denied" : "error", status, call).catch(() => {});
+      throw err;
+    }
+  });
+}
+
+type VaultRow = typeof schema.vault.$inferSelect;
+
+/**
+ * A vault this service key may manage: owned by its account, created through a
+ * service key (`provisioned_by` set), inside its prefix. Anything else is a
+ * 404, indistinguishable from a missing vault.
+ */
+export async function requireServiceVault(call: ServiceCall, vaultId: string): Promise<VaultRow> {
+  const rows = await call.db
+    .select()
+    .from(schema.vault)
+    .where(
+      and(
+        eq(schema.vault.id, vaultId),
+        eq(schema.vault.ownerId, call.userId),
+        isNotNull(schema.vault.provisionedBy),
+      ),
+    )
+    .limit(1);
+  const vault = rows[0];
+  if (!vault || !slugMatchesPrefix(vault.slug, call.key.vaultPrefix ?? null)) {
+    throw new HttpError(404, "vault not found");
+  }
+  call.vaultId = vault.id;
+  return vault;
+}
+
+/** Every vault this service key may manage (see requireServiceVault), oldest first. */
+export async function listServiceVaults(call: ServiceCall): Promise<VaultRow[]> {
+  const rows = await call.db
+    .select()
+    .from(schema.vault)
+    .where(and(eq(schema.vault.ownerId, call.userId), isNotNull(schema.vault.provisionedBy)))
+    .orderBy(schema.vault.createdAt);
+  return rows.filter((v) => slugMatchesPrefix(v.slug, call.key.vaultPrefix ?? null));
+}
+
+function parseMetadata(json: string | null): Record<string, string> {
+  if (!json) return {};
+  try {
+    const raw = JSON.parse(json) as unknown;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    return Object.fromEntries(
+      Object.entries(raw as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === "string"),
+    );
+  } catch {
+    return {};
+  }
+}
+
+/** The wire shape of a service vault: metadata only, never content. */
+export function serviceVaultToWire(v: VaultRow) {
+  return {
+    id: v.id,
+    slug: v.slug,
+    name: v.name,
+    createdAt: v.createdAt.toISOString(),
+    archivedAt: v.archivedAt ? v.archivedAt.toISOString() : null,
+    metadata: parseMetadata(v.metadataJson),
+    provisionedBy: v.provisionedBy ?? "",
+  };
+}
+
+/** The wire shape of a vault key as a service sees it. */
+export function serviceVaultKeyToWire(k: typeof schema.apiKey.$inferSelect) {
+  return {
+    id: k.id,
+    vaultId: k.vaultId,
+    name: k.name,
+    keyPrefix: k.keyPrefix,
+    createdAt: k.createdAt.toISOString(),
+    lastUsedAt: k.lastUsedAt ? k.lastUsedAt.toISOString() : null,
+    role: k.role === "viewer" ? ("viewer" as const) : ("editor" as const),
+  };
+}

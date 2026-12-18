@@ -113,9 +113,21 @@ export const vault = sqliteTable(
      * its favicon (decision-vault-core-favicon-or-name), cached in `vault_icon`.
      */
     website: text("website"),
+    /**
+     * Service provisioning: the `service_key` that created this vault, or null
+     * for a vault made in the dashboard / over MCP. Service keys reach only
+     * vaults where this is set (decision-service-provisioning-limits), and
+     * these vaults count toward the separate service caps.
+     */
+    provisionedBy: text("provisioned_by"),
+    /** Tenant metadata a service attached at create (JSON object of strings), or null. */
+    metadataJson: text("metadata_json"),
+    /** Set while archived: the vault's `bz_` keys stop working and no key can be minted. */
+    archivedAt: integer("archived_at", { mode: "timestamp_ms" }),
   },
   (t) => [
     uniqueIndex("vault_owner_slug_unique").on(t.ownerId, t.slug),
+    index("vault_owner_provisioned").on(t.ownerId, t.provisionedBy),
     // Public tokens resolve a vault by hash on the anonymous read path; the
     // unique index keeps that lookup fast and prevents hash collisions.
     uniqueIndex("vault_public_token_hash_unique").on(t.publicTokenHash),
@@ -305,7 +317,66 @@ export const apiKey = sqliteTable("api_key", {
   keyPrefix: text("key_prefix").notNull(),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   lastUsedAt: integer("last_used_at", { mode: "timestamp_ms" }),
+  /**
+   * Data-plane role: `editor` (every key before service provisioning, and
+   * every dashboard key) or `viewer` (read tools only; minted by a service key).
+   */
+  role: text("role").notNull().default("editor"),
+  /** The service key that minted it, or null for a dashboard / MCP key. */
+  mintedBy: text("minted_by"),
 });
+
+// ------------------------------------------------------------ service keys
+
+/**
+ * Account-level service keys (SPEC-CLOUD.md "Service provisioning"). Token
+ * format `bzs_<32 rand>`; only the SHA-256 hash is stored, the plaintext is
+ * shown once. `scopes_json` is a JSON array of ServiceKeyScope;
+ * `vault_prefix` (nullable) is the slug prefix every vault it creates or
+ * manages must start with. Revocation is soft (`revoked_at`) so the audit
+ * trail keeps its key.
+ */
+export const serviceKey = sqliteTable(
+  "service_key",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    keyHash: text("key_hash").notNull().unique(),
+    keyPrefix: text("key_prefix").notNull(),
+    scopesJson: text("scopes_json").notNull(),
+    vaultPrefix: text("vault_prefix"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    lastUsedAt: integer("last_used_at", { mode: "timestamp_ms" }),
+    revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [index("service_key_user_id").on(t.userId)],
+);
+
+/**
+ * The service-key audit log, one row per authenticated call (and the basis of
+ * its per-key rate limit: the (service_key_id, created_at) index serves the
+ * rolling-hour count). `outcome` is ok | denied | rate_limited | error.
+ */
+export const serviceKeyEvent = sqliteTable(
+  "service_key_event",
+  {
+    id: text("id").primaryKey(),
+    serviceKeyId: text("service_key_id")
+      .notNull()
+      .references(() => serviceKey.id, { onDelete: "cascade" }),
+    action: text("action").notNull(),
+    outcome: text("outcome").notNull(),
+    status: integer("status"),
+    vaultId: text("vault_id"),
+    apiKeyId: text("api_key_id"),
+    ip: text("ip"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [index("service_key_event_key_created_at").on(t.serviceKeyId, t.createdAt)],
+);
 
 // ------------------------------------------------ dreaming spend controls
 

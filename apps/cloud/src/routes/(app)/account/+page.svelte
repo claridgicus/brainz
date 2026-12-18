@@ -2,6 +2,7 @@
 	import { enhance } from "$app/forms";
 	import { onMount } from "svelte";
 	import ConnectedAppList from "$lib/components/ConnectedAppList.svelte";
+	import ServiceKeysSection from "$lib/components/ServiceKeysSection.svelte";
 
 	let { data, form } = $props();
 	// `data-hydrated` marks when Revoke submits through `enhance` (the UI e2e waits for it).
@@ -50,6 +51,8 @@
 			</ConnectedAppList>
 		{/if}
 	</section>
+
+	<ServiceKeysSection initialKeys={data.serviceKeys} />
 </main>
 
 <style>

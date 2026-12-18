@@ -9,14 +9,14 @@
  * - Bearer `bz_` API key: scoped to exactly its vault, data-plane only.
  *
  * ============================ PINNED DECISION ============================
- * API keys carry an EDITOR-EQUIVALENT data-plane scope, and key MANAGEMENT
- * stays owner-only (session-only routes; "keys can't mint keys"). The
- * `viewer` role therefore constrains only SESSION-authenticated surfaces:
- * a viewer cannot create keys at all (owner-only), so no bearer key ever
- * carries viewer scope — every key resolves to `role: "editor"` here and
- * every MCP vault tool (reads AND writes) works over any valid key. This is
- * the "keys carry the vault's data-plane scope" option SPEC-CLOUD.md's Wave M
- * section leaves as the agent's call.
+ * API keys carry their row's data-plane ROLE: `editor` for every key minted
+ * in the dashboard or over MCP (and every key from before service
+ * provisioning), `viewer` only for keys a `bzs_` service key minted with
+ * `role: "viewer"` (SPEC-CLOUD.md "Service provisioning"). Key MANAGEMENT
+ * through these routes stays owner-only and session-only ("keys can't mint
+ * keys"); service keys mint through /api/service/** and are never `bz_`
+ * keys, so they authenticate nothing here. A key on an ARCHIVED vault is
+ * refused (401), like an expired workspace.
  * =========================================================================
  *
  * Role gates (enforced via `requireVaultAccess({ role })` at every route):
@@ -43,7 +43,7 @@ export type { VaultRole };
 export interface VaultAccess {
   vault: typeof schema.vault.$inferSelect;
   via: "session" | "key";
-  /** The caller's effective role: the member row's role, or "editor" for keys. */
+  /** The caller's effective role: the member row's role, or the key's role (editor | viewer). */
   role: VaultRole;
   /**
    * Who this caller's reads are recorded against (SPEC.md "Last accessed"):
@@ -72,6 +72,14 @@ export function insufficientRoleMessage(required: VaultRole): string {
  */
 export const WORKSPACE_EXPIRED_MESSAGE =
   "workspace expired unclaimed — sign up again, or ask your human to approve the claim email";
+
+/** The 401 body for a key whose vault a service archived (SPEC-CLOUD.md "Service provisioning"). */
+export const VAULT_ARCHIVED_MESSAGE = "this vault is archived; its keys work again once it is unarchived";
+
+/** A key row's data-plane role: `viewer` only when stored so; anything else is `editor`. */
+export function keyRole(key: { role: string | null }): "editor" | "viewer" {
+  return key.role === "viewer" ? "viewer" : "editor";
+}
 
 /**
  * Wave G expiry rule: a provisional owner (`expires_at` set by agent signup)
@@ -112,6 +120,7 @@ export async function resolveApiKey(
   if (isOwnerExpired(rows[0].ownerExpiresAt, new Date())) {
     throw new HttpError(401, WORKSPACE_EXPIRED_MESSAGE);
   }
+  if (rows[0].vault.archivedAt) throw new HttpError(401, VAULT_ARCHIVED_MESSAGE);
   // Touch last_used_at out of band; never block or fail the request on it.
   const touch = db
     .update(schema.apiKey)
@@ -147,9 +156,9 @@ export interface VaultAccessOptions {
   sessionOnly?: boolean;
   /**
    * Minimum role required (default "viewer" — i.e. any member). Insufficient
-   * role → 403 for a member; non-members are always 404. Bearer keys count as
-   * "editor" (see the pinned decision above), so `role: "owner"` routes must
-   * also be `sessionOnly` — keys can never satisfy them.
+   * role → 403 for a member; non-members are always 404. Bearer keys carry
+   * their own role, at most "editor" (see the pinned decision above), so
+   * `role: "owner"` routes must also be `sessionOnly` — keys never satisfy them.
    */
   role?: VaultRole;
 }
@@ -157,7 +166,7 @@ export interface VaultAccessOptions {
 /**
  * Require access to `vaultId` (route param). Session users get vaults they
  * are MEMBERS of (role-gated); bearer keys get exactly their vault with
- * editor-equivalent scope.
+ * their own role (editor, or viewer for a service-minted read key).
  */
 export async function requireVaultAccess(
   event: RequestEvent,
@@ -192,10 +201,13 @@ export async function requireVaultAccess(
     const resolved = await resolveApiKey(event);
     if (resolved) {
       if (resolved.vault.id !== vaultId) throw new HttpError(404, "vault not found");
-      // Pinned decision: keys are editor-equivalent on the data plane.
-      const role: VaultRole = "editor";
+      // Pinned decision: a key carries its row's role (editor | viewer).
+      const role: VaultRole = keyRole(resolved.key);
       if (!roleSatisfies(role, required)) {
-        throw new HttpError(401, "authentication required");
+        // An owner-only route is session-only (401 above); a viewer key on a
+        // write route is a 403 like a viewer member's.
+        if (required === "owner") throw new HttpError(401, "authentication required");
+        throw new HttpError(403, insufficientRoleMessage(required));
       }
       return { vault: resolved.vault, via: "key", role, accessor: resolved.key.name };
     }

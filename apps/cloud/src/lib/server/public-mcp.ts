@@ -177,6 +177,9 @@ export async function handleSignup(input: SignupInput, deps: SignupDeps): Promis
         publicEnabled: false,
         publicTokenHash: null,
         publicCreatedAt: null,
+        provisionedBy: null,
+        metadataJson: null,
+        archivedAt: null,
       },
       member: {
         id: crypto.randomUUID(),
@@ -193,6 +196,8 @@ export async function handleSignup(input: SignupInput, deps: SignupDeps): Promis
         keyPrefix: keyPrefixOf(apiKey),
         createdAt: now,
         lastUsedAt: null,
+        role: "editor",
+        mintedBy: null,
       },
     });
 

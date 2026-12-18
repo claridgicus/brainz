@@ -47,6 +47,12 @@ export interface CloudEnv {
   MAX_VAULTS_PER_USER?: string;
   /** Most vaults one account may create per rolling hour (default 10). */
   VAULT_CREATE_RATE_LIMIT?: string;
+  /** Most SERVICE vaults one account may own, counted apart from personal vaults (default 500; $lib/server/service-keys). */
+  SERVICE_MAX_VAULTS_PER_USER?: string;
+  /** Most service vaults one account may create per rolling hour (default 60). */
+  SERVICE_VAULT_CREATE_RATE_LIMIT?: string;
+  /** Most calls one `bzs_` service key may make per rolling hour (default 600). */
+  SERVICE_KEY_RATE_LIMIT?: string;
   /** OpenAI plugin-portal domain-verification token served at `/.well-known/openai-apps-challenge` (unset → 404). */
   OPENAI_APPS_CHALLENGE?: string;
   /** Support inbox: vault id whose tasks hold support@ threads (unset → every message is forwarded). */

@@ -134,6 +134,13 @@
       "when": 1797405164882,
       "tag": "0018_vault_website_icon",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "6",
+      "when": 1797486920386,
+      "tag": "0019_service_keys",
+      "breakpoints": true
     }
   ]
 }
