@@ -1,0 +1,303 @@
+// The graph's edges on the GPU (decision-graph-60fps, stage 4: James's fallback
+// after compositor pan). The SVG keeps every edge path for hit-testing, tooltips
+// and tests, unpainted; this layer, a WebGL2 canvas under the SVG, draws them:
+// each path tessellated once into line segments, all segments one instanced draw.
+// Panning and zooming change a uniform, never the geometry, so a pan frame costs
+// one draw call instead of a repaint of every SVG path.
+
+/** One edge to draw: SVG path data (absolute M, L, C, Q), its colour and width. */
+export interface EdgeStroke {
+	d: string;
+	/** sRGB 0..1, alpha already including the stroke's opacity. */
+	rgba: [number, number, number, number];
+	/** Stroke width in graph units (the SVG's user units). */
+	width: number;
+}
+
+/**
+ * Tessellate SVG path data (absolute M, L, C, Q; Z closes) into polylines of
+ * [x0, y0, x1, y1, …]. Curves are split into `perCurve` straight pieces.
+ */
+export function tessellate(d: string, perCurve = 12): number[][] {
+	const out: number[][] = [];
+	let cur: number[] | null = null;
+	let x = 0;
+	let y = 0;
+	let sx = 0;
+	let sy = 0;
+	const tokens = d.match(/[MLCQZmlcqz]|-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/g) ?? [];
+	let i = 0;
+	const num = (): number => Number(tokens[i++]);
+	const isNum = (): boolean => i < tokens.length && !/^[A-Za-z]$/.test(tokens[i]!);
+	let cmd = "";
+	while (i < tokens.length) {
+		if (/^[A-Za-z]$/.test(tokens[i]!)) cmd = tokens[i++]!.toUpperCase();
+		switch (cmd) {
+			case "M":
+				x = num();
+				y = num();
+				sx = x;
+				sy = y;
+				cur = [x, y];
+				out.push(cur);
+				// Extra pairs after M are line-tos.
+				while (isNum()) {
+					x = num();
+					y = num();
+					cur.push(x, y);
+				}
+				break;
+			case "L":
+				while (isNum()) {
+					x = num();
+					y = num();
+					(cur ??= (out.push([x, y]), out[out.length - 1]!)).push(x, y);
+				}
+				break;
+			case "C":
+				while (isNum()) {
+					const [x1, y1, x2, y2, x3, y3] = [num(), num(), num(), num(), num(), num()];
+					cur ??= (out.push([x, y]), out[out.length - 1]!);
+					for (let k = 1; k <= perCurve; k++) {
+						const t = k / perCurve, u = 1 - t;
+						cur.push(u * u * u * x + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t * x3, u * u * u * y + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y3);
+					}
+					x = x3;
+					y = y3;
+				}
+				break;
+			case "Q":
+				while (isNum()) {
+					const [x1, y1, x2, y2] = [num(), num(), num(), num()];
+					cur ??= (out.push([x, y]), out[out.length - 1]!);
+					for (let k = 1; k <= perCurve; k++) {
+						const t = k / perCurve, u = 1 - t;
+						cur.push(u * u * x + 2 * u * t * x1 + t * t * x2, u * u * y + 2 * u * t * y1 + t * t * y2);
+					}
+					x = x2;
+					y = y2;
+				}
+				break;
+			case "Z":
+				if (cur) cur.push(sx, sy);
+				x = sx;
+				y = sy;
+				cur = null;
+				break;
+			default:
+				i++; // an unsupported command: skip its token
+		}
+	}
+	return out.filter((p) => p.length >= 4);
+}
+
+/** Floats per segment instance: x0, y0, x1, y1, width, r, g, b, a. */
+const STRIDE = 9;
+
+/** Pack strokes into segment instances (pure: the renderer uploads the result). */
+export function packSegments(strokes: readonly EdgeStroke[], cache?: Map<string, Float32Array>, reuse?: Float32Array): Float32Array {
+	let n = 0;
+	const segs = strokes.map((s) => {
+		let g = cache?.get(s.d);
+		if (!g) {
+			g = segmentsOf(tessellate(s.d));
+			cache?.set(s.d, g);
+		}
+		n += g.length / 4;
+		return g;
+	});
+	const out = reuse && reuse.length === n * STRIDE ? reuse : new Float32Array(n * STRIDE);
+	let o = 0;
+	strokes.forEach((s, k) => {
+		const [r, g, b, a] = s.rgba;
+		const w = s.width;
+		const seg = segs[k]!;
+		for (let j = 0; j < seg.length; j += 4) {
+			out[o] = seg[j]!;
+			out[o + 1] = seg[j + 1]!;
+			out[o + 2] = seg[j + 2]!;
+			out[o + 3] = seg[j + 3]!;
+			out[o + 4] = w;
+			out[o + 5] = r;
+			out[o + 6] = g;
+			out[o + 7] = b;
+			out[o + 8] = a;
+			o += STRIDE;
+		}
+	});
+	return out;
+}
+
+/** Polylines as flat segments (x0, y0, x1, y1 each). */
+function segmentsOf(lines: number[][]): Float32Array {
+	let n = 0;
+	for (const line of lines) n += Math.max(0, line.length / 2 - 1);
+	const out = new Float32Array(n * 4);
+	let o = 0;
+	for (const line of lines) {
+		for (let j = 0; j + 3 < line.length; j += 2) {
+			out[o++] = line[j]!;
+			out[o++] = line[j + 1]!;
+			out[o++] = line[j + 2]!;
+			out[o++] = line[j + 3]!;
+		}
+	}
+	return out;
+}
+
+const VS = `#version 300 es
+in vec2 corner;
+in vec4 seg;
+in float width;
+in vec4 color;
+uniform vec3 view;  // translate x, translate y (CSS px), scale k
+uniform vec2 size;  // canvas size (CSS px)
+out vec4 vColor;
+out float vAcross;
+out float vHalf;
+void main() {
+	vec2 a = seg.xy * view.z + view.xy;
+	vec2 b = seg.zw * view.z + view.xy;
+	vec2 dir = b - a;
+	float len = max(length(dir), 1e-4);
+	vec2 t = dir / len;
+	vec2 n = vec2(-t.y, t.x);
+	// At least one CSS px wide, plus a pixel of anti-aliasing either side.
+	float half_ = max(width * view.z, 1.0) * 0.5;
+	vHalf = half_;
+	float w = half_ + 1.0;
+	vec2 p = mix(a, b, corner.x) + n * (corner.y * w) + t * ((corner.x * 2.0 - 1.0) * 0.5);
+	vAcross = corner.y * w;
+	vColor = color;
+	gl_Position = vec4(p / size * 2.0 - 1.0, 0.0, 1.0) * vec4(1.0, -1.0, 1.0, 1.0);
+}`;
+const FS = `#version 300 es
+precision mediump float;
+in vec4 vColor;
+in float vAcross;
+in float vHalf;
+out vec4 frag;
+void main() {
+	float cover = clamp(vHalf + 0.5 - abs(vAcross), 0.0, 1.0);
+	float a = vColor.a * cover;
+	frag = vec4(vColor.rgb * a, a);
+}`;
+
+/** The WebGL2 edge renderer over a canvas. `ok` is false when WebGL2 isn't available. */
+export class EdgeLayer {
+	readonly ok: boolean;
+	private gl: WebGL2RenderingContext | null;
+	private prog: WebGLProgram | null = null;
+	private vao: WebGLVertexArrayObject | null = null;
+	private inst: WebGLBuffer | null = null;
+	private count = 0;
+	/** Tessellated segments per path d, for the paths last drawn. */
+	private tess = new Map<string, Float32Array>();
+	/** The instance data last uploaded (reused when the next one is the same size). */
+	private data: Float32Array | null = null;
+	private uView: WebGLUniformLocation | null = null;
+	private uSize: WebGLUniformLocation | null = null;
+
+	constructor(readonly canvas: HTMLCanvasElement) {
+		this.gl = canvas.getContext("webgl2", { antialias: false, premultipliedAlpha: true, alpha: true });
+		this.ok = !!this.gl && this.init();
+	}
+
+	private init(): boolean {
+		const gl = this.gl!;
+		const sh = (type: number, src: string): WebGLShader | null => {
+			const s = gl.createShader(type)!;
+			gl.shaderSource(s, src);
+			gl.compileShader(s);
+			return gl.getShaderParameter(s, gl.COMPILE_STATUS) ? s : null;
+		};
+		const vs = sh(gl.VERTEX_SHADER, VS);
+		const fs = sh(gl.FRAGMENT_SHADER, FS);
+		if (!vs || !fs) return false;
+		const prog = gl.createProgram()!;
+		gl.attachShader(prog, vs);
+		gl.attachShader(prog, fs);
+		gl.linkProgram(prog);
+		if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return false;
+		this.prog = prog;
+		this.uView = gl.getUniformLocation(prog, "view");
+		this.uSize = gl.getUniformLocation(prog, "size");
+		this.vao = gl.createVertexArray();
+		gl.bindVertexArray(this.vao);
+		// The unit quad: x along the segment (0..1), y across it (-1..1).
+		const quad = gl.createBuffer();
+		gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+		gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, -1, 1, -1, 0, 1, 1, 1]), gl.STATIC_DRAW);
+		const corner = gl.getAttribLocation(prog, "corner");
+		gl.enableVertexAttribArray(corner);
+		gl.vertexAttribPointer(corner, 2, gl.FLOAT, false, 0, 0);
+		this.inst = gl.createBuffer();
+		gl.bindBuffer(gl.ARRAY_BUFFER, this.inst);
+		const bytes = STRIDE * 4;
+		const attr = (name: string, size: number, offset: number): void => {
+			const loc = gl.getAttribLocation(prog, name);
+			gl.enableVertexAttribArray(loc);
+			gl.vertexAttribPointer(loc, size, gl.FLOAT, false, bytes, offset * 4);
+			gl.vertexAttribDivisor(loc, 1);
+		};
+		attr("seg", 4, 0);
+		attr("width", 1, 4);
+		attr("color", 4, 5);
+		gl.bindVertexArray(null);
+		return true;
+	}
+
+	/** Replace the edges (only when they change: routes, styles, the render set). */
+	setStrokes(strokes: readonly EdgeStroke[]): void {
+		if (!this.ok) return;
+		const gl = this.gl!;
+		// Paths that didn't change keep their tessellation (a hover or a class change
+		// re-reads every path, but only restyles); the cache holds today's paths only.
+		const cache = new Map<string, Float32Array>();
+		for (const st of strokes) {
+			const g = this.tess.get(st.d);
+			if (g) cache.set(st.d, g);
+		}
+		const data = packSegments(strokes, cache, this.data ?? undefined);
+		this.tess = cache;
+		this.count = data.length / STRIDE;
+		gl.bindBuffer(gl.ARRAY_BUFFER, this.inst);
+		// Same size as last time (a restyle): overwrite in place.
+		if (data === this.data) gl.bufferSubData(gl.ARRAY_BUFFER, 0, data);
+		else gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+		this.data = data;
+	}
+
+	/** Draw at a view (CSS px translate + scale) on a canvas of cssW × cssH at dpr. */
+	draw(view: { x: number; y: number; k: number }, cssW: number, cssH: number, dpr: number): void {
+		if (!this.ok) return;
+		const gl = this.gl!;
+		const w = Math.round(cssW * dpr);
+		const h = Math.round(cssH * dpr);
+		if (this.canvas.width !== w || this.canvas.height !== h) {
+			this.canvas.width = w;
+			this.canvas.height = h;
+		}
+		gl.viewport(0, 0, w, h);
+		gl.clearColor(0, 0, 0, 0);
+		gl.clear(gl.COLOR_BUFFER_BIT);
+		if (this.count === 0) return;
+		gl.enable(gl.BLEND);
+		gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+		gl.useProgram(this.prog);
+		gl.uniform3f(this.uView, view.x, view.y, view.k);
+		gl.uniform2f(this.uSize, cssW, cssH);
+		gl.bindVertexArray(this.vao);
+		gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.count);
+		gl.bindVertexArray(null);
+	}
+
+	/** Segments in the current draw (the e2e and the bench read it). */
+	get segments(): number {
+		return this.count;
+	}
+
+	dispose(): void {
+		this.gl?.getExtension("WEBGL_lose_context")?.loseContext();
+	}
+}

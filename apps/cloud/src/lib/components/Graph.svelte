@@ -27,6 +27,7 @@
 		type SimulationNodeDatum,
 	} from "d3-force";
 	import type { ConceptTypeEntry, Edge, GraphNode, GraphPayload } from "@brainz/contracts";
+	import { EdgeLayer, type EdgeStroke } from "$lib/edge-gl";
 	import { memberLayout, type MemberLayoutInput, type MemberLayoutJob, type MemberLayoutReply, type StructureJob, type StructureReply, type BundleJob, type BundleReply } from "$lib/member-layout";
 	import { usePrefs } from "$lib/prefs";
 	import { untrack } from "svelte";
@@ -592,8 +593,88 @@
 	const svgW = (): number => size.w || svg.clientWidth || 900;
 	const svgH = (): number => size.h || svg.clientHeight || 600;
 
+	// ------------------------------------------------------------ GPU edges
+	// The edges are drawn by a WebGL2 layer under the SVG (edge-gl.ts): the SVG keeps
+	// every edge path (hit-testing, tooltips, tests) but doesn't paint it, so a pan or
+	// zoom frame redraws one instanced draw call instead of repainting ~1k paths
+	// (decision-graph-60fps). The paths stay the source of truth: any change to them,
+	// their classes or the view's state classes re-reads them; their look is the
+	// computed CSS, so every edge rule (relation colours, hover, focus, radial) applies.
+	let edgeCanvas: HTMLCanvasElement;
+	let edgeLayer: EdgeLayer | null = null;
+	let edgesDirty = true;
+	let edgeRaf = 0;
+	const strokeStyles = new Map<string, { rgba: [number, number, number, number]; width: number } | null>();
+	const colours = new Map<string, [number, number, number, number] | null>();
+	let colourCtx: CanvasRenderingContext2D | null = null;
+	/** A CSS colour as sRGB 0..1 (any syntax the browser computes: rgb(), color(), oklch()…). */
+	function colourOf(css: string): [number, number, number, number] | null {
+		if (!css || css === "none" || css === "transparent") return null;
+		let c = colours.get(css);
+		if (c !== undefined) return c;
+		colourCtx ??= document.createElement("canvas").getContext("2d");
+		c = null;
+		if (colourCtx) {
+			colourCtx.fillStyle = "#000";
+			colourCtx.fillStyle = css;
+			const v = String(colourCtx.fillStyle);
+			const hex = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(v);
+			const rgba = /^rgba?\(([^)]+)\)$/.exec(v);
+			if (hex) c = [parseInt(hex[1]!, 16) / 255, parseInt(hex[2]!, 16) / 255, parseInt(hex[3]!, 16) / 255, 1];
+			else if (rgba) {
+				const [r, g, b, a = "1"] = rgba[1]!.split(/[\s,/]+/).filter(Boolean);
+				c = [Number(r) / 255, Number(g) / 255, Number(b) / 255, Number(a)];
+			}
+		}
+		colours.set(css, c);
+		return c;
+	}
+	/** An edge path's stroke as drawn: from its computed style, cached per class/state key. */
+	function strokeOf(el: SVGPathElement): { rgba: [number, number, number, number]; width: number } | null {
+		const key = `${svg.getAttribute("class")}|${el.getAttribute("class")}|${el.getAttribute("style") ?? ""}|${viewport.getAttribute("style") ?? ""}`;
+		let st = strokeStyles.get(key);
+		if (st !== undefined) return st;
+		const cs = getComputedStyle(el);
+		const col = cs.display === "none" ? null : colourOf(cs.stroke);
+		st = col ? { rgba: [col[0], col[1], col[2], col[3] * Number(cs.opacity) * Number(cs.strokeOpacity)], width: parseFloat(cs.strokeWidth) || 0 } : null;
+		if (strokeStyles.size > 4000) strokeStyles.clear();
+		strokeStyles.set(key, st);
+		return st;
+	}
+	function syncEdges(): void {
+		const strokes: EdgeStroke[] = [];
+		for (const g of [edgesG, tiesG]) {
+			for (const el of g.children) {
+				if (el.tagName !== "path") continue;
+				const d = el.getAttribute("d");
+				const st = d ? strokeOf(el as SVGPathElement) : null;
+				if (d && st && st.rgba[3] > 0.003 && st.width > 0) strokes.push({ d, rgba: st.rgba, width: st.width });
+			}
+		}
+		edgeLayer!.setStrokes(strokes);
+		svg.dataset["glEdges"] = String(strokes.length);
+		svg.dataset["glSegments"] = String(edgeLayer!.segments);
+	}
+	function edgesFrame(): void {
+		edgeRaf = 0;
+		if (!edgeLayer) return;
+		// Hidden with the map (a fresh mount), shown with it.
+		edgeCanvas.style.visibility = viewport.style.visibility;
+		if (edgesDirty) {
+			edgesDirty = false;
+			syncEdges();
+		}
+		edgeLayer.draw(view, svgW(), svgH(), Math.min(2, window.devicePixelRatio || 1));
+	}
+	/** Redraw the GPU edges next frame; `dirty` re-reads the paths first. */
+	function scheduleEdges(dirty: boolean): void {
+		if (dirty) edgesDirty = true;
+		if (edgeLayer && !edgeRaf) edgeRaf = requestAnimationFrame(edgesFrame);
+	}
+
 	function applyView(): void {
 		viewport.setAttribute("transform", `translate(${view.x},${view.y}) scale(${view.k})`);
+		scheduleEdges(false);
 		svg.classList.toggle("labels-hidden", view.k < 0.45);
 		scheduleLod();
 	}
@@ -1409,7 +1490,24 @@
 		structureSeq[want] = job.structure;
 		return true;
 	}
+	/** Clusters asked of the fast worker ahead of the queue (see askNow), per generation. */
+	const memberUrgent = new Set<string>();
+	/** Ask the fast worker to lay this cluster out next; false when there is none (lay it out here). */
+	function askNow(cid: string): boolean {
+		if (!fastWorker || !index.clusters.has(cid)) return false;
+		if (memberUrgent.has(cid)) return true;
+		memberUrgent.add(cid);
+		memberAsked.set(cid, anchorsVersion);
+		try {
+			fastWorker.postMessage({ gen: memberGen, cid, input: memberInput(cid, memberEdges.get(cid)) } satisfies MemberLayoutJob);
+		} catch {
+			memberUrgent.delete(cid);
+			return false;
+		}
+		return true;
+	}
 	function clearLocal(): void {
+		memberUrgent.clear();
 		local.clear();
 		memberGen++;
 		memberAsked.clear();
@@ -1472,7 +1570,8 @@
 					if (memberAsked.get(r.cid) !== anchorsVersion) {
 						if (!index.clusters.has(r.cid)) return;
 						memberAsked.set(r.cid, anchorsVersion);
-						memberWorker?.postMessage({ gen: memberGen, cid: r.cid, input: memberInput(r.cid, memberEdges.get(r.cid) ?? []) } satisfies MemberLayoutJob);
+						// One the user is waiting on goes back to the front of the queue.
+						(memberUrgent.has(r.cid) && fastWorker ? fastWorker : memberWorker)?.postMessage({ gen: memberGen, cid: r.cid, input: memberInput(r.cid, memberEdges.get(r.cid) ?? []) } satisfies MemberLayoutJob);
 						return;
 					}
 					local.set(r.cid, toPositions(r));
@@ -1657,13 +1756,15 @@
 				if (local.has(c.id)) return true;
 				// Queued in the worker: a cluster that only opens because it scrolled or zoomed into
 				// view waits for its reply (the reply schedules a pass; one big cluster's run was
-				// 50-100ms on a 4-core box). One the user targeted (clicked open, or holding the
-				// selected or centred concept) is laid out here now, as before.
+				// 50-160ms on a 4-core box). One the user targeted (clicked open, or holding the
+				// selected or centred concept) jumps the queue: the fast worker lays it out next,
+				// and it opens when that lands (a frame or two). Without a worker, here, as before.
 				const targeted =
 					manualOpen.has(c.id) ||
 					(selectedId !== null && selectedId !== undefined && index.clusterOf.get(selectedId) === c.id) ||
 					(centerHold !== null && index.clusterOf.get(centerHold) === c.id);
 				if (memberWorker && memberAsked.has(c.id) && !targeted) return false;
+				if (targeted && askNow(c.id)) return false;
 				if (performance.now() - t0 < LOCAL_MS_PER_PASS) return true;
 				deferred = true;
 				return false;
@@ -2950,6 +3051,19 @@
 		labelsG.classList.add("weights");
 		viewport.append(backG, hullsG, edgesG, tiesG, nodesG, labelsG);
 		svg.append(viewport);
+		// The GPU edge layer (falls back to the SVG painting its paths without WebGL2).
+		edgeLayer = new EdgeLayer(edgeCanvas);
+		if (!edgeLayer.ok) edgeLayer = null;
+		svg.classList.toggle("gl-edges", edgeLayer !== null);
+		const edgeWatch = new MutationObserver(() => scheduleEdges(true));
+		if (edgeLayer) {
+			edgeWatch.observe(edgesG, { childList: true, subtree: true, attributes: true, attributeFilter: ["d", "class", "style"] });
+			edgeWatch.observe(tiesG, { childList: true, subtree: true, attributes: true, attributeFilter: ["d", "class", "style"] });
+			// The view's state classes (hovering, focusing, radial) restyle every edge; the
+			// viewport's style carries --sw (stroke widths) and the hidden mount.
+			edgeWatch.observe(svg, { attributes: true, attributeFilter: ["class"] });
+			edgeWatch.observe(viewport, { attributes: true, attributeFilter: ["style"] });
+		}
 		applyView();
 
 		let resizeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -3004,6 +3118,10 @@
 			settleToken++;
 			if (prewarmHandle && typeof cancelIdleCallback === "function") cancelIdleCallback(prewarmHandle);
 			if (revealTimer) clearTimeout(revealTimer);
+			edgeWatch.disconnect();
+			if (edgeRaf) cancelAnimationFrame(edgeRaf);
+			edgeLayer?.dispose();
+			edgeLayer = null;
 		};
 	});
 
@@ -3050,6 +3168,7 @@
 </script>
 
 <div class="wrap">
+	<canvas class="edges-gl" bind:this={edgeCanvas} aria-hidden="true"></canvas>
 	<svg bind:this={svg} onpointerdown={onSvgPointerDown} onwheel={onWheel} role="application" aria-label="Concept graph"></svg>
 	{#if empty}
 		<div class="empty-hint">No nodes match the current filters.</div>
@@ -3099,20 +3218,39 @@
 		position: relative;
 		width: 100%;
 		height: 100%;
-	}
-	svg {
-		width: 100%;
-		height: 100%;
-		display: block;
-		cursor: grab;
-		touch-action: none;
-		/* The specimen plate: nodes sit on a fixed 32px hairline grid. */
+		/* The specimen plate: nodes sit on a fixed 32px hairline grid (on the wrapper,
+		   under both the GPU edge layer and the SVG). */
 		background-color: var(--bg-deep);
 		background-image:
 			linear-gradient(var(--grid) 1px, transparent 1px),
 			linear-gradient(90deg, var(--grid) 1px, transparent 1px);
 		background-size: 32px 32px;
 		background-position: -1px -1px;
+	}
+	/* The GPU edge layer (edge-gl.ts), under the SVG. */
+	canvas.edges-gl {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		pointer-events: none;
+	}
+	svg {
+		position: relative;
+		width: 100%;
+		height: 100%;
+		display: block;
+		cursor: grab;
+		touch-action: none;
+	}
+	/* Drawn by the GPU layer: the paths stay for hover, tooltips and tests, unpainted. */
+	svg:global(.gl-edges) :global(path.edge),
+	svg:global(.gl-edges) :global(path.tie),
+	svg:global(.gl-edges) :global(path.tie-core) {
+		visibility: hidden;
+	}
+	svg:global(.gl-edges) :global(path.edge) {
+		pointer-events: stroke;
 	}
 	svg:global(.panning) {
 		cursor: grabbing;
