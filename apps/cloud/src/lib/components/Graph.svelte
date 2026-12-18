@@ -889,6 +889,9 @@
 			freshMount = mode === "tree" && layoutChanged;
 			firstBundle = freshMount && !radial;
 		} else if (freshMount && mode !== "tree") freshMount = firstBundle = false;
+		// Not yet built: a pan waiting for this render goes once it is (below, or on settle).
+		const held = pendingCenter;
+		pendingCenter = null;
 		if (!freshMount) reveal();
 		else {
 			viewport.style.visibility = "hidden";
@@ -905,6 +908,8 @@
 		// first mount are two tasks, not one (a layout switch was one ~55ms task here).
 		if (freshMount) lodNextFrame();
 		else lodPass();
+		pendingCenter ??= held;
+		if (pendingCenter !== null && !freshMount && !treeSettling && fitted) consumeCenter();
 		prewarmOtherLayout();
 	}
 
@@ -1469,10 +1474,15 @@
 	/** Per structure kind: the graph the worker was last asked about, and that job's number. */
 	const structureFor: Record<"radial" | "clusters", GraphPayload | null> = { radial: null, clusters: null };
 	const structureSeq: Record<"radial" | "clusters", number> = { radial: 0, clusters: 0 };
+	/** The wedge skeleton the last Radial structure job was asked for. */
+	let structureSkeleton = -1;
 	let structureNext = 0;
 	/** Ask the worker for one kind of structure for the current graph (once); false if it can't take it. */
 	function askStructure(want: "radial" | "clusters", skeleton: number): boolean {
-		if (structureFor[want] === graph) return true;
+		// Asked already for this graph, and (Radial) for this skeleton: a wedge budget that
+		// changed since the idle prewarm asked needs its own reply, or the render waiting for
+		// it would sit hidden until STRUCTURE_WAIT_MS.
+		if (structureFor[want] === graph && (want !== "radial" || structureSkeleton === skeleton)) return true;
 		if (!startMemberWorker() || !memberWorker) return false;
 		const worker = fastWorker ?? memberWorker;
 		const job: StructureJob = { structure: ++structureNext, want, nodes: graph.nodes, edges: graph.edges, wedgeMax: WEDGE_MAX, skeleton };
@@ -1488,6 +1498,7 @@
 		}
 		structureFor[want] = graph;
 		structureSeq[want] = job.structure;
+		if (want === "radial") structureSkeleton = skeleton;
 		return true;
 	}
 	/** Clusters asked of the fast worker ahead of the queue (see askNow), per generation. */
@@ -2977,7 +2988,10 @@
 	export function panTo(id: string): void {
 		// The layout is still on its way (the worker's structure, a hidden settle or mount):
 		// pan once it is in, instead of dropping the request.
-		if ((structureWaiting || treeSettling || freshMount) && !posOf(id)) {
+		// So is a new graph not rendered yet (a save's refresh: the prop lands a tick before
+		// the re-render, and a big vault's structure comes from the worker after that): any
+		// position now is the old map's.
+		if (builtFor.graph !== graph || ((structureWaiting || treeSettling || freshMount) && !posOf(id))) {
 			pendingCenter = id;
 			return;
 		}
