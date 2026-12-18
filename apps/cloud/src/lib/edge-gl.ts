@@ -237,6 +237,8 @@ export class EdgeLayer {
 	private data: Float32Array | null = null;
 	/** The strokes last drawn in full (null after a partial sync). */
 	private drawn: readonly EdgeStroke[] | null = null;
+	/** Per drawn stroke, where its segments start (the last entry: the total). */
+	private offsets: Int32Array | null = null;
 	private uView: WebGLUniformLocation | null = null;
 	private uSize: WebGLUniformLocation | null = null;
 	private uSw: WebGLUniformLocation | null = null;
@@ -304,6 +306,9 @@ export class EdgeLayer {
 		// The same edges as drawn (a pass that touched nothing the layer shows): nothing to do.
 		if (this.drawn && sameStrokes(this.drawn, strokes)) return true;
 		const gl = this.gl!;
+		// The same paths, only restyled (a hover, a selection, a focus): rewrite those strokes'
+		// style in place and upload the range that changed, not every segment.
+		if (this.drawn && this.restyle(strokes)) return true;
 		const t0 = performance.now();
 		const cache = new Map<string, Float32Array>();
 		let ready: EdgeStroke[] | null = null;
@@ -331,7 +336,48 @@ export class EdgeLayer {
 		this.count = data.length / STRIDE;
 		if (data.length) gl.bufferSubData(gl.ARRAY_BUFFER, 0, data);
 		this.drawn = ready === null ? strokes : null;
+		if (this.drawn) {
+			// Where each stroke's segments start, for restyle().
+			const at = new Int32Array(strokes.length + 1);
+			for (let k = 0; k < strokes.length; k++) at[k + 1] = at[k]! + cache.get(strokes[k]!.d)!.length / 4;
+			this.offsets = at;
+		}
 		return ready === null;
+	}
+
+	/** Restyle in place when only the look changed (same paths, same order); false otherwise. */
+	private restyle(strokes: readonly EdgeStroke[]): boolean {
+		const drawn = this.drawn!;
+		const at = this.offsets;
+		const data = this.data;
+		if (!at || !data || drawn.length !== strokes.length) return false;
+		for (let k = 0; k < strokes.length; k++) if (drawn[k]!.d !== strokes[k]!.d) return false;
+		let lo = Infinity;
+		let hi = -1;
+		for (let k = 0; k < strokes.length; k++) {
+			const a = drawn[k]!, b = strokes[k]!;
+			if (a.width === b.width && a.widthSw === b.widthSw && a.round === b.round && (a.rgba === b.rgba || (a.rgba[0] === b.rgba[0] && a.rgba[1] === b.rgba[1] && a.rgba[2] === b.rgba[2] && a.rgba[3] === b.rgba[3]))) continue;
+			const [r, g, bl, al] = b.rgba;
+			for (let j = at[k]!; j < at[k + 1]!; j++) {
+				const o = j * STRIDE;
+				data[o + 4] = b.width;
+				data[o + 5] = b.widthSw ?? 0;
+				data[o + 6] = r;
+				data[o + 7] = g;
+				data[o + 8] = bl;
+				data[o + 9] = al;
+				data[o + 10] = b.round ? 1 : 0;
+			}
+			lo = Math.min(lo, at[k]!);
+			hi = Math.max(hi, at[k + 1]!);
+		}
+		if (hi > lo) {
+			const gl = this.gl!;
+			gl.bindBuffer(gl.ARRAY_BUFFER, this.inst);
+			gl.bufferSubData(gl.ARRAY_BUFFER, lo * STRIDE * 4, data, lo * STRIDE, (hi - lo) * STRIDE);
+		}
+		this.drawn = strokes;
+		return true;
 	}
 
 	/**
