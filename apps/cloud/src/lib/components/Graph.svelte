@@ -222,6 +222,10 @@
 	 * removing them all at once, and the style recalc after it, was a 60-150ms task).
 	 */
 	const REMOVE_PER_PASS = 100;
+	/** In a zoom's motion, the screen-px units are rewritten only past this drift (see applyView). */
+	const MOTION_UNITS_DRIFT = Math.log(16);
+	/** Units a pass on a shown map mounts (half a hidden fresh mount's: a jump's mount spreads over more frames). */
+	const MOUNT_SHOWN_BUDGET = 90;
 	/** The longest a render waits for the worker's layout structure (see awaitStructure). */
 	const STRUCTURE_WAIT_MS = 3000;
 	/** The longest a bundle waits for the worker before it is routed here (see bundleLost). */
@@ -781,8 +785,8 @@
 
 	function applyView(): void {
 		viewport.setAttribute("transform", `translate(${view.x},${view.y}) scale(${view.k})`);
-		// In motion, the screen-px units follow only a 2x drift (see scheduleScreenUnits).
-		if (unitsK > 0 && Math.abs(Math.log(view.k / unitsK)) > Math.LN2) {
+		// In motion, the screen-px units follow only a 16x drift (see scheduleScreenUnits).
+		if (unitsK > 0 && Math.abs(Math.log(view.k / unitsK)) > MOTION_UNITS_DRIFT) {
 			applyScreenUnits();
 			if (radial) radialScreenUnits(true);
 		}
@@ -1905,7 +1909,7 @@
 		if (!nodesG || treeSettling) return;
 		// The clustered layout is budgeted: a pass that would mount more goes on next frame
 		// (a flat vault, at most FLAT_MAX_NODES concepts, mounts in one pass as before).
-		mountBudget = mode === "tree" ? MOUNT_FRESH_BUDGET : Infinity;
+		mountBudget = mode !== "tree" ? Infinity : freshMount ? MOUNT_FRESH_BUDGET : MOUNT_SHOWN_BUDGET;
 		removeBudget = mode === "tree" ? REMOVE_PER_PASS : Infinity;
 		mountIncomplete = false;
 		const t0 = performance.now();
@@ -2815,9 +2819,9 @@
 	 * Radial's --r1s). They are inherited by every element of the graph, so each write
 	 * restyles all of them (~2.9k elements, 22-36ms on a 4-core box), which on top of an LOD
 	 * pass was a far jump's long task. So: at rest, in a frame of their own; in a zoom's
-	 * motion, only once the zoom has drifted 2x (see applyView: a few writes a jump, in
-	 * frames that run no pass; units 200x stale on a deep zoom drew strokes hundreds of px
-	 * wide); a first write at once. The GPU edges use the exact zoom.
+	 * motion, only once the zoom has drifted 16x (see applyView: a far jump's ~12x glide
+	 * writes none; units 200x stale on a deep zoom drew strokes hundreds of px wide and
+	 * stalled a software rasteriser); a first write at once. The GPU edges use the exact zoom.
 	 */
 	function scheduleScreenUnits(): void {
 		if (unitsK === 0) {
