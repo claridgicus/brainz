@@ -25,7 +25,10 @@
 	const viewId = $derived(`public:${data.token.slice(0, 12)}`);
 
 	// svelte-ignore state_referenced_locally
-	let graph = $state<GraphPayload>(data.graph);
+	// Raw, not deeply reactive: the graph is only ever replaced whole, and a deep proxy
+	// over 5k concepts slowed every read and couldn't be posted to the layout worker
+	// (decision-graph-60fps).
+	let graph = $state.raw<GraphPayload>(data.graph);
 	/** The vault's type colours, so search results and the panel match the graph. */
 	const typeColors = $derived(typeColorsFromRegistry(graph.types));
 	// svelte-ignore state_referenced_locally

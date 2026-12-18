@@ -53,7 +53,10 @@
 	// ------------------------------------------------------------ live data
 	// Seeded from the server load once; the $effect below re-syncs on nav.
 	// svelte-ignore state_referenced_locally
-	let graph = $state<GraphPayload>(data.graph);
+	// Raw, not deeply reactive: the graph is only ever replaced whole, and a deep proxy
+	// over 5k concepts slowed every read and couldn't be posted to the layout worker
+	// (decision-graph-60fps).
+	let graph = $state.raw<GraphPayload>(data.graph);
 	// svelte-ignore state_referenced_locally
 	let stats = $state<VaultStats>(data.stats);
 	/** The vault `graph` belongs to: the Graph is keyed on it, so it never mounts on another vault's data. */

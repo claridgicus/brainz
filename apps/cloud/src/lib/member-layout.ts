@@ -7,6 +7,10 @@
 // computes them in the worker ahead of need and only falls back to this
 // function on the main thread for a cluster the worker hasn't delivered yet.
 
+import type { Edge, GraphNode } from "@brainz/contracts";
+import type { ClusterIndex } from "./graph-lod";
+import type { buildWedges, RadialLayout } from "./graph-radial";
+import type { BundleInput, BundleOptions, BundleResult } from "./graph-bundle";
 import { forceCollide, forceLink, forceManyBody, forceSimulation, forceX, forceY, type SimulationLinkDatum, type SimulationNodeDatum } from "d3-force";
 
 export interface MemberLayoutInput {
@@ -92,6 +96,36 @@ export interface MemberLayoutJob {
 	gen: number;
 	cid: string;
 	input: MemberLayoutInput;
+}
+/** A worker request: both layouts' structure for one graph (`structure` tags the graph). */
+export interface StructureJob {
+	structure: number;
+	/** Which layout's structure: its reply is deserialized on the main thread, so only what's needed. */
+	want: "radial" | "clusters";
+	nodes: GraphNode[];
+	edges: Edge[];
+	wedgeMax: number;
+	skeleton: number;
+}
+/** Its reply. */
+export interface StructureReply {
+	structure: number;
+	want: "radial" | "clusters";
+	rl?: RadialLayout;
+	wedges?: ReturnType<typeof buildWedges>;
+	skeleton: number;
+	clusters?: ClusterIndex;
+}
+/** A worker request: bundle a fresh map's first edges (graph-bundle.ts), tagged with its draw's state. */
+export interface BundleJob {
+	bundle: string;
+	inputs: BundleInput[];
+	opts: BundleOptions;
+}
+/** Its reply. */
+export interface BundleReply {
+	bundle: string;
+	res: BundleResult;
 }
 /** A worker reply: one cluster's layout. */
 export interface MemberLayoutReply {

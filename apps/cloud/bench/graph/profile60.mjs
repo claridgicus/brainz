@@ -16,6 +16,8 @@ import * as path from "node:path";
 import { launch, serveDir } from "./cdp.mjs";
 
 const [distArg, outArg, device = "unknown", nArg = "5000"] = process.argv.slice(2);
+// QS: an extra query on every bench URL (e.g. "&proxied=1": the graph as the workspace passes it).
+const QS = process.env.QS ?? "";
 const n = Number(nArg);
 const outDir = path.resolve(outArg);
 mkdirSync(outDir, { recursive: true });
@@ -172,7 +174,7 @@ const until = async (expr, n = 200) => {
 async function gource() {
 	const rows = [];
 	// The entry: navigate and measure straight away (mount, setScene, intro).
-	await page.navigate(`${server.url}/?n=${n}&view=gource&mode=live`);
+	await page.navigate(`${server.url}/?n=${n}&view=gource&mode=live${QS}`);
 	await page.evaluate(INSTALL);
 	rows.push(await phase("gource", "mount+intro", () => sleep(2000)));
 	await until(`${G}?.dataset.loaded === 'true' && ${G}?.dataset.intro !== 'true'`);
@@ -190,7 +192,7 @@ async function gource() {
 	rows.push(await phase("gource", "faced rotate (arcs)", () => dragLoop(cx, cy, 160, 120)));
 	rows.push(await phase("gource", "Esc back out", async () => { await page.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`); await sleep(2500); }));
 	// Replay.
-	await page.navigate(`${server.url}/?n=${n}&view=gource&mode=replay&speed=100`);
+	await page.navigate(`${server.url}/?n=${n}&view=gource&mode=replay&speed=100${QS}`);
 	await until(`${G}?.dataset.loaded === 'true' && ${G}?.dataset.intro !== 'true'`);
 	await page.evaluate(`document.querySelector('[data-testid="gource-play"]').click()`);
 	await sleep(300);
@@ -225,10 +227,13 @@ async function emptyPoint() {
 	})()`);
 }
 
+// ABLATE_CSS (scratch measurements): a stylesheet injected after each Force/Radial load.
+const ablate = () => (process.env.ABLATE_CSS ? page.evaluate(`(() => { const s = document.createElement('style'); s.textContent = ${JSON.stringify(process.env.ABLATE_CSS)}; document.head.append(s); })()`) : null);
 async function svgView(layout) {
 	const rows = [];
-	const url = `${server.url}/?n=${n}&layout=${layout}`;
+	const url = `${server.url}/?n=${n}&layout=${layout}${QS}`;
 	await page.navigate(url);
+	await ablate();
 	await page.evaluate(INSTALL);
 	rows.push(await phase(layout, "load", () => sleep(PH)));
 	await until(`${SVG}?.dataset.settled === '1'`, 150);
@@ -239,6 +244,7 @@ async function svgView(layout) {
 	rows.push(await phase(layout, "zoom-to-cursor", () => wheelLoop(W * 0.55, H * 0.45)));
 	// Zoomed in (the force layout at k≈1; radial at 12x its fit), then pan.
 	await page.navigate(url);
+	await ablate();
 	await until(`${SVG}?.dataset.settled === '1'`, 150);
 	await page.evaluate(`(() => {
 		const svg = ${SVG};
@@ -256,6 +262,16 @@ async function svgView(layout) {
 	const hub = await page.evaluate(`(() => { const g = window.__bench.graph(); return [...g.nodes].sort((a, b) => b.degree - a.degree)[0]?.id ?? ''; })()`);
 	rows.push(await phase(layout, "click node (ego)", async () => { await page.evaluate(`window.__bench.ego(${JSON.stringify(hub)})`); await sleep(2500); }));
 	rows.push(await phase(layout, "ego close", async () => { await page.evaluate(`window.__bench.ego(null)`); await sleep(2000); }));
+	// Type chips (manual filter): drop a type, then bring it back.
+	await page.navigate(`${server.url}/?n=${n}&layout=${layout}&mode=all${QS}`);
+	await ablate();
+	await until(`${SVG}?.dataset.settled === '1'`, 150);
+	await sleep(500);
+	const types = await page.evaluate(`[...new Set(window.__bench.graph().nodes.map((x) => x.type))]`);
+	rows.push(await phase(layout, "chip off (task)", async () => { await page.evaluate(`window.__bench.setTypes(${JSON.stringify(types.filter((t) => t !== "task"))})`); await sleep(2500); }));
+	rows.push(await phase(layout, "chip on (task)", async () => { await page.evaluate(`window.__bench.setTypes(${JSON.stringify(types)})`); await sleep(2500); }));
+	await page.navigate(url);
+	await until(`${SVG}?.dataset.settled === '1'`, 150);
 	const other = layout === "radial" ? "force" : "radial";
 	rows.push(await phase(layout, `switch to ${other} and back`, async () => {
 		await page.evaluate(`window.__bench.setLayout(${JSON.stringify(other)})`);

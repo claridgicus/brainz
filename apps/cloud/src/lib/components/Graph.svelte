@@ -27,7 +27,7 @@
 		type SimulationNodeDatum,
 	} from "d3-force";
 	import type { ConceptTypeEntry, Edge, GraphNode, GraphPayload } from "@brainz/contracts";
-	import { memberLayout, type MemberLayoutInput, type MemberLayoutJob, type MemberLayoutReply } from "$lib/member-layout";
+	import { memberLayout, type MemberLayoutInput, type MemberLayoutJob, type MemberLayoutReply, type StructureJob, type StructureReply, type BundleJob, type BundleReply } from "$lib/member-layout";
 	import { usePrefs } from "$lib/prefs";
 	import { untrack } from "svelte";
 	import {
@@ -82,7 +82,7 @@
 		type ClusterIndex,
 		type ExpandPolicy,
 	} from "$lib/graph-lod";
-	import { buildBackbone, bundleEdges, straightPath, type Backbone, type BundleEnd, type BundleInput } from "$lib/graph-bundle";
+	import { buildBackbone, bundleEdges, straightPath, type Backbone, type BundleEnd, type BundleInput, type BundleResult } from "$lib/graph-bundle";
 	import {
 		crossControl,
 		curvePath,
@@ -212,6 +212,14 @@
 	const CULL_MARGIN = 60;
 	/** Minimum ms between LOD passes while panning/zooming/ticking. */
 	const LOD_THROTTLE_MS = 100;
+	/** Units a hidden fresh map mounts per frame (see mountAllowed). */
+	const MOUNT_FRESH_BUDGET = 180;
+	/** The longest a render waits for the worker's layout structure (see awaitStructure). */
+	const STRUCTURE_WAIT_MS = 3000;
+	/** The longest a bundle waits for the worker before it is routed here (see bundleLost). */
+	const BUNDLE_WAIT_MS = 2000;
+	/** Routes a hidden fresh map applies per frame (see drainRoutes). */
+	const ROUTES_PER_FRAME = 150;
 	/** A big force map's settle runs this long per frame (see buildTree). */
 	const SETTLE_SLICE_MS = 6;
 	/** LOD passes while dragging the canvas: at most one per this many ms. */
@@ -289,11 +297,72 @@
 	let unitsSettled = true;
 	/** The next draw of a fresh force map defers its bundling one frame (see draw()). */
 	let firstBundle = false;
+	/**
+	 * A fresh map mounts hidden over several frames (decision-graph-60fps: one frame of
+	 * ~1.7k new SVG objects was 70ms of text layout on a 4-core box). Each pass creates
+	 * at most MOUNT_FRESH_BUDGET units (a node 4, a bubble 3, an edge 1); the rest mount
+	 * in the next frame's pass, and the bundle and reveal wait until all are in.
+	 */
+	let mountBudget = Infinity;
+	/** A rebuilt clustered map is mounting hidden (see renderGraph). */
+	let freshMount = false;
+	let mountIncomplete = false;
+	/** The draw that bundles a fresh map's first edges asks the worker (see draw()). */
+	let bundleViaWorker = false;
+	/** A bundle that must be routed here (the worker's reply was lost: see bundleLost). */
+	let bundleHere = false;
+	let bundlePending: { token: string; whole: boolean; cacheKey: string; t0: number } | null = null;
+	let bundleTimer: ReturnType<typeof setTimeout> | null = null;
+	type EdgeEntry = { el: SVGPathElement; label: SVGTextElement | null; edge: RenderEdge };
+	/**
+	 * Edge routes over the frame's budget, waiting (latest per edge wins). Every changed
+	 * path is a layout of its geometry: ~1000 at once was 100ms on a 4-core box, so at
+	 * most ROUTES_PER_FRAME change per frame and the rest follow (decision-graph-60fps).
+	 */
+	let routeQueue = new Map<EdgeEntry, [string | undefined, P | undefined]>();
+	let routeBudget = ROUTES_PER_FRAME;
+	let routeRaf = 0;
+	function drainRoutes(): void {
+		routeRaf = 0;
+		routeBudget = ROUTES_PER_FRAME;
+		const batch = [...routeQueue];
+		routeQueue = new Map();
+		for (const [entry, [d, m]] of batch) applyRoute(entry, d, m);
+		if (routeQueue.size) {
+			svg.dataset["settled"] = "0";
+			routeRaf = requestAnimationFrame(drainRoutes);
+			return;
+		}
+		// A hidden fresh map is all in once its routes are: show it.
+		if (freshMount && !firstBundle && !mountIncomplete) {
+			freshMount = false;
+			reveal();
+		}
+		svg.dataset["settled"] = settledNow(layoutHot()) ? "1" : "0";
+	}
+	/**
+	 * Settled (`data-settled`, which the e2e and the bench wait on): the layout is at
+	 * rest and nothing is still coming in over frames (structure, elements, a bundle, routes).
+	 */
+	function settledNow(hot: boolean): boolean {
+		return !hot && !structureWaiting && !freshMount && !mountIncomplete && !bundlePending && routeQueue.size === 0;
+	}
+	/** Can reconcile create an element of this weight this pass? (Spends the budget.) */
+	function mountAllowed(weight: number): boolean {
+		if (mountBudget < weight) {
+			mountIncomplete = true;
+			return false;
+		}
+		mountBudget -= weight;
+		return true;
+	}
 	let revealTimer: ReturnType<typeof setTimeout> | null = null;
 	function reveal(): void {
 		if (revealTimer) clearTimeout(revealTimer);
 		revealTimer = null;
 		viewport?.style.removeProperty("visibility");
+		// A pan asked for while the layout was on its way (see panTo).
+		if (pendingCenter !== null && !structureWaiting && !treeSettling && fitted) consumeCenter();
 	}
 	/** Per graph: the radial layout and its wedges, and the force layout's clusters (a layout switch reuses them). */
 	let radialMemo: { graph: GraphPayload; rl: RadialLayout; wedges: { skeleton: number; w: ReturnType<typeof buildWedges> } | null } | null = null;
@@ -514,6 +583,15 @@
 		}
 	}
 
+	/**
+	 * The canvas size, kept by the ResizeObserver in onMount: reading svg.clientWidth
+	 * forces a synchronous layout of the whole SVG, which on a layout switch was the old
+	 * layout's ~1.7k objects (decision-graph-60fps). Measured only before the first observation.
+	 */
+	let size = { w: 0, h: 0 };
+	const svgW = (): number => size.w || svg.clientWidth || 900;
+	const svgH = (): number => size.h || svg.clientHeight || 600;
+
 	function applyView(): void {
 		viewport.setAttribute("transform", `translate(${view.x},${view.y}) scale(${view.k})`);
 		svg.classList.toggle("labels-hidden", view.k < 0.45);
@@ -554,6 +632,17 @@
 				lodPass();
 			});
 		}, wait);
+	}
+	/** A LOD pass in the next frame (a hidden fresh mount continuing), sharing the throttle's handle. */
+	function lodNextFrame(): void {
+		// Mid wheel-zoom: wait for the gesture to pause, like every other pass.
+		if (performance.now() < wheelUntil) return scheduleLod();
+		if (lodRaf) return;
+		lodRaf = requestAnimationFrame(() => {
+			lodRaf = 0;
+			lastLod = performance.now();
+			lodPass();
+		});
 	}
 	let drawRaf = 0;
 	function scheduleDraw(): void {
@@ -690,6 +779,11 @@
 	/** Full re-render: re-index if the data changed, refilter, (re)build the layout. */
 	function renderGraph(gentle = false): void {
 		const rebuilt = builtFor.graph !== graph || builtFor.registry !== registry || builtFor.layout !== layout;
+		// A big graph's structure (Force's clusters: ~50ms of community detection on a
+		// 4-core box; Radial's layout and wedges) comes from the worker: wait for it hidden.
+		// A first build or a layout switch (not a data refresh of the same layout).
+		const layoutChanged = builtFor.layout !== layout || builtFor.graph === null;
+		if (rebuilt && awaitStructure(layoutChanged)) return;
 		if (rebuilt) rebuild();
 		refilter();
 		// Drop hover state that references now-gone nodes.
@@ -706,12 +800,19 @@
 		// A force map still settling from the last build is superseded.
 		settleToken++;
 		treeSettling = false;
-		reveal();
-		// A clustered force map shows once its first bundle is drawn (see draw()).
-		firstBundle = rebuilt && !radial && mode === "tree";
-		if (firstBundle) {
+		// A rebuilt clustered map (Force or Radial) mounts hidden over a few frames and shows
+		// once it is all in; Force also draws its first bundle before showing (see draw()).
+		// A re-render that doesn't rebuild (a filter, a refresh) carries a mount in progress on.
+		if (rebuilt) {
+			// A data refresh (same layout) keeps the map on screen and mounts in place.
+			freshMount = mode === "tree" && layoutChanged;
+			firstBundle = freshMount && !radial;
+		} else if (freshMount && mode !== "tree") freshMount = firstBundle = false;
+		if (!freshMount) reveal();
+		else {
 			viewport.style.visibility = "hidden";
 			// Never left hidden: a pass that never reaches draw() still shows the map.
+			if (revealTimer) clearTimeout(revealTimer);
 			revealTimer = setTimeout(reveal, 1500);
 		}
 		if (radial) buildRadial();
@@ -719,8 +820,41 @@
 		else buildTree();
 		clearDom();
 		if (radial) drawBackdrop();
-		lodPass();
+		// A fresh map is hidden: its first pass goes in the next frame, so the rebuild and the
+		// first mount are two tasks, not one (a layout switch was one ~55ms task here).
+		if (freshMount) lodNextFrame();
+		else lodPass();
 		prewarmOtherLayout();
+	}
+
+	/**
+	 * Is this graph's structure for the layout about to show still to come from the
+	 * worker? Then ask for it (once), hide the view, and let the reply re-render. If the
+	 * worker can't take it or doesn't answer in STRUCTURE_WAIT_MS, rebuild() computes it here.
+	 */
+	let structureWaiting = false;
+	let structureGaveUp: GraphPayload | null = null;
+	let structureTimer: ReturnType<typeof setTimeout> | null = null;
+	function awaitStructure(hide: boolean): boolean {
+		if (graph.nodes.length <= flatMaxNodes || structureGaveUp === graph) return false;
+		const skeleton = Math.min(ROOT_SKELETON_MAX, Math.floor(nodeBudget / 2));
+		const ready = layout === "radial" ? radialMemo?.graph === graph && radialMemo.wedges?.skeleton === skeleton : clusterMemo?.graph === graph;
+		if (ready || !askStructure(layout === "radial" ? "radial" : "clusters", skeleton)) return false;
+		// A refresh keeps the current map on screen while the new structure comes.
+		if (hide) viewport.style.visibility = "hidden";
+		// Nothing laid out yet: not settled (the e2e and the bench wait on this).
+		svg.dataset["settled"] = "0";
+		// Already waiting for this graph (a re-render meanwhile): keep the first deadline.
+		if (structureWaiting && structureTimer) return true;
+		structureWaiting = true;
+		if (structureTimer) clearTimeout(structureTimer);
+		structureTimer = setTimeout(() => {
+			if (!structureWaiting) return;
+			structureWaiting = false;
+			structureGaveUp = graph;
+			renderGraph();
+		}, STRUCTURE_WAIT_MS);
+		return true;
 	}
 
 	/**
@@ -733,11 +867,15 @@
 		if (prewarmHandle || typeof requestIdleCallback !== "function" || mode !== "tree") return;
 		prewarmHandle = requestIdleCallback(() => {
 			prewarmHandle = 0;
+			const skeleton = Math.min(ROOT_SKELETON_MAX, Math.floor(nodeBudget / 2));
+			const ready = radial ? clusterMemo?.graph === graph : radialMemo?.graph === graph && radialMemo.wedges?.skeleton === skeleton;
+			if (ready) return;
+			// Off the main thread (75ms here on a 4-core box): the worker builds the other layout's.
+			if (askStructure(radial ? "clusters" : "radial", skeleton)) return;
 			if (radial) {
 				if (clusterMemo?.graph !== graph) clusterMemo = { graph, index: buildClusters(graph.nodes, graph.edges) };
 			} else {
 				if (radialMemo?.graph !== graph) radialMemo = { graph, rl: radialLayout(graph.nodes, graph.edges), wedges: null };
-				const skeleton = Math.min(ROOT_SKELETON_MAX, Math.floor(nodeBudget / 2));
 				if (radialMemo.wedges?.skeleton !== skeleton) {
 					const rlm = radialMemo.rl;
 					radialMemo.wedges = { skeleton, w: buildWedges(rlm, (id) => nodeById.get(id)?.title ?? id, WEDGE_MAX, skeleton) };
@@ -748,6 +886,8 @@
 
 	function clearDom(): void {
 		posVersion++;
+		routeQueue = new Map();
+		bundlePending = null;
 		for (const g of [backG, hullsG, edgesG, tiesG, nodesG, labelsG]) g.innerHTML = "";
 		vaultEl = null;
 		pathGapEl = null;
@@ -777,8 +917,8 @@
 		topSim?.stop();
 		topSim = null;
 		units = new Map();
-		const width = svg.clientWidth || 900;
-		const height = svg.clientHeight || 600;
+		const width = svgW();
+		const height = svgH();
 		// Community centres: each link community (the same clusters the large-vault
 		// layout uses) gets a spot on a phyllotaxis spiral sized from its members'
 		// collision radii, largest at the centre, so linked concepts pull together
@@ -864,13 +1004,15 @@
 		sim = null;
 		simNodeList = [];
 		const cached = loadLayout();
-		const prev = units;
 		// The last build's settle was superseded before it finished: its discs are only
-		// part-way spread, so this build settles them again in full.
+		// part-way spread, and where they'd end would depend on when it was cut. Start again
+		// from where a clean load starts (the cached map, else the seeds), so it settles to
+		// the same arrangement as a clean load.
 		const resume = !unitsSettled;
+		const prev = resume ? new Map<string, Unit>() : units;
 		// Back from Radial (whose units are its wedges): the force map as it was left, so a
 		// layout switch reopens it settled instead of settling it again.
-		const memo = forceUnits;
+		const memo = resume ? new Map<string, Unit>() : forceUnits;
 		const list = [...index.clusters.values()];
 		const radii = list.map((c) => clusterFootprint(c.members.map((m) => nodeCR.get(m) ?? 20)));
 		const seeds = spiralSeed(radii);
@@ -926,7 +1068,7 @@
 					.iterations(3),
 			)
 			// A map restored from the cache only needs a short, gentle settle.
-			.alpha(fresh > unitList.length / 2 || resume ? 1 : 0.15)
+			.alpha(fresh > unitList.length / 2 ? 1 : 0.15)
 			.alphaDecay(0.03)
 			.stop();
 		// Settle synchronously: a few hundred discs settle in a few ms, so the map
@@ -991,8 +1133,8 @@
 			x1 = Math.max(x1, (u.x ?? 0) + u.R);
 			y1 = Math.max(y1, (u.y ?? 0) + u.R);
 		}
-		const w = svg.clientWidth || 900;
-		const h = svg.clientHeight || 600;
+		const w = svgW();
+		const h = svgH();
 		const k = Math.min(1, Math.max(0.12, Math.min(w / (x1 - x0), h / (y1 - y0)) * 0.95));
 		view.k = k;
 		view.x = w / 2 - ((x0 + x1) / 2) * k;
@@ -1028,8 +1170,8 @@
 
 	/** The zoom that fits the whole disc in the canvas. */
 	function radialFitScale(): number {
-		const w = svg.clientWidth || 900;
-		const h = svg.clientHeight || 600;
+		const w = svgW();
+		const h = svgH();
 		const R = Math.max(120, radialExtent());
 		// Sector labels keep their screen size: on a narrow canvas (a phone),
 		// leave room beside the disc for the widest one set at the side.
@@ -1058,8 +1200,8 @@
 
 	/** Fit the whole disc in the viewport, the vault at the centre. */
 	function fitRadial(): void {
-		const w = svg.clientWidth || 900;
-		const h = svg.clientHeight || 600;
+		const w = svgW();
+		const h = svgH();
 		const k = radialFitScale();
 		minK = Math.min(0.12, k * 0.7);
 		fitK = k;
@@ -1232,6 +1374,8 @@
 	// cluster is queued once per layout, nearest the viewport first; a reply fills
 	// the cache unless the layout, or an anchor, changed since it was asked for.
 	let memberWorker: Worker | null | undefined;
+	/** The worker for structure and first-bundle jobs (see startMemberWorker). */
+	let fastWorker: Worker | null = null;
 	/** The layout generation the worker's jobs belong to (bumped whenever `local` is cleared). */
 	let memberGen = 0;
 	/** The generation whose jobs are queued. */
@@ -1239,6 +1383,32 @@
 	/** Bumped on every anchor change: a reply computed from older anchors is dropped. */
 	let anchorsVersion = 0;
 	const memberAsked = new Map<string, number>();
+	/** Each cluster's internal edges, from the current generation's queueing pass. */
+	let memberEdges = new Map<string, Edge[]>();
+	/** Per structure kind: the graph the worker was last asked about, and that job's number. */
+	const structureFor: Record<"radial" | "clusters", GraphPayload | null> = { radial: null, clusters: null };
+	const structureSeq: Record<"radial" | "clusters", number> = { radial: 0, clusters: 0 };
+	let structureNext = 0;
+	/** Ask the worker for one kind of structure for the current graph (once); false if it can't take it. */
+	function askStructure(want: "radial" | "clusters", skeleton: number): boolean {
+		if (structureFor[want] === graph) return true;
+		if (!startMemberWorker() || !memberWorker) return false;
+		const worker = fastWorker ?? memberWorker;
+		const job: StructureJob = { structure: ++structureNext, want, nodes: graph.nodes, edges: graph.edges, wedgeMax: WEDGE_MAX, skeleton };
+		try {
+			worker.postMessage(job);
+		} catch {
+			// The workspace's graph is reactive state (a proxy postMessage refuses): send a plain copy.
+			try {
+				worker.postMessage({ ...job, nodes: $state.snapshot(graph.nodes), edges: $state.snapshot(graph.edges) } as StructureJob);
+			} catch {
+				return false; // still not cloneable: built on the main thread instead
+			}
+		}
+		structureFor[want] = graph;
+		structureSeq[want] = job.structure;
+		return true;
+	}
 	function clearLocal(): void {
 		local.clear();
 		memberGen++;
@@ -1253,17 +1423,61 @@
 				memberWorker = null;
 			}
 			if (memberWorker) {
-				memberWorker.onmessage = (ev: MessageEvent<MemberLayoutReply>) => {
+				memberWorker.onmessage = (ev: MessageEvent<MemberLayoutReply | StructureReply | BundleReply>) => {
+					if ("bundle" in ev.data) {
+						const { bundle, res } = ev.data;
+						const p = bundlePending;
+						if (!p || p.token !== bundle) return;
+						bundlePending = null;
+						if (bundleTimer) clearTimeout(bundleTimer);
+						bundleTimer = null;
+						// The map moved on since (a newer pass, zoom or render set): bundle afresh here.
+						if (`${p.cacheKey}#${view.k}#${edgeEls.size}` !== bundle || `${edgeCache.sig}#${posVersion}#${mode}` !== p.cacheKey) {
+							bundleDirty = true;
+							draw();
+						} else {
+							routeBudget = ROUTES_PER_FRAME;
+							tiesG.innerHTML = "";
+							applyBundle(res, p.whole, p.cacheKey, p.t0);
+						}
+						if (!routeQueue.size) drainRoutes();
+						return;
+					}
+					if ("structure" in ev.data) {
+						const s = ev.data;
+						// Only for the graph still showing (a newer graph's job supersedes it).
+						if (structureFor[s.want] !== graph || structureSeq[s.want] !== s.structure) return;
+						if (s.rl && s.wedges) {
+							if (radialMemo?.graph !== graph) radialMemo = { graph, rl: s.rl, wedges: { skeleton: s.skeleton, w: s.wedges } };
+							else if (radialMemo.wedges?.skeleton !== s.skeleton) radialMemo.wedges = { skeleton: s.skeleton, w: s.wedges };
+						}
+						if (s.clusters && clusterMemo?.graph !== graph) clusterMemo = { graph, index: s.clusters };
+						// For the e2e: the layout structure in use came from the worker.
+						svg.dataset["structureFrom"] = "worker";
+						// A render was waiting for it: go on, in the next frame (receiving the reply,
+						// a structured clone of the whole layout, is a task of its own).
+						if (structureWaiting) {
+							if (structureTimer) clearTimeout(structureTimer);
+							structureTimer = null;
+							requestAnimationFrame(() => {
+								structureWaiting = false;
+								renderGraph();
+							});
+						}
+						return;
+					}
 					const r = ev.data;
 					if (r.gen !== memberGen || local.has(r.cid)) return;
 					// Laid out from anchors that have since moved: ask again with today's.
 					if (memberAsked.get(r.cid) !== anchorsVersion) {
 						if (!index.clusters.has(r.cid)) return;
 						memberAsked.set(r.cid, anchorsVersion);
-						memberWorker?.postMessage({ gen: memberGen, cid: r.cid, input: memberInput(r.cid) } satisfies MemberLayoutJob);
+						memberWorker?.postMessage({ gen: memberGen, cid: r.cid, input: memberInput(r.cid, memberEdges.get(r.cid) ?? []) } satisfies MemberLayoutJob);
 						return;
 					}
 					local.set(r.cid, toPositions(r));
+					// For the e2e: member layouts the worker delivered.
+					svg.dataset["workerLayouts"] = String(Number(svg.dataset["workerLayouts"] ?? 0) + 1);
 					// A cluster the LOD pass deferred for want of its layout can open now.
 					if (mode === "tree") scheduleLod();
 				};
@@ -1271,6 +1485,25 @@
 					memberWorker?.terminate();
 					memberWorker = null;
 				};
+				// A second worker for the jobs a render waits on (structure, a first bundle), so
+				// they never queue behind the member layouts.
+				try {
+					fastWorker = new Worker(new URL("../member-layout.worker.ts", import.meta.url), { type: "module" });
+					fastWorker.onmessage = memberWorker.onmessage;
+					fastWorker.onerror = () => {
+						fastWorker?.terminate();
+						fastWorker = null;
+						bundleLost();
+						// A render waiting on its structure: build it here instead.
+						if (structureWaiting) {
+							structureWaiting = false;
+							structureGaveUp = graph;
+							renderGraph();
+						}
+					};
+				} catch {
+					fastWorker = null;
+				}
 			}
 		}
 		if (!memberWorker) return false;
@@ -1281,14 +1514,15 @@
 		// never carries them: each slice spends at most a few ms building and posting.
 		setTimeout(() => {
 			if (gen !== memberGen || !memberWorker) return;
-			const w = svg.clientWidth || 900;
-			const h = svg.clientHeight || 600;
+			const w = svgW();
+			const h = svgH();
 			const near = [...units.values()]
 				.filter((u) => u.size >= 2 && !local.has(u.id) && index.clusters.has(u.id))
 				.map((u) => ({ id: u.id, d: Math.hypot((u.x ?? 0) * view.k + view.x - w / 2, (u.y ?? 0) * view.k + view.y - h / 2) - u.R * view.k }))
 				.sort((a, b) => a.d - b.d);
 			// Each cluster's internal edges, in one pass (in graph order, as the layout reads them).
-			const edgesOf = new Map<string, Edge[]>();
+			// Kept for re-asks after an anchor moves (no full edge scan per reply).
+			const edgesOf = (memberEdges = new Map<string, Edge[]>());
 			for (const e of graph.edges) {
 				const ca = index.clusterOf.get(e.from);
 				if (!ca || ca !== index.clusterOf.get(e.to)) continue;
@@ -1345,9 +1579,13 @@
 	function lodPass(): void {
 		// The force map is still settling (hidden): the pass after it settles mounts it.
 		if (!nodesG || treeSettling) return;
+		// The clustered layout is budgeted: a pass that would mount more goes on next frame
+		// (a flat vault, at most FLAT_MAX_NODES concepts, mounts in one pass as before).
+		mountBudget = mode === "tree" ? MOUNT_FRESH_BUDGET : Infinity;
+		mountIncomplete = false;
 		const t0 = performance.now();
-		const width = svg.clientWidth || 900;
-		const height = svg.clientHeight || 600;
+		const width = svgW();
+		const height = svgH();
 		const vs = { ...view, width, height };
 		const toS = (p: P): P => ({ x: p.x * view.k + view.x, y: p.y * view.k + view.y });
 		const onScreen = (p: P, r: number, m = CULL_MARGIN): boolean => {
@@ -1416,7 +1654,17 @@
 				expandPolicy,
 				radial ? { minAutoK: RADIAL_MIN_AUTO_K, expandPx: RADIAL_EXPAND_PX, collapsePx: RADIAL_COLLAPSE_PX } : undefined,
 			).filter((c) => {
-				if (local.has(c.id) || performance.now() - t0 < LOCAL_MS_PER_PASS) return true;
+				if (local.has(c.id)) return true;
+				// Queued in the worker: a cluster that only opens because it scrolled or zoomed into
+				// view waits for its reply (the reply schedules a pass; one big cluster's run was
+				// 50-100ms on a 4-core box). One the user targeted (clicked open, or holding the
+				// selected or centred concept) is laid out here now, as before.
+				const targeted =
+					manualOpen.has(c.id) ||
+					(selectedId !== null && selectedId !== undefined && index.clusterOf.get(selectedId) === c.id) ||
+					(centerHold !== null && index.clusterOf.get(centerHold) === c.id);
+				if (memberWorker && memberAsked.has(c.id) && !targeted) return false;
+				if (performance.now() - t0 < LOCAL_MS_PER_PASS) return true;
 				deferred = true;
 				return false;
 			});
@@ -1614,6 +1862,8 @@
 		svg.dataset["edges"] = String(edgeEls.size);
 		draw();
 		svg.dataset["lodMs"] = (performance.now() - t0).toFixed(1);
+		// More to mount than one frame's budget: the next frame's pass goes on.
+		if (mountIncomplete) lodNextFrame();
 		if (mode === "tree") schedulePrefetch();
 	}
 
@@ -1630,8 +1880,8 @@
 		prefetchHandle = idle(() => {
 			prefetchHandle = 0;
 			if (mode !== "tree" || radial || layoutHot()) return;
-			const w = svg.clientWidth || 900;
-			const h = svg.clientHeight || 600;
+			const w = svgW();
+			const h = svgH();
 			let best: Unit | null = null;
 			let bestD = Infinity;
 			for (const u of units.values()) {
@@ -1665,6 +1915,7 @@
 		for (const id of nodes) {
 			let el = nodeEls.get(id);
 			if (!el) {
+				if (!mountAllowed(4)) continue;
 				el = makeNodeEl(id);
 				nodesG.append(el);
 				nodeEls.set(id, el);
@@ -1684,6 +1935,7 @@
 		for (const [cid, b] of bubbles) {
 			let el = bubbleEls.get(cid);
 			if (!el) {
+				if (!mountAllowed(3)) continue;
 				el = makeBubbleEl(cid, b);
 				nodesG.prepend(el);
 				bubbleEls.set(cid, el);
@@ -1734,6 +1986,7 @@
 		}
 		for (const [key, e] of edges) {
 			if (edgeEls.has(key)) continue;
+			if (!mountAllowed(1)) continue;
 			const el = makeEdgeEl(e);
 			edgesG.append(el);
 			let label: SVGTextElement | null = null;
@@ -1805,6 +2058,13 @@
 		return g;
 	}
 
+	/**
+	 * A label size on a few whole-pixel steps: every distinct size is a fresh font
+	 * shaping run, so a fractional size per bubble made the first mount's text
+	 * layout cost scale with the clusters (decision-graph-60fps).
+	 */
+	const fontPx = (px: number): number => (px < 24 ? Math.round(px) : Math.round(px / 4) * 4);
+
 	function makeBubbleEl(cid: string, b: Bubble): SVGGElement {
 		const c = index.clusters.get(cid)!;
 		const g = document.createElementNS(SVG_NS, "g");
@@ -1820,7 +2080,7 @@
 		const count = document.createElementNS(SVG_NS, "text");
 		count.classList.add("count");
 		count.textContent = b.residual ? `+${b.count}` : String(b.count);
-		count.setAttribute("font-size", String(Math.max(10, b.r * 0.55)));
+		count.setAttribute("font-size", String(fontPx(Math.max(10, b.r * 0.55))));
 		count.setAttribute("dy", "0.35em");
 		g.append(circle, count);
 		// Radial wedges sit in their sector, whose label already names them.
@@ -1828,7 +2088,7 @@
 			const label = document.createElementNS(SVG_NS, "text");
 			label.classList.add("ctitle");
 			label.textContent = truncateLabel(c.title);
-			label.setAttribute("font-size", String(Math.max(11, b.r * 0.42)));
+			label.setAttribute("font-size", String(fontPx(Math.max(11, b.r * 0.42))));
 			label.setAttribute("dy", String(b.r + Math.max(11, b.r * 0.42) + 4));
 			g.append(label);
 		}
@@ -1850,7 +2110,7 @@
 		circle.style.stroke = colorForType(c.type, colors);
 		const label = document.createElementNS(SVG_NS, "text");
 		label.textContent = truncateLabel(c.title);
-		label.setAttribute("font-size", String(Math.max(12, u.R * 0.035)));
+		label.setAttribute("font-size", String(fontPx(Math.max(12, u.R * 0.035))));
 		label.setAttribute("y", String(-u.R - 8));
 		g.append(circle, label);
 		return g;
@@ -1941,6 +2201,7 @@
 	 * it settles — bundling runs only when the render set or layout changed.
 	 */
 	function draw(): void {
+		routeBudget = ROUTES_PER_FRAME;
 		for (const [id, g] of nodeEls) {
 			const p = posOf(id);
 			if (p) g.setAttribute("transform", `translate(${p.x},${p.y})`);
@@ -1955,20 +2216,33 @@
 		}
 		if (radial) {
 			drawRadialEdges();
+			if (freshMount && !mountIncomplete) {
+				freshMount = false;
+				reveal();
+				svg.dataset["settled"] = settledNow(false) ? "1" : "0";
+			}
 			return;
 		}
 		// A fresh force map (a load or a layout switch): this task mounted it (hidden);
 		// its edges bundle in the next frame, which then shows it, so neither task is long.
 		if (firstBundle) {
+			// Still mounting (hidden): lodPass schedules the next frame's pass, which comes back here.
+			if (mountIncomplete) return;
 			firstBundle = false;
 			requestAnimationFrame(() => {
+				routeBudget = ROUTES_PER_FRAME;
+				// Its bundle comes from the worker when it can (the reply shows the map).
+				bundleViaWorker = true;
 				draw();
-				reveal();
+				bundleViaWorker = false;
+				// Bundled here, nothing queued past the budget: show it now (else drainRoutes does).
+				if (!bundlePending && !routeQueue.size) drainRoutes();
 			});
 			return;
 		}
 		const hot = layoutHot();
-		svg.dataset["settled"] = hot ? "0" : "1";
+		// Not settled while elements or routes are still on their way in over frames.
+		svg.dataset["settled"] = settledNow(hot) ? "1" : "0";
 		if (!hot && !bundleDirty) return;
 		const groupCentres = mode === "flat" ? flatGroupCentres() : null;
 		// Overview backbone over the cluster discs — rebuilt only when they moved.
@@ -2002,6 +2276,8 @@
 		for (const t of trunkLabels) t.remove();
 		trunkLabels = [];
 		if (hot || !bundling) {
+			// Straight lines drawn now win over any bundled route still queued.
+			routeQueue.clear();
 			for (const inp of inputs) {
 				const entry = edgeEls.get(inp.key)!;
 				if (!entry) continue;
@@ -2021,13 +2297,42 @@
 		}
 		const t0 = performance.now();
 		setScreenUnits();
-		const res = bundleEdges(inputs, {
-			gap: 3.2 / view.k,
-			arrowSize: 6 / view.k,
-			trunkWidth: 18 / view.k,
-			tiePad: 3.5 / view.k,
-			backbone,
-		});
+		const opts = { gap: 3.2 / view.k, arrowSize: 6 / view.k, trunkWidth: 18 / view.k, tiePad: 3.5 / view.k, backbone };
+		// A fresh map's first bundle (~30ms of routing at 5k) is computed in the worker.
+		// Every bundle goes to the worker when there is one (a re-bundle mid zoomed-pan was
+		// ~60ms of routing at 5k on a 4-core box); the edges keep their routes until it lands.
+		if (!bundleHere && startMemberWorker() && memberWorker) {
+			const token = `${cacheKey}#${view.k}#${edgeEls.size}`;
+			try {
+				(fastWorker ?? memberWorker).postMessage({ bundle: token, inputs, opts } satisfies BundleJob);
+				bundlePending = { token, whole, cacheKey, t0 };
+				bundleDirty = false;
+				if (bundleTimer) clearTimeout(bundleTimer);
+				bundleTimer = setTimeout(bundleLost, BUNDLE_WAIT_MS);
+				return;
+			} catch {
+				/* not cloneable: bundle here */
+			}
+		}
+		applyBundle(bundleEdges(inputs, opts), whole, cacheKey, t0);
+	}
+
+	/** A worker bundle that never came back: route the edges here. */
+	function bundleLost(): void {
+		if (bundleTimer) clearTimeout(bundleTimer);
+		bundleTimer = null;
+		if (!bundlePending) return;
+		bundlePending = null;
+		bundleDirty = true;
+		bundleViaWorker = false;
+		bundleHere = true;
+		draw();
+		bundleHere = false;
+		if (!routeQueue.size) drainRoutes();
+	}
+
+	/** Apply a bundle's routes, cable-ties and trunk counts (drawn here or by the worker). */
+	function applyBundle(res: BundleResult, whole: boolean, cacheKey: string, t0: number): void {
 		for (const [key, entry] of edgeEls) applyRoute(entry, res.paths.get(key), res.mids.get(key));
 		if (whole) bundleCache = { key: cacheKey, paths: res.paths, mids: res.mids };
 		// Cable-ties: every tie in two paths (dark band + light core), not one
@@ -2072,7 +2377,8 @@
 	}
 
 	function drawRadialEdges(): void {
-		svg.dataset["settled"] = "1";
+		// Settled once a fresh map has mounted every element (it mounts hidden over a few frames).
+		svg.dataset["settled"] = settledNow(false) ? "1" : "0";
 		svg.dataset["bundles"] = "0";
 		if (Math.abs(Math.log(view.k / bundleK)) > Math.log(1.4)) bundleDirty = true;
 		if (!bundleDirty || !rl) return;
@@ -2110,7 +2416,18 @@
 	}
 
 	function applyRoute(entry: { el: SVGPathElement; label: SVGTextElement | null; edge: RenderEdge }, d: string | undefined, m: P | undefined): void {
-		if (d) entry.el.setAttribute("d", d);
+		routeQueue.delete(entry);
+		// Over this frame's budget: queued for the next (see drainRoutes).
+		if (d && d !== entry.el.getAttribute("d")) {
+			if (routeBudget <= 0) {
+				routeQueue.set(entry, [d, m]);
+				svg.dataset["settled"] = "0";
+				if (!routeRaf) routeRaf = requestAnimationFrame(drainRoutes);
+				return;
+			}
+			routeBudget--;
+			entry.el.setAttribute("d", d);
+		}
 		entry.el.style.removeProperty("stroke-width");
 		if (entry.label) {
 			// Edges riding a backbone trunk are counted on the trunk instead.
@@ -2170,8 +2487,8 @@
 			x1 = Math.max(x1, (sn.x ?? 0) + sn.cr);
 			y1 = Math.max(y1, (sn.y ?? 0) + sn.cr);
 		}
-		const w = svg.clientWidth || 900;
-		const h = svg.clientHeight || 600;
+		const w = svgW();
+		const h = svgH();
 		const fit = Math.min(w / (x1 - x0), h / (y1 - y0)) * 0.95;
 		if (fit >= view.k) return;
 		const k = Math.max(0.5, fit);
@@ -2557,6 +2874,12 @@
 	/** Pan/zoom so `id` is centered (exported: parents call via bind:this). In the
 	 * clustered layout this also zooms far enough for its cluster to open. */
 	export function panTo(id: string): void {
+		// The layout is still on its way (the worker's structure, a hidden settle or mount):
+		// pan once it is in, instead of dropping the request.
+		if ((structureWaiting || treeSettling || freshMount) && !posOf(id)) {
+			pendingCenter = id;
+			return;
+		}
 		// Explicit navigation retargets the hold (or drops it when `id` has no
 		// position), so a resize can't pan back to an older target.
 		centerHold = posOf(id) ? id : null;
@@ -2648,7 +2971,7 @@
 		};
 		svg.addEventListener("pointerdown", release, { capture: true });
 		svg.addEventListener("wheel", release, { capture: true, passive: true });
-		let size = { w: 0, h: 0 };
+		size = { w: svg.clientWidth, h: svg.clientHeight };
 		const resizeObserver = new ResizeObserver(() => {
 			const w = svg.clientWidth;
 			const h = svg.clientHeight;
@@ -2675,6 +2998,8 @@
 			topSim?.stop();
 			memberWorker?.terminate();
 			memberWorker = null;
+			fastWorker?.terminate();
+			fastWorker = null;
 			// A settle in flight or an idle prewarm must not outlive the graph.
 			settleToken++;
 			if (prewarmHandle && typeof cancelIdleCallback === "function") cancelIdleCallback(prewarmHandle);

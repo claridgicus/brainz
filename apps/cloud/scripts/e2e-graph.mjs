@@ -349,6 +349,59 @@ try {
 	})()`);
 	step("a refresh that grows a cluster re-settles the map: no discs overlap", grown.R > grownBefore && grown.overlaps === 0, `R ${Math.round(grownBefore)}→${Math.round(grown.R)}, ${grown.overlaps} overlapping pairs of ${grown.discs} discs`);
 
+	console.log("force: a 5k map lays out off the main thread, shows only once it's all in, and survives interruptions");
+	// The closest two cluster discs come (edge to edge, graph units): a settled map keeps them apart.
+	const minGap = `(() => { const ds = window.__bench.discs(); let g = Infinity;
+		for (let i = 0; i < ds.length; i++) for (let j = i + 1; j < ds.length; j++) g = Math.min(g, Math.hypot(ds[i].x - ds[j].x, ds[i].y - ds[j].y) - ds[i].R - ds[j].R);
+		return { gap: Math.round(g), discs: ds.length }; })()`;
+	const shown = `(() => { const s = ${SVG}; return { settled: s?.dataset.settled ?? null, hidden: s?.querySelector('g')?.style.visibility === 'hidden', edges: s?.querySelectorAll('path.edge').length ?? 0, worker: Number(s?.dataset.workerLayouts ?? 0) }; })()`;
+	const settledFresh = () => until(() => page.evaluate(shown), (v) => v.settled === "1" && !v.hidden, 300);
+	await page.navigate(`${server.url}/?n=5000&mode=all`);
+	const clean = await settledFresh();
+	const cleanGap = await page.evaluate(minGap);
+	step("a fresh 5k map shows once settled, with its edges routed (never left hidden)", clean !== null && clean.edges > 0, JSON.stringify(clean));
+	const workerDone = await until(() => page.evaluate(shown), (v) => v.worker > 0, 100);
+	step("the cluster member layouts come from the worker", workerDone !== null, JSON.stringify(workerDone ?? (await page.evaluate(shown))));
+	// A data refresh lands while the fresh map is still settling: it must still end fully spread.
+	await page.navigate(`${server.url}/?n=5000&mode=all`);
+	await page.evaluate(`window.__bench.refresh()`);
+	const refreshed = await settledFresh();
+	const refreshedGap = await page.evaluate(minGap);
+	step("a refresh during the first settle still ends on a settled, spread map", refreshed !== null && refreshedGap.discs === cleanGap.discs && refreshedGap.gap >= cleanGap.gap * 0.9, `clean ${JSON.stringify(cleanGap)} interrupted ${JSON.stringify(refreshedGap)}`);
+	// Switching to Radial and straight back mid-settle: Force reopens settled, not half spread.
+	await page.navigate(`${server.url}/?n=5000&mode=all`);
+	await page.evaluate(`window.__bench.setLayout("radial")`);
+	await page.evaluate(`window.__bench.setLayout("force")`);
+	const switched = await settledFresh();
+	const switchedGap = await page.evaluate(minGap);
+	step("switching layouts mid-settle reopens Force on a settled, spread map", switched !== null && switchedGap.discs === cleanGap.discs && switchedGap.gap >= cleanGap.gap * 0.9, `clean ${JSON.stringify(cleanGap)} switched ${JSON.stringify(switchedGap)}`);
+	// Quick switches (Force → Radial → Force → Radial → Force, 40ms apart) end on exactly the clean load's map.
+	await page.navigate(`${server.url}/?n=5000&mode=all&proxied=1`);
+	await settledFresh();
+	const discAt = `Object.fromEntries(window.__bench.discs().map((d) => [d.id, [Math.round(d.x), Math.round(d.y)]]))`;
+	const cleanMap = await page.evaluate(discAt);
+	await page.navigate(`${server.url}/?n=5000&mode=all&proxied=1`);
+	for (const l of ["radial", "force", "radial", "force"]) {
+		await page.evaluate(`window.__bench.setLayout(${JSON.stringify(l)})`);
+		await sleep(40);
+	}
+	await settledFresh();
+	const quickMap = await page.evaluate(discAt);
+	const quickMoved = Object.keys(cleanMap).filter((k) => !quickMap[k] || Math.hypot(quickMap[k][0] - cleanMap[k][0], quickMap[k][1] - cleanMap[k][1]) > 1);
+	step("quick layout switches (40ms apart) settle on the same map as a clean load", Object.keys(cleanMap).length > 0 && quickMoved.length === 0, `${quickMoved.length} of ${Object.keys(cleanMap).length} discs differ`);
+	// The workspace's raw graph state: a refresh that adds concepts and links still redraws.
+	await page.navigate(`${server.url}/?n=2000&mode=all&proxied=1`);
+	await settledFresh();
+	const grewFrom = await page.evaluate(`window.__bench.discs().find((d) => d.id === '@c:domain-0')?.R ?? 0`);
+	await page.evaluate(`window.__bench.grow('domain-0', 30)`);
+	const grew = await until(() => page.evaluate(`(() => { const d = window.__bench.discs().find((x) => x.id === '@c:domain-0'); return { R: d?.R ?? 0, settled: ${SVG}?.dataset.settled }; })()`), (v) => v.R > grewFrom && v.settled === "1", 100);
+	step("a refresh of the raw graph (30 new concepts and links) reaches the map", grew !== null, `R ${Math.round(grewFrom)}→${Math.round(grew?.R ?? 0)}`);
+	// Deeply reactive state (a proxy postMessage refuses; the workspace itself passes raw state) must still reach the worker.
+	await page.navigate(`${server.url}/?n=5000&mode=all&proxied=deep`);
+	const proxiedLoad = await settledFresh();
+	const structureFrom = await page.evaluate(`${SVG}?.dataset.structureFrom ?? null`);
+	step("a deeply reactive graph's layout structure still comes from the worker", proxiedLoad !== null && structureFrom === "worker", JSON.stringify({ ...proxiedLoad, structureFrom }));
+
 	console.log("radial layout: small vault (100 concepts)");
 	await open("n=100&mode=all&layout=radial");
 	s = await stats();

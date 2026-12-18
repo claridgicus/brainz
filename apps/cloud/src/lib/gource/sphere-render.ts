@@ -46,6 +46,8 @@ THREE.ColorManagement.enabled = false;
 /** Most pulses drawn per frame (the newest win). */
 export const MAX_PULSES = 160;
 const FOV = 42;
+/** The longest the first frame waits for the shaders to compile (see warm()). */
+const WARM_TIMEOUT_MS = 2000;
 const OUTER = SHELL_RADII[2];
 
 // Points are crisp discs (an anti-aliased edge one device pixel wide, at any
@@ -503,7 +505,8 @@ export class SphereRenderer {
 		const shown = [this.arcTree.visible, this.arcCross.visible];
 		this.arcTree.visible = this.arcCross.visible = true;
 		try {
-			await this.renderer.compileAsync(this.scene, this.camera);
+			// Never wait forever (a lost context can leave compileAsync polling): draw after 2s regardless.
+			await Promise.race([this.renderer.compileAsync(this.scene, this.camera), new Promise((r) => setTimeout(r, WARM_TIMEOUT_MS))]);
 		} catch {
 			/* compile on first draw instead */
 		} finally {
@@ -828,8 +831,9 @@ export class SphereRenderer {
 				if (!t) continue;
 				c.set(a.person ? DARK.text : DARK.live);
 				const v = beams * 2;
-				(bp.array as Float32Array).set([a.pos.x, a.pos.y, a.pos.z, t.x, t.y, t.z], v * 3);
-				(bt.array as Float32Array).set([c.r, c.g, c.b, c.r, c.g, c.b], v * 3);
+				const P = bp.array as Float32Array, T = bt.array as Float32Array, o = v * 3;
+				P[o] = a.pos.x, P[o + 1] = a.pos.y, P[o + 2] = a.pos.z, P[o + 3] = t.x, P[o + 4] = t.y, P[o + 5] = t.z;
+				T[o] = T[o + 3] = c.r, T[o + 1] = T[o + 4] = c.g, T[o + 2] = T[o + 5] = c.b;
 				(ba.array as Float32Array)[v] = 0.95 * a.alpha * intro.edges;
 				(ba.array as Float32Array)[v + 1] = 0.2 * a.alpha * intro.edges;
 				beams++;
