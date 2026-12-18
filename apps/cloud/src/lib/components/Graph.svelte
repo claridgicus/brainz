@@ -744,7 +744,7 @@
 	}
 	function edgesFrame(): void {
 		edgeRaf = 0;
-		if (!edgeLayer) return;
+		if (!edgeLayer || radial) return;
 		// An LOD pass just ran in this frame (it is the frame's heavy task): re-read the paths
 		// in the next one, so the two never add up to one long task. The draw still goes now.
 		if (edgesDirty && performance.now() - lodRanAt < 8) {
@@ -769,7 +769,11 @@
 		if (edgesDirty && !edgeSyncTimer) {
 			edgeSyncTimer = setTimeout(() => {
 				edgeSyncTimer = null;
-				if (!edgeLayer || !edgesDirty) return;
+				if (!edgeLayer || radial || !edgesDirty) return;
+				// Routes still landing over frames (a layout switch, a re-bundle): the layer keeps
+				// drawing the last ones and re-reads once they are all in, not after every frame
+				// of them (a re-read and upload per frame pushed those frames to 50ms).
+				if (routeQueue.size) return;
 				edgesDirty = false;
 				syncEdges();
 				edgeLayer.draw(view, svgW(), svgH(), Math.min(2, window.devicePixelRatio || 1));
@@ -2230,6 +2234,19 @@
 			const h = svgH();
 			let best: Unit | null = null;
 			let bestD = Infinity;
+		// The GPU edge layer draws the force layout's edges (~1k bundled paths: its pans and
+		// zooms were the SVG repaint cost); Radial's ~250 chords paint in the SVG as before
+		// (a third full-screen layer cost more than it saved there: 50ms pan frames).
+		const gl = edgeLayer !== null && !radial;
+		if (svg.classList.contains("gl-edges") !== gl) {
+			svg.classList.toggle("gl-edges", gl);
+			edgeCanvas.style.display = gl ? "" : "none";
+			// What the edges are drawn over sits under the canvas only while the canvas draws
+			// them; otherwise back at the bottom of the main SVG (one layer, as without the GPU).
+			if (gl && underViewport) underViewport.append(backG, hullsG);
+			else viewport.prepend(backG, hullsG);
+			if (gl) scheduleEdges(true);
+		}
 			for (const u of units.values()) {
 				if (u.size < 2 || local.has(u.id)) continue;
 				const sx = (u.x ?? 0) * view.k + view.x - w / 2;
