@@ -38,6 +38,11 @@
 		/** The radial centre's project favicon (null: the vault name). */
 		vaultIcon?: string | null;
 	} = $props();
+	// ?proxied=1: hand the Graph reactive state, as the workspace does (`$state(data.graph)`),
+	// so the bench exercises what the real page posts to the layout worker.
+	const proxied = new URLSearchParams(location.search).get("proxied") === "1";
+	// svelte-ignore state_referenced_locally
+	const proxiedGraph = $state(graph);
 	// svelte-ignore state_referenced_locally
 	let egoTrail = $state<string[]>(initialEgo ? [initialEgo] : []);
 	// svelte-ignore state_referenced_locally
@@ -101,7 +106,7 @@
 	<div style="flex:1;min-width:0;height:100%;position:relative">
 	<Graph
 		bind:this={graphRef}
-		{graph}
+		graph={proxied ? proxiedGraph : graph}
 		enabledTypes={mode === "all" ? [...ALL_TYPES] : ["domain", "feature", "spec", "story", "task"]}
 		vaultId="bench"
 		filterMode={mode === "all" ? "manual" : "auto"}

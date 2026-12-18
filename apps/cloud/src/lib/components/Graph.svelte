@@ -216,6 +216,8 @@
 	const MOUNT_FRESH_BUDGET = 180;
 	/** The longest a render waits for the worker's layout structure (see awaitStructure). */
 	const STRUCTURE_WAIT_MS = 3000;
+	/** The longest a bundle waits for the worker before it is routed here (see bundleLost). */
+	const BUNDLE_WAIT_MS = 2000;
 	/** Routes a hidden fresh map applies per frame (see drainRoutes). */
 	const ROUTES_PER_FRAME = 150;
 	/** A big force map's settle runs this long per frame (see buildTree). */
@@ -305,15 +307,18 @@
 	/** A rebuilt clustered map is mounting hidden (see renderGraph). */
 	let freshMount = false;
 	let mountIncomplete = false;
+	/** The draw that bundles a fresh map's first edges asks the worker (see draw()). */
+	let bundleViaWorker = false;
+	/** A bundle that must be routed here (the worker's reply was lost: see bundleLost). */
+	let bundleHere = false;
+	let bundlePending: { token: string; whole: boolean; cacheKey: string; t0: number } | null = null;
+	let bundleTimer: ReturnType<typeof setTimeout> | null = null;
+	type EdgeEntry = { el: SVGPathElement; label: SVGTextElement | null; edge: RenderEdge };
 	/**
 	 * Edge routes over the frame's budget, waiting (latest per edge wins). Every changed
 	 * path is a layout of its geometry: ~1000 at once was 100ms on a 4-core box, so at
 	 * most ROUTES_PER_FRAME change per frame and the rest follow (decision-graph-60fps).
 	 */
-	/** The draw that bundles a fresh map's first edges asks the worker (see draw()). */
-	let bundleViaWorker = false;
-	let bundlePending: { token: string; whole: boolean; cacheKey: string; t0: number } | null = null;
-	type EdgeEntry = { el: SVGPathElement; label: SVGTextElement | null; edge: RenderEdge };
 	let routeQueue = new Map<EdgeEntry, [string | undefined, P | undefined]>();
 	let routeBudget = ROUTES_PER_FRAME;
 	let routeRaf = 0;
@@ -579,11 +584,10 @@
 	}
 
 	/**
-	 * The canvas size, from the ResizeObserver: reading svg.clientWidth forces a
-	 * synchronous layout of the whole SVG, which on a layout switch was the old
+	 * The canvas size, kept by the ResizeObserver in onMount: reading svg.clientWidth
+	 * forces a synchronous layout of the whole SVG, which on a layout switch was the old
 	 * layout's ~1.7k objects (decision-graph-60fps). Measured only before the first observation.
 	 */
-	/** The canvas size (kept by the ResizeObserver in onMount). */
 	let size = { w: 0, h: 0 };
 	const svgW = (): number => size.w || svg.clientWidth || 900;
 	const svgH = (): number => size.h || svg.clientHeight || 600;
@@ -775,7 +779,9 @@
 		const rebuilt = builtFor.graph !== graph || builtFor.registry !== registry || builtFor.layout !== layout;
 		// A big graph's structure (Force's clusters: ~50ms of community detection on a
 		// 4-core box; Radial's layout and wedges) comes from the worker: wait for it hidden.
-		if (rebuilt && awaitStructure()) return;
+		// A first build or a layout switch (not a data refresh of the same layout).
+		const layoutChanged = builtFor.layout !== layout || builtFor.graph === null;
+		if (rebuilt && awaitStructure(layoutChanged)) return;
 		if (rebuilt) rebuild();
 		refilter();
 		// Drop hover state that references now-gone nodes.
@@ -796,7 +802,8 @@
 		// once it is all in; Force also draws its first bundle before showing (see draw()).
 		// A re-render that doesn't rebuild (a filter, a refresh) carries a mount in progress on.
 		if (rebuilt) {
-			freshMount = mode === "tree";
+			// A data refresh (same layout) keeps the map on screen and mounts in place.
+			freshMount = mode === "tree" && layoutChanged;
 			firstBundle = freshMount && !radial;
 		} else if (freshMount && mode !== "tree") freshMount = firstBundle = false;
 		if (!freshMount) reveal();
@@ -823,15 +830,18 @@
 	let structureWaiting = false;
 	let structureGaveUp: GraphPayload | null = null;
 	let structureTimer: ReturnType<typeof setTimeout> | null = null;
-	function awaitStructure(): boolean {
+	function awaitStructure(hide: boolean): boolean {
 		if (graph.nodes.length <= flatMaxNodes || structureGaveUp === graph) return false;
 		const skeleton = Math.min(ROOT_SKELETON_MAX, Math.floor(nodeBudget / 2));
 		const ready = layout === "radial" ? radialMemo?.graph === graph && radialMemo.wedges?.skeleton === skeleton : clusterMemo?.graph === graph;
 		if (ready || !askStructure(layout === "radial" ? "radial" : "clusters", skeleton)) return false;
-		structureWaiting = true;
-		viewport.style.visibility = "hidden";
+		// A refresh keeps the current map on screen while the new structure comes.
+		if (hide) viewport.style.visibility = "hidden";
 		// Nothing laid out yet: not settled (the e2e and the bench wait on this).
 		svg.dataset["settled"] = "0";
+		// Already waiting for this graph (a re-render meanwhile): keep the first deadline.
+		if (structureWaiting && structureTimer) return true;
+		structureWaiting = true;
 		if (structureTimer) clearTimeout(structureTimer);
 		structureTimer = setTimeout(() => {
 			if (!structureWaiting) return;
@@ -1381,8 +1391,14 @@
 		try {
 			worker.postMessage(job);
 		} catch {
-			return false; // not cloneable (a reactive proxy): built on the main thread instead
+			// The workspace's graph is reactive state (a proxy postMessage refuses): send a plain copy.
+			try {
+				worker.postMessage({ ...job, nodes: $state.snapshot(graph.nodes), edges: $state.snapshot(graph.edges) } as StructureJob);
+			} catch {
+				return false; // still not cloneable: built on the main thread instead
+			}
 		}
+		svg.dataset["structureFrom"] = "worker";
 		structureFor[want] = graph;
 		structureSeq[want] = job.structure;
 		return true;
@@ -1407,6 +1423,8 @@
 						const p = bundlePending;
 						if (!p || p.token !== bundle) return;
 						bundlePending = null;
+						if (bundleTimer) clearTimeout(bundleTimer);
+						bundleTimer = null;
 						// The map moved on since (a newer pass, zoom or render set): bundle afresh here.
 						if (`${p.cacheKey}#${view.k}#${edgeEls.size}` !== bundle || `${edgeCache.sig}#${posVersion}#${mode}` !== p.cacheKey) {
 							bundleDirty = true;
@@ -1463,6 +1481,13 @@
 					fastWorker.onerror = () => {
 						fastWorker?.terminate();
 						fastWorker = null;
+						bundleLost();
+						// A render waiting on its structure: build it here instead.
+						if (structureWaiting) {
+							structureWaiting = false;
+							structureGaveUp = graph;
+							renderGraph();
+						}
 					};
 				} catch {
 					fastWorker = null;
@@ -1542,8 +1567,9 @@
 	function lodPass(): void {
 		// The force map is still settling (hidden): the pass after it settles mounts it.
 		if (!nodesG || treeSettling) return;
-		// Always budgeted: a pass that would mount more than this goes on next frame.
-		mountBudget = MOUNT_FRESH_BUDGET;
+		// The clustered layout is budgeted: a pass that would mount more goes on next frame
+		// (a flat vault, at most FLAT_MAX_NODES concepts, mounts in one pass as before).
+		mountBudget = mode === "tree" ? MOUNT_FRESH_BUDGET : Infinity;
 		mountIncomplete = false;
 		const t0 = performance.now();
 		const width = svgW();
@@ -2228,6 +2254,8 @@
 		for (const t of trunkLabels) t.remove();
 		trunkLabels = [];
 		if (hot || !bundling) {
+			// Straight lines drawn now win over any bundled route still queued.
+			routeQueue.clear();
 			for (const inp of inputs) {
 				const entry = edgeEls.get(inp.key)!;
 				if (!entry) continue;
@@ -2249,18 +2277,34 @@
 		setScreenUnits();
 		const opts = { gap: 3.2 / view.k, arrowSize: 6 / view.k, trunkWidth: 18 / view.k, tiePad: 3.5 / view.k, backbone };
 		// A fresh map's first bundle (~30ms of routing at 5k) is computed in the worker.
-		if (bundleViaWorker && startMemberWorker() && memberWorker) {
+		if (bundleViaWorker && !bundleHere && startMemberWorker() && memberWorker) {
 			const token = `${cacheKey}#${view.k}#${edgeEls.size}`;
 			try {
 				(fastWorker ?? memberWorker).postMessage({ bundle: token, inputs, opts } satisfies BundleJob);
 				bundlePending = { token, whole, cacheKey, t0 };
 				bundleDirty = false;
+				if (bundleTimer) clearTimeout(bundleTimer);
+				bundleTimer = setTimeout(bundleLost, BUNDLE_WAIT_MS);
 				return;
 			} catch {
 				/* not cloneable: bundle here */
 			}
 		}
 		applyBundle(bundleEdges(inputs, opts), whole, cacheKey, t0);
+	}
+
+	/** A worker bundle that never came back: route the edges here. */
+	function bundleLost(): void {
+		if (bundleTimer) clearTimeout(bundleTimer);
+		bundleTimer = null;
+		if (!bundlePending) return;
+		bundlePending = null;
+		bundleDirty = true;
+		bundleViaWorker = false;
+		bundleHere = true;
+		draw();
+		bundleHere = false;
+		if (!routeQueue.size) drainRoutes();
 	}
 
 	/** Apply a bundle's routes, cable-ties and trunk counts (drawn here or by the worker). */

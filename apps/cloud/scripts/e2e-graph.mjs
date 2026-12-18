@@ -367,14 +367,19 @@ try {
 	await page.evaluate(`window.__bench.refresh()`);
 	const refreshed = await settledFresh();
 	const refreshedGap = await page.evaluate(minGap);
-	step("a refresh during the first settle still ends on a settled, spread map", refreshed !== null && refreshedGap.discs === cleanGap.discs && refreshedGap.gap >= Math.min(cleanGap.gap, 0) - 1, `clean ${JSON.stringify(cleanGap)} interrupted ${JSON.stringify(refreshedGap)}`);
+	step("a refresh during the first settle still ends on a settled, spread map", refreshed !== null && refreshedGap.discs === cleanGap.discs && refreshedGap.gap >= cleanGap.gap * 0.9, `clean ${JSON.stringify(cleanGap)} interrupted ${JSON.stringify(refreshedGap)}`);
 	// Switching to Radial and straight back mid-settle: Force reopens settled, not half spread.
 	await page.navigate(`${server.url}/?n=5000&mode=all`);
 	await page.evaluate(`window.__bench.setLayout("radial")`);
 	await page.evaluate(`window.__bench.setLayout("force")`);
 	const switched = await settledFresh();
 	const switchedGap = await page.evaluate(minGap);
-	step("switching layouts mid-settle reopens Force on a settled, spread map", switched !== null && switchedGap.discs === cleanGap.discs && switchedGap.gap >= Math.min(cleanGap.gap, 0) - 1, `clean ${JSON.stringify(cleanGap)} switched ${JSON.stringify(switchedGap)}`);
+	step("switching layouts mid-settle reopens Force on a settled, spread map", switched !== null && switchedGap.discs === cleanGap.discs && switchedGap.gap >= cleanGap.gap * 0.9, `clean ${JSON.stringify(cleanGap)} switched ${JSON.stringify(switchedGap)}`);
+	// The workspace hands Graph reactive state (a proxy postMessage refuses): it must still reach the worker.
+	await page.navigate(`${server.url}/?n=5000&mode=all&proxied=1`);
+	const proxiedLoad = await settledFresh();
+	const structureFrom = await page.evaluate(`${SVG}?.dataset.structureFrom ?? null`);
+	step("a reactive (proxied) graph's layout structure still comes from the worker", proxiedLoad !== null && structureFrom === "worker", JSON.stringify({ ...proxiedLoad, structureFrom }));
 
 	console.log("radial layout: small vault (100 concepts)");
 	await open("n=100&mode=all&layout=radial");
