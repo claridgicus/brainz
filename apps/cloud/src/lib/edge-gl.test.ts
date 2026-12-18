@@ -33,18 +33,18 @@ describe("tessellate", () => {
 describe("packSegments", () => {
 	it("packs one instance per segment with its width and colour", () => {
 		const out = packSegments([{ d: "M0,0L1,0L1,1", rgba: [1, 0.5, 0, 0.8], width: 2, widthSw: 1.5 }]);
-		expect(out).toHaveLength(2 * 10);
-		expect(Array.from(out.slice(0, 10))).toEqual([0, 0, 1, 0, 2, 1.5, 1, 0.5, 0, Math.fround(0.8)]);
-		expect(Array.from(out.slice(10, 14))).toEqual([1, 0, 1, 1]);
+		expect(out).toHaveLength(2 * 11);
+		expect(Array.from(out.slice(0, 11))).toEqual([0, 0, 1, 0, 2, 1.5, 1, 0.5, 0, Math.fround(0.8), 0]);
+		expect(Array.from(out.slice(11, 15))).toEqual([1, 0, 1, 1]);
 	});
 
 	it("packs into the front of a bigger buffer, and reuses cached tessellations", () => {
 		const buf = new Float32Array(100).fill(7);
 		const cache = new Map<string, Float32Array>();
 		const out = packSegments([{ d: "M0,0L1,0", rgba: [1, 1, 1, 1], width: 1 }], cache, buf);
-		expect(out).toHaveLength(10);
+		expect(out).toHaveLength(11);
 		expect(out.buffer).toBe(buf.buffer);
-		expect(buf[10]).toBe(7);
+		expect(buf[11]).toBe(7);
 		expect(Array.from(cache.get("M0,0L1,0")!)).toEqual([0, 0, 1, 0]);
 		// A cached path isn't re-read: the cache's geometry is what gets packed.
 		cache.set("M0,0L1,0", new Float32Array([5, 5, 6, 6]));

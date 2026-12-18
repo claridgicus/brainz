@@ -601,12 +601,15 @@
 	// their classes or the view's state classes re-reads them; their look is the
 	// computed CSS, so every edge rule (relation colours, hover, focus, radial) applies.
 	let edgeCanvas: HTMLCanvasElement;
+	/** Under the edge canvas: the backdrop and hulls the edges are drawn over (see the scaffolding). */
+	let underSvg: SVGSVGElement;
+	let underViewport: SVGGElement | null = null;
 	/** Per frame, the most time tessellating new edge paths (the rest go next frame). */
 	const EDGE_SYNC_MS = 6;
 	let edgeLayer: EdgeLayer | null = null;
 	let edgesDirty = true;
 	let edgeRaf = 0;
-	type EdgeStyle = { rgba: [number, number, number, number]; width: number; widthSw: number };
+	type EdgeStyle = { rgba: [number, number, number, number]; width: number; widthSw: number; round: boolean };
 	const strokeStyles = new Map<string, EdgeStyle | null>();
 	/** Watches the edge paths and the view's classes (set up with the layer). */
 	let edgeWatch: MutationObserver | null = null;
@@ -659,7 +662,7 @@
 			// The probe's own style writes aren't changes to redraw for (this sync reads everything).
 			edgeWatch?.takeRecords();
 			const widthSw = (w2 - w1) / (sw2 - sw1);
-			st = { rgba: [col[0], col[1], col[2], col[3] * Number(cs.opacity) * Number(cs.strokeOpacity)], width: w1 - widthSw * sw1, widthSw };
+			st = { rgba: [col[0], col[1], col[2], col[3] * Number(cs.opacity) * Number(cs.strokeOpacity)], width: w1 - widthSw * sw1, widthSw, round: cs.strokeLinecap === "round" };
 		}
 		if (strokeStyles.size > 4000) strokeStyles.clear();
 		strokeStyles.set(key, st);
@@ -672,7 +675,7 @@
 				if (el.tagName !== "path") continue;
 				const d = el.getAttribute("d");
 				const st = d ? strokeOf(el as SVGPathElement) : null;
-				if (d && st && st.rgba[3] > 0.003 && (st.width > 0 || st.widthSw > 0)) strokes.push({ d, rgba: st.rgba, width: st.width, widthSw: st.widthSw });
+				if (d && st && st.rgba[3] > 0.003 && (st.width > 0 || st.widthSw > 0)) strokes.push({ d, rgba: st.rgba, width: st.width, widthSw: st.widthSw, round: st.round });
 			}
 		}
 		// New paths past the frame's budget are tessellated next frame (a switch: ~1k at once).
@@ -699,6 +702,7 @@
 
 	function applyView(): void {
 		viewport.setAttribute("transform", `translate(${view.x},${view.y}) scale(${view.k})`);
+		underViewport?.setAttribute("transform", `translate(${view.x},${view.y}) scale(${view.k})`);
 		scheduleEdges(false);
 		svg.classList.toggle("labels-hidden", view.k < 0.45);
 		scheduleLod();
@@ -3113,9 +3117,23 @@
 		edgeLayer = new EdgeLayer(edgeCanvas);
 		if (!edgeLayer.ok) edgeLayer = null;
 		svg.classList.toggle("gl-edges", edgeLayer !== null);
+		// What the edges are drawn over (Radial's sectors, rings, spokes and vault tile; Force's
+		// hulls) moves to an SVG under the edge canvas, so the edges still paint on top of it.
+		// Its viewport follows the main one: the same transform and style (--sw, the hidden mount).
+		underSvg.innerHTML = "";
+		underViewport = null;
+		if (edgeLayer) {
+			underViewport = document.createElementNS(SVG_NS, "g");
+			underViewport.append(backG, hullsG);
+			underSvg.append(underViewport);
+			underViewport.setAttribute("style", viewport.getAttribute("style") ?? "");
+		}
 		edgeWatch = new MutationObserver(() => scheduleEdges(true));
 		// The viewport's style: --sw (a uniform in the shader: no re-read) and the hidden mount.
-		const viewWatch = new MutationObserver(() => scheduleEdges(false));
+		const viewWatch = new MutationObserver(() => {
+			underViewport?.setAttribute("style", viewport.getAttribute("style") ?? "");
+			scheduleEdges(false);
+		});
 		if (edgeLayer) {
 			edgeWatch.observe(edgesG, { childList: true, subtree: true, attributes: true, attributeFilter: ["d", "class", "style"] });
 			edgeWatch.observe(tiesG, { childList: true, subtree: true, attributes: true, attributeFilter: ["d", "class", "style"] });
@@ -3229,6 +3247,7 @@
 </script>
 
 <div class="wrap">
+	<svg class="under" bind:this={underSvg} aria-hidden="true"></svg>
 	<canvas class="edges-gl" bind:this={edgeCanvas} aria-hidden="true"></canvas>
 	<svg bind:this={svg} onpointerdown={onSvgPointerDown} onwheel={onWheel} role="application" aria-label="Concept graph"></svg>
 	{#if empty}
@@ -3289,6 +3308,7 @@
 		background-position: -1px -1px;
 	}
 	/* The GPU edge layer (edge-gl.ts), under the SVG. */
+	svg.under,
 	canvas.edges-gl {
 		position: absolute;
 		inset: 0;

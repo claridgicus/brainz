@@ -122,6 +122,13 @@ try {
 	step("edges between clusters are aggregated with weights", (await page.evaluate(`[...document.querySelectorAll('text.weight')].some((t) => t.style.display !== 'none' && Number(t.textContent) >= 2)`)) === true);
 	step("edges are bundled through gates, with cable-ties", Number(s.bundles) > 0 && (await page.evaluate(`document.querySelectorAll('path.tie').length`)) > 0, `bundles=${s.bundles}`);
 	step("bundled edges are curves", (await page.evaluate(`[...document.querySelectorAll('path.edge')].every((p) => (p.getAttribute('d') || '').includes('C'))`)) === true);
+	// The GPU edge layer (SPEC-CLOUD "Edges on the GPU"): with WebGL2 the canvas draws every edge
+	// path the SVG keeps; without it the SVG paints them itself.
+	await sleep(300);
+	const gl = await page.evaluate(`(() => { const svg = ${SVG}; const webgl2 = !!document.createElement('canvas').getContext('webgl2');
+		return { webgl2, on: svg.classList.contains('gl-edges'), drawn: Number(svg.dataset.glEdges || 0), paths: svg.querySelectorAll('path.edge, path.tie, path.tie-core').length,
+			under: !!svg.parentElement.querySelector('svg.under g.hulls') }; })()`);
+	step("with WebGL2 the edges are drawn by the GPU layer (the SVG keeps the paths, the hulls go under it)", gl.webgl2 ? gl.on && gl.drawn > 0 && gl.drawn <= gl.paths && gl.under : !gl.on, JSON.stringify(gl));
 
 	console.log("expand on click, collapse on zoom out");
 	const target = await page.evaluate(`(() => {
@@ -408,9 +415,9 @@ try {
 	step("radial layout renders every concept flat, no bubbles", s.layout === "radial" && s.mode === "flat" && s.bubbles === "0" && Number(s.rendered) > 50, `layout=${s.layout} mode=${s.mode} rendered=${s.rendered}`);
 	const geo = await page.evaluate(`(() => {
 		const svg = ${SVG};
-		const v = svg.querySelector('g.vault circle.core').getBoundingClientRect();
+		const v = svg.parentElement.querySelector('g.vault circle.core').getBoundingClientRect();
 		const cx = v.x + v.width / 2, cy = v.y + v.height / 2;
-		const rings = [...svg.querySelectorAll('circle.ring')].map((c) => c.getBoundingClientRect().width / 2);
+		const rings = [...svg.parentElement.querySelectorAll('circle.ring')].map((c) => c.getBoundingClientRect().width / 2);
 		const domains = window.__bench.graph().nodes.filter((n) => n.type === 'domain').map((n) => n.id);
 		const nodes = [...svg.querySelectorAll('g.node')].map((g) => {
 			const r = g.querySelector('circle.mark').getBoundingClientRect();
@@ -419,9 +426,9 @@ try {
 		const off = nodes.filter((n) => !rings.some((r) => Math.abs(r - n.d) < 2));
 		const ring1 = rings.length ? Math.min(...rings) : 0;
 		const domainsOnRing1 = domains.every((id) => { const n = nodes.find((x) => x.id === id); return n && Math.abs(n.d - ring1) < 2; });
-		return { rings: rings.length, nodes: nodes.length, off: off.length, domainsOnRing1, sectors: svg.querySelectorAll('path.sector').length, domains: domains.length,
-			spokes: svg.querySelectorAll('line.spoke').length, tree: svg.querySelectorAll('path.edge.tree').length, cross: svg.querySelectorAll('path.edge.cross').length,
-			labels: [...svg.querySelectorAll('text.sector-label')].filter((t) => t.style.display !== 'none').length };
+		return { rings: rings.length, nodes: nodes.length, off: off.length, domainsOnRing1, sectors: svg.parentElement.querySelectorAll('path.sector').length, domains: domains.length,
+			spokes: svg.parentElement.querySelectorAll('line.spoke').length, tree: svg.querySelectorAll('path.edge.tree').length, cross: svg.querySelectorAll('path.edge.cross').length,
+			labels: [...svg.parentElement.querySelectorAll('text.sector-label')].filter((t) => t.style.display !== 'none').length };
 	})()`);
 	step("the vault sits at the centre with a spoke to every domain", geo.spokes === geo.domains && geo.domains > 0, JSON.stringify(geo));
 	step("domains sit on ring 1", geo.domainsOnRing1 === true);
@@ -441,7 +448,7 @@ try {
 	await page.evaluate(`window.__bench.select(${JSON.stringify(deep)})`);
 	const traced = await until(
 		() => page.evaluate(`(() => { const svg = ${SVG}; const path = (svg.dataset.path || '').split(',').filter(Boolean);
-			return { path, edges: svg.querySelectorAll('path.edge.path').length, spoke: svg.querySelectorAll('line.spoke.path').length, vault: !!svg.querySelector('g.vault.path'),
+			return { path, edges: svg.querySelectorAll('path.edge.path').length, spoke: svg.parentElement.querySelectorAll('line.spoke.path').length, vault: !!svg.parentElement.querySelector('g.vault.path'),
 				last: path[path.length - 1], first: path[0] }; })()`),
 		(v) => v.path.length >= 3,
 	);
@@ -510,9 +517,9 @@ try {
 		() => page.evaluate(`(() => {
 			const svg = ${SVG};
 			const g = svg.querySelector('g.node[data-id="isolated-1"]');
-			const ring = svg.querySelector('circle.ring.unplaced');
+			const ring = svg.parentElement.querySelector('circle.ring.unplaced');
 			if (!g || !ring) return null;
-			const v = svg.querySelector('g.vault circle.core').getBoundingClientRect();
+			const v = svg.parentElement.querySelector('g.vault circle.core').getBoundingClientRect();
 			const m = g.querySelector('circle.mark').getBoundingClientRect();
 			const d = Math.hypot(m.x + m.width / 2 - v.x - v.width / 2, m.y + m.height / 2 - v.y - v.height / 2);
 			return { selected: g.classList.contains('selected'), d: Math.round(d), ring: Math.round(ring.getBoundingClientRect().width / 2) };

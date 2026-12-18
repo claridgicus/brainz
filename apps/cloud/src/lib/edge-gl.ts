@@ -17,6 +17,8 @@ export interface EdgeStroke {
 	 * units (1/k: the graph's `--sw`), so a zoom changes a uniform, not every instance.
 	 */
 	widthSw?: number;
+	/** Round line caps (stroke-linecap: round: the cable ties' capsules); butt otherwise. */
+	round?: boolean;
 }
 
 /**
@@ -96,8 +98,8 @@ export function tessellate(d: string, perCurve = 12): number[][] {
 	return out.filter((p) => p.length >= 4);
 }
 
-/** Floats per segment instance: x0, y0, x1, y1, width, widthSw, r, g, b, a. */
-const STRIDE = 10;
+/** Floats per segment instance: x0, y0, x1, y1, width, widthSw, r, g, b, a, round. */
+const STRIDE = 11;
 
 /** Pack strokes into segment instances (pure: the renderer uploads the result). */
 export function packSegments(strokes: readonly EdgeStroke[], cache?: Map<string, Float32Array>, reuse?: Float32Array): Float32Array {
@@ -118,6 +120,7 @@ export function packSegments(strokes: readonly EdgeStroke[], cache?: Map<string,
 		const [r, g, b, a] = s.rgba;
 		const w = s.width;
 		const ws = s.widthSw ?? 0;
+		const cap = s.round ? 1 : 0;
 		const seg = segs[k]!;
 		for (let j = 0; j < seg.length; j += 4) {
 			out[o] = seg[j]!;
@@ -130,6 +133,7 @@ export function packSegments(strokes: readonly EdgeStroke[], cache?: Map<string,
 			out[o + 7] = g;
 			out[o + 8] = b;
 			out[o + 9] = a;
+			out[o + 10] = cap;
 			o += STRIDE;
 		}
 	});
@@ -158,12 +162,16 @@ in vec2 corner;
 in vec4 seg;
 in vec2 width;      // graph units: fixed part, part per sw
 in vec4 color;
+in float cap;       // 1: round caps
 uniform vec3 view;  // translate x, translate y (CSS px), scale k
 uniform vec2 size;  // canvas size (CSS px)
 uniform float sw;   // one screen pixel in graph units (1/k)
 out vec4 vColor;
 out float vAcross;
 out float vHalf;
+out float vAlong;
+out float vLen;
+out float vCap;
 void main() {
 	vec2 a = seg.xy * view.z + view.xy;
 	vec2 b = seg.zw * view.z + view.xy;
@@ -175,8 +183,14 @@ void main() {
 	float half_ = max((width.x + width.y * sw) * view.z, 1.0) * 0.5;
 	vHalf = half_;
 	float w = half_ + 1.0;
-	vec2 p = mix(a, b, corner.x) + n * (corner.y * w) + t * ((corner.x * 2.0 - 1.0) * 0.5);
+	// Past each end: half a pixel (butt), or the cap's radius and its anti-aliasing (round).
+	float ext = cap > 0.5 ? w : 0.5;
+	float s = corner.x * 2.0 - 1.0;
+	vec2 p = mix(a, b, corner.x) + n * (corner.y * w) + t * (s * ext);
 	vAcross = corner.y * w;
+	vAlong = corner.x * len + s * ext;
+	vLen = len;
+	vCap = cap;
 	vColor = color;
 	gl_Position = vec4(p / size * 2.0 - 1.0, 0.0, 1.0) * vec4(1.0, -1.0, 1.0, 1.0);
 }`;
@@ -185,9 +199,15 @@ precision mediump float;
 in vec4 vColor;
 in float vAcross;
 in float vHalf;
+in float vAlong;
+in float vLen;
+in float vCap;
 out vec4 frag;
 void main() {
-	float cover = clamp(vHalf + 0.5 - abs(vAcross), 0.0, 1.0);
+	// Distance from the segment: across it (butt), or to the segment itself (round caps).
+	float past = max(max(-vAlong, vAlong - vLen), 0.0);
+	float d = vCap > 0.5 ? length(vec2(past, vAcross)) : abs(vAcross);
+	float cover = clamp(vHalf + 0.5 - d, 0.0, 1.0);
 	float a = vColor.a * cover;
 	frag = vec4(vColor.rgb * a, a);
 }`;
@@ -254,6 +274,7 @@ export class EdgeLayer {
 		attr("seg", 4, 0);
 		attr("width", 2, 4);
 		attr("color", 4, 6);
+		attr("cap", 1, 10);
 		gl.bindVertexArray(null);
 		return true;
 	}
