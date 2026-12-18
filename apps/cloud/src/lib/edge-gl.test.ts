@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { packSegments, sameStrokes, tessellate } from "./edge-gl";
+import { packSegments, sameStrokes, setCaps, tessellate } from "./edge-gl";
 
 describe("tessellate", () => {
 	it("keeps straight lines and chevrons as their points", () => {
@@ -67,5 +67,18 @@ describe("sameStrokes", () => {
 		expect(sameStrokes([a], [{ ...a, rgba: [1, 0, 0, 0.5] }])).toBe(false);
 		expect(sameStrokes([a], [{ ...a, round: true }])).toBe(false);
 		expect(sameStrokes([a], [a, a])).toBe(false);
+	});
+});
+
+describe("round caps", () => {
+	it("caps only the ends of each polyline, never a joint", () => {
+		const out = packSegments([{ d: "M0,0L1,0L1,1L2,1 M5,5L6,5", rgba: [1, 1, 1, 0.5], width: 1, round: true }]);
+		const caps = Array.from({ length: out.length / 11 }, (_, j) => out[j * 11 + 10]);
+		expect(caps).toEqual([1, 0, 2, 3]);
+	});
+	it("butt strokes carry no caps", () => {
+		const out = packSegments([{ d: "M0,0L1,0L1,1", rgba: [1, 1, 1, 1], width: 1 }]);
+		setCaps(out, 0, 2, false);
+		expect([out[10], out[21]]).toEqual([0, 0]);
 	});
 });

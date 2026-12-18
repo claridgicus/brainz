@@ -128,8 +128,8 @@ export function packSegments(strokes: readonly EdgeStroke[], cache?: Map<string,
 		const [r, g, b, a] = s.rgba;
 		const w = s.width;
 		const ws = s.widthSw ?? 0;
-		const cap = s.round ? 1 : 0;
 		const seg = segs[k]!;
+		const from = o / STRIDE;
 		for (let j = 0; j < seg.length; j += 4) {
 			out[o] = seg[j]!;
 			out[o + 1] = seg[j + 1]!;
@@ -141,11 +141,29 @@ export function packSegments(strokes: readonly EdgeStroke[], cache?: Map<string,
 			out[o + 7] = g;
 			out[o + 8] = b;
 			out[o + 9] = a;
-			out[o + 10] = cap;
 			o += STRIDE;
 		}
+		setCaps(out, from, o / STRIDE, !!s.round);
 	});
 	return out;
+}
+
+/**
+ * Round caps only where a polyline starts or ends (bit 1: the segment's start, bit 2: its
+ * end), never at a joint between two of its segments: a cap there would blend twice and
+ * bead a translucent curve. A joint is where a segment starts at the previous one's end.
+ */
+export function setCaps(out: Float32Array, from: number, to: number, round: boolean): void {
+	for (let j = from; j < to; j++) {
+		const o = j * STRIDE;
+		if (!round) {
+			out[o + 10] = 0;
+			continue;
+		}
+		const joinedStart = j > from && out[o - STRIDE + 2] === out[o] && out[o - STRIDE + 3] === out[o + 1];
+		const joinedEnd = j + 1 < to && out[o + 2] === out[o + STRIDE] && out[o + 3] === out[o + STRIDE + 1];
+		out[o + 10] = (joinedStart ? 0 : 1) + (joinedEnd ? 0 : 2);
+	}
 }
 
 /** Same paths with the same look, in the same order? */
@@ -181,7 +199,7 @@ in vec2 corner;
 in vec4 seg;
 in vec2 width;      // graph units: fixed part, part per sw
 in vec4 color;
-in float cap;       // 1: round caps
+in float cap;       // round caps: bit 1 at the start, bit 2 at the end
 uniform vec3 view;  // translate x, translate y (CSS px), scale k
 uniform vec2 size;  // canvas size (CSS px)
 uniform float sw;   // one screen pixel in graph units (1/k)
@@ -190,7 +208,7 @@ out float vAcross;
 out float vHalf;
 out float vAlong;
 out float vLen;
-out float vCap;
+out vec2 vCap;
 void main() {
 	vec2 a = seg.xy * view.z + view.xy;
 	vec2 b = seg.zw * view.z + view.xy;
@@ -203,13 +221,15 @@ void main() {
 	vHalf = half_;
 	float w = half_ + 1.0;
 	// Past each end: half a pixel (butt), or the cap's radius and its anti-aliasing (round).
-	float ext = cap > 0.5 ? w : 0.5;
+	float capS = mod(cap, 2.0);
+	float capE = cap >= 1.5 ? 1.0 : 0.0;
 	float s = corner.x * 2.0 - 1.0;
+	float ext = (corner.x < 0.5 ? capS : capE) > 0.5 ? w : 0.5;
 	vec2 p = mix(a, b, corner.x) + n * (corner.y * w) + t * (s * ext);
 	vAcross = corner.y * w;
 	vAlong = corner.x * len + s * ext;
 	vLen = len;
-	vCap = cap;
+	vCap = vec2(capS, capE);
 	vColor = color;
 	gl_Position = vec4(p / size * 2.0 - 1.0, 0.0, 1.0) * vec4(1.0, -1.0, 1.0, 1.0);
 }`;
@@ -220,12 +240,12 @@ in float vAcross;
 in float vHalf;
 in float vAlong;
 in float vLen;
-in float vCap;
+in vec2 vCap;
 out vec4 frag;
 void main() {
 	// Distance from the segment: across it (butt), or to the segment itself (round caps).
-	float past = max(max(-vAlong, vAlong - vLen), 0.0);
-	float d = vCap > 0.5 ? length(vec2(past, vAcross)) : abs(vAcross);
+	float past = vAlong < 0.0 ? (vCap.x > 0.5 ? -vAlong : 0.0) : (vCap.y > 0.5 ? max(vAlong - vLen, 0.0) : 0.0);
+	float d = length(vec2(past, vAcross));
 	float cover = clamp(vHalf + 0.5 - d, 0.0, 1.0);
 	float a = vColor.a * cover;
 	frag = vec4(vColor.rgb * a, a);
@@ -380,8 +400,8 @@ export class EdgeLayer {
 				data[o + 7] = g;
 				data[o + 8] = bl;
 				data[o + 9] = al;
-				data[o + 10] = b.round ? 1 : 0;
 			}
+			setCaps(data, at[k]!, at[k + 1]!, !!b.round);
 			lo = Math.min(lo, at[k]!);
 			hi = Math.max(hi, at[k + 1]!);
 		}

@@ -670,7 +670,10 @@
 			}
 		}
 		if (newKeys.size) {
-			if (strokeStyles.size + newKeys.size > 4000) strokeStyles.clear();
+			if (strokeStyles.size + newKeys.size > 4000) {
+				strokeStyles.clear();
+				strokeWidths.clear();
+			}
 			const sw1 = parseFloat(viewport.style.getPropertyValue("--sw")) || 1 / view.k;
 			const sw2 = sw1 * 2 + 1;
 			// 1. Reads: colour, opacity, cap and the width at today's --sw (one style recalc).
@@ -1689,6 +1692,15 @@
 					fastWorker.onerror = () => {
 						fastWorker?.terminate();
 						fastWorker = null;
+						// Clusters it was laying out ahead of the queue: laid out here from now on, and
+						// whatever was routed against their provisional centres is stale.
+						if (memberUrgent.size || provisional.size) {
+							memberUrgent.clear();
+							provisional.clear();
+							posVersion++;
+							if (centerHold !== null) centreOn(centerHold);
+							scheduleLod();
+						}
 						bundleLost();
 						// A render waiting on its structure: build it here instead.
 						if (structureWaiting) {
@@ -3213,6 +3225,19 @@
 			edgeTheme = themeKey();
 			scheduleEdges(true);
 		};
+		// The browser can take the context away (a driver reset, a GPU switch, too many
+		// contexts): the SVG paints the edges again, so they are never lost until a reload.
+		const contextLost = (e: Event): void => {
+			e.preventDefault();
+			edgeWatch?.disconnect();
+			edgeWatch = null;
+			if (edgeRaf) cancelAnimationFrame(edgeRaf);
+			edgeRaf = 0;
+			edgeLayer = null;
+			edgeCanvas.style.visibility = "hidden";
+			svg.classList.remove("gl-edges");
+		};
+		edgeCanvas.addEventListener("webglcontextlost", contextLost);
 		if (edgeLayer) {
 			watchEdges();
 			viewWatch.observe(viewport, { attributes: true, attributeFilter: ["style"] });
@@ -3276,6 +3301,7 @@
 			edgeWatch?.disconnect();
 			viewWatch.disconnect();
 			themeWatch.disconnect();
+			edgeCanvas.removeEventListener("webglcontextlost", contextLost);
 			scheme?.removeEventListener("change", retheme);
 			edgeWatch = null;
 			if (edgeRaf) cancelAnimationFrame(edgeRaf);

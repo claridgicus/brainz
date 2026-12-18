@@ -134,12 +134,18 @@ try {
 	if (gl.on) {
 		// A theme switch re-reads every edge colour (they are theme variables), not the old theme's.
 		const before = await page.evaluate(`${SVG}.dataset.glTheme`);
+		const original = await page.evaluate(`document.documentElement.getAttribute('data-theme')`);
 		const next = await page.evaluate(`document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'`);
 		await sleep(300);
 		const after = await page.evaluate(`${SVG}.dataset.glTheme`);
-		await page.evaluate(`delete document.documentElement.dataset.theme`);
+		await page.evaluate(`(() => { const r = document.documentElement, t = ${JSON.stringify(original)}; if (t === null) r.removeAttribute('data-theme'); else r.setAttribute('data-theme', t); })()`);
 		await sleep(300);
 		step("a theme switch re-reads the GPU edges' colours", before !== after && after.startsWith(`${next}|`), `${before} -> ${after}`);
+		// Losing the context hands the edges back to the SVG (never an edgeless graph until a reload).
+		await page.evaluate(`document.querySelector('canvas.edges-gl').getContext('webgl2').getExtension('WEBGL_lose_context')?.loseContext()`);
+		await sleep(300);
+		const lost = await page.evaluate(`(() => { const p = ${SVG}.querySelector('path.edge'); return { on: ${SVG}.classList.contains('gl-edges'), painted: !!p && getComputedStyle(p).visibility === 'visible' }; })()`);
+		step("losing the WebGL context hands the edges back to the SVG", !lost.on && lost.painted, JSON.stringify(lost));
 	}
 
 	console.log("expand on click, collapse on zoom out");
