@@ -12,6 +12,7 @@
  */
 import { z } from "zod";
 import {
+  conceptFieldsSchema,
   conceptTypeEntrySchema,
   conceptTypeSchema,
   edgeSchema,
@@ -193,6 +194,8 @@ export const apiConceptSchema = toolConceptMetaSchema.extend({
   createdAt: z.string().optional(),
   updatedAt: z.string().optional(),
   body: z.string(),
+  /** Typed values (SPEC.md "Typed concept schemas"); absent when the concept has none. */
+  fields: conceptFieldsSchema.optional(),
 });
 export type ApiConcept = z.infer<typeof apiConceptSchema>;
 
@@ -274,6 +277,7 @@ export const taskCreateRequestSchema = createTaskInputSchema;
  */
 export const taskCreateResponseSchema = taskMetaSchema.extend({
   body: z.string(),
+  fields: conceptFieldsSchema.optional(),
   ...createTaskResolutionFields,
 });
 export type TaskCreateResponse = z.infer<typeof taskCreateResponseSchema>;

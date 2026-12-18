@@ -338,6 +338,7 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
       refs,
       relations,
       baseCommit,
+      fields,
     }) =>
       guarded(async () => {
         // Optimistic concurrency needs commits: local git vaults only until the
@@ -346,6 +347,7 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
         const { concept, warning, suggestedScopes, suggestedLinks, autoLinked } = await vault.upsertConcept({
           state,
           refs,
+          fields,
           id,
           title,
           body,
@@ -379,6 +381,7 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
           ...(concept.endDate !== undefined ? { endDate: concept.endDate } : {}),
           ...(concept.estimate !== undefined ? { estimate: concept.estimate } : {}),
           filePath: syntheticFilePath(concept.id),
+          ...(concept.fields !== undefined ? { fields: concept.fields } : {}),
           // A decision linked to nothing (SPEC.md "Decision flow").
           ...(warning !== undefined
             ? { warning, ...(suggestedLinks ? { suggestedLinks } : { suggestedScopes: suggestedScopes ?? [] }) }
@@ -509,7 +512,7 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
             title: "Product onboarding summary",
             type: "spec",
             body: summary.trim(),
-          });
+          }, { lifecycle: true });
           const onboardedAt = new Date();
           await vault.setOnboardedAt(onboardedAt.toISOString());
           // Onboarding IS the initial sync point — stamp last_synced_at now so
@@ -625,7 +628,7 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
             title: "Product onboarding summary",
             type: "spec",
             body,
-          });
+          }, { lifecycle: true });
           await vault.setLastSyncedAt(stamp);
           // Mirror into the D1 control plane; never fail the tool call on it.
           await hooks.onSynced?.(lastSyncedAt).catch(() => {});
@@ -801,6 +804,9 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
           if ("conflict" in outcome) {
             return fail(`${outcome.conflict.error}\n${JSON.stringify(outcome.conflict, null, 2)}`);
           }
+          if ("fields" in outcome) {
+            return fail(`${outcome.fields.error}\n${JSON.stringify(outcome.fields, null, 2)}`);
+          }
           return fail(outcome.invalid);
         }
         const concept = outcome.task;
@@ -821,6 +827,7 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
           ...(concept.createdAt !== undefined ? { createdAt: concept.createdAt } : {}),
           ...(concept.updatedAt !== undefined ? { updatedAt: concept.updatedAt } : {}),
           filePath: syntheticFilePath(concept.id),
+          ...(concept.fields !== undefined ? { fields: concept.fields } : {}),
           ...createTaskResultFields(outcome),
         });
       }),

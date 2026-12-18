@@ -7,7 +7,8 @@
  */
 import { z } from "zod";
 import type { FieldError, TaskWorkflow, WorkflowState } from "@brainz/engine";
-import { taskStatusSchema } from "./domain.js";
+// fieldErrorSchema is defined once, in domain.ts (shared with typed concept schemas).
+import { fieldErrorSchema, taskStatusSchema } from "./domain.js";
 
 export const workflowStateSchema = z
   .object({
@@ -33,14 +34,6 @@ export const taskWorkflowSchema = z
   .strict();
 export type TaskWorkflowWire = z.infer<typeof taskWorkflowSchema>;
 
-/** One field-level problem (shared with the typed-field validator). */
-export const fieldErrorSchema = z
-  .object({
-    path: z.string(),
-    keyword: z.string(),
-    message: z.string(),
-  })
-  .strict();
 
 /** A refused write's details, next to `error`: REST 400 body / MCP isError JSON. */
 export const fieldErrorsResponseSchema = z

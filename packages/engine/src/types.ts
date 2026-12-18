@@ -129,6 +129,12 @@ export interface ConceptMeta {
 
 export interface Concept extends ConceptMeta {
   body: string; // markdown body sans frontmatter
+  /**
+   * Typed values (frontmatter `fields:` map; SPEC.md "Typed concept schemas"),
+   * validated on write against the type's schema when it has one. Absent when
+   * the concept carries none.
+   */
+  fields?: Record<string, unknown>;
 }
 
 export interface Edge {
@@ -220,6 +226,11 @@ export interface UpsertInput {
   /** External refs (frontmatter `refs`); null clears them, absent keeps them. */
   refs?: TaskRef[] | null;
   relations?: Record<string, string[]>;
+  /**
+   * Typed values (frontmatter `fields:`): an object replaces the stored map,
+   * null clears it, absent keeps it. Validated against the type's schema.
+   */
+  fields?: Record<string, unknown> | null;
 }
 
 export interface VaultStats {

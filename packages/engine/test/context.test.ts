@@ -106,6 +106,15 @@ describe("assembleContext", () => {
     expect(bundle.included.map((m) => m.id)).toEqual(["x", "y"]);
   });
 
+  it("renders typed fields as a JSON data block after the body, and keeps them out of included metas", () => {
+    const s = source([concept("typed", "Typed body.", { fields: { severity: "high" }, codeAreas: ["a.ts"] })], []);
+    const bundle = assembleContext(["typed"], s, { depth: 0 });
+    expect(bundle.markdown).toContain(
+      'Typed body.\n\nFields (data):\n\n```json\n{"severity":"high"}\n```\n\nCode areas: `a.ts`',
+    );
+    expect(bundle.included[0]).not.toHaveProperty("fields");
+  });
+
   it("appends a Code areas line to sections whose concept carries codeAreas", () => {
     const s = source(
       [

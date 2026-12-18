@@ -20,6 +20,7 @@ import {
   type LinkCandidate,
   type LinkSuggestion,
 } from "./orphans.js";
+import type { FieldsRefusal } from "./type-schema.js";
 import { slugify } from "./slugify.js";
 import { createTaskRelations, type CreateTaskLinks } from "./tasks.js";
 import type { TaskRef, TaskStatus, UpsertInput } from "./types.js";
@@ -167,6 +168,8 @@ export interface CreateTaskRequest extends CreateTaskLinks {
   state?: string;
   /** Typed external refs. */
   refs?: TaskRef[];
+  /** Typed values (frontmatter `fields:`), checked by the host's `checkFields` before anything else. */
+  fields?: Record<string, unknown>;
 }
 
 /** What the guard reads of a stored concept. */
@@ -245,6 +248,12 @@ export interface TaskGuardHost<T> {
    * no serialisation (tests, single-caller hosts).
    */
   serialize?<R>(fn: () => Promise<R>): Promise<R>;
+  /**
+   * Validate the new task's typed `fields` and body against the `task` type's
+   * schema (SPEC.md "Typed concept schemas"); a refusal stops the create
+   * before any guard check. Absent = no schema support (fields stored as given).
+   */
+  checkFields?(fields: Record<string, unknown>, body: string): FieldsRefusal | null | Promise<FieldsRefusal | null>;
 }
 
 /**
@@ -312,7 +321,9 @@ export type CreateTaskOutcome<T> =
       unlinked?: true;
     }
   | { ok: false; conflict: CreateTaskConflict }
-  | { ok: false; invalid: string; status: 400 | 404 };
+  | { ok: false; invalid: string; status: 400 | 404 }
+  /** The `task` type's schema refused the fields or body (REST 422). */
+  | { ok: false; fields: FieldsRefusal };
 
 /**
  * The fields every surface (MCP, REST, CLI) puts next to a created/merged
@@ -604,6 +615,18 @@ export async function runCreateTask<T>(
   }
   const body = req.body ?? "";
   const links = createTaskRelations(req) ?? {};
+  if (req.fields !== undefined && req.duplicateOf !== undefined) {
+    return {
+      ok: false,
+      invalid: "fields don't apply with duplicateOf: the report is merged into the existing task, whose fields are kept",
+      status: 400,
+    };
+  }
+  const fields = req.fields ?? {};
+  if (req.duplicateOf === undefined && host.checkFields) {
+    const refusal = await host.checkFields(fields, body);
+    if (refusal) return { ok: false, fields: refusal };
+  }
 
   // 1. duplicateOf: fold the report into the existing task (the destination
   // id is given, so the title needs no slug).
@@ -699,6 +722,7 @@ async function checkAndCreate<T>(
       relations: Object.keys(relations).length > 0 ? relations : undefined,
       ...(req.state !== undefined ? { state: req.state } : {}),
       ...(req.refs !== undefined && req.refs.length > 0 ? { refs: req.refs } : {}),
+      ...(req.fields && Object.keys(req.fields).length > 0 ? { fields: req.fields } : {}),
     },
     { unique: req.force === true },
   );

@@ -323,6 +323,20 @@ function parseDay(value: string): string {
   return value;
 }
 
+/** `--fields '<json object>'`: typed concept values (SPEC.md "Typed concept schemas"). */
+function parseFieldsJson(value: string): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    throw new InvalidArgumentError("expected a JSON object, e.g. '{\"severity\": \"high\"}'");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new InvalidArgumentError("expected a JSON object");
+  }
+  return parsed as Record<string, unknown>;
+}
+
 function parseEstimate(value: string): number {
   const n = Number(value);
   if (!Number.isFinite(n) || n < 0) throw new InvalidArgumentError("expected a number >= 0");
@@ -516,10 +530,12 @@ export function buildProgram(ctx: Ctx): Command {
     .option("--estimate <points>", "story points (tasks)", parseEstimate)
     .option("--part-of <ids>", "comma-separated part_of targets (e.g. an iteration)", parseList)
     .option("--allow-orphan", "admin / migration only: write even if it leaves a concept linked to nothing (logged)")
+    .option("--fields <json>", "typed values as a JSON object (replaces the stored map)", parseFieldsJson)
     .action(
       async (
         title: string,
         opts: {
+          fields?: Record<string, unknown>;
           type?: ConceptType;
           product?: string;
           tags?: string[];
@@ -548,6 +564,7 @@ export function buildProgram(ctx: Ctx): Command {
             startDate: opts.start,
             endDate: opts.end,
             estimate: opts.estimate,
+            ...(opts.fields !== undefined ? { fields: opts.fields } : {}),
             ...(opts.partOf
               ? {
                   relations: {
@@ -590,6 +607,7 @@ export function buildProgram(ctx: Ctx): Command {
     .option("--force", "create anyway: unique id, related_to the conflicting tasks")
     .option("--allow-orphan", "admin / migration only: create it even when it links to no existing concept (logged)")
     .option("--state <state>", "initial workflow state (an open state of the vault's workflow)")
+    .option("--fields <json>", "typed values as a JSON object (checked against the task schema)", parseFieldsJson)
     .action(
       async (
         title: string,
@@ -607,6 +625,7 @@ export function buildProgram(ctx: Ctx): Command {
           force?: boolean;
           allowOrphan?: boolean;
           state?: string;
+          fields?: Record<string, unknown>;
         },
         cmd: Command,
       ) => {
@@ -614,6 +633,7 @@ export function buildProgram(ctx: Ctx): Command {
         await withVault(g.vaultDir, async (vault) => {
           const body = opts.stdin ? await ctx.readStdin() : (opts.body ?? "");
           const outcome = await vault.createTask({
+            ...(opts.fields !== undefined ? { fields: opts.fields } : {}),
             title,
             body,
             domain: opts.domain,
@@ -628,6 +648,12 @@ export function buildProgram(ctx: Ctx): Command {
             ...(opts.state !== undefined ? { state: opts.state } : {}),
           }, { allowOrphan: opts.allowOrphan === true });
           if (!outcome.ok) {
+            if ("fields" in outcome) {
+              ctx.exitCode = 1;
+              if (g.json) printJson(ctx, outcome.fields);
+              else ctx.err(`${pc.red("✗")} ${outcome.fields.error}\n`);
+              return;
+            }
             if (!("conflict" in outcome)) throw new CliError(outcome.invalid);
             const c = outcome.conflict;
             ctx.exitCode = 1;
@@ -1127,6 +1153,49 @@ export function buildProgram(ctx: Ctx): Command {
       if (!opts.attach && report.linked.length > 0) ctx.out(pc.dim("run with --attach to write these links\n"));
     });
   });
+  // ---- type-schema -----------------------------------------------------------
+  withGlobals(
+    program
+      .command("type-schema <type> [file]")
+      .description(
+        "show, set (from a JSON file: {fields, body?}) or --clear a type's typed-field schema; " +
+          "lists the existing concepts that fail it",
+      ),
+  )
+    .option("--clear", "remove the type's schema")
+    .action(async (type: string, file: string | undefined, opts: { clear?: boolean }, cmd: Command) => {
+      const g = getGlobals(cmd);
+      if (file && opts.clear) throw new CliError("pass a schema file or --clear, not both");
+      let input: unknown;
+      if (file) {
+        try {
+          input = JSON.parse(await fsp.readFile(file, "utf8"));
+        } catch (e) {
+          throw new CliError(`could not read ${file} as JSON: ${(e as Error).message}`);
+        }
+      }
+      await withVault(g.vaultDir, async (vault) => {
+        const result =
+          file || opts.clear
+            ? await vault.setTypeSchema(type, opts.clear ? null : input)
+            : { type, schema: vault.typeSchema(type), ...vault.schemaViolations(type) };
+        if (g.json) {
+          printJson(ctx, result);
+          return;
+        }
+        ctx.out(
+          result.schema
+            ? `${pc.cyan(type)} schema v${result.schema.version}\n${JSON.stringify(result.schema, null, 2)}\n`
+            : `${pc.cyan(type)} has no schema\n`,
+        );
+        for (const v of result.violations) {
+          ctx.out(`${pc.yellow("violates")} ${v.id}: ${v.errors.map((e) => `${e.path}: ${e.message}`).join("; ")}\n`);
+        }
+        if (result.count > result.violations.length) {
+          ctx.out(pc.dim(`… and ${result.count - result.violations.length} more\n`));
+        }
+      });
+    });
 
   // ---- validate --------------------------------------------------------------
   withGlobals(

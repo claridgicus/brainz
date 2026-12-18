@@ -19,8 +19,8 @@ import {
   apiKeyCreateResponseSchema,
   apiKeyListResponseSchema,
   conceptListResponseSchema,
-  conceptTypeEntrySchema,
   conceptTypeListSchema,
+  conceptTypeWriteResponseSchema,
   dreamApplyOutputSchema,
   graphResponseSchema,
   searchResponseSchema,
@@ -50,6 +50,7 @@ import {
   type ApiKey,
   type ConceptTypeCreateRequest,
   type ConceptTypeEntry,
+  type ConceptTypeWriteResponse,
   type ConceptTypeUpdateRequest,
   type DreamSettingsPatchWire,
   type GraphPayload,
@@ -309,8 +310,8 @@ export function createApi(fetchFn: Fetch) {
     async listTypes(vaultId: string): Promise<ConceptTypeEntry[]> {
       return (await request(conceptTypeListSchema, `/api/vaults/${enc(vaultId)}/types`)).types;
     },
-    createType(vaultId: string, body: ConceptTypeCreateRequest): Promise<ConceptTypeEntry> {
-      return request(conceptTypeEntrySchema, `/api/vaults/${enc(vaultId)}/types`, {
+    createType(vaultId: string, body: ConceptTypeCreateRequest): Promise<ConceptTypeWriteResponse> {
+      return request(conceptTypeWriteResponseSchema, `/api/vaults/${enc(vaultId)}/types`, {
         method: "POST",
         body,
       });
@@ -319,8 +320,8 @@ export function createApi(fetchFn: Fetch) {
       vaultId: string,
       key: string,
       body: ConceptTypeUpdateRequest,
-    ): Promise<ConceptTypeEntry> {
-      return request(conceptTypeEntrySchema, `/api/vaults/${enc(vaultId)}/types/${enc(key)}`, {
+    ): Promise<ConceptTypeWriteResponse> {
+      return request(conceptTypeWriteResponseSchema, `/api/vaults/${enc(vaultId)}/types/${enc(key)}`, {
         method: "PATCH",
         body,
       });

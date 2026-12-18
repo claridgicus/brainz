@@ -43,6 +43,7 @@ import type {
   ConceptTypeEntry,
   ConceptTypeUpdateRequest,
   GraphPayload,
+  TypeSchemaViolations,
   ToolConceptMeta,
 } from "@brainz/contracts";
 
@@ -59,6 +60,7 @@ export class VaultDoError extends Error {
     if (details && Object.keys(details).length > 0) this.details = details;
   }
 }
+
 
 export interface VaultStatsResult {
   concepts: number;
@@ -98,7 +100,8 @@ export interface CompleteTaskResult extends DecisionNudge {
 
 export interface VaultClient {
   /** Refused (VaultDoError 409, conflict JSON in the message) when it would raise the orphan count. */
-  upsertConcept(input: UpsertInput): Promise<{ concept: WireConcept; autoLinked?: { id: string; relation: string } } & DecisionNudge>;
+  /** `lifecycle`: an internal state write that keeps typed fields and skips the type's schema. */
+  upsertConcept(input: UpsertInput, opts?: { lifecycle?: boolean }): Promise<{ concept: WireConcept; autoLinked?: { id: string; relation: string } } & DecisionNudge>;
   /** Refused (VaultDoError 409) when it would orphan a neighbour, unless `reparentTo`. */
   deleteConcept(id: string, opts?: { reparentTo?: string }): Promise<{ ok: true; deleted: boolean; reparented?: string[] }>;
   /** With `accessedBy` the read is recorded as an access (SPEC.md "Last accessed"). */
@@ -155,8 +158,15 @@ export interface VaultClient {
   /** Done tasks are left out unless includeDone. */
   graph(opts?: { includeDone?: boolean }): Promise<GraphPayload>;
   listTypes(): Promise<{ types: ConceptTypeEntry[] }>;
-  createType(input: ConceptTypeCreateRequest): Promise<{ type: ConceptTypeEntry }>;
-  updateType(key: string, patch: ConceptTypeUpdateRequest): Promise<{ type: ConceptTypeEntry }>;
+  createType(
+    input: ConceptTypeCreateRequest,
+  ): Promise<{ type: ConceptTypeEntry; violations?: TypeSchemaViolations }>;
+  updateType(
+    key: string,
+    patch: ConceptTypeUpdateRequest,
+  ): Promise<{ type: ConceptTypeEntry; violations?: TypeSchemaViolations }>;
+  /** The concepts of a type that fail its current schema; unknown type ⇒ 404. */
+  typeViolations(key: string): Promise<TypeSchemaViolations>;
   deleteType(key: string): Promise<{ ok: true; deleted: boolean }>;
   context(args: ContextArgs): Promise<{
     markdown: string;
@@ -214,7 +224,7 @@ export function vaultClient(ns: DurableObjectNamespace, vaultId: string): VaultC
   }
 
   return {
-    upsertConcept: (input) => call("upsertConcept", input),
+    upsertConcept: (input, opts) => call("upsertConcept", opts?.lifecycle ? { ...input, lifecycle: true } : input),
     deleteConcept: (id, opts = {}) => call("deleteConcept", { id, ...opts }),
     getConcept: (id, opts = {}) => call("getConcept", { id, ...opts }),
     list: (filter = {}) => call("list", filter),
@@ -235,6 +245,7 @@ export function vaultClient(ns: DurableObjectNamespace, vaultId: string): VaultC
     related: (args) => call("related", args),
     graph: (opts = {}) => call("graph", opts),
     listTypes: () => call("listTypes"),
+    typeViolations: (key) => call("typeViolations", { key }),
     createType: (input) => call("createType", input),
     updateType: (key, patch) => call("updateType", { ...patch, key }),
     deleteType: (key) => call("deleteType", { key }),

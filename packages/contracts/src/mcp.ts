@@ -30,6 +30,7 @@ import {
   CONCEPT_STATUSES,
   CONCEPT_TYPES,
   TASK_STATUSES,
+  conceptFieldsSchema,
   conceptStatusSchema,
   edgeSchema,
   embeddingStatusSchema,
@@ -75,6 +76,12 @@ export const toolConceptMetaSchema = z
      */
     lastAccessedAt: z.string().optional(),
     lastAccessedBy: z.string().optional(),
+    /**
+     * Typed values (SPEC.md "Typed concept schemas"), separate from the body.
+     * Reads of one concept (get_concept, upsert_concept, create_task, the REST
+     * concept routes) carry them; listings and search leave them out.
+     */
+    fields: conceptFieldsSchema.optional(),
   })
   .strict();
 
@@ -147,6 +154,12 @@ export const getContextInputSchema = z.object({
     .optional()
     .describe("Include tasks that are done (hidden by default; a done task named in `ids` is always included)."),
 });
+
+const FIELDS_INPUT_DESCRIPTION =
+  "Typed values for the concept (stored as frontmatter `fields:` and returned as `fields` on reads, " +
+  "separate from the body). An object replaces the stored map, null clears it, absent keeps it. When the " +
+  "concept's type has a schema, the write is validated against it and refused with `fieldErrors` " +
+  "[{path, keyword, message}] plus the `schema` to satisfy.";
 
 export const upsertConceptInputSchema = z.object({
   id: z.string().optional().describe("Concept id (slug). Omit to derive from title; pass an existing id to update."),
@@ -221,6 +234,7 @@ export const upsertConceptInputSchema = z.object({
     .describe(
       "Optimistic concurrency (git-backed local vaults): the `rev` you read the note at (get_concept / upsert_concept return it). If the note changed since, your edit is 3-way merged onto it instead of overwriting it; edits to the same lines of the body are refused with {conflict: \"merge\"} (re-read and retry). Not supported on cloud vaults yet.",
     ),
+  fields: conceptFieldsSchema.nullable().optional().describe(FIELDS_INPUT_DESCRIPTION),
 });
 
 export const linkConceptsInputSchema = z.object({
@@ -563,6 +577,12 @@ export const createTaskInputSchema = z.object({
     .max(20)
     .optional()
     .describe("Typed external refs [{kind: workitem|pr|preview|url, id?, url}], e.g. the ticket this task tracks."),
+  fields: conceptFieldsSchema
+    .optional()
+    .describe(
+      "Typed values for the task (frontmatter `fields:`), validated against the `task` type's schema when " +
+        "the vault configures one; refused with `fieldErrors` otherwise.",
+    ),
   duplicateOf: z
     .string()
     .optional()
@@ -610,6 +630,8 @@ export const getConceptOutputSchema = toolConceptMetaSchema.extend({
   body: z.string(),
   /** Git-backed vaults: the commit this read reflects (pass it back as upsert_concept `baseCommit`). */
   rev: z.string().optional(),
+  /** Typed values (SPEC.md "Typed concept schemas"); absent when the concept has none. */
+  fields: conceptFieldsSchema.optional(),
   /** Tasks only (SPEC.md "Decision flow"): the decisions the task inherits. */
   decisions: decisionFlowFields.decisions.optional(),
   decisionsTotal: decisionFlowFields.decisionsTotal.optional(),
@@ -660,6 +682,8 @@ export const upsertConceptOutputSchema = toolConceptMetaSchema.extend({
   filePath: z.string(),
   /** Git-backed vaults: the commit the write landed as. */
   rev: z.string().optional(),
+  /** The stored typed values; absent when the concept has none. */
+  fields: conceptFieldsSchema.optional(),
   ...decisionNudgeFields,
   /** A new concept with no link: its one clear link suggestion was added for it (SPEC.md "Orphan guard"). */
   autoLinked: z.object({ id: z.string(), relation: z.string() }).strict().optional(),
@@ -1099,6 +1123,7 @@ export const createTaskResolutionFields = {
 
 export const createTaskOutputSchema = taskMetaSchema.extend({
   filePath: z.string(),
+  fields: conceptFieldsSchema.optional(),
   ...createTaskResolutionFields,
 });
 
@@ -1265,7 +1290,9 @@ export const MCP_TOOLS = [
       "Use to capture new product knowledge discovered during a task — a decision made, a constraint hit, " +
       "a pattern adopted — so future agents can find it. Omit `id` to derive a slug from the title; pass " +
       "an existing id to update that note. Body is markdown; [[wiki-links]] to other concept ids create " +
-      "graph edges. Returns the saved concept's metadata. A decision or constraint linked to nothing " +
+      "graph edges. `fields` carries typed values; a type with a schema validates them (and its body " +
+      "policy) and refuses the write with `fieldErrors` and the `schema`. " +
+      "Returns the saved concept's metadata. A decision or constraint linked to nothing " +
       "comes back with a `warning` and `suggestedScopes`: tasks inherit decisions only through links to " +
       "themselves or their feature, epic or domain. Orphans are not allowed: a NEW concept must relate to " +
       "(or wiki-link) an existing concept, else the call is refused with `unlinked` and suggested links (one " +

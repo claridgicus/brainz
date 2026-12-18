@@ -151,6 +151,15 @@ import {
   orphanWarning,
   planOrphanAttach,
   rankLinkSuggestions,
+  TypeSchemaError,
+  assertConceptWrite,
+  conceptWriteRefusal,
+  findSchemaViolations,
+  normalizeTypeSchema,
+  resolveFieldsInput,
+  workflowEnums,
+  type FieldValidationContext,
+  type TypeSchema,
 } from "@brainz/engine";
 import type {
   AnyConceptType,
@@ -181,7 +190,7 @@ import type {
   TaskStatus,
   UpsertInput,
 } from "@brainz/engine";
-import type { ConceptTypeEntry } from "@brainz/contracts";
+import type { ConceptTypeEntry, TypeSchemaViolations } from "@brainz/contracts";
 import { BUILTIN_CONCEPT_TYPES, slugifyTypeKey } from "@brainz/contracts";
 import {
   buildGraphPayload,
@@ -204,7 +213,7 @@ import {
   type KillSwitch,
 } from "./dream-budget";
 
-const SCHEMA_VERSION = 16;
+const SCHEMA_VERSION = 17;
 const EMBEDDING_MODEL = "@cf/baai/bge-base-en-v1.5";
 
 /**
@@ -332,6 +341,12 @@ interface ConceptRow {
   workflow_state: string | null;
   /** The task's external refs, JSON. */
   refs_json: string | null;
+  /**
+   * Typed values (SPEC.md "Typed concept schemas") as JSON; null when none.
+   * A dream preimage recorded before v17 lacks the key at runtime: restoring
+   * it keeps the stored values (see #putRowNow).
+   */
+  fields_json: string | null;
   relations_json: string;
   body: string;
   hash: string;
@@ -343,6 +358,31 @@ interface ConceptRow {
 const TASK_META_COLUMNS =
   "id, title, type, status, product, tags_json, code_areas_json, task_status, taken_by, taken_at, " +
   "done_at, start_date, end_date, estimate, lane_json, workflow_state, refs_json, created_at, updated_at";
+
+/** A concept_type registry row. */
+interface TypeRow {
+  [column: string]: string | number | null;
+  key: string;
+  label: string;
+  color: string;
+  weight: number;
+  sort_order: number;
+  hidden: number;
+  builtin: number;
+  schema_json: string | null;
+  schema_version: number | null;
+}
+
+/** A stored `fields_json` as a map; null, mangled or non-object JSON reads as `{}`. */
+function parseFieldsJson(raw: string | null): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    const v = JSON.parse(raw) as unknown;
+    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
 
 class NotFoundError extends Error {}
 /** A write refused because of the vault's current state (409). */
@@ -438,6 +478,7 @@ export class VaultDO {
         lane_json TEXT,
         workflow_state TEXT,
         refs_json TEXT,
+        fields_json TEXT,
         relations_json TEXT NOT NULL DEFAULT '{}',
         body TEXT NOT NULL,
         hash TEXT NOT NULL,
@@ -596,6 +637,17 @@ export class VaultDO {
         if (!concept.has("workflow_state")) this.#sql.exec(`ALTER TABLE concept ADD COLUMN workflow_state TEXT`);
         if (!concept.has("refs_json")) this.#sql.exec(`ALTER TABLE concept ADD COLUMN refs_json TEXT`);
       }
+      if (version < 17) {
+        // v16 → v17: typed concept schemas (SPEC.md "Typed concept schemas").
+        // concept.fields_json holds a concept's typed values; the type registry
+        // gains the type's schema and its version. All additive and nullable;
+        // tables created by this code already have them.
+        const concept = new Set(
+          this.#sql.exec<{ name: string }>(`PRAGMA table_info(concept)`).toArray().map((c) => c.name),
+        );
+        if (!concept.has("fields_json")) this.#sql.exec(`ALTER TABLE concept ADD COLUMN fields_json TEXT`);
+        this.#addTypeSchemaColumns();
+      }
     }
     // Idempotent seed: if the registry table exists but is empty (fresh vault or
     // just-backfilled), populate the built-ins. Safe to run every init.
@@ -700,8 +752,19 @@ export class VaultDO {
       weight REAL NOT NULL,
       sort_order INTEGER NOT NULL,
       hidden INTEGER NOT NULL DEFAULT 0,
-      builtin INTEGER NOT NULL DEFAULT 0
+      builtin INTEGER NOT NULL DEFAULT 0,
+      schema_json TEXT,
+      schema_version INTEGER
     )`);
+  }
+
+  /** v15: the registry's schema columns, on a table created before them (idempotent). */
+  #addTypeSchemaColumns(): void {
+    const have = new Set(
+      this.#sql.exec<{ name: string }>(`PRAGMA table_info(concept_type)`).toArray().map((c) => c.name),
+    );
+    if (!have.has("schema_json")) this.#sql.exec(`ALTER TABLE concept_type ADD COLUMN schema_json TEXT`);
+    if (!have.has("schema_version")) this.#sql.exec(`ALTER TABLE concept_type ADD COLUMN schema_version INTEGER`);
   }
 
   /**
@@ -753,15 +816,8 @@ export class VaultDO {
     });
   }
 
-  #typeRowToEntry(row: {
-    key: string;
-    label: string;
-    color: string;
-    weight: number;
-    sort_order: number;
-    hidden: number;
-    builtin: number;
-  }): ConceptTypeEntry {
+  #typeRowToEntry(row: TypeRow): ConceptTypeEntry {
+    const schema = this.#parseTypeSchema(row);
     return {
       key: row.key,
       label: row.label,
@@ -770,36 +826,84 @@ export class VaultDO {
       order: Number(row.sort_order),
       hidden: Number(row.hidden) !== 0,
       builtin: Number(row.builtin) !== 0,
+      ...(schema ? { schema: { ...schema, fields: schema.fields as Record<string, unknown> } } : {}),
     };
+  }
+
+  /** A registry row's schema, or null (schemaless, or a stored schema that no longer parses). */
+  #parseTypeSchema(row: TypeRow): TypeSchema | null {
+    if (!row.schema_json) return null;
+    try {
+      return normalizeTypeSchema(JSON.parse(row.schema_json), Number(row.schema_version ?? 1) || 1);
+    } catch {
+      return null;
+    }
+  }
+
+  /** The schema of a type key, or null when the type is schemaless or unknown. */
+  #typeSchema(type: string): TypeSchema | null {
+    const rows = this.#sql
+      .exec<TypeRow>(`SELECT * FROM concept_type WHERE key = ?`, type)
+      .toArray();
+    return rows.length > 0 ? this.#parseTypeSchema(rows[0]) : null;
+  }
+
+  /**
+   * Per-vault inputs a schema may reference (`x-enumFrom`): the vault's task
+   * workflow states as `taskStates` (engine workflowEnums).
+   */
+  #fieldValidationContext(): FieldValidationContext {
+    return { enums: workflowEnums(this.taskWorkflow()) };
+  }
+
+  /** Store a type's schema (null clears it) with the next version; the caller checks the key exists. */
+  #storeTypeSchema(key: string, input: unknown): TypeSchema | null {
+    const prev = this.#sql
+      .exec<{ v: number | null }>(`SELECT schema_version AS v FROM concept_type WHERE key = ?`, key)
+      .toArray()[0]?.v;
+    const version = Number(prev ?? 0) + 1;
+    const schema = normalizeTypeSchema(input, version);
+    this.#sql.exec(
+      `UPDATE concept_type SET schema_json = ?, schema_version = ? WHERE key = ?`,
+      schema ? JSON.stringify({ fields: schema.fields, ...(schema.body ? { body: schema.body } : {}) }) : null,
+      version,
+      key,
+    );
+    return schema;
+  }
+
+  /**
+   * The concepts of `key` that fail its current schema (SPEC.md "Typed
+   * concept schemas"): reported, never changed. Unknown type ⇒ 404.
+   */
+  typeViolations(key: string): TypeSchemaViolations {
+    if (!this.#getTypeRow(key)) throw new NotFoundError(`no type with key "${key}"`);
+    const schema = this.#typeSchema(key);
+    const rows = this.#sql
+      .exec<{ id: string; title: string; body: string; fields_json: string | null }>(
+        `SELECT id, title, body, fields_json FROM concept WHERE type = ? ORDER BY id`,
+        key,
+      )
+      .toArray();
+    const { count, violations } = findSchemaViolations(
+      schema,
+      rows.map((r) => ({ id: r.id, title: r.title, body: r.body, fields: parseFieldsJson(r.fields_json) })),
+      this.#fieldValidationContext(),
+    );
+    return { type: key, schemaVersion: schema?.version ?? null, count, violations };
   }
 
   /** All registry entries, ordered by sort_order then key. */
   #typeEntries(): ConceptTypeEntry[] {
     return this.#sql
-      .exec<{
-        key: string;
-        label: string;
-        color: string;
-        weight: number;
-        sort_order: number;
-        hidden: number;
-        builtin: number;
-      }>(`SELECT * FROM concept_type ORDER BY sort_order, key`)
+      .exec<TypeRow>(`SELECT * FROM concept_type ORDER BY sort_order, key`)
       .toArray()
       .map((r) => this.#typeRowToEntry(r));
   }
 
   #getTypeRow(key: string): ConceptTypeEntry | null {
     const rows = this.#sql
-      .exec<{
-        key: string;
-        label: string;
-        color: string;
-        weight: number;
-        sort_order: number;
-        hidden: number;
-        builtin: number;
-      }>(`SELECT * FROM concept_type WHERE key = ?`, key)
+      .exec<TypeRow>(`SELECT * FROM concept_type WHERE key = ?`, key)
       .toArray();
     return rows.length > 0 ? this.#typeRowToEntry(rows[0]) : null;
   }
@@ -827,7 +931,8 @@ export class VaultDO {
     weight?: number;
     order?: number;
     hidden?: boolean;
-  }): { type: ConceptTypeEntry } {
+    schema?: unknown;
+  }): { type: ConceptTypeEntry; violations?: TypeSchemaViolations } {
     const key = slugifyTypeKey(input.key);
     if (!key) throw new Error(`could not derive a type key from ${JSON.stringify(input.key)}`);
     if (this.#getTypeRow(key)) throw new Error(`type "${key}" already exists`);
@@ -842,19 +947,24 @@ export class VaultDO {
     );
     const order = input.order ?? maxOrder + 1;
     const hidden = input.hidden ? 1 : 0;
-    this.#sql.exec(
-      `INSERT INTO concept_type (key, label, color, weight, sort_order, hidden, builtin)
-       VALUES (?, ?, ?, ?, ?, ?, 0)`,
-      key,
-      label,
-      color,
-      weight,
-      order,
-      hidden,
-    );
+    // Check the schema before anything is written (an invalid one is a 422).
+    if (input.schema !== undefined) normalizeTypeSchema(input.schema, 1);
+    this.#atomic(() => {
+      this.#sql.exec(
+        `INSERT INTO concept_type (key, label, color, weight, sort_order, hidden, builtin)
+         VALUES (?, ?, ?, ?, ?, ?, 0)`,
+        key,
+        label,
+        color,
+        weight,
+        order,
+        hidden,
+      );
+      if (input.schema !== undefined) this.#storeTypeSchema(key, input.schema);
+    });
     const saved = this.#getTypeRow(key);
     if (!saved) throw new Error(`failed to create type: ${key}`);
-    return { type: saved };
+    return { type: saved, ...(input.schema !== undefined ? { violations: this.typeViolations(key) } : {}) };
   }
 
   /** Update any type (built-in or custom): label/color/weight/order/hidden. */
@@ -866,8 +976,9 @@ export class VaultDO {
       weight?: number;
       order?: number;
       hidden?: boolean;
+      schema?: unknown;
     },
-  ): { type: ConceptTypeEntry } {
+  ): { type: ConceptTypeEntry; violations?: TypeSchemaViolations } {
     const existing = this.#getTypeRow(key);
     if (!existing) throw new NotFoundError(`no type with key "${key}"`);
     const label = patch.label !== undefined ? patch.label.trim() || existing.label : existing.label;
@@ -875,18 +986,23 @@ export class VaultDO {
     const weight = patch.weight !== undefined ? patch.weight : existing.weight;
     const order = patch.order !== undefined ? patch.order : existing.order;
     const hidden = patch.hidden !== undefined ? (patch.hidden ? 1 : 0) : existing.hidden ? 1 : 0;
-    this.#sql.exec(
-      `UPDATE concept_type SET label = ?, color = ?, weight = ?, sort_order = ?, hidden = ? WHERE key = ?`,
-      label,
-      color,
-      weight,
-      order,
-      hidden,
-      key,
-    );
+    // `schema`: an object sets/replaces it (version +1), null removes it.
+    if (patch.schema !== undefined && patch.schema !== null) normalizeTypeSchema(patch.schema, 1);
+    this.#atomic(() => {
+      this.#sql.exec(
+        `UPDATE concept_type SET label = ?, color = ?, weight = ?, sort_order = ?, hidden = ? WHERE key = ?`,
+        label,
+        color,
+        weight,
+        order,
+        hidden,
+        key,
+      );
+      if (patch.schema !== undefined) this.#storeTypeSchema(key, patch.schema);
+    });
     const saved = this.#getTypeRow(key);
     if (!saved) throw new Error(`failed to update type: ${key}`);
-    return { type: saved };
+    return { type: saved, ...(patch.schema !== undefined ? { violations: this.typeViolations(key) } : {}) };
   }
 
   /**
@@ -931,8 +1047,12 @@ export class VaultDO {
     }
     try {
       switch (method) {
-        case "upsertConcept":
-          return json(await this.upsertConcept(args as unknown as UpsertInput));
+        case "upsertConcept": {
+          // `lifecycle` is internal (the vault client's onboarding/sync summary
+          // writes), never part of the concept input.
+          const { lifecycle, ...input } = args as unknown as UpsertInput & { lifecycle?: unknown };
+          return json(await this.upsertConcept(input, { lifecycle: lifecycle === true }));
+        }
         case "deleteConcept":
           return json(
             this.deleteConcept(String(args.id ?? ""), typeof args.reparentTo === "string" ? { reparentTo: args.reparentTo } : {}),
@@ -1014,9 +1134,12 @@ export class VaultDO {
                 weight?: number;
                 order?: number;
                 hidden?: boolean;
+                schema?: unknown;
               },
             ),
           );
+        case "typeViolations":
+          return json(this.typeViolations(String(args.key ?? "")));
         case "updateType":
           return json(
             this.updateType(String(args.key ?? ""), args as {
@@ -1025,6 +1148,7 @@ export class VaultDO {
               weight?: number;
               order?: number;
               hidden?: boolean;
+              schema?: unknown;
             }),
           );
         case "deleteType":
@@ -1071,15 +1195,22 @@ export class VaultDO {
         return json({ error: err.message, from: err.from, to: err.to, allowed: err.allowed }, 409);
       }
       if (err instanceof ConflictError) return json({ error: err.message }, 409);
+      // A typed-schema refusal or an invalid schema (contracts fieldsRefusalSchema).
+      if (err instanceof TypeSchemaError) return json(err.refusal, 422);
       return json({ error: err instanceof Error ? err.message : String(err) }, 400);
     }
   }
 
   // ------------------------------------------------------------------ writes
 
+  /**
+   * `lifecycle` marks an internal state write (the onboarding/sync summary,
+   * system concepts): it keeps the stored typed fields and skips the type's
+   * schema (SPEC.md "Typed concept schemas"), as core's lifecycle writes do.
+   */
   async upsertConcept(
     input: UpsertInput,
-    opts: { allowOrphan?: boolean } = {},
+    opts: { allowOrphan?: boolean; lifecycle?: boolean } = {},
   ): Promise<{ concept: WireConcept; autoLinked?: { id: string; relation: string } } & DecisionNudge> {
     const title = input.title?.trim();
     if (!title) throw new Error("upsertConcept requires a non-empty title");
@@ -1114,7 +1245,7 @@ export class VaultDO {
       } else {
         this.#assertOrphanWrite({ kind: "upsert", id, targets: targetsOf(input) });
       }
-      this.#writeConceptNow(id, title, body, hash, input);
+      this.#writeConceptNow(id, title, body, hash, input, { validate: opts.lifecycle !== true });
     });
 
     // Re-embed only when content changed; failures never fail the write.
@@ -1152,13 +1283,23 @@ export class VaultDO {
    * all synchronously (no await), so nothing can land between the read and
    * the write. `hash` is the content hash of `title` + `body`.
    */
-  #writeConcept(id: string, title: string, body: string, hash: string, input: UpsertInput): void {
-    this.#atomic(() => this.#writeConceptNow(id, title, body, hash, input));
+  #writeConcept(
+    id: string,
+    title: string,
+    body: string,
+    hash: string,
+    input: UpsertInput,
+    opts: { validate?: boolean } = {},
+  ): void {
+    this.#atomic(() => this.#writeConceptNow(id, title, body, hash, input, opts));
   }
 
   /**
    * With `insertOnly` (create_task's commit) an existing id writes nothing and
    * returns false, and the write is a plain INSERT, never ON CONFLICT DO UPDATE.
+   * With `validate` (upsert_concept) the resulting `fields` and body must
+   * satisfy the resulting type's schema, else a TypeSchemaError is thrown
+   * before anything is written. Absent `input.fields` keeps the stored map.
    */
   #writeConceptNow(
     id: string,
@@ -1166,7 +1307,7 @@ export class VaultDO {
     body: string,
     hash: string,
     input: UpsertInput,
-    opts: { insertOnly?: boolean } = {},
+    opts: { insertOnly?: boolean; validate?: boolean } = {},
     ctx: TransitionContext = {},
   ): boolean {
     const existing = this.#getRow(id);
@@ -1178,6 +1319,11 @@ export class VaultDO {
     // rows keep their stored type when no new type is supplied.
     const requestedType = input.type ?? existing?.type ?? "concept";
     const type: AnyConceptType = this.#resolveType(requestedType);
+    const resolvedFields = resolveFieldsInput(input.fields, parseFieldsJson(existing?.fields_json ?? null));
+    const fields = opts.validate
+      ? assertConceptWrite(type, this.#typeSchema(type), resolvedFields, body, this.#fieldValidationContext())
+      : (resolvedFields as Record<string, unknown>);
+    const fieldsJson = fields && typeof fields === "object" && Object.keys(fields).length > 0 ? JSON.stringify(fields) : null;
     const status: ConceptStatus =
       input.status ?? (existing?.status as ConceptStatus | undefined) ?? "active";
     const product =
@@ -1254,8 +1400,8 @@ export class VaultDO {
     const createdAt = existing?.created_at ?? now;
 
     this.#sql.exec(
-      `INSERT INTO concept (id, title, type, status, product, tags_json, code_areas_json, task_status, taken_by, taken_at, done_at, start_date, end_date, estimate, lane_json, workflow_state, refs_json, relations_json, body, hash, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)` +
+      `INSERT INTO concept (id, title, type, status, product, tags_json, code_areas_json, task_status, taken_by, taken_at, done_at, start_date, end_date, estimate, lane_json, workflow_state, refs_json, fields_json, relations_json, body, hash, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)` +
         (opts.insertOnly
           ? ""
           : `
@@ -1268,6 +1414,7 @@ export class VaultDO {
          start_date = excluded.start_date, end_date = excluded.end_date,
          estimate = excluded.estimate, lane_json = excluded.lane_json,
          workflow_state = excluded.workflow_state, refs_json = excluded.refs_json,
+         fields_json = excluded.fields_json,
          relations_json = excluded.relations_json, body = excluded.body,
          hash = excluded.hash, created_at = excluded.created_at, updated_at = excluded.updated_at`),
       id,
@@ -1287,6 +1434,7 @@ export class VaultDO {
       finalLaneJson,
       resolved.state,
       refsJson,
+      fieldsJson,
       JSON.stringify(relations),
       body,
       hash,
@@ -2314,6 +2462,8 @@ export class VaultDO {
         search: async (query, limit, type) =>
           (await this.#searchWith({ query, limit, ...(type ? { type: type as ConceptType } : {}) }, memo)).hits.map((h) => ({ id: h.id })),
         cosine: (text, ids) => this.#cosineTo(text, ids, memo),
+        checkFields: (fields, body) =>
+          conceptWriteRefusal("task", this.#typeSchema("task"), fields, body, this.#fieldValidationContext()),
         commitCreate: async (base, fields, { unique }) => {
           const title = fields.title.trim();
           const body = fields.body.endsWith("\n") ? fields.body : `${fields.body}\n`;
@@ -2905,7 +3055,10 @@ export class VaultDO {
    */
   async ensureSystemConcept(input: { id: string; title: string; type: string; body: string }): Promise<{ created: boolean }> {
     if (this.#getRow(input.id)) return { created: false };
-    await this.upsertConcept({ id: input.id, title: input.title, type: input.type, body: input.body }, { allowOrphan: true });
+    await this.upsertConcept(
+      { id: input.id, title: input.title, type: input.type, body: input.body },
+      { allowOrphan: true, lifecycle: true },
+    );
     return { created: true };
   }
 
@@ -3241,6 +3394,8 @@ export class VaultDO {
         lane_json: cur?.lane_json ?? null,
         workflow_state: cur?.workflow_state ?? null,
         refs_json: cur?.refs_json ?? null,
+        // Typed values are never the dream's: keep what is stored now.
+        fields_json: cur?.fields_json ?? null,
         id: merged.id,
         title: merged.title,
         type: this.#resolveType(merged.type),
@@ -3284,10 +3439,12 @@ export class VaultDO {
             ),
           }
         : { ...input, lane_json: null, workflow_state: null, refs_json: null };
+    // A pre-v17 dream preimage has no fields_json key: restoring it keeps the stored typed values.
+    const fieldsJson = Object.hasOwn(row, "fields_json") ? row.fields_json : (prior?.fields_json ?? null);
     const before = this.#taskState(row.id);
     this.#sql.exec(
-      `INSERT INTO concept (id, title, type, status, product, tags_json, code_areas_json, task_status, taken_by, taken_at, done_at, start_date, end_date, estimate, lane_json, workflow_state, refs_json, relations_json, body, hash, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO concept (id, title, type, status, product, tags_json, code_areas_json, task_status, taken_by, taken_at, done_at, start_date, end_date, estimate, lane_json, workflow_state, refs_json, fields_json, relations_json, body, hash, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          title = excluded.title, type = excluded.type, status = excluded.status,
          product = excluded.product, tags_json = excluded.tags_json,
@@ -3297,6 +3454,7 @@ export class VaultDO {
          start_date = excluded.start_date, end_date = excluded.end_date,
          estimate = excluded.estimate, lane_json = excluded.lane_json,
          workflow_state = excluded.workflow_state, refs_json = excluded.refs_json,
+         fields_json = excluded.fields_json,
          relations_json = excluded.relations_json, body = excluded.body,
          hash = excluded.hash, created_at = excluded.created_at, updated_at = excluded.updated_at`,
       row.id,
@@ -3316,6 +3474,7 @@ export class VaultDO {
       row.lane_json ?? null,
       row.workflow_state ?? null,
       row.refs_json ?? null,
+      fieldsJson,
       row.relations_json,
       row.body,
       row.hash,
@@ -3586,6 +3745,7 @@ export class VaultDO {
       ...(meta.createdAt !== undefined ? { createdAt: meta.createdAt } : {}),
       ...(meta.updatedAt !== undefined ? { updatedAt: meta.updatedAt } : {}),
       body: row.body,
+      ...(row.fields_json ? { fields: parseFieldsJson(row.fields_json) } : {}),
     };
   }
 
@@ -4021,6 +4181,8 @@ export interface WireConcept {
   lastAccessedAt?: string;
   lastAccessedBy?: string;
   body: string;
+  /** Typed values (SPEC.md "Typed concept schemas"); absent when none. */
+  fields?: Record<string, unknown>;
 }
 
 export interface WireNeighbor {

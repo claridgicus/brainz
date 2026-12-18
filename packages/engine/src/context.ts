@@ -38,7 +38,9 @@ export interface AssembleContextOptions {
  * (`## <title> (<id>)`) are emitted in rank order until the token budget
  * would be exceeded; `truncated` is set if anything was cut. Sections whose
  * concept carries `codeAreas` end with a "Code areas: …" line so the briefed
- * agent knows both the knowledge AND where in the codebase to apply it.
+ * agent knows both the knowledge AND where in the codebase to apply it. A
+ * concept with typed `fields` gets them as a "Fields (data):" JSON block
+ * after its body.
  */
 export function assembleContext(
   seedIds: string[],
@@ -98,7 +100,13 @@ export function assembleContext(
       concept.codeAreas && concept.codeAreas.length > 0
         ? `\n\nCode areas: ${concept.codeAreas.map((a) => `\`${a}\``).join(", ")}`
         : "";
-    const section = `## ${concept.title} (${concept.id})\n\n${concept.body.trim()}${codeAreasLine}`;
+    // Typed values (SPEC.md "Typed concept schemas") go in as a JSON data
+    // block after the body, never mixed into its prose.
+    const fieldsBlock =
+      concept.fields && Object.keys(concept.fields).length > 0
+        ? `\n\nFields (data):\n\n\`\`\`json\n${JSON.stringify(concept.fields)}\n\`\`\``
+        : "";
+    const section = `## ${concept.title} (${concept.id})\n\n${concept.body.trim()}${fieldsBlock}${codeAreasLine}`;
     const addChars = section.length + (sections.length > 0 ? 2 : 0); // "\n\n" separator
     if (Math.ceil((chars + addChars) / 4) > tokenBudget) {
       truncated = true;
@@ -106,7 +114,7 @@ export function assembleContext(
     }
     sections.push(section);
     chars += addChars;
-    const { body: _body, ...meta } = concept;
+    const { body: _body, fields: _fields, ...meta } = concept;
     included.push(meta);
   }
 

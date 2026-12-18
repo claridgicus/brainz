@@ -635,6 +635,31 @@ describe("task tools", () => {
     expect(done.reminder).toContain("upsert_concept");
   });
 
+  it("take_task and complete_task keep a task that fails a newly added schema moving (no re-validation)", async () => {
+    const created = await callJson("create_task", {
+      domain: "auth-system",
+      title: "Rotate the signing keys",
+      body: "Before the audit.",
+    });
+    const set = await vault.setTypeSchema("task", {
+      fields: { type: "object", properties: { priority: { type: "string" } }, required: ["priority"] },
+      body: { policy: "capped", maxLength: 20 },
+    });
+    try {
+      expect(set.violations.some((v) => v.id === created.id)).toBe(true);
+      const taken = await callJson("take_task", { id: created.id, takenBy: "fleet-9" });
+      expect(taken.task.taskStatus).toBe("taken");
+      // The outcome pushes the body past the cap: still not re-validated.
+      const done = await callJson("complete_task", { id: created.id, outcome: "Rotated every key and updated the runbook." });
+      expect(done.task.taskStatus).toBe("done");
+      // A plain upsert_concept of it still has to satisfy the schema.
+      const refused = await callTool("upsert_concept", { id: created.id, title: "Rotate the signing keys", body: "x", type: "task" });
+      expect(refused.isError).toBe(true);
+    } finally {
+      await vault.setTypeSchema("task", null);
+    }
+  });
+
   it("burndown reads the recorded history for an iteration scope", async () => {
     await callJson("upsert_concept", {
       id: "sprint-x",

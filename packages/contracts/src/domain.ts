@@ -154,6 +154,82 @@ export function slugifyTypeKey(raw: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
+// ---------------------------------------------------------------------------
+// Typed concept schemas (SPEC.md "Typed concept schemas").
+//
+// A type may carry a schema: a JSON Schema subset over the concept's typed
+// `fields` map plus a body policy. The zod shapes here only fix the envelope;
+// the subset itself (supported keywords, bounds, patterns) is checked by
+// engine `validateTypeSchema` on the server, which refuses with fieldErrors.
+// ---------------------------------------------------------------------------
+
+/** Typed concept values (frontmatter `fields:`): a JSON object. */
+export const conceptFieldsSchema = z.record(z.string(), z.unknown());
+
+/** What a concept body may hold under a typed schema. */
+export const bodyPolicySchema = z.discriminatedUnion("policy", [
+  z.object({ policy: z.literal("optional") }).strict(),
+  z.object({ policy: z.literal("capped"), maxLength: z.number().int().min(1) }).strict(),
+  z.object({ policy: z.literal("forbidden") }).strict(),
+]);
+
+/** A type schema as a caller submits it; the server assigns `version`. */
+export const typeSchemaInputSchema = z
+  .object({
+    /** An object schema (JSON Schema subset) over the concept's `fields`. */
+    fields: z.record(z.string(), z.unknown()),
+    body: bodyPolicySchema.optional(),
+  })
+  .strict();
+export type TypeSchemaInputWire = z.infer<typeof typeSchemaInputSchema>;
+
+/** A stored type schema: 1 on the first schema, +1 on every change (clearing included). */
+export const typeSchemaSchema = typeSchemaInputSchema.extend({
+  version: z.number().int().min(1),
+});
+export type TypeSchemaWire = z.infer<typeof typeSchemaSchema>;
+
+/** One field-level error: `path` is `fields.<name>[i].<sub>` or `body` (or a path into a schema). */
+export const fieldErrorSchema = z
+  .object({ path: z.string(), keyword: z.string(), message: z.string() })
+  .strict();
+export type FieldErrorWire = z.infer<typeof fieldErrorSchema>;
+
+/**
+ * A write refused by its type's schema (or a schema refused as invalid): the
+ * MCP `isError` text is `Error: <error>` followed by this object as JSON;
+ * REST answers 422 with it as the body.
+ */
+export const fieldsRefusalSchema = z
+  .object({
+    error: z.string(),
+    fieldErrors: z.array(fieldErrorSchema).min(1),
+    /** The concept type whose schema refused the write (absent for an invalid schema). */
+    type: z.string().optional(),
+    /** That type's schema version. */
+    schemaVersion: z.number().int().optional(),
+    /** The schema the write must satisfy, so the caller can fix the write in one go. */
+    schema: typeSchemaSchema.optional(),
+  })
+  .strict();
+export type FieldsRefusal = z.infer<typeof fieldsRefusalSchema>;
+
+/** Existing concepts that fail a type's current schema (reported, never broken). */
+export const typeSchemaViolationsSchema = z
+  .object({
+    type: z.string(),
+    schemaVersion: z.number().int().nullable(),
+    /** How many concepts of the type fail; `violations` lists the first 200. */
+    count: z.number().int(),
+    violations: z.array(
+      z
+        .object({ id: z.string(), title: z.string(), errors: z.array(fieldErrorSchema) })
+        .strict(),
+    ),
+  })
+  .strict();
+export type TypeSchemaViolations = z.infer<typeof typeSchemaViolationsSchema>;
+
 /** One concept-type registry entry as it crosses the wire / lands in the UI. */
 export const conceptTypeEntrySchema = z
   .object({
@@ -171,6 +247,8 @@ export const conceptTypeEntrySchema = z
     hidden: z.boolean(),
     /** True for the seeded built-in types: re-weightable/hideable, not hard-deletable. */
     builtin: z.boolean(),
+    /** The type's typed-field schema; absent = schemaless (any `fields` map is stored as given). */
+    schema: typeSchemaSchema.optional(),
   })
   .strict();
 export type ConceptTypeEntry = z.infer<typeof conceptTypeEntrySchema>;
@@ -189,6 +267,8 @@ export const conceptTypeCreateRequestSchema = z
     weight: z.number().optional(),
     order: z.number().int().optional(),
     hidden: z.boolean().optional(),
+    /** Optional typed-field schema for the new type. */
+    schema: typeSchemaInputSchema.optional(),
   })
   .strict();
 export type ConceptTypeCreateRequest = z.infer<typeof conceptTypeCreateRequestSchema>;
@@ -201,9 +281,20 @@ export const conceptTypeUpdateRequestSchema = z
     weight: z.number().optional(),
     order: z.number().int().optional(),
     hidden: z.boolean().optional(),
+    /** Set or replace the type's schema (bumps its version); null removes it. */
+    schema: typeSchemaInputSchema.nullable().optional(),
   })
   .strict();
 export type ConceptTypeUpdateRequest = z.infer<typeof conceptTypeUpdateRequestSchema>;
+
+/**
+ * POST/PATCH .../types response: the entry, plus — when the call set or
+ * changed the schema — the existing concepts of the type that fail it.
+ */
+export const conceptTypeWriteResponseSchema = conceptTypeEntrySchema.extend({
+  violations: typeSchemaViolationsSchema.optional(),
+});
+export type ConceptTypeWriteResponse = z.infer<typeof conceptTypeWriteResponseSchema>;
 
 export const SEARCH_MODES = ["hybrid", "keyword", "semantic"] as const;
 
@@ -291,7 +382,10 @@ export const conceptMetaSchema = z
   })
   .strict();
 
-export const conceptSchema = conceptMetaSchema.extend({ body: z.string() });
+export const conceptSchema = conceptMetaSchema.extend({
+  body: z.string(),
+  fields: conceptFieldsSchema.optional(),
+});
 
 export const searchHitSchema = z
   .object({

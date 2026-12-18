@@ -71,7 +71,7 @@ export interface SupportVault {
     tags: string[];
     taskStatus?: "open";
     relations?: Record<string, string[]>;
-  }): Promise<unknown>;
+  }, opts?: { lifecycle?: boolean }): Promise<unknown>;
   reopenTask(args: { id: string }): Promise<unknown>;
   /** Create a system concept if it is missing (past the orphan guard, logged; server-side only). */
   ensureSystemConcept(input: { id: string; title: string; type: string; body: string }): Promise<unknown>;
@@ -256,7 +256,7 @@ async function writeTask(
         type: "task",
         body: `${concept.body.replace(/\n+$/, "")}\n\n${inboundSection(msg, classification, now, opts)}`,
         tags: taskTags(concept.tags, classification, opts.escalated),
-      });
+      }, { lifecycle: true }); // inbox bookkeeping: never refused by a typed schema
       if (concept.taskStatus === "done") await vault.reopenTask({ id: concept.id });
       return concept.id;
     }
@@ -276,7 +276,7 @@ async function writeTask(
     body: newTaskBody(msg, classification, now, opts),
     tags: taskTags([], classification, opts.escalated),
     relations: { part_of: [SUPPORT_INBOX_ID] },
-  });
+  }, { lifecycle: true });
   return id;
 }
 
