@@ -5,6 +5,8 @@
 // Panning and zooming change a uniform, never the geometry, so a pan frame costs
 // one draw call instead of a repaint of every SVG path.
 
+import { isSoftwareRenderer } from "./gource/glimmer";
+
 /** One edge to draw: SVG path data (absolute M, L, C, Q), its colour and width. */
 export interface EdgeStroke {
 	d: string;
@@ -243,9 +245,15 @@ export class EdgeLayer {
 	private uSize: WebGLUniformLocation | null = null;
 	private uSw: WebGLUniformLocation | null = null;
 
+	/** The context renders on the CPU (SwiftShader, llvmpipe…): the SVG paints edges faster there. */
+	readonly software: boolean;
+
 	constructor(readonly canvas: HTMLCanvasElement) {
 		this.gl = canvas.getContext("webgl2", { antialias: false, premultipliedAlpha: true, alpha: true });
-		this.ok = !!this.gl && this.init();
+		const gl = this.gl;
+		const info = gl?.getExtension("WEBGL_debug_renderer_info");
+		this.software = !!gl && isSoftwareRenderer(String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)));
+		this.ok = !!gl && this.init();
 	}
 
 	private init(): boolean {

@@ -122,13 +122,15 @@ try {
 	step("edges between clusters are aggregated with weights", (await page.evaluate(`[...document.querySelectorAll('text.weight')].some((t) => t.style.display !== 'none' && Number(t.textContent) >= 2)`)) === true);
 	step("edges are bundled through gates, with cable-ties", Number(s.bundles) > 0 && (await page.evaluate(`document.querySelectorAll('path.tie').length`)) > 0, `bundles=${s.bundles}`);
 	step("bundled edges are curves", (await page.evaluate(`[...document.querySelectorAll('path.edge')].every((p) => (p.getAttribute('d') || '').includes('C'))`)) === true);
-	// The GPU edge layer (SPEC-CLOUD "Edges on the GPU"): with WebGL2 the canvas draws every edge
-	// path the SVG keeps; without it the SVG paints them itself.
+	// The GPU edge layer (SPEC-CLOUD "Edges on the GPU"): with hardware WebGL2 the canvas draws
+	// every edge path the SVG keeps; without it, or on a CPU rasteriser (CI), the SVG paints them.
 	await sleep(300);
-	const gl = await page.evaluate(`(() => { const svg = ${SVG}; const webgl2 = !!document.createElement('canvas').getContext('webgl2');
+	const gl = await page.evaluate(`(() => { const svg = ${SVG}; const g2 = document.createElement('canvas').getContext('webgl2');
+		const ri = g2 && g2.getExtension('WEBGL_debug_renderer_info');
+		const webgl2 = !!g2 && !/swiftshader|llvmpipe|softpipe|software|basic render/i.test(String(g2.getParameter(ri ? ri.UNMASKED_RENDERER_WEBGL : g2.RENDERER)));
 		return { webgl2, on: svg.classList.contains('gl-edges'), drawn: Number(svg.dataset.glEdges || 0), paths: svg.querySelectorAll('path.edge, path.tie, path.tie-core').length,
 			under: !!svg.parentElement.querySelector('svg.under g.hulls') }; })()`);
-	step("with WebGL2 the edges are drawn by the GPU layer (the SVG keeps the paths, the hulls go under it)", gl.webgl2 ? gl.on && gl.drawn > 0 && gl.drawn <= gl.paths && gl.under : !gl.on, JSON.stringify(gl));
+	step("with hardware WebGL2 the edges are drawn by the GPU layer (the SVG keeps the paths, the hulls go under it); else the SVG paints them", gl.webgl2 ? gl.on && gl.drawn > 0 && gl.drawn <= gl.paths && gl.under : !gl.on, JSON.stringify(gl));
 
 	console.log("expand on click, collapse on zoom out");
 	const target = await page.evaluate(`(() => {

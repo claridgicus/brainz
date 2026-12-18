@@ -3171,7 +3171,12 @@
 		svg.append(viewport);
 		// The GPU edge layer (falls back to the SVG painting its paths without WebGL2).
 		edgeLayer = new EdgeLayer(edgeCanvas);
-		if (!edgeLayer.ok) edgeLayer = null;
+		// On a CPU rasteriser (SwiftShader, llvmpipe: CI, a GPU-less box) every canvas frame is
+		// software-drawn, slower than the SVG's own paint: the SVG paints the edges there.
+		if (!edgeLayer.ok || edgeLayer.software) {
+			edgeLayer.dispose();
+			edgeLayer = null;
+		}
 		svg.classList.toggle("gl-edges", edgeLayer !== null);
 		// What the edges are drawn over (Radial's sectors, rings, spokes and vault tile; Force's
 		// hulls) moves to an SVG under the edge canvas, so the edges still paint on top of it.
