@@ -22,6 +22,7 @@
  *   x-brainz-key: true marks a key field (a boolean annotation; it has no
  *   effect on validation — the provenance layer reads it).
  */
+import { safePattern } from "./safe-pattern.js";
 import type { FieldError } from "./workflow.js";
 
 /** A JSON Schema subset node (see the module doc for the keywords). */
@@ -257,10 +258,9 @@ function checkNode(node: unknown, path: string, depth: number, errors: FieldErro
     if (typeof node.pattern !== "string" || node.pattern.length > MAX_PATTERN_LENGTH) {
       errors.push({ path: join(path, "pattern"), keyword: "pattern", message: `pattern must be a string of at most ${MAX_PATTERN_LENGTH} characters` });
     } else {
-      try {
-        new RegExp(node.pattern, "u");
-      } catch {
-        errors.push({ path: join(path, "pattern"), keyword: "pattern", message: "pattern is not a valid regular expression" });
+      const compiled = safePattern(node.pattern);
+      if (compiled instanceof Error) {
+        errors.push({ path: join(path, "pattern"), keyword: "pattern", message: compiled.message });
       }
     }
   }
@@ -403,7 +403,9 @@ export function validateConceptFields(
     return [{ path: "fields", keyword: "type", message: "fields must be JSON" }];
   }
   if (size > CONCEPT_FIELDS_MAX_BYTES) {
-    errors.push({ path: "fields", keyword: "maxLength", message: `fields is ${size} bytes; the cap is ${CONCEPT_FIELDS_MAX_BYTES}` });
+    // Refuse before checking values: the cap is what bounds the work of
+    // per-value checks such as `pattern`.
+    return [{ path: "fields", keyword: "maxLength", message: `fields is ${size} bytes; the cap is ${CONCEPT_FIELDS_MAX_BYTES}` }];
   }
   if (!schema) {
     checkJsonValue(value, "fields", 0, errors);
@@ -549,12 +551,11 @@ function checkValue(
       errors.push({ path, keyword: "maxLength", message: `must be at most ${schema.maxLength} characters` });
     }
     if (schema.pattern !== undefined) {
-      let ok = true;
-      try {
-        ok = new RegExp(schema.pattern, "u").test(v);
-      } catch {
-        ok = false;
-      }
+      // Never RegExp.test: a stored pattern is untrusted and backtracking
+      // regexes can take exponential time (ReDoS). safePattern runs in
+      // time linear in the value (see safe-pattern.ts).
+      const compiled = safePattern(schema.pattern);
+      const ok = !(compiled instanceof Error) && compiled.test(v);
       if (!ok) errors.push({ path, keyword: "pattern", message: `must match /${schema.pattern}/` });
     }
     if (schema.format !== undefined && !checkFormat(schema.format, v)) {

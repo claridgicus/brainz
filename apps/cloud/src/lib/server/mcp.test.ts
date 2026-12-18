@@ -10,6 +10,7 @@ import {
   claimOutputSchema,
   CLOUD_MCP_TOOLS,
   createTaskConflictSchema,
+  fieldsRefusalSchema,
   DIRECTORY_HIDDEN_TOOL_NAMES,
   DIRECTORY_MCP_TOOL_NAMES,
   getMcpTool,
@@ -717,6 +718,40 @@ describe("task tools", () => {
     expect(payload.type).toBe("task");
     expect(payload.taskStatus).toBe("open");
     expect(getMcpTool("create_task").outputSchema.safeParse(payload).success).toBe(true);
+  });
+
+  it("create_task carries a typed-schema refusal as isError content with the field errors", async () => {
+    const refusal = {
+      error: 'task "Typed" does not match the task schema (v2)',
+      type: "task",
+      schemaVersion: 2,
+      fieldErrors: [{ path: "fields.points", keyword: "type", message: "must be integer" }],
+    };
+    vault.createTask = async () => ({ ok: false, fields: refusal }) as never;
+    const result = await client.callTool({ name: "create_task", arguments: { title: "Typed", body: "x", domain: "auth" } });
+    expect(result.isError).toBe(true);
+    const text = textBlocks(result)[0];
+    expect(text).toMatch(/^Error: task "Typed" does not match the task schema \(v2\)\n/);
+    expect(fieldsRefusalSchema.parse(JSON.parse(text.slice(text.indexOf("\n") + 1)))).toEqual(refusal);
+  });
+
+  it("upsert_concept carries the VaultDO's 422 field refusal as isError content with the field errors", async () => {
+    const details = {
+      type: "ticket",
+      schemaVersion: 1,
+      fieldErrors: [{ path: "fields.code", keyword: "pattern", message: "must match /^(a+)+$/" }],
+    };
+    vault.upsertConcept = async () => {
+      throw new VaultDoError('ticket "Bad" does not match the ticket schema (v1)', 422, details);
+    };
+    const result = await client.callTool({ name: "upsert_concept", arguments: { title: "Bad", type: "ticket", body: "" } });
+    expect(result.isError).toBe(true);
+    const text = textBlocks(result)[0];
+    expect(text).toMatch(/^Error: ticket "Bad" does not match the ticket schema \(v1\)\n/);
+    expect(fieldsRefusalSchema.parse(JSON.parse(text.slice(text.indexOf("\n") + 1)))).toEqual({
+      error: 'ticket "Bad" does not match the ticket schema (v1)',
+      ...details,
+    });
   });
 
   it("create_task refuses an existing id as isError content carrying the conflict", async () => {

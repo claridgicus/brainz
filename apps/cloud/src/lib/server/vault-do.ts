@@ -2632,7 +2632,11 @@ export class VaultDO {
     const concepts = new Map<string, Concept>();
     const access = this.#accessMap();
     for (const row of rows) {
-      concepts.set(row.id, { ...this.#rowToMeta(row, access), body: row.body });
+      concepts.set(row.id, {
+        ...this.#rowToMeta(row, access),
+        body: row.body,
+        ...(row.fields_json ? { fields: parseFieldsJson(row.fields_json) } : {}),
+      });
     }
     const bundle = assembleContext(
       seedIds,
@@ -2870,7 +2874,11 @@ export class VaultDO {
     const concepts = new Map<string, Concept>();
     const access = this.#accessMap();
     for (const row of rows) {
-      concepts.set(row.id, { ...this.#rowToMeta(row, access), body: row.body });
+      concepts.set(row.id, {
+        ...this.#rowToMeta(row, access),
+        body: row.body,
+        ...(row.fields_json ? { fields: parseFieldsJson(row.fields_json) } : {}),
+      });
     }
     // A task passed by id gets the decisions it inherits (SPEC.md "Decision
     // flow"), counted against the token budget before the briefing is trimmed.

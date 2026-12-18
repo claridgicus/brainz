@@ -61,7 +61,6 @@ export class VaultDoError extends Error {
   }
 }
 
-
 export interface VaultStatsResult {
   concepts: number;
   edges: number;
