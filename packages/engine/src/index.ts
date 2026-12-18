@@ -418,3 +418,5 @@ export type {
   TypeSchema,
   TypeSchemaInput,
 } from "./type-schema.js";
+export { MAX_PATTERN_PROGRAM, SafePatternError, compileSafePattern, safePattern } from "./safe-pattern.js";
+export type { SafePattern } from "./safe-pattern.js";

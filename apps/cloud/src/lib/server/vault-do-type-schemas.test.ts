@@ -120,6 +120,17 @@ describe("typed concept schemas", () => {
     expect(vault.getConcept("note").concept!.fields).toBeUndefined();
   });
 
+  it("get_context and take_task briefings carry the typed values as a data block", async () => {
+    const { vault } = await freshVault();
+    await vault.upsertConcept({ title: "Note", body: "text", fields: { score: 3 } });
+    const { markdown } = await vault.context({ ids: ["note"] });
+    expect(markdown).toContain('Fields (data):\n\n```json\n{"score":3}\n```');
+    const created = await vault.createTask({ title: "Ship it", body: "do [[note]]", fields: { points: 2 } });
+    expect(created.ok).toBe(true);
+    const taken = await vault.takeTask({ id: "ship-it" });
+    expect(taken.context.markdown).toContain('{"points":2}');
+  });
+
   it("creates a typed custom type, validates writes and refuses with field-level errors (422)", async () => {
     const { vault } = await freshVault();
     const created = await call(vault, "createType", { key: "ticket", label: "Ticket", color: "#f00", schema: ticketSchema });
