@@ -1963,6 +1963,171 @@
 	 *  - Edges map their endpoints to whatever represents them (node, bubble or
 	 *    an off-screen ghost) and aggregate duplicates with a weight.
 	 */
+	/**
+	 * The force layout's edge aggregate, kept across passes (decision-graph-60fps stage 5).
+	 * Mapping every vault edge to its ends' representatives on every render-set change was a
+	 * far jump's long task right after a load; an edge's representative only changes when one
+	 * of its ends joins or leaves the rendered nodes or a "+N" bubble, or its cluster folds
+	 * or opens, so only those edges are moved from their old aggregate to their new one.
+	 */
+	let agg: {
+		list: readonly Edge[];
+		eligible: ReadonlySet<string>;
+		index: unknown;
+		/** Per edge (list index): its aggregate key now ("" when it isn't drawn). */
+		keyOf: string[];
+		all: Map<string, RenderEdge>;
+		/** Per aggregate key: its edges' relations, counted (an aggregate's colour is the commonest). */
+		rels: Map<string, Map<string, number>>;
+		/** Per single (concept-to-concept) key: how many edges share it. */
+		singles: Map<string, number>;
+		byNode: Map<string, number[]>;
+		byCluster: Map<string, number[]>;
+		nodes: Set<string>;
+		residual: Set<string>;
+		folded: Set<string>;
+	} | null = null;
+	function aggregateIncremental(
+		repOf: (id: string) => EndRef | null,
+		nodes: Set<string>,
+		residual: Set<string>,
+		expanded: ReadonlySet<string>,
+		bubbles: ReadonlyMap<string, unknown>,
+	): RenderEdge[] {
+		const list = clusterableEdges;
+		const folded = new Set<string>();
+		for (const c of bubbles.keys()) if (!expanded.has(c)) folded.add(c);
+		const pairs = bubblePairKeys(list);
+		const touched = new Set<string>();
+		const keyFor = (i: number): { key: string; a: EndRef; b: EndRef; single: boolean } | null => {
+			const e = list[i]!;
+			const a = repOf(e.from);
+			const b = repOf(e.to);
+			if (!a || !b) return null;
+			if (a.kind === "ghost" && b.kind === "ghost") return null;
+			if (a.kind === b.kind && a.id === b.id) return null;
+			const single = a.kind !== "bubble" && b.kind !== "bubble";
+			if (single) return { key: `${e.from}|${e.relation}|${e.to}`, a, b, single };
+			let key = a.kind === "bubble" && b.kind === "bubble" ? pairs[i]! : "";
+			if (!key) {
+				const ka = `${a.kind}:${a.id}`;
+				const kb = `${b.kind}:${b.id}`;
+				key = ka < kb ? `~${ka}|${kb}` : `~${kb}|${ka}`;
+			}
+			return { key, a, b, single };
+		};
+		const st = agg;
+		const fresh = !st || st.list !== list || st.eligible !== eligible || st.index !== index;
+		const s2 = fresh
+			? {
+					list,
+					eligible,
+					index,
+					keyOf: new Array<string>(list.length).fill(""),
+					all: new Map<string, RenderEdge>(),
+					rels: new Map<string, Map<string, number>>(),
+					singles: new Map<string, number>(),
+					byNode: new Map<string, number[]>(),
+					byCluster: new Map<string, number[]>(),
+					nodes,
+					residual,
+					folded,
+				}
+			: st!;
+		const remove = (i: number): void => {
+			const key = s2.keyOf[i]!;
+			if (!key) return;
+			s2.keyOf[i] = "";
+			const e = list[i]!;
+			const cur = s2.all.get(key);
+			if (!cur) return;
+			if (cur.relation !== null) {
+				const n = (s2.singles.get(key) ?? 1) - 1;
+				if (n <= 0) {
+					s2.singles.delete(key);
+					s2.all.delete(key);
+				} else s2.singles.set(key, n);
+				return;
+			}
+			const rc = s2.rels.get(key)!;
+			const rn = (rc.get(e.relation) ?? 1) - 1;
+			if (rn <= 0) rc.delete(e.relation);
+			else rc.set(e.relation, rn);
+			if (cur.weight <= 1) {
+				s2.all.delete(key);
+				s2.rels.delete(key);
+				touched.delete(key);
+			} else {
+				s2.all.set(key, { ...cur, weight: cur.weight - 1 });
+				touched.add(key);
+			}
+		};
+		const add = (i: number): void => {
+			const k = keyFor(i);
+			if (!k) return;
+			const e = list[i]!;
+			s2.keyOf[i] = k.key;
+			if (k.single) {
+				s2.singles.set(k.key, (s2.singles.get(k.key) ?? 0) + 1);
+				s2.all.set(k.key, { key: k.key, a: k.a, b: k.b, weight: 1, relation: e.relation, rel: e.relation, from: e.from, to: e.to });
+				return;
+			}
+			const cur = s2.all.get(k.key);
+			s2.all.set(k.key, cur ? { ...cur, a: k.a, b: k.b, weight: cur.weight + 1 } : { key: k.key, a: k.a, b: k.b, weight: 1, relation: null, rel: e.relation, from: e.from, to: e.to });
+			let rc = s2.rels.get(k.key);
+			if (!rc) s2.rels.set(k.key, (rc = new Map()));
+			rc.set(e.relation, (rc.get(e.relation) ?? 0) + 1);
+			touched.add(k.key);
+		};
+		if (fresh) {
+			for (let i = 0; i < list.length; i++) {
+				const e = list[i]!;
+				for (const id of [e.from, e.to]) {
+					let l = s2.byNode.get(id);
+					if (!l) s2.byNode.set(id, (l = []));
+					l.push(i);
+				}
+				const ca = index.clusterOf.get(e.from);
+				const cb = index.clusterOf.get(e.to);
+				for (const c of ca === cb ? [ca] : [ca, cb]) {
+					if (!c) continue;
+					let l = s2.byCluster.get(c);
+					if (!l) s2.byCluster.set(c, (l = []));
+					l.push(i);
+				}
+				add(i);
+			}
+		} else {
+			// The edges whose ends may have changed representative.
+			const redo = new Set<number>();
+			const diff = (prev: Set<string>, next: Set<string>, byId: Map<string, number[]>): void => {
+				for (const id of prev) if (!next.has(id)) for (const i of byId.get(id) ?? []) redo.add(i);
+				for (const id of next) if (!prev.has(id)) for (const i of byId.get(id) ?? []) redo.add(i);
+			};
+			diff(s2.nodes, nodes, s2.byNode);
+			diff(s2.residual, residual, s2.byNode);
+			diff(s2.folded, folded, s2.byCluster);
+			for (const i of redo) {
+				remove(i);
+				add(i);
+			}
+			s2.nodes = nodes;
+			s2.residual = residual;
+			s2.folded = folded;
+		}
+		// An aggregate whose edges changed: its colour is its commonest relation again.
+		for (const key of touched) {
+			const cur = s2.all.get(key);
+			const rc = s2.rels.get(key);
+			if (!cur || !rc) continue;
+			let best = "";
+			let bn = 0;
+			for (const [r, n] of rc) if (n > bn || (n === bn && r < best)) [best, bn] = [r, n];
+			if (cur.rel !== best) s2.all.set(key, { ...cur, rel: best });
+		}
+		agg = s2;
+		return [...s2.all.values()];
+	}
 	/** Per edge list: each edge's key as a bubble-to-bubble aggregate of its two clusters ("" if none). */
 	let pairKeyCache: { list: readonly Edge[]; index: unknown; keys: string[] } | null = null;
 	function bubblePairKeys(list: readonly Edge[]): string[] {
@@ -2210,7 +2375,10 @@
 		// when the render set changed (panning within it reuses the list, so a pass
 		// costs O(rendered edges), not O(vault edges)).
 		const sig = `${[...nodes].join(",")}#${[...bubbles.keys()].join(",")}#${[...residual].join(",")}#${eligibleEdges.length}#${clusterableEdges.length}`;
-		if (sig !== edgeCache.sig) {
+		// Force: kept up to date incrementally (only the edges whose ends changed representative).
+		if (sig !== edgeCache.sig && mode === "tree" && !radial) {
+			edgeCache = { sig, list: aggregateIncremental(repOf, nodes, residual, nextExpanded, bubbles) };
+		} else if (sig !== edgeCache.sig) {
 			const all = new Map<string, RenderEdge>();
 			const relCounts = new Map<string, Map<string, number>>();
 			const list = mode === "tree" ? clusterableEdges : eligibleEdges;
