@@ -28,7 +28,7 @@
 	} from "d3-force";
 	import type { ConceptTypeEntry, Edge, GraphNode, GraphPayload } from "@brainz/contracts";
 	import { packInputs, transferables, unpackResult } from "$lib/bundle-wire";
-	import { EdgeLayer, type EdgeStroke } from "$lib/edge-gl";
+	import { EdgeLayer, type EdgeStroke, type SlotItem } from "$lib/edge-gl";
 	import { VGroup, VPath } from "$lib/virtual-edge";
 	import { memberLayout, type MemberLayoutInput, type MemberLayoutJob, type MemberLayoutReply, type StructureJob, type StructureReply, type BundleJob, type BundleReply } from "$lib/member-layout";
 	import { usePrefs } from "$lib/prefs";
@@ -771,6 +771,21 @@
 				const w = r.st ? strokeWidths.get(r.wkey) : undefined;
 				strokeStyles.set(r.key, r.st && w ? { ...r.st, ...w } : null);
 			}
+		}
+		// Force's virtual edges (and the ties): kept by slot, so only what changed is written.
+		if (virtualEdges()) {
+			const items: SlotItem[] = [];
+			for (let i = 0; i < els.length; i++) {
+				const st = strokeStyles.get(keys[i]!);
+				const el = els[i]!;
+				const d = st ? el.getAttribute("d") : null;
+				if (d && st && st.rgba[3] > 0.003 && (st.width > 0 || st.widthSw > 0)) items.push({ id: el, d, style: st, key: keys[i]!, seq: el instanceof VPath ? el.seq : 0 });
+			}
+			if (!edgeLayer!.syncSlots(items, EDGE_SYNC_MS)) scheduleEdges(true);
+			svg.dataset["glEdges"] = String(items.length);
+			svg.dataset["glTheme"] = edgeTheme;
+			svg.dataset["glSegments"] = String(edgeLayer!.segments);
+			return;
 		}
 		const strokes: EdgeStroke[] = [];
 		const drawn: Array<SVGPathElement | VPath> = [];
@@ -3540,8 +3555,7 @@
 			if (!ev || !edgeLayer || !virtualEdges() || svg.classList.contains("panning")) return;
 			if ((ev.target as Element | null)?.closest?.("g.node, g.cluster")) return leaveEdge(ev);
 			const [gx, gy] = toGraphCoords(ev.clientX, ev.clientY);
-			const i = edgeLayer.hit(gx, gy, 5 / view.k);
-			const src = i >= 0 ? strokeSources[i] : undefined;
+			const src = edgeLayer.hitSlot(gx, gy, 5 / view.k);
 			const next = src instanceof VPath ? src : null;
 			if (next === hoverEdge) return next?.dispatch("pointermove", ev);
 			leaveEdge(ev);
@@ -3562,9 +3576,8 @@
 		// For the e2e: what the hover hit-test finds at a client point.
 		(svg as unknown as { __hit: (cx: number, cy: number) => unknown }).__hit = (cx, cy) => {
 			const [gx, gy] = toGraphCoords(cx, cy);
-			const i = edgeLayer?.hit(gx, gy, 5 / view.k) ?? -1;
-			const src = i >= 0 ? strokeSources[i] : undefined;
-			return { i, virtual: src instanceof VPath, key: src instanceof VPath ? src.dataset["key"] : null, top: document.elementFromPoint(cx, cy)?.tagName ?? null };
+			const src = edgeLayer?.hitSlot(gx, gy, 5 / view.k) ?? null;
+			return { virtual: src instanceof VPath, key: src instanceof VPath ? src.dataset["key"] : null, top: document.elementFromPoint(cx, cy)?.tagName ?? null };
 		};
 		(svg as unknown as { __edges: () => Array<{ cls: string; d: string | null; key: string }> | null }).__edges = () =>
 			virtualEdges() ? [...vEdges].map((p) => ({ cls: p.classList.value, d: p.d, key: p.dataset["key"] ?? "" })) : null;

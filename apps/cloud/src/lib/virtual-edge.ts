@@ -78,6 +78,8 @@ export class VPath {
 	readonly dataset: Record<string, string> = {};
 	d: string | null = null;
 	parent: VGroup | null = null;
+	/** Bumped on every append (a raise): the layer moves it to the top of its draw order. */
+	seq = 0;
 	private readonly listeners = new Map<string, Listener[]>();
 	constructor() {
 		const changed = (): void => this.parent?.changed();
@@ -118,6 +120,7 @@ export class VGroup {
 		this.items.delete(p);
 		this.items.add(p);
 		p.parent = this;
+		p.seq++;
 		this.changed();
 	}
 	delete(p: VPath): void {
@@ -140,13 +143,16 @@ export class VGroup {
 
 /**
  * The nearest segment to (x, y) within `tol` (graph units): its index in `segs`
- * (x0, y0, x1, y1 every `stride` floats, widths at `widthAt`), or -1.
+ * (x0, y0, x1, y1 every `stride` floats), or -1. With `alphaAt`, segments whose
+ * alpha there is 0 are skipped.
  */
-export function nearestSegment(segs: Float32Array, count: number, stride: number, x: number, y: number, tol: number): number {
+export function nearestSegment(segs: Float32Array, count: number, stride: number, x: number, y: number, tol: number, alphaAt = -1): number {
 	let best = -1;
 	let bestD = tol * tol;
 	for (let j = 0; j < count; j++) {
 		const o = j * stride;
+		// A freed slot's segments (alpha 0) are not there.
+		if (alphaAt >= 0 && segs[o + alphaAt] === 0) continue;
 		const ax = segs[o]!, ay = segs[o + 1]!, bx = segs[o + 2]!, by = segs[o + 3]!;
 		// Quick reject on the segment's box.
 		if (x < Math.min(ax, bx) - tol || x > Math.max(ax, bx) + tol || y < Math.min(ay, by) - tol || y > Math.max(ay, by) + tol) continue;

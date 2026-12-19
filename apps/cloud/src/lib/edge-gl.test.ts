@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { packSegments, sameStrokes, setCaps, tessellate } from "./edge-gl";
+import { packSegments, sameStrokes, setCaps, SlotBuffer, tessellate } from "./edge-gl";
 
 describe("tessellate", () => {
 	it("keeps straight lines and chevrons as their points", () => {
@@ -80,5 +80,75 @@ describe("round caps", () => {
 		const out = packSegments([{ d: "M0,0L1,0L1,1", rgba: [1, 1, 1, 1], width: 1 }]);
 		setCaps(out, 0, 2, false);
 		expect([out[10], out[21]]).toEqual([0, 0]);
+	});
+});
+
+describe("SlotBuffer", () => {
+	const red = { rgba: [1, 0, 0, 1] as [number, number, number, number], width: 2 };
+	const blue = { rgba: [0, 0, 1, 1] as [number, number, number, number], width: 2 };
+	const A = { name: "a" };
+	const B = { name: "b" };
+	const alpha = (b: SlotBuffer, seg: number) => b.data[seg * 11 + 9];
+
+	it("appends new edges, restyles in place, and moves a changed or raised one to the top", () => {
+		const b = new SlotBuffer();
+		b.sync([
+			{ id: A, d: "M0,0L10,0", style: red, key: "r", seq: 1 },
+			{ id: B, d: "M0,5L10,5", style: red, key: "r", seq: 1 },
+		]);
+		expect(b.hw).toBe(2);
+		expect(b.hit(5, 0.5, 1)).toBe(A);
+		b.takeDirty();
+		// Restyle: same slot, only its range dirty.
+		b.sync([
+			{ id: A, d: "M0,0L10,0", style: blue, key: "b", seq: 1 },
+			{ id: B, d: "M0,5L10,5", style: red, key: "r", seq: 1 },
+		]);
+		expect(b.hw).toBe(2);
+		expect(b.data[8]).toBe(1); // A's blue
+		expect(b.takeDirty()).toEqual([0, 11]);
+		// A new path: A's old range goes transparent, the new one is appended.
+		b.sync([
+			{ id: A, d: "M0,0L0,10", style: blue, key: "b", seq: 1 },
+			{ id: B, d: "M0,5L10,5", style: red, key: "r", seq: 1 },
+		]);
+		expect(b.hw).toBe(3);
+		expect(alpha(b, 0)).toBe(0);
+		expect(b.hit(5, 0.5, 1)).toBeNull(); // the hole is not hit
+		expect(b.hit(0.5, 8, 1)).toBe(A);
+		// A raise (seq bump): B moves to the top.
+		b.sync([
+			{ id: A, d: "M0,0L0,10", style: blue, key: "b", seq: 1 },
+			{ id: B, d: "M0,5L10,5", style: red, key: "r", seq: 2 },
+		]);
+		expect(b.hw).toBe(4);
+		expect(b.hit(5, 5.5, 1)).toBe(B);
+	});
+
+	it("drops removed edges and compacts once holes are half the buffer", () => {
+		const b = new SlotBuffer();
+		const ids = Array.from({ length: 3000 }, (_, i) => ({ i }));
+		b.sync(ids.map((id, i) => ({ id, d: `M${i},0L${i},1`, style: red, key: "r", seq: 1 })));
+		expect(b.hw).toBe(3000);
+		const keep = ids.slice(0, 1000);
+		b.sync(keep.map((id, i) => ({ id, d: `M${i},0L${i},1`, style: red, key: "r", seq: 1 })));
+		expect(b.size).toBe(1000);
+		expect(b.hw).toBe(1000); // compacted: 2000 holes > half
+		expect(b.hit(500, 0.5, 0.2)).toBe(keep[500]);
+	});
+
+	it("leaves new path data past the tessellation budget for the next call", () => {
+		const b = new SlotBuffer();
+		let t = 0;
+		const done = b.sync(
+			[
+				{ id: A, d: "M0,0L10,0", style: red, key: "r", seq: 1 },
+				{ id: B, d: "M0,5L10,5", style: red, key: "r", seq: 1 },
+			],
+			5,
+			() => (t += 3),
+		);
+		expect(done).toBe(false);
+		expect(b.size).toBe(1);
 	});
 });
