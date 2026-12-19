@@ -3435,6 +3435,9 @@
 		// The viewport's style: --sw (a uniform in the shader: no re-read) and the hidden mount.
 		const viewWatch = new MutationObserver(() => {
 			underViewport?.setAttribute("style", viewport.getAttribute("style") ?? "");
+			// Hidden with the map at once (a layout switch hides it before its next frame): the
+			// canvas would otherwise show the old map's edges over it until its next draw.
+			edgeCanvas.style.visibility = viewport.style.visibility;
 			scheduleEdges(false);
 		});
 		// The theme (<html data-theme>, or the OS colour scheme): every edge colour is a theme
