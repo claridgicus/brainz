@@ -90,6 +90,42 @@ async function zoomTo(k) {
 	await sleep(700); // trailing throttled LOD pass
 }
 /** Click a button of the cluster expand control by its label, then let the LOD pass run. */
+/**
+ * Hover one edge and report whether it got highlighted and raised. Force's virtual edges
+ * (GPU layer): a real mouse move onto the middle of a strand (the layer's hit-test); SVG
+ * paths: their pointerenter.
+ */
+async function hoverAnEdge() {
+	const virtual = await page.evaluate(`!!${SVG}.__edges?.()`);
+	if (!virtual) {
+		const ok = await page.evaluate(`(() => {
+			const p = document.querySelector('path.edge:not(.probe)');
+			p.dispatchEvent(new PointerEvent('pointerenter', { clientX: 10, clientY: 10 }));
+			const on = p.classList.contains('hl') && p === p.parentNode.lastElementChild;
+			p.dispatchEvent(new PointerEvent('pointerleave'));
+			return on;
+		})()`);
+		return { virtual, ok };
+	}
+	const pts = await page.evaluate(`(() => { const svg = ${SVG}; const m = svg.querySelector('g').getScreenCTM();
+		return svg.__edges().slice(0, 24).map((e) => { const n = (e.d || '').match(/-?[\\d.]+(?:e[-+]?\\d+)?/g)?.map(Number) ?? [];
+			// The middle cubic of the first strand (its ends sit on bubbles, which take the pointer).
+			const segs = Math.floor((n.length - 2) / 6); if (segs < 1) return null; const i = 2 + 6 * Math.floor(segs / 2);
+			const [x0, y0, x1, y1, x2, y2, x3, y3] = [n[i - 2], n[i - 1], n[i], n[i + 1], n[i + 2], n[i + 3], n[i + 4], n[i + 5]];
+			const p = new DOMPoint((x0 + 3 * x1 + 3 * x2 + x3) / 8, (y0 + 3 * y1 + 3 * y2 + y3) / 8).matrixTransform(m);
+			return { key: e.key, x: p.x, y: p.y }; }).filter(Boolean); })()`);
+	let hovered = null;
+	for (const p of pts) {
+		if (p.x < 5 || p.y < 5 || p.x > 1395 || p.y > 895) continue;
+		await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y, buttons: 0 });
+		await sleep(120);
+		hovered = await page.evaluate(`(() => { const list = ${SVG}.__edges(); const last = list[list.length - 1]; return last && last.cls.split(' ').includes('hl') ? last.key : null; })()`);
+		if (hovered) break;
+	}
+	await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1390, y: 890, buttons: 0 });
+	const hit = pts[0] ? await page.evaluate(`${SVG}.__hit(${pts[0].x}, ${pts[0].y})`) : null;
+	return { virtual, ok: hovered !== null, hovered, tried: pts.length, hit };
+}
 async function clickCtl(label) {
 	const pt = await page.evaluate(`(() => { const b = [...document.querySelectorAll('.expand-ctl button')].find((x) => x.textContent.trim() === ${JSON.stringify(label)}); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
 	if (!pt) throw new Error(`no expand control button "${label}"`);
@@ -121,16 +157,21 @@ try {
 	step("bubbles show their cluster size (sizes sum to the vault)", sizes.reduce((a, b) => a + b, 0) === 2000, `sum=${sizes.reduce((a, b) => a + b, 0)}`);
 	step("edges between clusters are aggregated with weights", (await page.evaluate(`[...document.querySelectorAll('text.weight')].some((t) => t.style.display !== 'none' && Number(t.textContent) >= 2)`)) === true);
 	step("edges are bundled through gates, with cable-ties", Number(s.bundles) > 0 && (await page.evaluate(`document.querySelectorAll('path.tie').length`)) > 0, `bundles=${s.bundles}`);
-	step("bundled edges are curves", (await page.evaluate(`[...document.querySelectorAll('path.edge')].every((p) => (p.getAttribute('d') || '').includes('C'))`)) === true);
+	// Force's edges: virtual ones the GPU layer draws (svg.__edges), else the SVG's paths.
+	step("bundled edges are curves", (await page.evaluate(`(() => { const svg = ${SVG}; const list = svg.__edges?.() ?? [...svg.querySelectorAll('path.edge')].map((p) => ({ d: p.getAttribute('d') }));
+		return list.length > 0 && list.every((e) => (e.d || '').includes('C')); })()`)) === true);
 	// The GPU edge layer (SPEC-CLOUD "Edges on the GPU"): with hardware WebGL2 the canvas draws
 	// every edge path the SVG keeps; without it, or on a CPU rasteriser (CI), the SVG paints them.
 	await sleep(300);
 	const gl = await page.evaluate(`(() => { const svg = ${SVG}; const g2 = document.createElement('canvas').getContext('webgl2');
 		const ri = g2 && g2.getExtension('WEBGL_debug_renderer_info');
 		const webgl2 = !!g2 && !/swiftshader|llvmpipe|softpipe|software|basic render/i.test(String(g2.getParameter(ri ? ri.UNMASKED_RENDERER_WEBGL : g2.RENDERER)));
-		return { webgl2, on: svg.classList.contains('gl-edges'), drawn: Number(svg.dataset.glEdges || 0), paths: svg.querySelectorAll('path.edge, path.tie, path.tie-core').length,
+		const virtual = svg.__edges?.();
+		return { webgl2, on: svg.classList.contains('gl-edges'), drawn: Number(svg.dataset.glEdges || 0), virtual: virtual ? virtual.length : null,
+			domEdges: svg.querySelectorAll('path.edge:not(.probe)').length, ties: svg.querySelectorAll('path.tie, path.tie-core').length,
 			under: !!svg.parentElement.querySelector('svg.under g.hulls') }; })()`);
-	step("with hardware WebGL2 the edges are drawn by the GPU layer (the SVG keeps the paths, the hulls go under it); else the SVG paints them", gl.webgl2 ? gl.on && gl.drawn > 0 && gl.drawn <= gl.paths && gl.under : !gl.on, JSON.stringify(gl));
+	step("with hardware WebGL2 the GPU layer draws Force's edges as virtual paths (no SVG edge elements; the hulls go under it); else the SVG paints them",
+		gl.webgl2 ? gl.on && gl.domEdges === 0 && gl.virtual > 0 && gl.drawn > 0 && gl.drawn <= gl.virtual + gl.ties && gl.under : !gl.on && gl.virtual === null, JSON.stringify(gl));
 	if (gl.on) {
 		// A theme switch re-reads every edge colour (they are theme variables), not the old theme's.
 		const before = await page.evaluate(`${SVG}.dataset.glTheme`);
@@ -141,11 +182,14 @@ try {
 		await page.evaluate(`(() => { const r = document.documentElement, t = ${JSON.stringify(original)}; if (t === null) r.removeAttribute('data-theme'); else r.setAttribute('data-theme', t); })()`);
 		await sleep(300);
 		step("a theme switch re-reads the GPU edges' colours", before !== after && after.startsWith(`${next}|`), `${before} -> ${after}`);
+		// Hovering a virtual edge (a hit-test over the GPU layer's segments) highlights it and
+		// raises it above its bundle, as an SVG path's pointerenter does.
+		const hv = await hoverAnEdge();
+		step("hovering a virtual edge highlights it and raises it above its bundle", hv.ok, JSON.stringify(hv));
 		// Losing the context hands the edges back to the SVG (never an edgeless graph until a reload).
 		await page.evaluate(`document.querySelector('canvas.edges-gl').getContext('webgl2').getExtension('WEBGL_lose_context')?.loseContext()`);
-		await sleep(300);
-		const lost = await page.evaluate(`(() => { const p = ${SVG}.querySelector('path.edge'); return { on: ${SVG}.classList.contains('gl-edges'), painted: !!p && getComputedStyle(p).visibility === 'visible' }; })()`);
-		step("losing the WebGL context hands the edges back to the SVG", !lost.on && lost.painted, JSON.stringify(lost));
+		const lost = await until(() => page.evaluate(`(() => { const p = ${SVG}.querySelector('path.edge:not(.probe)'); return { on: ${SVG}.classList.contains('gl-edges'), painted: !!p && getComputedStyle(p).visibility === 'visible' }; })()`), (v) => v.painted, 60);
+		step("losing the WebGL context hands the edges back to the SVG", lost !== null && !lost.on && lost.painted, JSON.stringify(lost));
 	}
 
 	console.log("expand on click, collapse on zoom out");
@@ -247,14 +291,8 @@ try {
 	await page.click(1380, 20); // empty top-right corner (the expand control sits top-left)
 	await sleep(300);
 	step("clicking empty canvas clears focus", (await page.evaluate(`${SVG}.classList.contains('focusing')`)) === false);
-	const hl = await page.evaluate(`(() => {
-		const p = document.querySelector('path.edge');
-		p.dispatchEvent(new PointerEvent('pointerenter', { clientX: 10, clientY: 10 }));
-		const on = p.classList.contains('hl') && p === p.parentNode.lastElementChild;
-		p.dispatchEvent(new PointerEvent('pointerleave'));
-		return on;
-	})()`);
-	step("hovering an edge highlights it and raises it above its bundle", hl === true);
+	const hl = await hoverAnEdge();
+	step("hovering an edge highlights it and raises it above its bundle", hl.ok, JSON.stringify(hl));
 
 	console.log("auto (semantic zoom) mode");
 	await open("n=2000&mode=auto");
@@ -379,7 +417,7 @@ try {
 	const minGap = `(() => { const ds = window.__bench.discs(); let g = Infinity;
 		for (let i = 0; i < ds.length; i++) for (let j = i + 1; j < ds.length; j++) g = Math.min(g, Math.hypot(ds[i].x - ds[j].x, ds[i].y - ds[j].y) - ds[i].R - ds[j].R);
 		return { gap: Math.round(g), discs: ds.length }; })()`;
-	const shown = `(() => { const s = ${SVG}; return { settled: s?.dataset.settled ?? null, hidden: s?.querySelector('g')?.style.visibility === 'hidden', edges: s?.querySelectorAll('path.edge').length ?? 0, worker: Number(s?.dataset.workerLayouts ?? 0) }; })()`;
+	const shown = `(() => { const s = ${SVG}; return { settled: s?.dataset.settled ?? null, hidden: s?.querySelector('g')?.style.visibility === 'hidden', edges: s?.__edges?.()?.length ?? s?.querySelectorAll('path.edge:not(.probe)').length ?? 0, worker: Number(s?.dataset.workerLayouts ?? 0) }; })()`;
 	const settledFresh = () => until(() => page.evaluate(shown), (v) => v.settled === "1" && !v.hidden, 300);
 	await page.navigate(`${server.url}/?n=5000&mode=all`);
 	const clean = await settledFresh();

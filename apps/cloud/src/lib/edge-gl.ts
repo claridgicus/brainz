@@ -6,6 +6,7 @@
 // one draw call instead of a repaint of every SVG path.
 
 import { isSoftwareRenderer } from "./gource/glimmer";
+import { nearestSegment } from "./virtual-edge";
 
 /** One edge to draw: SVG path data (absolute M, L, C, Q), its colour and width. */
 export interface EdgeStroke {
@@ -412,6 +413,26 @@ export class EdgeLayer {
 		}
 		this.drawn = strokes;
 		return true;
+	}
+
+	/**
+	 * The drawn stroke nearest to (x, y) in graph units, within `tol`: its index in the
+	 * strokes last passed in full to setStrokes, or -1 (also while a sync is partial).
+	 */
+	hit(x: number, y: number, tol: number): number {
+		const at = this.offsets;
+		if (!this.drawn || !at || !this.data) return -1;
+		const j = nearestSegment(this.data, this.count, STRIDE, x, y, tol);
+		if (j < 0) return -1;
+		// The stroke whose segments hold j: at[k] <= j < at[k + 1].
+		let lo = 0;
+		let hi = this.drawn.length - 1;
+		while (lo < hi) {
+			const mid = (lo + hi + 1) >> 1;
+			if (at[mid]! <= j) lo = mid;
+			else hi = mid - 1;
+		}
+		return lo;
 	}
 
 	/**
