@@ -229,6 +229,8 @@
 	const MOTION_UNITS_DRIFT = Math.log(16);
 	/** Units a pass on a shown map mounts (less than a hidden fresh mount: a jump spreads its mount over more frames). */
 	const MOUNT_SHOWN_BUDGET = 90;
+	/** Node labels mounted per frame on a shown map (see makeNodeEl). */
+	const LABELS_PER_FRAME = 24;
 	/** The longest a render waits for the worker's layout structure (see awaitStructure). */
 	const STRUCTURE_WAIT_MS = 3000;
 	/** The longest a bundle waits for the worker before it is routed here (see bundleLost). */
@@ -360,7 +362,7 @@
 	 * rest and nothing is still coming in over frames (structure, elements, a bundle, routes).
 	 */
 	function settledNow(hot: boolean): boolean {
-		return !hot && !structureWaiting && !freshMount && !mountIncomplete && !bundlePending && routeQueue.size === 0;
+		return !hot && !structureWaiting && !freshMount && !mountIncomplete && !bundlePending && routeQueue.size === 0 && labelQueue.length === 0;
 	}
 	/** Can reconcile create an element of this weight this pass? (Spends the budget.) */
 	/** Per LOD pass, elements it may still remove (see REMOVE_PER_PASS). */
@@ -1166,6 +1168,7 @@
 	}
 
 	function clearDom(): void {
+		labelQueue = [];
 		// A new map's ring room: --r1s is worked out afresh.
 		r1sK = 0;
 		posVersion++;
@@ -2512,9 +2515,28 @@
 		const title = document.createElementNS(SVG_NS, "title");
 		title.textContent = `${n.title} (${n.type}${n.pending ? ", pending" : ""})`;
 
-		g.append(halo, circle, label, title);
+		// On a shown force map (a jump, a pan) the label comes a frame or two later: its text
+		// layout is the costly part of a mount, and a jump mounts dozens at once.
+		if (!radial && !freshMount) {
+			g.append(halo, circle, title);
+			queueLabel(g, label);
+		} else g.append(halo, circle, label, title);
 		attachNodeEvents(g, id);
 		return g;
+	}
+	/** Node labels waiting to be mounted (see makeNodeEl), drained LABELS_PER_FRAME a frame. */
+	let labelQueue: Array<[SVGGElement, SVGTextElement]> = [];
+	let labelRaf = 0;
+	function queueLabel(g: SVGGElement, label: SVGTextElement): void {
+		labelQueue.push([g, label]);
+		if (!labelRaf) labelRaf = requestAnimationFrame(drainLabels);
+	}
+	function drainLabels(): void {
+		labelRaf = 0;
+		const batch = labelQueue.splice(0, LABELS_PER_FRAME);
+		for (const [g, label] of batch) if (g.isConnected) g.insertBefore(label, g.lastChild);
+		if (labelQueue.length) labelRaf = requestAnimationFrame(drainLabels);
+		else svg.dataset["settled"] = settledNow(layoutHot()) ? "1" : "0";
 	}
 
 	/**
