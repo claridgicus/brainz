@@ -29,6 +29,7 @@
 	import type { ConceptTypeEntry, Edge, GraphNode, GraphPayload } from "@brainz/contracts";
 	import { packInputs, transferables, unpackResult } from "$lib/bundle-wire";
 	import { EdgeLayer, type EdgeStroke } from "$lib/edge-gl";
+	import { VGroup, VPath } from "$lib/virtual-edge";
 	import { memberLayout, type MemberLayoutInput, type MemberLayoutJob, type MemberLayoutReply, type StructureJob, type StructureReply, type BundleJob, type BundleReply } from "$lib/member-layout";
 	import { usePrefs } from "$lib/prefs";
 	import { untrack } from "svelte";
@@ -327,7 +328,7 @@
 	let bundleHere = false;
 	let bundlePending: { token: string; whole: boolean; cacheKey: string; t0: number } | null = null;
 	let bundleTimer: ReturnType<typeof setTimeout> | null = null;
-	type EdgeEntry = { el: SVGPathElement; label: SVGTextElement | null; edge: RenderEdge };
+	type EdgeEntry = { el: EdgeEl; label: SVGTextElement | null; edge: RenderEdge };
 	/**
 	 * Edge routes over the frame's budget, waiting (latest per edge wins). Every changed
 	 * path is a layout of its geometry: ~1000 at once was 100ms on a 4-core box, so at
@@ -500,7 +501,25 @@
 	const nodeEls = new Map<string, SVGGElement>();
 	const bubbleEls = new Map<string, SVGGElement>();
 	const hullEls = new Map<string, SVGGElement>();
-	const edgeEls = new Map<string, { el: SVGPathElement; label: SVGTextElement | null; edge: RenderEdge }>();
+	/** An edge as drawn: an SVG path, or (Force with the GPU layer) a virtual one the layer draws. */
+	type EdgeEl = SVGPathElement | VPath;
+	const edgeEls = new Map<string, { el: EdgeEl; label: SVGTextElement | null; edge: RenderEdge }>();
+	/**
+	 * Force's edges when the GPU layer draws them: no SVG elements (stage 5). As unpainted
+	 * but hit-tested SVG paths, ~1k of them took part in every screen-unit restyle, route
+	 * write and LOD reconcile (a far jump's long tasks right after a load); hover is a
+	 * hit-test over the layer's segments instead.
+	 */
+	const vEdges = new VGroup(() => scheduleEdges(true));
+	/** Edges are virtual (the GPU layer draws them, Force only). */
+	function virtualEdges(): boolean {
+		return edgeLayer !== null && !radial;
+	}
+	/** Raise an edge above the others (DOM order, or the layer's draw order). */
+	function appendEdge(el: EdgeEl): void {
+		if (el instanceof VPath) vEdges.append(el);
+		else edgesG.append(el);
+	}
 	let bundleDirty = true;
 	/** aggregated edges for the last render set (see lodPass) */
 	let edgeCache: { sig: string; list: RenderEdge[] } = { sig: "", list: [] };
@@ -677,21 +696,43 @@
 	 * New keys are read in batches (all reads, then one --sw write per new width key, the
 	 * second reads, then the writes undone), so a sync costs two style recalcs, not two a key.
 	 */
+	/** The edge (or tie) behind each stroke last passed to the layer, for the hover hit-test. */
+	let strokeSources: Array<SVGPathElement | VPath> = [];
+	/** Per class/style key, a real (unpainted, unhit) path that virtual edges' looks are read off. */
+	const styleProbes = new Map<string, SVGPathElement>();
+	function probeFor(key: string, vp: VPath): SVGPathElement {
+		let el = styleProbes.get(key);
+		if (el) return el;
+		if (styleProbes.size > 400) {
+			for (const p of styleProbes.values()) p.remove();
+			styleProbes.clear();
+		}
+		el = document.createElementNS(SVG_NS, "path");
+		el.setAttribute("class", `${vp.classList.value} probe`);
+		const style = vp.getAttribute("style");
+		if (style) el.setAttribute("style", style);
+		edgesG.append(el);
+		styleProbes.set(key, el);
+		return el;
+	}
 	function syncEdges(): void {
 		// The theme leads every key: a light/dark switch reads every look afresh.
 		const svgClass = `${edgeTheme}|${svg.getAttribute("class") ?? ""}`;
-		const els: SVGPathElement[] = [];
+		const els: Array<SVGPathElement | VPath> = [];
 		const keys: string[] = [];
 		const newKeys = new Map<string, SVGPathElement>();
-		for (const g of [edgesG, tiesG]) {
-			for (const el of g.children) {
-				if (el.tagName !== "path") continue;
-				const key = `${svgClass}|${el.getAttribute("class")}|${el.getAttribute("style") ?? ""}`;
-				els.push(el as SVGPathElement);
-				keys.push(key);
-				if (!strokeStyles.has(key) && !newKeys.has(key)) newKeys.set(key, el as SVGPathElement);
-			}
+		// Virtual edges (Force) and the ties' two real paths; else the SVG's edge paths.
+		const sources: Array<Element | VPath> = virtualEdges() ? [...vEdges, ...tiesG.children] : [...edgesG.children, ...tiesG.children];
+		for (const el of sources) {
+			if (!(el instanceof VPath) && (el.tagName !== "path" || el.classList.contains("probe"))) continue;
+			const key = `${svgClass}|${el.getAttribute("class")}|${el.getAttribute("style") ?? ""}`;
+			els.push(el as SVGPathElement | VPath);
+			keys.push(key);
+			// A virtual edge's look is read off a real probe path with its classes and style.
+			if (!strokeStyles.has(key) && !newKeys.has(key)) newKeys.set(key, el instanceof VPath ? probeFor(key, el) : (el as SVGPathElement));
 		}
+		// The probes' own insertion isn't a change to redraw for.
+		edgeWatch?.takeRecords();
 		if (newKeys.size) {
 			if (strokeStyles.size + newKeys.size > 4000) {
 				strokeStyles.clear();
@@ -732,11 +773,16 @@
 			}
 		}
 		const strokes: EdgeStroke[] = [];
+		const drawn: Array<SVGPathElement | VPath> = [];
 		for (let i = 0; i < els.length; i++) {
 			const st = strokeStyles.get(keys[i]!);
 			const d = st ? els[i]!.getAttribute("d") : null;
-			if (d && st && st.rgba[3] > 0.003 && (st.width > 0 || st.widthSw > 0)) strokes.push({ d, rgba: st.rgba, width: st.width, widthSw: st.widthSw, round: st.round });
+			if (d && st && st.rgba[3] > 0.003 && (st.width > 0 || st.widthSw > 0)) {
+				strokes.push({ d, rgba: st.rgba, width: st.width, widthSw: st.widthSw, round: st.round });
+				drawn.push(els[i]!);
+			}
 		}
+		strokeSources = drawn;
 		// New paths past the frame's budget are tessellated next frame (a switch: ~1k at once).
 		if (!edgeLayer!.setStrokes(strokes, EDGE_SYNC_MS)) scheduleEdges(true);
 		svg.dataset["glEdges"] = String(strokes.length);
@@ -1121,6 +1167,8 @@
 		bubbleEls.clear();
 		hullEls.clear();
 		edgeEls.clear();
+		vEdges.clear();
+		styleProbes.clear();
 		rNodes = new Set();
 		rBubbles = new Map();
 		rHulls = new Map();
@@ -2378,9 +2426,10 @@
 		}
 		for (const [key, e] of edges) {
 			if (edgeEls.has(key)) continue;
-			if (!mountAllowed(1)) continue;
+			// A virtual edge is no DOM: free against the mount budget.
+			if (!mountAllowed(virtualEdges() ? 0 : 1)) continue;
 			const el = makeEdgeEl(e);
-			edgesG.append(el);
+			appendEdge(el);
 			let label: SVGTextElement | null = null;
 			if (e.relation === null) {
 				label = document.createElementNS(SVG_NS, "text");
@@ -2511,8 +2560,8 @@
 		return g;
 	}
 
-	function makeEdgeEl(e: RenderEdge): SVGPathElement {
-		const path = document.createElementNS(SVG_NS, "path");
+	function makeEdgeEl(e: RenderEdge): EdgeEl {
+		const path: EdgeEl = virtualEdges() ? new VPath() : document.createElementNS(SVG_NS, "path");
 		path.classList.add("edge");
 		if (e.relation === null) path.classList.add("agg");
 		else if (e.relation !== "references") path.classList.add("typed");
@@ -2525,7 +2574,7 @@
 		};
 		path.addEventListener("pointerenter", (ev) => {
 			path.classList.add("hl");
-			edgesG.append(path); // raise the hovered strand above its bundle
+			appendEdge(path); // raise the hovered strand above its bundle
 			showTooltip(ev, text());
 		});
 		path.addEventListener("pointermove", (ev) => showTooltip(ev, text()));
@@ -2600,10 +2649,10 @@
 	 * style + layout invalidation even with the same value, and draw() runs per frame over
 	 * every bubble, node and edge (a far jump's long tasks were partly ~1k such no-op writes).
 	 */
-	function setAttr(el: Element, name: string, value: string): void {
+	function setAttr(el: { getAttribute(name: string): string | null; setAttribute(name: string, value: string): void }, name: string, value: string): void {
 		if (el.getAttribute(name) !== value) el.setAttribute(name, value);
 	}
-	function setStyle(el: SVGElement, prop: string, value: string): void {
+	function setStyle(el: { style: { getPropertyValue(p: string): string; setProperty(p: string, v: string): void; removeProperty(p: string): string } }, prop: string, value: string): void {
 		if (el.style.getPropertyValue(prop) === value) return;
 		if (value) el.style.setProperty(prop, value);
 		else el.style.removeProperty(prop);
@@ -2823,7 +2872,7 @@
 		bundleDirty = false;
 	}
 
-	function applyRoute(entry: { el: SVGPathElement; label: SVGTextElement | null; edge: RenderEdge }, d: string | undefined, m: P | undefined): void {
+	function applyRoute(entry: { el: EdgeEl; label: SVGTextElement | null; edge: RenderEdge }, d: string | undefined, m: P | undefined): void {
 		routeQueue.delete(entry);
 		// Over this frame's budget: queued for the next (see drainRoutes).
 		if (d && d !== entry.el.getAttribute("d")) {
@@ -2971,7 +3020,7 @@
 		for (const { el, edge } of edgeEls.values()) {
 			const on = edge.relation !== null && (edge.from === hovered || edge.to === hovered);
 			el.classList.toggle("hl", on);
-			if (on) edgesG.append(el);
+			if (on) appendEdge(el);
 		}
 	}
 
@@ -2988,7 +3037,7 @@
 			const onPath = edge.relation !== null && pathHops.has(`${edge.from}|${edge.to}`) && rl !== null && isTreeEdge(rl, edge.from, edge.to);
 			el.classList.toggle("sel", on);
 			el.classList.toggle("path", onPath);
-			if (on || onPath) edgesG.append(el);
+			if (on || onPath) appendEdge(el);
 		}
 		for (const [id, line] of spokeEls) line.classList.toggle("path", pathIds[0] === id);
 		vaultEl?.classList.toggle("path", pathIds.length > 0);
@@ -3459,7 +3508,66 @@
 			edgeLayer = null;
 			edgeCanvas.style.visibility = "hidden";
 			svg.classList.remove("gl-edges");
+			// The style probes (with their edge classes) go: the SVG's own paths come back.
+			for (const pr of styleProbes.values()) pr.remove();
+			styleProbes.clear();
+			// Force's edges were virtual: mount them again as SVG paths (the next pass).
+			if (vEdges.size) {
+				for (const { el, label } of edgeEls.values()) {
+					el.remove();
+					label?.remove();
+				}
+				edgeEls.clear();
+				vEdges.clear();
+				edgeCache = { sig: "", list: [] };
+				bundleCache = null;
+				bundleDirty = true;
+				scheduleLod();
+			}
 		};
+		// Hover over virtual edges: a hit-test over the layer's segments (once a frame),
+		// firing the edge's own enter / move / leave handlers.
+		let hoverEdge: VPath | null = null;
+		let hoverEv: PointerEvent | null = null;
+		let hoverRaf = 0;
+		const leaveEdge = (ev: PointerEvent): void => {
+			hoverEdge?.dispatch("pointerleave", ev);
+			hoverEdge = null;
+		};
+		const hitEdge = (): void => {
+			hoverRaf = 0;
+			const ev = hoverEv;
+			if (!ev || !edgeLayer || !virtualEdges() || svg.classList.contains("panning")) return;
+			if ((ev.target as Element | null)?.closest?.("g.node, g.cluster")) return leaveEdge(ev);
+			const [gx, gy] = toGraphCoords(ev.clientX, ev.clientY);
+			const i = edgeLayer.hit(gx, gy, 5 / view.k);
+			const src = i >= 0 ? strokeSources[i] : undefined;
+			const next = src instanceof VPath ? src : null;
+			if (next === hoverEdge) return next?.dispatch("pointermove", ev);
+			leaveEdge(ev);
+			hoverEdge = next;
+			next?.dispatch("pointerenter", ev);
+		};
+		const onHoverMove = (ev: PointerEvent): void => {
+			hoverEv = ev;
+			if (!hoverRaf) hoverRaf = requestAnimationFrame(hitEdge);
+		};
+		const onHoverLeave = (ev: PointerEvent): void => {
+			hoverEv = null;
+			leaveEdge(ev);
+		};
+		svg.addEventListener("pointermove", onHoverMove);
+		svg.addEventListener("pointerleave", onHoverLeave);
+		// For the e2e: Force's virtual edges (classes and path data), null when the SVG has them.
+		// For the e2e: what the hover hit-test finds at a client point.
+		(svg as unknown as { __hit: (cx: number, cy: number) => unknown }).__hit = (cx, cy) => {
+			const [gx, gy] = toGraphCoords(cx, cy);
+			const i = edgeLayer?.hit(gx, gy, 5 / view.k) ?? -1;
+			const src = i >= 0 ? strokeSources[i] : undefined;
+			return { i, virtual: src instanceof VPath, key: src instanceof VPath ? src.dataset["key"] : null, top: document.elementFromPoint(cx, cy)?.tagName ?? null };
+		};
+		(svg as unknown as { __edges: () => Array<{ cls: string; d: string | null; key: string }> | null }).__edges = () =>
+			virtualEdges() ? [...vEdges].map((p) => ({ cls: p.classList.value, d: p.d, key: p.dataset["key"] ?? "" })) : null;
 		edgeCanvas.addEventListener("webglcontextlost", contextLost);
 		if (edgeLayer) {
 			watchEdges();
@@ -3530,6 +3638,9 @@
 			viewWatch.disconnect();
 			themeWatch.disconnect();
 			edgeCanvas.removeEventListener("webglcontextlost", contextLost);
+			svg.removeEventListener("pointermove", onHoverMove);
+			svg.removeEventListener("pointerleave", onHoverLeave);
+			if (hoverRaf) cancelAnimationFrame(hoverRaf);
 			scheme?.removeEventListener("change", retheme);
 			edgeWatch = null;
 			if (edgeRaf) cancelAnimationFrame(edgeRaf);
@@ -3667,6 +3778,11 @@
 	}
 	svg:global(.gl-edges) :global(path.edge) {
 		pointer-events: stroke;
+	}
+	/* Virtual edges' looks are read off these: never painted, never hit. */
+	svg :global(path.probe) {
+		visibility: hidden;
+		pointer-events: none;
 	}
 	svg:global(.panning) {
 		cursor: grabbing;
