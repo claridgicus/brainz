@@ -27,6 +27,8 @@
 		type SimulationNodeDatum,
 	} from "d3-force";
 	import type { ConceptTypeEntry, Edge, GraphNode, GraphPayload } from "@brainz/contracts";
+	import { packInputs, transferables, unpackResult } from "$lib/bundle-wire";
+	import { EdgeLayer, type EdgeStroke } from "$lib/edge-gl";
 	import { memberLayout, type MemberLayoutInput, type MemberLayoutJob, type MemberLayoutReply, type StructureJob, type StructureReply, type BundleJob, type BundleReply } from "$lib/member-layout";
 	import { usePrefs } from "$lib/prefs";
 	import { untrack } from "svelte";
@@ -214,6 +216,18 @@
 	const LOD_THROTTLE_MS = 100;
 	/** Units a hidden fresh map mounts per frame (see mountAllowed). */
 	const MOUNT_FRESH_BUDGET = 180;
+	/**
+	 * Clustered layout: at most this many elements removed per LOD pass, the rest next
+	 * frame (a far jump swaps the overview's bubbles and edges for a cluster's nodes:
+	 * removing them all at once, and the style recalc after it, was a 60-150ms task).
+	 */
+	const REMOVE_PER_PASS = 100;
+	/** During a view animation, at most one LOD pass per this many ms (see scheduleLod). */
+	const LOD_ANIM_MS = 150;
+	/** In a zoom's motion, the screen-px units are rewritten only past this drift (see applyView). */
+	const MOTION_UNITS_DRIFT = Math.log(16);
+	/** Units a pass on a shown map mounts (less than a hidden fresh mount: a jump spreads its mount over more frames). */
+	const MOUNT_SHOWN_BUDGET = 90;
 	/** The longest a render waits for the worker's layout structure (see awaitStructure). */
 	const STRUCTURE_WAIT_MS = 3000;
 	/** The longest a bundle waits for the worker before it is routed here (see bundleLost). */
@@ -348,6 +362,16 @@
 		return !hot && !structureWaiting && !freshMount && !mountIncomplete && !bundlePending && routeQueue.size === 0;
 	}
 	/** Can reconcile create an element of this weight this pass? (Spends the budget.) */
+	/** Per LOD pass, elements it may still remove (see REMOVE_PER_PASS). */
+	let removeBudget = Infinity;
+	function removeAllowed(): boolean {
+		if (removeBudget <= 0) {
+			mountIncomplete = true;
+			return false;
+		}
+		removeBudget--;
+		return true;
+	}
 	function mountAllowed(weight: number): boolean {
 		if (mountBudget < weight) {
 			mountIncomplete = true;
@@ -592,8 +616,188 @@
 	const svgW = (): number => size.w || svg.clientWidth || 900;
 	const svgH = (): number => size.h || svg.clientHeight || 600;
 
+	// ------------------------------------------------------------ GPU edges
+	// The edges are drawn by a WebGL2 layer under the SVG (edge-gl.ts): the SVG keeps
+	// every edge path (hit-testing, tooltips, tests) but doesn't paint it, so a pan or
+	// zoom frame redraws one instanced draw call instead of repainting ~1k paths
+	// (decision-graph-60fps). The paths stay the source of truth: any change to them,
+	// their classes or the view's state classes re-reads them; their look is the
+	// computed CSS, so every edge rule (relation colours, hover, focus, radial) applies.
+	let edgeCanvas: HTMLCanvasElement;
+	/** Under the edge canvas: the backdrop and hulls the edges are drawn over (see the scaffolding). */
+	let underSvg: SVGSVGElement;
+	let underViewport: SVGGElement | null = null;
+	/** Per frame, the most time tessellating new edge paths (the rest go next frame). */
+	const EDGE_SYNC_MS = 6;
+	let edgeLayer: EdgeLayer | null = null;
+	let edgesDirty = true;
+	let edgeRaf = 0;
+	type EdgeStyle = { rgba: [number, number, number, number]; width: number; widthSw: number; round: boolean };
+	const strokeStyles = new Map<string, EdgeStyle | null>();
+	/** The theme the edge styles were read under (part of every style and width key). */
+	function themeKey(): string {
+		const root = document.documentElement;
+		const dark = typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches;
+		return `${root.getAttribute("data-theme") ?? ""}|${root.getAttribute("class") ?? ""}|${root.getAttribute("style") ?? ""}|${dark ? "dark" : "light"}`;
+	}
+	let edgeTheme = typeof document === "undefined" ? "" : themeKey();
+	/** Watches the edge paths and the view's classes (set up with the layer). */
+	let edgeWatch: MutationObserver | null = null;
+	const colours = new Map<string, [number, number, number, number] | null>();
+	let colourCtx: CanvasRenderingContext2D | null = null;
+	/** A CSS colour as sRGB 0..1 (any syntax the browser computes: rgb(), color(), oklch()…). */
+	function colourOf(css: string): [number, number, number, number] | null {
+		if (!css || css === "none" || css === "transparent") return null;
+		let c = colours.get(css);
+		if (c !== undefined) return c;
+		colourCtx ??= document.createElement("canvas").getContext("2d");
+		c = null;
+		if (colourCtx) {
+			colourCtx.fillStyle = "#000";
+			colourCtx.fillStyle = css;
+			const v = String(colourCtx.fillStyle);
+			const hex = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(v);
+			const rgba = /^rgba?\(([^)]+)\)$/.exec(v);
+			if (hex) c = [parseInt(hex[1]!, 16) / 255, parseInt(hex[2]!, 16) / 255, parseInt(hex[3]!, 16) / 255, 1];
+			else if (rgba) {
+				const [r, g, b, a = "1"] = rgba[1]!.split(/[\s,/]+/).filter(Boolean);
+				c = [Number(r) / 255, Number(g) / 255, Number(b) / 255, Number(a)];
+			}
+		}
+		colours.set(css, c);
+		return c;
+	}
+	/** Per width key (classes + the path's own stroke-width): its width as `width + widthSw × sw`. */
+	const strokeWidths = new Map<string, { width: number; widthSw: number }>();
+	/**
+	 * The edge paths as strokes, their look from their computed style, cached per
+	 * class/state key. Widths are linear in the view's --sw (1/k: `calc(var(--sw) * c)`, or
+	 * fixed), so a new width key's width is read at two --sw values once and drawn as
+	 * `width + widthSw × sw`: the zoom is a shader uniform, never a re-read of every path.
+	 * New keys are read in batches (all reads, then one --sw write per new width key, the
+	 * second reads, then the writes undone), so a sync costs two style recalcs, not two a key.
+	 */
+	function syncEdges(): void {
+		// The theme leads every key: a light/dark switch reads every look afresh.
+		const svgClass = `${edgeTheme}|${svg.getAttribute("class") ?? ""}`;
+		const els: SVGPathElement[] = [];
+		const keys: string[] = [];
+		const newKeys = new Map<string, SVGPathElement>();
+		for (const g of [edgesG, tiesG]) {
+			for (const el of g.children) {
+				if (el.tagName !== "path") continue;
+				const key = `${svgClass}|${el.getAttribute("class")}|${el.getAttribute("style") ?? ""}`;
+				els.push(el as SVGPathElement);
+				keys.push(key);
+				if (!strokeStyles.has(key) && !newKeys.has(key)) newKeys.set(key, el as SVGPathElement);
+			}
+		}
+		if (newKeys.size) {
+			if (strokeStyles.size + newKeys.size > 4000) {
+				strokeStyles.clear();
+				strokeWidths.clear();
+			}
+			const sw1 = parseFloat(viewport.style.getPropertyValue("--sw")) || 1 / view.k;
+			const sw2 = sw1 * 2 + 1;
+			// 1. Reads: colour, opacity, cap and the width at today's --sw (one style recalc).
+			const read: Array<{ key: string; el: SVGPathElement; wkey: string; w1: number; st: Omit<EdgeStyle, "width" | "widthSw"> | null }> = [];
+			for (const [key, el] of newKeys) {
+				const cs = getComputedStyle(el);
+				const col = cs.display === "none" ? null : colourOf(cs.stroke);
+				const wkey = `${svgClass}|${el.getAttribute("class")}|${el.style.strokeWidth}`;
+				read.push({ key, el, wkey, w1: parseFloat(cs.strokeWidth) || 0, st: col ? { rgba: [col[0], col[1], col[2], col[3] * Number(cs.opacity) * Number(cs.strokeOpacity)], round: cs.strokeLinecap === "round" } : null });
+			}
+			// 2. A width key not seen yet: its width at a second --sw (one write each, one recalc).
+			const probes = new Map<string, { el: SVGPathElement; w1: number; own: string }>();
+			for (const r of read) {
+				if (r.st && !strokeWidths.has(r.wkey) && !probes.has(r.wkey)) probes.set(r.wkey, { el: r.el, w1: r.w1, own: r.el.style.getPropertyValue("--sw") });
+			}
+			if (probes.size) {
+				for (const p of probes.values()) p.el.style.setProperty("--sw", `${sw2}px`);
+				for (const [wkey, p] of probes) {
+					const w2 = parseFloat(getComputedStyle(p.el).strokeWidth) || 0;
+					const widthSw = (w2 - p.w1) / (sw2 - sw1);
+					strokeWidths.set(wkey, { width: p.w1 - widthSw * sw1, widthSw });
+				}
+				for (const p of probes.values()) {
+					if (p.own) p.el.style.setProperty("--sw", p.own);
+					else p.el.style.removeProperty("--sw");
+				}
+				// The probe's own style writes aren't changes to redraw for (this sync reads everything).
+				edgeWatch?.takeRecords();
+			}
+			for (const r of read) {
+				const w = r.st ? strokeWidths.get(r.wkey) : undefined;
+				strokeStyles.set(r.key, r.st && w ? { ...r.st, ...w } : null);
+			}
+		}
+		const strokes: EdgeStroke[] = [];
+		for (let i = 0; i < els.length; i++) {
+			const st = strokeStyles.get(keys[i]!);
+			const d = st ? els[i]!.getAttribute("d") : null;
+			if (d && st && st.rgba[3] > 0.003 && (st.width > 0 || st.widthSw > 0)) strokes.push({ d, rgba: st.rgba, width: st.width, widthSw: st.widthSw, round: st.round });
+		}
+		// New paths past the frame's budget are tessellated next frame (a switch: ~1k at once).
+		if (!edgeLayer!.setStrokes(strokes, EDGE_SYNC_MS)) scheduleEdges(true);
+		svg.dataset["glEdges"] = String(strokes.length);
+		// For the e2e: the theme these colours were read under.
+		svg.dataset["glTheme"] = edgeTheme;
+		svg.dataset["glSegments"] = String(edgeLayer!.segments);
+	}
+	function edgesFrame(): void {
+		edgeRaf = 0;
+		if (!edgeLayer || radial) return;
+		// Hidden with the map (a fresh mount), shown with it: before any draw below.
+		edgeCanvas.style.visibility = viewport.style.visibility;
+		// An LOD pass just ran in this frame (it is the frame's heavy task): re-read the paths
+		// in the next one, so the two never add up to one long task. The draw still goes now.
+		if (edgesDirty && performance.now() - lodRanAt < 8) {
+			edgeLayer.draw(view, svgW(), svgH(), Math.min(2, window.devicePixelRatio || 1));
+			edgeRaf = requestAnimationFrame(edgesFrame);
+			return;
+		}
+		// A hidden map (mounting over several frames, its routes landing) isn't drawn: only
+		// its new paths are tessellated, within the frame budget, and it syncs once it shows.
+		if (edgesDirty && viewport.style.visibility === "hidden") {
+			const ds: string[] = [];
+			for (const g of [edgesG, tiesG]) for (const el of g.children) { const d = el.getAttribute("d"); if (d) ds.push(d); }
+			if (!edgeLayer.warm(ds, EDGE_SYNC_MS)) scheduleEdges(true);
+			return;
+		}
+		edgeLayer.draw(view, svgW(), svgH(), Math.min(2, window.devicePixelRatio || 1));
+		// Re-read the paths just after this frame has rendered: its styles are then computed,
+		// so reading new keys' looks forces no recalc (in the frame, after a mount or a route
+		// landing, it forced one of the whole new map: a layout switch's long task).
+		if (edgesDirty && !edgeSyncTimer) {
+			edgeSyncTimer = setTimeout(() => {
+				edgeSyncTimer = null;
+				if (!edgeLayer || radial || !edgesDirty) return;
+				// Routes still landing over frames (a layout switch, a re-bundle): the layer keeps
+				// drawing the last ones and re-reads once they are all in, not after every frame
+				// of them (a re-read and upload per frame pushed those frames to 50ms).
+				if (routeQueue.size) return;
+				edgesDirty = false;
+				syncEdges();
+				edgeLayer.draw(view, svgW(), svgH(), Math.min(2, window.devicePixelRatio || 1));
+			}, 0);
+		}
+	}
+	let edgeSyncTimer: ReturnType<typeof setTimeout> | null = null;
+	/** Redraw the GPU edges next frame; `dirty` re-reads the paths first. */
+	function scheduleEdges(dirty: boolean): void {
+		if (dirty) edgesDirty = true;
+		if (edgeLayer && !edgeRaf) edgeRaf = requestAnimationFrame(edgesFrame);
+	}
+
 	function applyView(): void {
 		viewport.setAttribute("transform", `translate(${view.x},${view.y}) scale(${view.k})`);
+		// In motion, the screen-px units follow only a 16x drift (see scheduleScreenUnits).
+		if (unitsK > 0 && Math.abs(Math.log(view.k / unitsK)) > MOTION_UNITS_DRIFT) {
+			applyScreenUnits();
+			if (radial) radialScreenUnits(true);
+		}
+		underViewport?.setAttribute("transform", `translate(${view.x},${view.y}) scale(${view.k})`);
+		scheduleEdges(false);
 		svg.classList.toggle("labels-hidden", view.k < 0.45);
 		scheduleLod();
 	}
@@ -623,6 +827,17 @@
 		const wait = Math.max(0, lastLod + throttle - now, wheelUntil - now);
 		lodTimer = setTimeout(() => {
 			lodTimer = null;
+			// A view animation (a jump, a centring) runs at most one pass per LOD_ANIM_MS: the
+			// clicked or searched cluster opens during the glide (as fast as before), but its
+			// render sets don't re-aggregate the vault's edges every 100ms (a far jump's long
+			// tasks). A pass held back waits (it is never dropped).
+			if (animating && performance.now() - lastLod < LOD_ANIM_MS) {
+				lodTimer = setTimeout(() => {
+					lodTimer = null;
+					scheduleLod();
+				}, 50);
+				return;
+			}
 			// The wheel moved again while waiting: wait for it to settle.
 			if (performance.now() < wheelUntil) return scheduleLod();
 			if (lodRaf) cancelAnimationFrame(lodRaf);
@@ -635,8 +850,8 @@
 	}
 	/** A LOD pass in the next frame (a hidden fresh mount continuing), sharing the throttle's handle. */
 	function lodNextFrame(): void {
-		// Mid wheel-zoom: wait for the gesture to pause, like every other pass.
-		if (performance.now() < wheelUntil) return scheduleLod();
+		// Mid wheel-zoom, or a view animation's pass too soon: wait, like every other pass.
+		if ((animating && performance.now() - lastLod < LOD_ANIM_MS) || performance.now() < wheelUntil) return scheduleLod();
 		if (lodRaf) return;
 		lodRaf = requestAnimationFrame(() => {
 			lodRaf = 0;
@@ -808,6 +1023,9 @@
 			freshMount = mode === "tree" && layoutChanged;
 			firstBundle = freshMount && !radial;
 		} else if (freshMount && mode !== "tree") freshMount = firstBundle = false;
+		// Not yet built: a pan waiting for this render goes once it is (below, or on settle).
+		const held = pendingCenter;
+		pendingCenter = null;
 		if (!freshMount) reveal();
 		else {
 			viewport.style.visibility = "hidden";
@@ -824,6 +1042,8 @@
 		// first mount are two tasks, not one (a layout switch was one ~55ms task here).
 		if (freshMount) lodNextFrame();
 		else lodPass();
+		pendingCenter ??= held;
+		if (pendingCenter !== null && !freshMount && !treeSettling && fitted) consumeCenter();
 		prewarmOtherLayout();
 	}
 
@@ -885,6 +1105,8 @@
 	}
 
 	function clearDom(): void {
+		// A new map's ring room: --r1s is worked out afresh.
+		r1sK = 0;
 		posVersion++;
 		routeQueue = new Map();
 		bundlePending = null;
@@ -1312,13 +1534,20 @@
 		backG.dataset["rings"] = String(rl.ringRadii.length - 1);
 	}
 
+	/** The zoom --r1s was last written for. */
+	let r1sK = 0;
 	/** Radial chrome sized in screen px: the vault tile and sector labels hold their size as you zoom out. */
-	function radialScreenUnits(): void {
+	function radialScreenUnits(now = false): void {
 		if (!vaultEl) return;
 		vaultEl.setAttribute("transform", `scale(${Math.max(1, 1 / view.k)})`);
-		// Domain marks keep a readable screen size far out, as far as ring 1 has room.
-		const room = rl ? (rl.ringArc[1] ?? 0) * 0.42 / 14 : 1;
-		viewport.style.setProperty("--r1s", String(Math.max(1, Math.min(RING1_MIN_PX / (14 * view.k), room))));
+		// Domain marks keep a readable screen size far out, as far as ring 1 has room. Like
+		// --sw, a write restyles the whole graph: written in its own frame at rest (see
+		// scheduleScreenUnits), or here when that frame asks (`now`) or on a first build.
+		if (r1sK !== view.k && (now || r1sK === 0)) {
+			r1sK = view.k;
+			const room = rl ? (rl.ringArc[1] ?? 0) * 0.42 / 14 : 1;
+			viewport.style.setProperty("--r1s", String(Math.max(1, Math.min(RING1_MIN_PX / (14 * view.k), room))));
+		}
 		for (const l of sectorLabels) l.el.style.display = l.arc * view.k >= l.w * 0.8 ? "" : "none";
 		for (const r of ringEls) r.el.classList.toggle("solid", r.r * view.k > RING_DASH_MAX_PX);
 	}
@@ -1376,6 +1605,12 @@
 	let memberWorker: Worker | null | undefined;
 	/** The worker for structure and first-bundle jobs (see startMemberWorker). */
 	let fastWorker: Worker | null = null;
+	/**
+	 * A third worker for the clusters the user is waiting on (askNow): right after a load the
+	 * fast worker is still busy with the layouts' structure and bundles, and a jump queued
+	 * behind them expanded 2-3x later than one laid out inline. Falls back to the fast one.
+	 */
+	let urgentWorker: Worker | null = null;
 	/** The layout generation the worker's jobs belong to (bumped whenever `local` is cleared). */
 	let memberGen = 0;
 	/** The generation whose jobs are queued. */
@@ -1385,13 +1620,24 @@
 	const memberAsked = new Map<string, number>();
 	/** Each cluster's internal edges, from the current generation's queueing pass. */
 	let memberEdges = new Map<string, Edge[]>();
+	/** The member-layout generation memberEdges was built for. */
+	let memberEdgesGen = -1;
+	/** A cluster's internal edges for a layout job: the cached list if it is this generation's, else the graph's (read whole). */
+	function memberEdgesOf(cid: string): readonly Edge[] | undefined {
+		return memberEdgesGen === memberGen ? (memberEdges.get(cid) ?? []) : undefined;
+	}
 	/** Per structure kind: the graph the worker was last asked about, and that job's number. */
 	const structureFor: Record<"radial" | "clusters", GraphPayload | null> = { radial: null, clusters: null };
 	const structureSeq: Record<"radial" | "clusters", number> = { radial: 0, clusters: 0 };
+	/** The wedge skeleton the last Radial structure job was asked for. */
+	let structureSkeleton = -1;
 	let structureNext = 0;
 	/** Ask the worker for one kind of structure for the current graph (once); false if it can't take it. */
 	function askStructure(want: "radial" | "clusters", skeleton: number): boolean {
-		if (structureFor[want] === graph) return true;
+		// Asked already for this graph, and (Radial) for this skeleton: a wedge budget that
+		// changed since the idle prewarm asked needs its own reply, or the render waiting for
+		// it would sit hidden until STRUCTURE_WAIT_MS.
+		if (structureFor[want] === graph && (want !== "radial" || structureSkeleton === skeleton)) return true;
 		if (!startMemberWorker() || !memberWorker) return false;
 		const worker = fastWorker ?? memberWorker;
 		const job: StructureJob = { structure: ++structureNext, want, nodes: graph.nodes, edges: graph.edges, wedgeMax: WEDGE_MAX, skeleton };
@@ -1407,9 +1653,36 @@
 		}
 		structureFor[want] = graph;
 		structureSeq[want] = job.structure;
+		if (want === "radial") structureSkeleton = skeleton;
+		return true;
+	}
+	/** Is this the cluster of the selected, centred or about-to-be-centred concept? */
+	function targetedCluster(cid: string): boolean {
+		for (const id of [selectedId, centerHold, pendingCenter]) if (id && index.clusterOf.get(id) === cid) return true;
+		return false;
+	}
+	/** Clusters whose members posOf placed at the centre while the worker lays them out. */
+	const provisional = new Set<string>();
+	/** Clusters asked of the fast worker ahead of the queue (see askNow), per generation. */
+	const memberUrgent = new Set<string>();
+	/** Ask the fast worker to lay this cluster out next; false when there is none (lay it out here). */
+	function askNow(cid: string): boolean {
+		const worker = urgentWorker ?? fastWorker;
+		if (!worker || !index.clusters.has(cid)) return false;
+		if (memberUrgent.has(cid)) return true;
+		memberUrgent.add(cid);
+		memberAsked.set(cid, anchorsVersion);
+		try {
+			worker.postMessage({ gen: memberGen, cid, input: memberInput(cid, memberEdgesOf(cid)) } satisfies MemberLayoutJob);
+		} catch {
+			memberUrgent.delete(cid);
+			return false;
+		}
 		return true;
 	}
 	function clearLocal(): void {
+		memberUrgent.clear();
+		provisional.clear();
 		local.clear();
 		memberGen++;
 		memberAsked.clear();
@@ -1425,9 +1698,10 @@
 			if (memberWorker) {
 				memberWorker.onmessage = (ev: MessageEvent<MemberLayoutReply | StructureReply | BundleReply>) => {
 					if ("bundle" in ev.data) {
-						const { bundle, res } = ev.data;
+						const { bundle, wire } = ev.data;
 						const p = bundlePending;
 						if (!p || p.token !== bundle) return;
+						const res = unpackResult(wire);
 						bundlePending = null;
 						if (bundleTimer) clearTimeout(bundleTimer);
 						bundleTimer = null;
@@ -1472,14 +1746,27 @@
 					if (memberAsked.get(r.cid) !== anchorsVersion) {
 						if (!index.clusters.has(r.cid)) return;
 						memberAsked.set(r.cid, anchorsVersion);
-						memberWorker?.postMessage({ gen: memberGen, cid: r.cid, input: memberInput(r.cid, memberEdges.get(r.cid) ?? []) } satisfies MemberLayoutJob);
+						// One the user is waiting on goes back to the front of the queue.
+						(memberUrgent.has(r.cid) ? (urgentWorker ?? fastWorker ?? memberWorker) : memberWorker)?.postMessage({ gen: memberGen, cid: r.cid, input: memberInput(r.cid, memberEdgesOf(r.cid)) } satisfies MemberLayoutJob);
 						return;
 					}
 					local.set(r.cid, toPositions(r));
+					// Its members were at the centre meanwhile: positions moved (bundles, backbone), and
+					// a view held on one of them goes to where it really is.
+					if (provisional.delete(r.cid)) {
+						posVersion++;
+						if (centerHold !== null && index.clusterOf.get(centerHold) === r.cid) centreOn(centerHold);
+					}
 					// For the e2e: member layouts the worker delivered.
 					svg.dataset["workerLayouts"] = String(Number(svg.dataset["workerLayouts"] ?? 0) + 1);
-					// A cluster the LOD pass deferred for want of its layout can open now.
-					if (mode === "tree") scheduleLod();
+					// A cluster the LOD pass deferred for want of its layout can open now; one the user
+					// is waiting on (a jump, a click-open) in the very next frame, mid-glide or not.
+					if (mode === "tree") {
+						if (memberUrgent.delete(r.cid)) {
+							lastLod = -Infinity;
+							lodNextFrame();
+						} else scheduleLod();
+					}
 				};
 				memberWorker.onerror = () => {
 					memberWorker?.terminate();
@@ -1493,6 +1780,15 @@
 					fastWorker.onerror = () => {
 						fastWorker?.terminate();
 						fastWorker = null;
+						// Clusters it was laying out ahead of the queue: laid out here from now on, and
+						// whatever was routed against their provisional centres is stale.
+						if (memberUrgent.size || provisional.size) {
+							memberUrgent.clear();
+							provisional.clear();
+							posVersion++;
+							if (centerHold !== null) centreOn(centerHold);
+							scheduleLod();
+						}
 						bundleLost();
 						// A render waiting on its structure: build it here instead.
 						if (structureWaiting) {
@@ -1503,6 +1799,21 @@
 					};
 				} catch {
 					fastWorker = null;
+				}
+				try {
+					urgentWorker = new Worker(new URL("../member-layout.worker.ts", import.meta.url), { type: "module" });
+					urgentWorker.onmessage = memberWorker.onmessage;
+					urgentWorker.onerror = () => {
+						urgentWorker?.terminate();
+						urgentWorker = null;
+						// Its clusters go to the fast worker (or here) when next asked.
+						memberUrgent.clear();
+						provisional.clear();
+						posVersion++;
+						scheduleLod();
+					};
+				} catch {
+					urgentWorker = null;
 				}
 			}
 		}
@@ -1523,6 +1834,7 @@
 			// Each cluster's internal edges, in one pass (in graph order, as the layout reads them).
 			// Kept for re-asks after an anchor moves (no full edge scan per reply).
 			const edgesOf = (memberEdges = new Map<string, Edge[]>());
+			memberEdgesGen = gen;
 			for (const e of graph.edges) {
 				const ca = index.clusterOf.get(e.from);
 				if (!ca || ca !== index.clusterOf.get(e.to)) continue;
@@ -1558,6 +1870,15 @@
 		const cid = index.clusterOf.get(id);
 		const u = cid ? units.get(cid) : undefined;
 		if (!cid || !u) return null;
+		// A cluster not laid out yet is laid out by a worker, not here (one big cluster was a
+		// 60-110ms task on a 4-core box): until it lands its members sit at the cluster's
+		// centre, and the reply moves them (and re-centres a view held on one).
+		// Only a cluster the user is going to (a jump, a click-open, the selection's) jumps the
+		// queue; any other (an off-screen edge end, a neighbour) waits for its queued reply.
+		if (!local.has(cid) && u.size > 1 && (targetedCluster(cid) || manualOpen.has(cid) ? askNow(cid) : memberWorker !== null && memberWorker !== undefined && memberAsked.has(cid))) {
+			provisional.add(cid);
+			return { x: u.x ?? 0, y: u.y ?? 0 };
+		}
 		const p = ensureLocal(cid).get(id);
 		return p ? { x: (u.x ?? 0) + p.x, y: (u.y ?? 0) + p.y } : null;
 	}
@@ -1576,12 +1897,56 @@
 	 *  - Edges map their endpoints to whatever represents them (node, bubble or
 	 *    an off-screen ghost) and aggregate duplicates with a weight.
 	 */
+	/** Per edge list: each edge's key as a bubble-to-bubble aggregate of its two clusters ("" if none). */
+	let pairKeyCache: { list: readonly Edge[]; index: unknown; keys: string[] } | null = null;
+	function bubblePairKeys(list: readonly Edge[]): string[] {
+		if (pairKeyCache?.list === list && pairKeyCache.index === index) return pairKeyCache.keys;
+		const keys = list.map((e) => {
+			const a = index.clusterOf.get(e.from);
+			const b = index.clusterOf.get(e.to);
+			if (!a || !b || a === b) return "";
+			const ka = `bubble:${a}`;
+			const kb = `bubble:${b}`;
+			return ka < kb ? `~${ka}|${kb}` : `~${kb}|${ka}`;
+		});
+		pairKeyCache = { list, index, keys };
+		return keys;
+	}
+	/**
+	 * One LOD pass. The edge layer's observer is off while it runs: a pass that swaps the
+	 * render set removes and adds hundreds of paths, one mutation record each (garbage, and
+	 * a far jump's long task); the pass marks the edges dirty once instead.
+	 */
+	/** When the last LOD pass ended (see edgesFrame). */
+	let lodRanAt = -Infinity;
 	function lodPass(): void {
+		// The exact screen-px units once a zoom has come to rest, in a frame of their own.
+		if (viewport && !inMotion()) scheduleScreenUnits();
+		if (!edgeWatch) return lodPassBody();
+		edgeWatch.disconnect();
+		try {
+			lodPassBody();
+		} finally {
+			lodRanAt = performance.now();
+			watchEdges();
+			scheduleEdges(true);
+		}
+	}
+	/** Watch the edge paths and the view's classes for changes the GPU layer must re-read. */
+	function watchEdges(): void {
+		if (!edgeWatch) return;
+		edgeWatch.observe(edgesG, { childList: true, subtree: true, attributes: true, attributeFilter: ["d", "class", "style"] });
+		edgeWatch.observe(tiesG, { childList: true, subtree: true, attributes: true, attributeFilter: ["d", "class", "style"] });
+		// The view's state classes (hovering, focusing, radial) restyle every edge.
+		edgeWatch.observe(svg, { attributes: true, attributeFilter: ["class"] });
+	}
+	function lodPassBody(): void {
 		// The force map is still settling (hidden): the pass after it settles mounts it.
 		if (!nodesG || treeSettling) return;
 		// The clustered layout is budgeted: a pass that would mount more goes on next frame
 		// (a flat vault, at most FLAT_MAX_NODES concepts, mounts in one pass as before).
-		mountBudget = mode === "tree" ? MOUNT_FRESH_BUDGET : Infinity;
+		mountBudget = mode !== "tree" ? Infinity : freshMount ? MOUNT_FRESH_BUDGET : MOUNT_SHOWN_BUDGET;
+		removeBudget = mode === "tree" ? REMOVE_PER_PASS : Infinity;
 		mountIncomplete = false;
 		const t0 = performance.now();
 		const width = svgW();
@@ -1654,16 +2019,16 @@
 				expandPolicy,
 				radial ? { minAutoK: RADIAL_MIN_AUTO_K, expandPx: RADIAL_EXPAND_PX, collapsePx: RADIAL_COLLAPSE_PX } : undefined,
 			).filter((c) => {
-				if (local.has(c.id)) return true;
+				// Radial wedges have fixed positions: nothing to lay out or wait for.
+				if (radial || local.has(c.id)) return true;
 				// Queued in the worker: a cluster that only opens because it scrolled or zoomed into
 				// view waits for its reply (the reply schedules a pass; one big cluster's run was
-				// 50-100ms on a 4-core box). One the user targeted (clicked open, or holding the
-				// selected or centred concept) is laid out here now, as before.
-				const targeted =
-					manualOpen.has(c.id) ||
-					(selectedId !== null && selectedId !== undefined && index.clusterOf.get(selectedId) === c.id) ||
-					(centerHold !== null && index.clusterOf.get(centerHold) === c.id);
+				// 50-160ms on a 4-core box). One the user targeted (clicked open, or holding the
+				// selected or centred concept) jumps the queue: the fast worker lays it out next,
+				// and it opens when that lands (a frame or two). Without a worker, here, as before.
+				const targeted = manualOpen.has(c.id) || targetedCluster(c.id);
 				if (memberWorker && memberAsked.has(c.id) && !targeted) return false;
+				if (targeted && askNow(c.id)) return false;
 				if (performance.now() - t0 < LOCAL_MS_PER_PASS) return true;
 				deferred = true;
 				return false;
@@ -1754,15 +2119,25 @@
 		}
 
 		// --- edges: endpoints → representative, aggregated by rep pair.
+		// Per pass, each concept's representative is worked out once, and a bubble is one
+		// object (the aggregation below asks for both ends of every vault edge: at 5k
+		// that was ~20k fresh objects a pass, and a far jump's long task).
+		const reps = new Map<string, EndRef | null>();
+		const bubbleRefs = new Map<string, EndRef>();
 		const repOf = (id: string): EndRef | null => {
-			if (nodes.has(id)) return { kind: "node", id };
-			if (mode === "tree") {
-				const cid = index.clusterOf.get(id)!;
-				// Folded into a "+N" bubble, or inside a collapsed cluster's bubble.
-				if (residual.has(id) || (!nextExpanded.has(cid) && bubbles.has(cid))) return { kind: "bubble", id: cid };
+			let r = reps.get(id);
+			if (r !== undefined) return r;
+			const cid = mode === "tree" && !nodes.has(id) ? index.clusterOf.get(id)! : null;
+			if (nodes.has(id)) r = { kind: "node", id };
+			// Folded into a "+N" bubble, or inside a collapsed cluster's bubble.
+			else if (cid !== null && (residual.has(id) || (!nextExpanded.has(cid) && bubbles.has(cid)))) {
+				r = bubbleRefs.get(cid);
+				if (!r) bubbleRefs.set(cid, (r = { kind: "bubble", id: cid }));
 			}
-			// Off-screen (known position) — unless the type LOD hides it outright.
-			return eligible.has(id) ? { kind: "ghost", id } : null;
+			// Off-screen (known position), unless the type LOD hides it outright.
+			else r = eligible.has(id) ? { kind: "ghost", id } : null;
+			reps.set(id, r);
+			return r;
 		};
 		const endPos = (r: EndRef): P | null => (r.kind === "bubble" ? bubbles.get(r.id) ?? null : posOf(r.id));
 		// Map every edge to its endpoints' representatives and aggregate — only
@@ -1772,7 +2147,10 @@
 		if (sig !== edgeCache.sig) {
 			const all = new Map<string, RenderEdge>();
 			const relCounts = new Map<string, Map<string, number>>();
-			for (const e of mode === "tree" ? clusterableEdges : eligibleEdges) {
+			const list = mode === "tree" ? clusterableEdges : eligibleEdges;
+			const pairs = mode === "tree" ? bubblePairKeys(list) : null;
+			for (let i = 0; i < list.length; i++) {
+				const e = list[i]!;
 				const a = repOf(e.from);
 				const b = repOf(e.to);
 				if (!a || !b) continue;
@@ -1783,9 +2161,13 @@
 					const key = `${e.from}|${e.relation}|${e.to}`;
 					all.set(key, { key, a, b, weight: 1, relation: e.relation, rel: e.relation, from: e.from, to: e.to });
 				} else {
-					const ka = `${a.kind}:${a.id}`;
-					const kb = `${b.kind}:${b.id}`;
-					const key = ka < kb ? `~${ka}|${kb}` : `~${kb}|${ka}`;
+					// Two collapsed clusters (the overview's usual case): the pair's key, made once per edge list.
+					let key = a.kind === "bubble" && b.kind === "bubble" && pairs ? pairs[i]! : "";
+					if (!key) {
+						const ka = `${a.kind}:${a.id}`;
+						const kb = `${b.kind}:${b.id}`;
+						key = ka < kb ? `~${ka}|${kb}` : `~${kb}|${ka}`;
+					}
 					const agg = all.get(key);
 					if (agg) agg.weight++;
 					else all.set(key, { key, a, b, weight: 1, relation: null, rel: e.relation, from: e.from, to: e.to });
@@ -1853,6 +2235,15 @@
 		svg.dataset["mode"] = mode;
 		svg.dataset["layout"] = radial ? "radial" : "force";
 		svg.classList.toggle("radial", radial);
+		// The GPU edge layer draws the force layout's edges (~1k bundled paths: its pans and
+		// zooms were the SVG repaint cost); Radial's ~250 chords paint in the SVG as before
+		// (a third full-screen layer cost more than it saved there: 50ms pan frames).
+		const gl = edgeLayer !== null && !radial;
+		if (svg.classList.contains("gl-edges") !== gl) {
+			svg.classList.toggle("gl-edges", gl);
+			edgeCanvas.style.display = gl ? "" : "none";
+			if (gl) scheduleEdges(true);
+		}
 		if (radial) radialScreenUnits();
 		svg.dataset["rendered"] = String(nodeEls.size);
 		svg.dataset["bubbles"] = String(bubbleEls.size);
@@ -1906,7 +2297,7 @@
 		let changed = false;
 		// nodes
 		for (const [id, el] of nodeEls) {
-			if (!nodes.has(id)) {
+			if (!nodes.has(id) && removeAllowed()) {
 				el.remove();
 				nodeEls.delete(id);
 				changed = true;
@@ -1926,7 +2317,7 @@
 		// bubbles
 		for (const [cid, el] of bubbleEls) {
 			const b = bubbles.get(cid);
-			if (!b || b.residual !== el.classList.contains("residual")) {
+			if ((!b || b.residual !== el.classList.contains("residual")) && removeAllowed()) {
 				el.remove();
 				bubbleEls.delete(cid);
 				changed = true;
@@ -1970,6 +2361,7 @@
 		for (const [key, entry] of edgeEls) {
 			const next = edges.get(key);
 			if (!next) {
+				if (!removeAllowed()) continue;
 				entry.el.remove();
 				entry.label?.remove();
 				edgeEls.delete(key);
@@ -2038,6 +2430,9 @@
 		circle.style.fill = colorForType(n.type, colors);
 
 		const label = document.createElementNS(SVG_NS, "text");
+		// Its own class: the view's state rules (labels-hidden, hovering, focusing) then restyle
+		// node labels only, not every text in the graph (weight, bubble and sector labels).
+		label.classList.add("lbl");
 		label.textContent = truncateLabel(n.title);
 		const t = radial ? rl?.angle.get(id) : undefined;
 		if (t !== undefined) {
@@ -2200,19 +2595,32 @@
 	 * still moving (or a node is being dragged) and are re-routed as bundles once
 	 * it settles — bundling runs only when the render set or layout changed.
 	 */
+	/**
+	 * Write an attribute / a style property only when it changes: every write is a
+	 * style + layout invalidation even with the same value, and draw() runs per frame over
+	 * every bubble, node and edge (a far jump's long tasks were partly ~1k such no-op writes).
+	 */
+	function setAttr(el: Element, name: string, value: string): void {
+		if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+	}
+	function setStyle(el: SVGElement, prop: string, value: string): void {
+		if (el.style.getPropertyValue(prop) === value) return;
+		if (value) el.style.setProperty(prop, value);
+		else el.style.removeProperty(prop);
+	}
 	function draw(): void {
 		routeBudget = ROUTES_PER_FRAME;
 		for (const [id, g] of nodeEls) {
 			const p = posOf(id);
-			if (p) g.setAttribute("transform", `translate(${p.x},${p.y})`);
+			if (p) setAttr(g, "transform", `translate(${p.x},${p.y})`);
 		}
 		for (const [cid, g] of bubbleEls) {
 			const b = rBubbles.get(cid);
-			if (b) g.setAttribute("transform", `translate(${b.x},${b.y})`);
+			if (b) setAttr(g, "transform", `translate(${b.x},${b.y})`);
 		}
 		for (const [cid, g] of hullEls) {
 			const u = units.get(cid);
-			if (u) g.setAttribute("transform", `translate(${u.x ?? 0},${u.y ?? 0})`);
+			if (u) setAttr(g, "transform", `translate(${u.x ?? 0},${u.y ?? 0})`);
 		}
 		if (radial) {
 			drawRadialEdges();
@@ -2281,13 +2689,12 @@
 			for (const inp of inputs) {
 				const entry = edgeEls.get(inp.key)!;
 				if (!entry) continue;
-				entry.el.setAttribute("d", straightPath(inp.a, inp.b, !hot && inp.arrow ? 6 / view.k : 0));
-				if (inp.strands > 1) entry.el.style.strokeWidth = `calc(var(--sw, 1px) * ${1 + Math.log2(inp.strands)})`;
-				else entry.el.style.removeProperty("stroke-width");
+				setAttr(entry.el, "d", straightPath(inp.a, inp.b, !hot && inp.arrow ? 6 / view.k : 0));
+				setStyle(entry.el, "stroke-width", inp.strands > 1 ? `calc(var(--sw, 1px) * ${1 + Math.log2(inp.strands)})` : "");
 				if (entry.label) {
-					entry.label.style.display = entry.edge.weight >= 2 ? "" : "none";
-					entry.label.setAttribute("x", String((inp.a.x + inp.b.x) / 2));
-					entry.label.setAttribute("y", String((inp.a.y + inp.b.y) / 2));
+					setStyle(entry.label, "display", entry.edge.weight >= 2 ? "" : "none");
+					setAttr(entry.label, "x", String((inp.a.x + inp.b.x) / 2));
+					setAttr(entry.label, "y", String((inp.a.y + inp.b.y) / 2));
 				}
 			}
 			svg.dataset["bundles"] = "0";
@@ -2304,7 +2711,8 @@
 		if (!bundleHere && startMemberWorker() && memberWorker) {
 			const token = `${cacheKey}#${view.k}#${edgeEls.size}`;
 			try {
-				(fastWorker ?? memberWorker).postMessage({ bundle: token, inputs, opts } satisfies BundleJob);
+				const wire = packInputs(inputs);
+				(fastWorker ?? memberWorker).postMessage({ bundle: token, wire, opts } satisfies BundleJob, transferables(wire));
 				bundlePending = { token, whole, cacheKey, t0 };
 				bundleDirty = false;
 				if (bundleTimer) clearTimeout(bundleTimer);
@@ -2428,13 +2836,13 @@
 			routeBudget--;
 			entry.el.setAttribute("d", d);
 		}
-		entry.el.style.removeProperty("stroke-width");
+		setStyle(entry.el, "stroke-width", "");
 		if (entry.label) {
 			// Edges riding a backbone trunk are counted on the trunk instead.
-			entry.label.style.display = m && entry.edge.weight >= 2 ? "" : "none";
+			setStyle(entry.label, "display", m && entry.edge.weight >= 2 ? "" : "none");
 			if (m) {
-				entry.label.setAttribute("x", String(m.x));
-				entry.label.setAttribute("y", String(m.y));
+				setAttr(entry.label, "x", String(m.x));
+				setAttr(entry.label, "y", String(m.y));
 			}
 		}
 	}
@@ -2442,6 +2850,41 @@
 	/** Screen-px sizing for strokes + weight labels at the current zoom. */
 	function setScreenUnits(): void {
 		bundleK = view.k;
+		scheduleScreenUnits();
+	}
+	/** The zoom the screen-px units (--sw, the weight labels' font size) were last written for. */
+	let unitsK = 0;
+	/** A zoom animation or wheel gesture is under way. */
+	function inMotion(): boolean {
+		return animating || performance.now() < wheelUntil;
+	}
+	let unitsRaf = 0;
+	/**
+	 * Write the screen-px units for the current zoom (--sw, the weight labels' font size,
+	 * Radial's --r1s). They are inherited by every element of the graph, so each write
+	 * restyles all of them (~2.9k elements, 22-36ms on a 4-core box), which on top of an LOD
+	 * pass was a far jump's long task. So: at rest, in a frame of their own; in a zoom's
+	 * motion, only once the zoom has drifted 16x (see applyView: a far jump's ~12x glide
+	 * writes none; units 200x stale on a deep zoom drew strokes hundreds of px wide and
+	 * stalled a software rasteriser); a first write at once. The GPU edges use the exact zoom.
+	 */
+	function scheduleScreenUnits(): void {
+		if (unitsK === 0) {
+			applyScreenUnits();
+			if (radial) radialScreenUnits(true);
+			return;
+		}
+		if (unitsRaf || (unitsK === view.k && (!radial || r1sK === view.k))) return;
+		unitsRaf = requestAnimationFrame(() => {
+			unitsRaf = 0;
+			if (inMotion() || !viewport) return;
+			applyScreenUnits();
+			if (radial) radialScreenUnits(true);
+		});
+	}
+	function applyScreenUnits(): void {
+		if (unitsK === view.k) return;
+		unitsK = view.k;
 		viewport.style.setProperty("--sw", `${1 / view.k}px`);
 		labelsG.setAttribute("font-size", String(10 / view.k));
 	}
@@ -2757,6 +3200,10 @@
 		const k = expandScaleFor(u.R, view.k);
 		manualOpen.set(cid, k);
 		animateView(rect.width / 2 - (u.x ?? 0) * k, rect.height / 2 - (u.y ?? 0) * k, k);
+		// Its pass goes in the next frame, not after the glide's throttle: it asks for the
+		// cluster's layout (when not cached) and opens it as soon as that can be.
+		lastLod = -Infinity;
+		lodNextFrame();
 	}
 
 	// ------------------------------------------------------------ pan + zoom
@@ -2876,7 +3323,10 @@
 	export function panTo(id: string): void {
 		// The layout is still on its way (the worker's structure, a hidden settle or mount):
 		// pan once it is in, instead of dropping the request.
-		if ((structureWaiting || treeSettling || freshMount) && !posOf(id)) {
+		// So is a new graph not rendered yet (a save's refresh: the prop lands a tick before
+		// the re-render, and a big vault's structure comes from the worker after that): any
+		// position now is the old map's.
+		if (builtFor.graph !== graph || ((structureWaiting || treeSettling || freshMount) && !posOf(id))) {
 			pendingCenter = id;
 			return;
 		}
@@ -2884,6 +3334,13 @@
 		// position), so a resize can't pan back to an older target.
 		centerHold = posOf(id) ? id : null;
 		centreOn(id);
+		// Its first pass ~50ms into the glide, when the ease-out has already zoomed in far enough
+		// for the cluster to open (a pass in the first frame is too early, and would hold the
+		// next one back a whole LOD_ANIM_MS).
+		lastLod = performance.now() - LOD_ANIM_MS + 50;
+		if (lodTimer) clearTimeout(lodTimer);
+		lodTimer = null;
+		scheduleLod();
 	}
 
 	/** Animate the view so `id` is centred; leaves the hold alone (resize re-centres). */
@@ -2923,6 +3380,8 @@
 			else {
 				animating = false;
 				onZoomed();
+				// The pass the animation held back (see scheduleLod).
+				scheduleLod();
 			}
 		};
 		requestAnimationFrame(step);
@@ -2950,6 +3409,61 @@
 		labelsG.classList.add("weights");
 		viewport.append(backG, hullsG, edgesG, tiesG, nodesG, labelsG);
 		svg.append(viewport);
+		// The GPU edge layer (falls back to the SVG painting its paths without WebGL2).
+		edgeLayer = new EdgeLayer(edgeCanvas);
+		// On a CPU rasteriser (SwiftShader, llvmpipe: CI, a GPU-less box) every canvas frame is
+		// software-drawn, slower than the SVG's own paint: the SVG paints the edges there.
+		if (!edgeLayer.ok || edgeLayer.software) {
+			edgeLayer.dispose();
+			edgeLayer = null;
+		}
+		svg.classList.toggle("gl-edges", edgeLayer !== null);
+		// What the edges are drawn over (Radial's sectors, rings, spokes and vault tile; Force's
+		// hulls) moves to an SVG under the edge canvas, so the edges still paint on top of it.
+		// Its viewport follows the main one: the same transform and style (--sw, the hidden mount).
+		underSvg.innerHTML = "";
+		underViewport = null;
+		if (edgeLayer) {
+			underViewport = document.createElementNS(SVG_NS, "g");
+			// Force's hulls (what its GPU-drawn edges go over); Radial's backdrop stays at the bottom
+			// of the main SVG, under its SVG-painted chords (nothing moves on a layout switch).
+			underViewport.append(hullsG);
+			underSvg.append(underViewport);
+			underViewport.setAttribute("style", viewport.getAttribute("style") ?? "");
+		}
+		edgeWatch = edgeLayer ? new MutationObserver(() => scheduleEdges(true)) : null;
+		// The viewport's style: --sw (a uniform in the shader: no re-read) and the hidden mount.
+		const viewWatch = new MutationObserver(() => {
+			underViewport?.setAttribute("style", viewport.getAttribute("style") ?? "");
+			scheduleEdges(false);
+		});
+		// The theme (<html data-theme>, or the OS colour scheme): every edge colour is a theme
+		// variable, so a switch re-reads them (the theme is part of each style key).
+		const themeWatch = new MutationObserver(() => retheme());
+		const scheme = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
+		const retheme = (): void => {
+			edgeTheme = themeKey();
+			scheduleEdges(true);
+		};
+		// The browser can take the context away (a driver reset, a GPU switch, too many
+		// contexts): the SVG paints the edges again, so they are never lost until a reload.
+		const contextLost = (e: Event): void => {
+			e.preventDefault();
+			edgeWatch?.disconnect();
+			edgeWatch = null;
+			if (edgeRaf) cancelAnimationFrame(edgeRaf);
+			edgeRaf = 0;
+			edgeLayer = null;
+			edgeCanvas.style.visibility = "hidden";
+			svg.classList.remove("gl-edges");
+		};
+		edgeCanvas.addEventListener("webglcontextlost", contextLost);
+		if (edgeLayer) {
+			watchEdges();
+			viewWatch.observe(viewport, { attributes: true, attributeFilter: ["style"] });
+			themeWatch.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "class", "style"] });
+			scheme?.addEventListener("change", retheme);
+		}
 		applyView();
 
 		let resizeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2977,6 +3491,9 @@
 			const h = svg.clientHeight;
 			if (w === size.w && h === size.h) return;
 			size = { w, h };
+			// The edge canvas is sized in its draw: redraw it at the new size (a panel opening
+			// or closing resizes the graph without a pan or zoom to do it).
+			scheduleEdges(false);
 			if (centerHold !== null) centreOn(centerHold);
 		});
 		resizeObserver.observe(svg);
@@ -3000,10 +3517,22 @@
 			memberWorker = null;
 			fastWorker?.terminate();
 			fastWorker = null;
+			urgentWorker?.terminate();
+			urgentWorker = null;
 			// A settle in flight or an idle prewarm must not outlive the graph.
 			settleToken++;
 			if (prewarmHandle && typeof cancelIdleCallback === "function") cancelIdleCallback(prewarmHandle);
 			if (revealTimer) clearTimeout(revealTimer);
+			edgeWatch?.disconnect();
+			viewWatch.disconnect();
+			themeWatch.disconnect();
+			edgeCanvas.removeEventListener("webglcontextlost", contextLost);
+			scheme?.removeEventListener("change", retheme);
+			edgeWatch = null;
+			if (edgeRaf) cancelAnimationFrame(edgeRaf);
+			if (edgeSyncTimer) clearTimeout(edgeSyncTimer);
+			edgeLayer?.dispose();
+			edgeLayer = null;
 		};
 	});
 
@@ -3050,6 +3579,8 @@
 </script>
 
 <div class="wrap">
+	<svg class="under" bind:this={underSvg} aria-hidden="true"></svg>
+	<canvas class="edges-gl" bind:this={edgeCanvas} aria-hidden="true"></canvas>
 	<svg bind:this={svg} onpointerdown={onSvgPointerDown} onwheel={onWheel} role="application" aria-label="Concept graph"></svg>
 	{#if empty}
 		<div class="empty-hint">No nodes match the current filters.</div>
@@ -3099,20 +3630,40 @@
 		position: relative;
 		width: 100%;
 		height: 100%;
-	}
-	svg {
-		width: 100%;
-		height: 100%;
-		display: block;
-		cursor: grab;
-		touch-action: none;
-		/* The specimen plate: nodes sit on a fixed 32px hairline grid. */
+		/* The specimen plate: nodes sit on a fixed 32px hairline grid (on the wrapper,
+		   under both the GPU edge layer and the SVG). */
 		background-color: var(--bg-deep);
 		background-image:
 			linear-gradient(var(--grid) 1px, transparent 1px),
 			linear-gradient(90deg, var(--grid) 1px, transparent 1px);
 		background-size: 32px 32px;
 		background-position: -1px -1px;
+	}
+	/* The GPU edge layer (edge-gl.ts), under the SVG. */
+	svg.under,
+	canvas.edges-gl {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		pointer-events: none;
+	}
+	svg {
+		position: relative;
+		width: 100%;
+		height: 100%;
+		display: block;
+		cursor: grab;
+		touch-action: none;
+	}
+	/* Drawn by the GPU layer: the paths stay for hover, tooltips and tests, unpainted. */
+	svg:global(.gl-edges) :global(path.edge),
+	svg:global(.gl-edges) :global(path.tie),
+	svg:global(.gl-edges) :global(path.tie-core) {
+		visibility: hidden;
+	}
+	svg:global(.gl-edges) :global(path.edge) {
+		pointer-events: stroke;
 	}
 	svg:global(.panning) {
 		cursor: grabbing;
@@ -3323,7 +3874,7 @@
 	svg :global(text) {
 		text-rendering: geometricPrecision;
 	}
-	svg:global(.labels-hidden) :global(g.node text) {
+	svg:global(.labels-hidden) :global(g.node text.lbl) {
 		display: none;
 	}
 	/* Far from the viewport centre: simplified mark — smaller, no glow, no label. */
@@ -3421,7 +3972,7 @@
 	svg:global(.hovering) :global(g.node.nbr) {
 		opacity: 1;
 	}
-	svg:global(.hovering) :global(g.node.active text) {
+	svg:global(.hovering) :global(g.node.active text.lbl) {
 		fill: var(--text);
 	}
 	svg:global(.hovering) :global(path.edge) {
@@ -3445,7 +3996,7 @@
 		stroke: var(--accent);
 		stroke-width: 2.5;
 	}
-	svg:global(.focusing) :global(g.node.focused text) {
+	svg:global(.focusing) :global(g.node.focused text.lbl) {
 		fill: var(--text);
 	}
 	/* ---- radial layout (vault-centred rings, domain sectors) ---- */

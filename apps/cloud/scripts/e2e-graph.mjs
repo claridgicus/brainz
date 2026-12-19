@@ -122,6 +122,31 @@ try {
 	step("edges between clusters are aggregated with weights", (await page.evaluate(`[...document.querySelectorAll('text.weight')].some((t) => t.style.display !== 'none' && Number(t.textContent) >= 2)`)) === true);
 	step("edges are bundled through gates, with cable-ties", Number(s.bundles) > 0 && (await page.evaluate(`document.querySelectorAll('path.tie').length`)) > 0, `bundles=${s.bundles}`);
 	step("bundled edges are curves", (await page.evaluate(`[...document.querySelectorAll('path.edge')].every((p) => (p.getAttribute('d') || '').includes('C'))`)) === true);
+	// The GPU edge layer (SPEC-CLOUD "Edges on the GPU"): with hardware WebGL2 the canvas draws
+	// every edge path the SVG keeps; without it, or on a CPU rasteriser (CI), the SVG paints them.
+	await sleep(300);
+	const gl = await page.evaluate(`(() => { const svg = ${SVG}; const g2 = document.createElement('canvas').getContext('webgl2');
+		const ri = g2 && g2.getExtension('WEBGL_debug_renderer_info');
+		const webgl2 = !!g2 && !/swiftshader|llvmpipe|softpipe|software|basic render/i.test(String(g2.getParameter(ri ? ri.UNMASKED_RENDERER_WEBGL : g2.RENDERER)));
+		return { webgl2, on: svg.classList.contains('gl-edges'), drawn: Number(svg.dataset.glEdges || 0), paths: svg.querySelectorAll('path.edge, path.tie, path.tie-core').length,
+			under: !!svg.parentElement.querySelector('svg.under g.hulls') }; })()`);
+	step("with hardware WebGL2 the edges are drawn by the GPU layer (the SVG keeps the paths, the hulls go under it); else the SVG paints them", gl.webgl2 ? gl.on && gl.drawn > 0 && gl.drawn <= gl.paths && gl.under : !gl.on, JSON.stringify(gl));
+	if (gl.on) {
+		// A theme switch re-reads every edge colour (they are theme variables), not the old theme's.
+		const before = await page.evaluate(`${SVG}.dataset.glTheme`);
+		const original = await page.evaluate(`document.documentElement.getAttribute('data-theme')`);
+		const next = await page.evaluate(`document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'`);
+		await sleep(300);
+		const after = await page.evaluate(`${SVG}.dataset.glTheme`);
+		await page.evaluate(`(() => { const r = document.documentElement, t = ${JSON.stringify(original)}; if (t === null) r.removeAttribute('data-theme'); else r.setAttribute('data-theme', t); })()`);
+		await sleep(300);
+		step("a theme switch re-reads the GPU edges' colours", before !== after && after.startsWith(`${next}|`), `${before} -> ${after}`);
+		// Losing the context hands the edges back to the SVG (never an edgeless graph until a reload).
+		await page.evaluate(`document.querySelector('canvas.edges-gl').getContext('webgl2').getExtension('WEBGL_lose_context')?.loseContext()`);
+		await sleep(300);
+		const lost = await page.evaluate(`(() => { const p = ${SVG}.querySelector('path.edge'); return { on: ${SVG}.classList.contains('gl-edges'), painted: !!p && getComputedStyle(p).visibility === 'visible' }; })()`);
+		step("losing the WebGL context hands the edges back to the SVG", !lost.on && lost.painted, JSON.stringify(lost));
+	}
 
 	console.log("expand on click, collapse on zoom out");
 	const target = await page.evaluate(`(() => {
@@ -408,9 +433,9 @@ try {
 	step("radial layout renders every concept flat, no bubbles", s.layout === "radial" && s.mode === "flat" && s.bubbles === "0" && Number(s.rendered) > 50, `layout=${s.layout} mode=${s.mode} rendered=${s.rendered}`);
 	const geo = await page.evaluate(`(() => {
 		const svg = ${SVG};
-		const v = svg.querySelector('g.vault circle.core').getBoundingClientRect();
+		const v = svg.parentElement.querySelector('g.vault circle.core').getBoundingClientRect();
 		const cx = v.x + v.width / 2, cy = v.y + v.height / 2;
-		const rings = [...svg.querySelectorAll('circle.ring')].map((c) => c.getBoundingClientRect().width / 2);
+		const rings = [...svg.parentElement.querySelectorAll('circle.ring')].map((c) => c.getBoundingClientRect().width / 2);
 		const domains = window.__bench.graph().nodes.filter((n) => n.type === 'domain').map((n) => n.id);
 		const nodes = [...svg.querySelectorAll('g.node')].map((g) => {
 			const r = g.querySelector('circle.mark').getBoundingClientRect();
@@ -419,9 +444,9 @@ try {
 		const off = nodes.filter((n) => !rings.some((r) => Math.abs(r - n.d) < 2));
 		const ring1 = rings.length ? Math.min(...rings) : 0;
 		const domainsOnRing1 = domains.every((id) => { const n = nodes.find((x) => x.id === id); return n && Math.abs(n.d - ring1) < 2; });
-		return { rings: rings.length, nodes: nodes.length, off: off.length, domainsOnRing1, sectors: svg.querySelectorAll('path.sector').length, domains: domains.length,
-			spokes: svg.querySelectorAll('line.spoke').length, tree: svg.querySelectorAll('path.edge.tree').length, cross: svg.querySelectorAll('path.edge.cross').length,
-			labels: [...svg.querySelectorAll('text.sector-label')].filter((t) => t.style.display !== 'none').length };
+		return { rings: rings.length, nodes: nodes.length, off: off.length, domainsOnRing1, sectors: svg.parentElement.querySelectorAll('path.sector').length, domains: domains.length,
+			spokes: svg.parentElement.querySelectorAll('line.spoke').length, tree: svg.querySelectorAll('path.edge.tree').length, cross: svg.querySelectorAll('path.edge.cross').length,
+			labels: [...svg.parentElement.querySelectorAll('text.sector-label')].filter((t) => t.style.display !== 'none').length };
 	})()`);
 	step("the vault sits at the centre with a spoke to every domain", geo.spokes === geo.domains && geo.domains > 0, JSON.stringify(geo));
 	step("domains sit on ring 1", geo.domainsOnRing1 === true);
@@ -441,7 +466,7 @@ try {
 	await page.evaluate(`window.__bench.select(${JSON.stringify(deep)})`);
 	const traced = await until(
 		() => page.evaluate(`(() => { const svg = ${SVG}; const path = (svg.dataset.path || '').split(',').filter(Boolean);
-			return { path, edges: svg.querySelectorAll('path.edge.path').length, spoke: svg.querySelectorAll('line.spoke.path').length, vault: !!svg.querySelector('g.vault.path'),
+			return { path, edges: svg.querySelectorAll('path.edge.path').length, spoke: svg.parentElement.querySelectorAll('line.spoke.path').length, vault: !!svg.parentElement.querySelector('g.vault.path'),
 				last: path[path.length - 1], first: path[0] }; })()`),
 		(v) => v.path.length >= 3,
 	);
@@ -510,9 +535,9 @@ try {
 		() => page.evaluate(`(() => {
 			const svg = ${SVG};
 			const g = svg.querySelector('g.node[data-id="isolated-1"]');
-			const ring = svg.querySelector('circle.ring.unplaced');
+			const ring = svg.parentElement.querySelector('circle.ring.unplaced');
 			if (!g || !ring) return null;
-			const v = svg.querySelector('g.vault circle.core').getBoundingClientRect();
+			const v = svg.parentElement.querySelector('g.vault circle.core').getBoundingClientRect();
 			const m = g.querySelector('circle.mark').getBoundingClientRect();
 			const d = Math.hypot(m.x + m.width / 2 - v.x - v.width / 2, m.y + m.height / 2 - v.y - v.height / 2);
 			return { selected: g.classList.contains('selected'), d: Math.round(d), ring: Math.round(ring.getBoundingClientRect().width / 2) };
@@ -682,6 +707,31 @@ try {
 	await page.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
 	const gone = await until(() => page.evaluate(`${E} === null`), (v) => v === true);
 	step("Esc returns to the full graph", gone === true);
+
+	console.log("search jump into a far cluster not laid out yet (2000 concepts)");
+	await open("n=2000&layout=force");
+	const farId = await page.evaluate(`(() => { const ds = window.__bench.discs(); const g = window.__bench.graph();
+		const d = [...ds].sort((a, b) => Math.hypot(b.x, b.y) - Math.hypot(a.x, a.y))[0];
+		const dom = d.id.replace('@c:', ''); const m = g.nodes.find((n) => n.id !== dom && g.edges.some((e) => e.from === n.id && e.to === dom));
+		return m?.id ?? dom; })()`);
+	const layoutsBefore = Number((await stats()).workerLayouts ?? 0);
+	await page.evaluate(`window.__bench.select(${JSON.stringify(farId)})`);
+	const farShown = await until(() => page.evaluate(`!!document.querySelector('g.node[data-id="${farId}"]')`), (v) => v === true, 60);
+	await sleep(1200);
+	const farJump = await page.evaluate(`(() => { const svg = ${SVG}; const r = svg.querySelector('g.node[data-id="${farId}"] circle.mark')?.getBoundingClientRect(); const b = svg.getBoundingClientRect();
+		return { layouts: Number(svg.dataset.workerLayouts ?? 0), off: r ? Math.round(Math.hypot(r.x + r.width / 2 - (b.x + b.width / 2), r.y + r.height / 2 - (b.y + b.height / 2))) : null }; })()`);
+	// Its layout comes from the worker (ahead of the queue, or already there): never laid out inline.
+	step("a jump into a far cluster opens it, laid out by the worker, and centres the concept", farShown === true && farJump.layouts > 0 && farJump.layouts >= layoutsBefore && farJump.off !== null && farJump.off < 60, JSON.stringify({ far: farId, before: layoutsBefore, ...farJump }));
+
+	console.log("a pan right after a save waits for the new map (2000 concepts)");
+	await open("n=2000&layout=force");
+	const dom2 = await page.evaluate(`window.__bench.graph().nodes.find((n) => n.type === 'domain').id`);
+	await page.evaluate(`(() => { window.__bench.grow(${JSON.stringify(dom2)}, 3); window.__bench.select('grown-1'); })()`);
+	await until(() => page.evaluate(`!!document.querySelector('g.node[data-id="grown-1"]') && ${SVG}.dataset.settled === '1'`), (v) => v === true, 80);
+	await sleep(1500);
+	const saved = await page.evaluate(`(() => { const svg = ${SVG}; const r = svg.querySelector('g.node[data-id="grown-1"] circle.mark')?.getBoundingClientRect(); const b = svg.getBoundingClientRect();
+		return r ? Math.round(Math.hypot(r.x + r.width / 2 - (b.x + b.width / 2), r.y + r.height / 2 - (b.y + b.height / 2))) : null; })()`);
+	step("the saved concept is centred on the new map", saved !== null && saved < 60, `off-centre ${saved}px`);
 
 	step("no uncaught page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
 } finally {

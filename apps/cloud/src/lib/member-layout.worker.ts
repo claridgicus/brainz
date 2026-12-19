@@ -5,6 +5,7 @@
 import { bundleEdges } from "./graph-bundle";
 import { buildClusters } from "./graph-lod";
 import { buildWedges, radialLayout } from "./graph-radial";
+import { packResult, transferables, unpackInputs } from "./bundle-wire";
 import { memberLayout, type BundleJob, type BundleReply, type MemberLayoutJob, type MemberLayoutReply, type StructureJob, type StructureReply } from "./member-layout";
 
 let latest = 0;
@@ -12,8 +13,8 @@ self.onmessage = (ev: MessageEvent<MemberLayoutJob | StructureJob | BundleJob | 
 	const job = ev.data;
 	// A fresh map's first edge bundle (graph-bundle.ts), off the main thread.
 	if ("bundle" in job) {
-		const reply: BundleReply = { bundle: job.bundle, res: bundleEdges(job.inputs, job.opts) };
-		(self as unknown as Worker).postMessage(reply);
+		const reply: BundleReply = { bundle: job.bundle, wire: packResult(bundleEdges(unpackInputs(job.wire), job.opts)) };
+		(self as unknown as Worker).postMessage(reply, transferables(reply.wire));
 		return;
 	}
 	// Both layouts' structure for a graph (graph-radial.ts, graph-lod.ts): the layout
