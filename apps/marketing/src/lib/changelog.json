@@ -1,7 +1,21 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "b499a725b38426165c07b33ceca5542f7e462ff0",
+  "mchangelog": "c9739fee24fc21f93cbbd10db29b228fac92ba37",
   "days": [
+    {
+      "date": "2026-12-20",
+      "added": [],
+      "fixed": [],
+      "improved": [
+        {
+          "text": "GPU edges and off-thread far jumps (60fps stage 4)",
+          "pr": 41,
+          "breaking": false,
+          "sha": "c9739fee24fc21f93cbbd10db29b228fac92ba37"
+        }
+      ],
+      "changed": []
+    },
     {
       "date": "2026-12-18",
       "added": [
