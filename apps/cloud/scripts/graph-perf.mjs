@@ -101,7 +101,7 @@ async function phase(page, name, drive) {
 	const styleLayout = (d("RecalcStyleDuration") + d("LayoutDuration")) * 1000;
 	const task = d("TaskDuration") * 1000;
 	const dom = await page.evaluate(
-		"({ nodes: document.querySelectorAll('svg g.node').length, clusters: document.querySelectorAll('svg g.cluster').length, edges: document.querySelectorAll('svg > g line:not(.tie), svg path.edge').length })",
+		"({ nodes: document.querySelectorAll('svg g.node').length, clusters: document.querySelectorAll('svg g.cluster').length, edges: document.querySelector('svg[aria-label=\"Concept graph\"]')?.__edges?.()?.length ?? document.querySelectorAll('svg > g line:not(.tie), svg path.edge:not(.probe)').length })",
 	);
 	return {
 		phase: name,

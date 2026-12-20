@@ -5,7 +5,8 @@
 // Panning and zooming change a uniform, never the geometry, so a pan frame costs
 // one draw call instead of a repaint of every SVG path.
 
-import { isSoftwareRenderer } from "./gource/glimmer";
+import { isSoftwareRenderer } from "./gource/glimmer.js";
+import { nearestSegment } from "./virtual-edge.js";
 
 /** One edge to draw: SVG path data (absolute M, L, C, Q), its colour and width. */
 export interface EdgeStroke {
@@ -163,6 +164,222 @@ export function setCaps(out: Float32Array, from: number, to: number, round: bool
 		const joinedStart = j > from && out[o - STRIDE + 2] === out[o] && out[o - STRIDE + 3] === out[o + 1];
 		const joinedEnd = j + 1 < to && out[o + 2] === out[o + STRIDE] && out[o + 3] === out[o + STRIDE + 1];
 		out[o + 10] = (joinedStart ? 0 : 1) + (joinedEnd ? 0 : 2);
+	}
+}
+
+/** A stroke's look, for a slot. */
+export interface SlotStyle {
+	rgba: [number, number, number, number];
+	width: number;
+	widthSw?: number;
+	round?: boolean;
+}
+/** One edge to keep in a SlotBuffer: its identity, path data, look and draw-order stamp. */
+export interface SlotItem {
+	id: object;
+	d: string;
+	style: SlotStyle;
+	/** The look's cache key: a different key restyles the slot in place. */
+	key: string;
+	/** Bumped when the edge is raised: it moves to the top of the draw order. */
+	seq: number;
+	/** Hover can pick it (false: drawn only, like the cable ties). */
+	pickable?: boolean;
+}
+interface Slot {
+	off: number;
+	len: number;
+	d: string;
+	key: string;
+	seq: number;
+}
+
+/**
+ * The edge layer's instance data kept per edge (decision-graph-60fps stage 5): each
+ * edge owns a range of segments. A changed path is tessellated again and appended,
+ * a restyle rewrites its look in place, a removed edge's range goes transparent, and
+ * only the range that changed is uploaded. Repacking all ~65k segments on every
+ * change was a far jump's long task right after a load. Holes are compacted away
+ * once they are half the buffer. Draw order is append order: a raised edge moves
+ * to the top.
+ */
+export class SlotBuffer {
+	data = new Float32Array(STRIDE * 4096);
+	/** Segments in use, holes included (the draw count). */
+	hw = 0;
+	private holes = 0;
+	private readonly slots = new Map<object, Slot>();
+	/** Per segment, the edge that owns it (null: a hole). */
+	private owner: Array<object | null> = [];
+	/** Per segment, whether hover can pick it. */
+	private pick: boolean[] = [];
+	private tess = new Map<string, Float32Array>();
+	/** The segment range written since the last takeDirty (lo..hi exclusive). */
+	private lo = Infinity;
+	private hi = -1;
+	/** The buffer was reallocated or compacted: upload it whole. */
+	grown = true;
+
+	/**
+	 * Bring the buffer to these edges. New path data past `budgetMs` of tessellation
+	 * waits (that edge keeps its old geometry, or stays undrawn): returns false then.
+	 */
+	sync(items: readonly SlotItem[], budgetMs = Infinity, now: () => number = () => performance.now()): boolean {
+		const t0 = now();
+		const live = new Set<object>();
+		for (const it of items) live.add(it.id);
+		for (const [id, s] of this.slots) {
+			if (!live.has(id)) {
+				this.clear(s);
+				this.slots.delete(id);
+			}
+		}
+		let complete = true;
+		for (const it of items) {
+			const s = this.slots.get(it.id);
+			if (s && s.d === it.d && s.seq === it.seq) {
+				if (s.key !== it.key) {
+					this.restyle(s, it.style);
+					s.key = it.key;
+				}
+				continue;
+			}
+			let g = this.tess.get(it.d);
+			if (!g) {
+				if (now() - t0 > budgetMs) {
+					complete = false;
+					continue;
+				}
+				g = segmentsOf(tessellate(it.d));
+				this.tess.set(it.d, g);
+			}
+			if (s) this.clear(s);
+			const len = g.length / 4;
+			this.reserve(this.hw + len);
+			const off = this.hw;
+			this.write(off, g, it.style);
+			for (let j = 0; j < len; j++) {
+				this.owner[off + j] = it.id;
+				this.pick[off + j] = it.pickable !== false;
+			}
+			this.hw += len;
+			this.mark(off, off + len);
+			this.slots.set(it.id, { off, len, d: it.d, key: it.key, seq: it.seq });
+		}
+		if (this.hw > 2048 && this.holes * 2 > this.hw) this.compact(items);
+		return complete;
+	}
+
+	/** Tessellate path data ahead of its first sync, within `budgetMs` (false: more to do). */
+	warm(ds: Iterable<string>, budgetMs: number, now: () => number = () => performance.now()): boolean {
+		const t0 = now();
+		for (const d of ds) {
+			if (this.tess.has(d)) continue;
+			if (now() - t0 > budgetMs) return false;
+			this.tess.set(d, segmentsOf(tessellate(d)));
+		}
+		return true;
+	}
+
+	/** The edge whose drawn segment is nearest (x, y) within `tol` graph units, or null. */
+	hit(x: number, y: number, tol: number): object | null {
+		const j = nearestSegment(this.data, this.hw, STRIDE, x, y, tol, 9, (k) => !this.pick[k]);
+		return j >= 0 ? (this.owner[j] ?? null) : null;
+	}
+
+	/** The range to upload since the last call (in floats), or null. */
+	takeDirty(): [number, number] | null {
+		if (this.hi <= this.lo) return null;
+		const r: [number, number] = [this.lo * STRIDE, this.hi * STRIDE];
+		this.lo = Infinity;
+		this.hi = -1;
+		return r;
+	}
+
+	get size(): number {
+		return this.slots.size;
+	}
+
+	private mark(a: number, b: number): void {
+		this.lo = Math.min(this.lo, a);
+		this.hi = Math.max(this.hi, b);
+	}
+	private reserve(segs: number): void {
+		if (segs * STRIDE <= this.data.length) return;
+		const next = new Float32Array(Math.ceil(segs * 1.5) * STRIDE);
+		next.set(this.data.subarray(0, this.hw * STRIDE));
+		this.data = next;
+		this.grown = true;
+	}
+	private write(off: number, seg: Float32Array, st: SlotStyle): void {
+		const out = this.data;
+		const [r, g, b, a] = st.rgba;
+		for (let j = 0; j < seg.length / 4; j++) {
+			const o = (off + j) * STRIDE;
+			out[o] = seg[j * 4]!;
+			out[o + 1] = seg[j * 4 + 1]!;
+			out[o + 2] = seg[j * 4 + 2]!;
+			out[o + 3] = seg[j * 4 + 3]!;
+			out[o + 4] = st.width;
+			out[o + 5] = st.widthSw ?? 0;
+			out[o + 6] = r;
+			out[o + 7] = g;
+			out[o + 8] = b;
+			out[o + 9] = a;
+		}
+		setCaps(out, off, off + seg.length / 4, !!st.round);
+	}
+	private restyle(s: Slot, st: SlotStyle): void {
+		const out = this.data;
+		const [r, g, b, a] = st.rgba;
+		for (let j = s.off; j < s.off + s.len; j++) {
+			const o = j * STRIDE;
+			out[o + 4] = st.width;
+			out[o + 5] = st.widthSw ?? 0;
+			out[o + 6] = r;
+			out[o + 7] = g;
+			out[o + 8] = b;
+			out[o + 9] = a;
+		}
+		setCaps(out, s.off, s.off + s.len, !!st.round);
+		this.mark(s.off, s.off + s.len);
+	}
+	private clear(s: Slot): void {
+		for (let j = s.off; j < s.off + s.len; j++) {
+			this.data[j * STRIDE + 9] = 0;
+			this.owner[j] = null;
+		}
+		this.holes += s.len;
+		this.mark(s.off, s.off + s.len);
+	}
+	/** Rebuild without holes, in these items' order (the paths are all tessellated). */
+	private compact(items: readonly SlotItem[]): void {
+		const old = new Map(this.slots);
+		this.slots.clear();
+		this.owner = [];
+		this.pick = [];
+		this.hw = 0;
+		this.holes = 0;
+		const keep = new Map<string, Float32Array>();
+		for (const it of items) {
+			const prev = old.get(it.id);
+			const g = prev ? this.tess.get(prev.d) : undefined;
+			if (!prev || !g) continue;
+			keep.set(prev.d, g);
+			const len = g.length / 4;
+			this.reserve(this.hw + len);
+			this.write(this.hw, g, it.style);
+			for (let j = 0; j < len; j++) {
+				this.owner[this.hw + j] = it.id;
+				this.pick[this.hw + j] = it.pickable !== false;
+			}
+			this.slots.set(it.id, { ...prev, off: this.hw, key: it.key });
+			this.hw += len;
+		}
+		this.tess = keep;
+		this.lo = 0;
+		this.hi = this.hw;
+		this.grown = true;
 	}
 }
 
@@ -412,6 +629,59 @@ export class EdgeLayer {
 		}
 		this.drawn = strokes;
 		return true;
+	}
+
+	/** Per-edge slots (see SlotBuffer): the force layout's virtual edges. */
+	private readonly slotBuf = new SlotBuffer();
+	/**
+	 * Bring the layer to these edges by slot: only what changed is written and uploaded
+	 * (new path data past `budgetMs` waits: returns false, call again next frame).
+	 */
+	syncSlots(items: readonly SlotItem[], budgetMs = Infinity): boolean {
+		if (!this.ok) return true;
+		const b = this.slotBuf;
+		const done = b.sync(items, budgetMs);
+		const gl = this.gl!;
+		gl.bindBuffer(gl.ARRAY_BUFFER, this.inst);
+		if (b.grown) {
+			gl.bufferData(gl.ARRAY_BUFFER, b.data, gl.DYNAMIC_DRAW);
+			b.grown = false;
+			b.takeDirty();
+		} else {
+			const r = b.takeDirty();
+			if (r) gl.bufferSubData(gl.ARRAY_BUFFER, r[0] * 4, b.data, r[0], r[1] - r[0]);
+		}
+		this.count = b.hw;
+		this.drawn = null;
+		return done;
+	}
+	/** Tessellate slotted edges' path data ahead of their first sync (see SlotBuffer.warm). */
+	warmSlots(ds: Iterable<string>, budgetMs: number): boolean {
+		return !this.ok || this.slotBuf.warm(ds, budgetMs);
+	}
+	/** The slotted edge nearest (x, y) in graph units within `tol`, or null. */
+	hitSlot(x: number, y: number, tol: number): object | null {
+		return this.slotBuf.hit(x, y, tol);
+	}
+
+	/**
+	 * The drawn stroke nearest to (x, y) in graph units, within `tol`: its index in the
+	 * strokes last passed in full to setStrokes, or -1 (also while a sync is partial).
+	 */
+	hit(x: number, y: number, tol: number): number {
+		const at = this.offsets;
+		if (!this.drawn || !at || !this.data) return -1;
+		const j = nearestSegment(this.data, this.count, STRIDE, x, y, tol);
+		if (j < 0) return -1;
+		// The stroke whose segments hold j: at[k] <= j < at[k + 1].
+		let lo = 0;
+		let hi = this.drawn.length - 1;
+		while (lo < hi) {
+			const mid = (lo + hi + 1) >> 1;
+			if (at[mid]! <= j) lo = mid;
+			else hi = mid - 1;
+		}
+		return lo;
 	}
 
 	/**
