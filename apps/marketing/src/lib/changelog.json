@@ -1,12 +1,18 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "c9739fee24fc21f93cbbd10db29b228fac92ba37",
+  "mchangelog": "659d032f74e7100b12e8516578e91b1a227b71a2",
   "days": [
     {
       "date": "2026-12-20",
       "added": [],
       "fixed": [],
       "improved": [
+        {
+          "text": "Virtual GPU edges, slot buffer, paced labels (60fps stage 5)",
+          "pr": 42,
+          "breaking": false,
+          "sha": "659d032f74e7100b12e8516578e91b1a227b71a2"
+        },
         {
           "text": "GPU edges and off-thread far jumps (60fps stage 4)",
           "pr": 41,
