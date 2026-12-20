@@ -146,13 +146,14 @@ export class VGroup {
  * (x0, y0, x1, y1 every `stride` floats), or -1. With `alphaAt`, segments whose
  * alpha there is 0 are skipped.
  */
-export function nearestSegment(segs: Float32Array, count: number, stride: number, x: number, y: number, tol: number, alphaAt = -1): number {
+export function nearestSegment(segs: Float32Array, count: number, stride: number, x: number, y: number, tol: number, alphaAt = -1, skip?: (j: number) => boolean): number {
 	let best = -1;
 	let bestD = tol * tol;
 	for (let j = 0; j < count; j++) {
 		const o = j * stride;
-		// A freed slot's segments (alpha 0) are not there.
+		// A freed slot's segments (alpha 0) are not there; `skip` ones aren't pickable.
 		if (alphaAt >= 0 && segs[o + alphaAt] === 0) continue;
+		if (skip?.(j)) continue;
 		const ax = segs[o]!, ay = segs[o + 1]!, bx = segs[o + 2]!, by = segs[o + 3]!;
 		// Quick reject on the segment's box.
 		if (x < Math.min(ax, bx) - tol || x > Math.max(ax, bx) + tol || y < Math.min(ay, by) - tol || y > Math.max(ay, by) + tol) continue;

@@ -137,6 +137,17 @@ describe("SlotBuffer", () => {
 		expect(b.hit(500, 0.5, 0.2)).toBe(keep[500]);
 	});
 
+	it("never picks a drawn-only edge (a cable tie), so hover reaches the strand under it", () => {
+		const b = new SlotBuffer();
+		const tie = { tie: true };
+		b.sync([
+			{ id: A, d: "M0,0L10,0", style: red, key: "r", seq: 1 },
+			{ id: tie, d: "M5,-1L5,1", style: red, key: "r", seq: 1, pickable: false },
+		]);
+		expect(b.hit(5, 0, 1)).toBe(A);
+		expect(b.hit(5, 0.9, 0.2)).toBeNull();
+	});
+
 	it("leaves new path data past the tessellation budget for the next call", () => {
 		const b = new SlotBuffer();
 		let t = 0;

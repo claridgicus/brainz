@@ -362,7 +362,7 @@
 	 * rest and nothing is still coming in over frames (structure, elements, a bundle, routes).
 	 */
 	function settledNow(hot: boolean): boolean {
-		return !hot && !structureWaiting && !freshMount && !mountIncomplete && !bundlePending && routeQueue.size === 0 && labelQueue.length === 0;
+		return !hot && !structureWaiting && !freshMount && !mountIncomplete && !bundlePending && routeQueue.size === 0 && labelQueue.length === 0 && !edgeSyncPending;
 	}
 	/** Can reconcile create an element of this weight this pass? (Spends the budget.) */
 	/** Per LOD pass, elements it may still remove (see REMOVE_PER_PASS). */
@@ -698,6 +698,8 @@
 	 * New keys are read in batches (all reads, then one --sw write per new width key, the
 	 * second reads, then the writes undone), so a sync costs two style recalcs, not two a key.
 	 */
+	/** The GPU layer still has new path data to tessellate (see syncEdges). */
+	let edgeSyncPending = false;
 	/** The edge (or tie) behind each stroke last passed to the layer, for the hover hit-test. */
 	let strokeSources: Array<SVGPathElement | VPath> = [];
 	/** Per class/style key, a real (unpainted, unhit) path that virtual edges' looks are read off. */
@@ -705,10 +707,6 @@
 	function probeFor(key: string, vp: VPath): SVGPathElement {
 		let el = styleProbes.get(key);
 		if (el) return el;
-		if (styleProbes.size > 400) {
-			for (const p of styleProbes.values()) p.remove();
-			styleProbes.clear();
-		}
 		el = document.createElementNS(SVG_NS, "path");
 		el.setAttribute("class", `${vp.classList.value} probe`);
 		const style = vp.getAttribute("style");
@@ -720,6 +718,11 @@
 	function syncEdges(): void {
 		// The theme leads every key: a light/dark switch reads every look afresh.
 		const svgClass = `${edgeTheme}|${svg.getAttribute("class") ?? ""}`;
+		// Too many probes: start the pool afresh, before this sync's reads (never during them).
+		if (styleProbes.size > 400) {
+			for (const p of styleProbes.values()) p.remove();
+			styleProbes.clear();
+		}
 		const els: Array<SVGPathElement | VPath> = [];
 		const keys: string[] = [];
 		const newKeys = new Map<string, SVGPathElement>();
@@ -781,9 +784,14 @@
 				const st = strokeStyles.get(keys[i]!);
 				const el = els[i]!;
 				const d = st ? el.getAttribute("d") : null;
-				if (d && st && st.rgba[3] > 0.003 && (st.width > 0 || st.widthSw > 0)) items.push({ id: el, d, style: st, key: keys[i]!, seq: el instanceof VPath ? el.seq : 0 });
+				// The cable ties are drawn, never picked (hover goes through them, as in the SVG).
+				if (d && st && st.rgba[3] > 0.003 && (st.width > 0 || st.widthSw > 0)) items.push({ id: el, d, style: st, key: keys[i]!, seq: el instanceof VPath ? el.seq : 0, pickable: el instanceof VPath });
 			}
-			if (!edgeLayer!.syncSlots(items, EDGE_SYNC_MS)) scheduleEdges(true);
+			const wasPending = edgeSyncPending;
+			edgeSyncPending = !edgeLayer!.syncSlots(items, EDGE_SYNC_MS);
+			if (edgeSyncPending) scheduleEdges(true);
+			// Not settled while edges are still being tessellated over frames.
+			else if (wasPending) svg.dataset["settled"] = settledNow(layoutHot()) ? "1" : "0";
 			svg.dataset["glEdges"] = String(items.length);
 			svg.dataset["glTheme"] = edgeTheme;
 			svg.dataset["glSegments"] = String(edgeLayer!.segments);
@@ -823,8 +831,14 @@
 		// its new paths are tessellated, within the frame budget, and it syncs once it shows.
 		if (edgesDirty && viewport.style.visibility === "hidden") {
 			const ds: string[] = [];
-			for (const g of [edgesG, tiesG]) for (const el of g.children) { const d = el.getAttribute("d"); if (d) ds.push(d); }
-			if (!edgeLayer.warm(ds, EDGE_SYNC_MS)) scheduleEdges(true);
+			const els: Iterable<Element | VPath> = virtualEdges() ? [...vEdges, ...tiesG.children] : [...edgesG.children, ...tiesG.children];
+			for (const el of els) {
+				const d = el.getAttribute("d");
+				if (d) ds.push(d);
+			}
+			// The virtual edges' geometry goes to the slot buffer the layer draws them from.
+			const done = virtualEdges() ? edgeLayer.warmSlots(ds, EDGE_SYNC_MS) : edgeLayer.warm(ds, EDGE_SYNC_MS);
+			if (!done) scheduleEdges(true);
 			return;
 		}
 		edgeLayer.draw(view, svgW(), svgH(), Math.min(2, window.devicePixelRatio || 1));
@@ -1981,6 +1995,8 @@
 		rels: Map<string, Map<string, number>>;
 		/** Per single (concept-to-concept) key: how many edges share it. */
 		singles: Map<string, number>;
+		/** Per aggregate key: its edges (list indexes), for its from/to when one leaves. */
+		members: Map<string, Set<number>>;
 		byNode: Map<string, number[]>;
 		byCluster: Map<string, number[]>;
 		nodes: Set<string>;
@@ -2027,6 +2043,7 @@
 					all: new Map<string, RenderEdge>(),
 					rels: new Map<string, Map<string, number>>(),
 					singles: new Map<string, number>(),
+					members: new Map<string, Set<number>>(),
 					byNode: new Map<string, number[]>(),
 					byCluster: new Map<string, number[]>(),
 					nodes,
@@ -2053,12 +2070,22 @@
 			const rn = (rc.get(e.relation) ?? 1) - 1;
 			if (rn <= 0) rc.delete(e.relation);
 			else rc.set(e.relation, rn);
+			const mem = s2.members.get(key);
+			mem?.delete(i);
 			if (cur.weight <= 1) {
 				s2.all.delete(key);
 				s2.rels.delete(key);
+				s2.members.delete(key);
 				touched.delete(key);
 			} else {
-				s2.all.set(key, { ...cur, weight: cur.weight - 1 });
+				// It named the edge that left: name one still in it (the selection scorer reads these).
+				let { from, to } = cur;
+				if (from === e.from && to === e.to && mem && mem.size) {
+					const other = list[mem.values().next().value!]!;
+					from = other.from;
+					to = other.to;
+				}
+				s2.all.set(key, { ...cur, from, to, weight: cur.weight - 1 });
 				touched.add(key);
 			}
 		};
@@ -2077,6 +2104,9 @@
 			let rc = s2.rels.get(k.key);
 			if (!rc) s2.rels.set(k.key, (rc = new Map()));
 			rc.set(e.relation, (rc.get(e.relation) ?? 0) + 1);
+			let mem = s2.members.get(k.key);
+			if (!mem) s2.members.set(k.key, (mem = new Set()));
+			mem.add(i);
 			touched.add(k.key);
 		};
 		if (fresh) {
@@ -2612,8 +2642,9 @@
 		}
 		for (const [key, e] of edges) {
 			if (edgeEls.has(key)) continue;
-			// A virtual edge is no DOM: free against the mount budget.
-			if (!mountAllowed(virtualEdges() ? 0 : 1)) continue;
+			// A virtual edge is no DOM: free against the mount budget, but an aggregate's weight
+			// label is a real text element and is charged.
+			if (!mountAllowed(virtualEdges() && e.relation !== null ? 0 : 1)) continue;
 			const el = makeEdgeEl(e);
 			appendEdge(el);
 			let label: SVGTextElement | null = null;
@@ -3746,7 +3777,8 @@
 			if ((ev.target as Element | null)?.closest?.("g.node, g.cluster")) return leaveEdge(ev);
 			const [gx, gy] = toGraphCoords(ev.clientX, ev.clientY);
 			const src = edgeLayer.hitSlot(gx, gy, 5 / view.k);
-			const next = src instanceof VPath ? src : null;
+			// The last sync's edge, if it is still mounted (a filter may have removed it since).
+			const next = src instanceof VPath && src.parent === vEdges ? src : null;
 			if (next === hoverEdge) return next?.dispatch("pointermove", ev);
 			leaveEdge(ev);
 			hoverEdge = next;
@@ -3848,6 +3880,9 @@
 			edgeWatch = null;
 			if (edgeRaf) cancelAnimationFrame(edgeRaf);
 			if (edgeSyncTimer) clearTimeout(edgeSyncTimer);
+			if (labelRaf) cancelAnimationFrame(labelRaf);
+			labelRaf = 0;
+			labelQueue = [];
 			edgeLayer?.dispose();
 			edgeLayer = null;
 		};

@@ -5,8 +5,8 @@
 // Panning and zooming change a uniform, never the geometry, so a pan frame costs
 // one draw call instead of a repaint of every SVG path.
 
-import { isSoftwareRenderer } from "./gource/glimmer";
-import { nearestSegment } from "./virtual-edge";
+import { isSoftwareRenderer } from "./gource/glimmer.js";
+import { nearestSegment } from "./virtual-edge.js";
 
 /** One edge to draw: SVG path data (absolute M, L, C, Q), its colour and width. */
 export interface EdgeStroke {
@@ -183,6 +183,8 @@ export interface SlotItem {
 	key: string;
 	/** Bumped when the edge is raised: it moves to the top of the draw order. */
 	seq: number;
+	/** Hover can pick it (false: drawn only, like the cable ties). */
+	pickable?: boolean;
 }
 interface Slot {
 	off: number;
@@ -209,6 +211,8 @@ export class SlotBuffer {
 	private readonly slots = new Map<object, Slot>();
 	/** Per segment, the edge that owns it (null: a hole). */
 	private owner: Array<object | null> = [];
+	/** Per segment, whether hover can pick it. */
+	private pick: boolean[] = [];
 	private tess = new Map<string, Float32Array>();
 	/** The segment range written since the last takeDirty (lo..hi exclusive). */
 	private lo = Infinity;
@@ -254,7 +258,10 @@ export class SlotBuffer {
 			this.reserve(this.hw + len);
 			const off = this.hw;
 			this.write(off, g, it.style);
-			for (let j = 0; j < len; j++) this.owner[off + j] = it.id;
+			for (let j = 0; j < len; j++) {
+				this.owner[off + j] = it.id;
+				this.pick[off + j] = it.pickable !== false;
+			}
 			this.hw += len;
 			this.mark(off, off + len);
 			this.slots.set(it.id, { off, len, d: it.d, key: it.key, seq: it.seq });
@@ -263,9 +270,20 @@ export class SlotBuffer {
 		return complete;
 	}
 
+	/** Tessellate path data ahead of its first sync, within `budgetMs` (false: more to do). */
+	warm(ds: Iterable<string>, budgetMs: number, now: () => number = () => performance.now()): boolean {
+		const t0 = now();
+		for (const d of ds) {
+			if (this.tess.has(d)) continue;
+			if (now() - t0 > budgetMs) return false;
+			this.tess.set(d, segmentsOf(tessellate(d)));
+		}
+		return true;
+	}
+
 	/** The edge whose drawn segment is nearest (x, y) within `tol` graph units, or null. */
 	hit(x: number, y: number, tol: number): object | null {
-		const j = nearestSegment(this.data, this.hw, STRIDE, x, y, tol, 9);
+		const j = nearestSegment(this.data, this.hw, STRIDE, x, y, tol, 9, (k) => !this.pick[k]);
 		return j >= 0 ? (this.owner[j] ?? null) : null;
 	}
 
@@ -339,6 +357,7 @@ export class SlotBuffer {
 		const old = new Map(this.slots);
 		this.slots.clear();
 		this.owner = [];
+		this.pick = [];
 		this.hw = 0;
 		this.holes = 0;
 		const keep = new Map<string, Float32Array>();
@@ -350,7 +369,10 @@ export class SlotBuffer {
 			const len = g.length / 4;
 			this.reserve(this.hw + len);
 			this.write(this.hw, g, it.style);
-			for (let j = 0; j < len; j++) this.owner[this.hw + j] = it.id;
+			for (let j = 0; j < len; j++) {
+				this.owner[this.hw + j] = it.id;
+				this.pick[this.hw + j] = it.pickable !== false;
+			}
 			this.slots.set(it.id, { ...prev, off: this.hw, key: it.key });
 			this.hw += len;
 		}
@@ -632,6 +654,10 @@ export class EdgeLayer {
 		this.count = b.hw;
 		this.drawn = null;
 		return done;
+	}
+	/** Tessellate slotted edges' path data ahead of their first sync (see SlotBuffer.warm). */
+	warmSlots(ds: Iterable<string>, budgetMs: number): boolean {
+		return !this.ok || this.slotBuf.warm(ds, budgetMs);
 	}
 	/** The slotted edge nearest (x, y) in graph units within `tol`, or null. */
 	hitSlot(x: number, y: number, tol: number): object | null {

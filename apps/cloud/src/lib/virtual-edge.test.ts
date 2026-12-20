@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nearestSegment, VGroup, VPath } from "./virtual-edge";
+import { nearestSegment, VGroup, VPath } from "./virtual-edge.js";
 
 describe("virtual edge paths", () => {
 	it("keep classes, d and inline style like an element, and tell their group", () => {
