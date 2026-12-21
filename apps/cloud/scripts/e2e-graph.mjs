@@ -760,6 +760,14 @@ try {
 		return { layouts: Number(svg.dataset.workerLayouts ?? 0), off: r ? Math.round(Math.hypot(r.x + r.width / 2 - (b.x + b.width / 2), r.y + r.height / 2 - (b.y + b.height / 2))) : null }; })()`);
 	// Its layout comes from the worker (ahead of the queue, or already there): never laid out inline.
 	step("a jump into a far cluster opens it, laid out by the worker, and centres the concept", farShown === true && farJump.layouts > 0 && farJump.layouts >= layoutsBefore && farJump.off !== null && farJump.off < 60, JSON.stringify({ far: farId, before: layoutsBefore, ...farJump }));
+	// Bundling waits out the glide and the mount (one bundle at the end): once settled, every edge is routed.
+	const farRouted = await until(
+		() => page.evaluate(`(() => { const s = ${SVG}; if (s.dataset.settled !== '1') return null; const v = s.__edges?.(); const ds = v ? v.map((e) => e.d) : [...s.querySelectorAll('g.edges > path:not(.probe)')].map((p) => p.getAttribute('d'));
+			return { edges: ds.length, unrouted: ds.filter((d) => !d).length }; })()`),
+		(v) => v !== null && v.unrouted === 0,
+		60,
+	);
+	step("after the far jump settles, every edge it shows has a route", farRouted !== null && farRouted.edges > 0 && farRouted.unrouted === 0, JSON.stringify(farRouted));
 
 	console.log("a pan right after a save waits for the new map (2000 concepts)");
 	await open("n=2000&layout=force");

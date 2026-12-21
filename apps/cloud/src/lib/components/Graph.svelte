@@ -245,6 +245,10 @@
 	const WHEEL_SETTLE_MS = 140;
 	/** Time budget per LOD pass for computing new cluster layouts. */
 	const LOCAL_MS_PER_PASS = 10;
+	/** Queued layouts landing within this long re-route their off-screen edge ends together (see movedLater). */
+	const MOVED_COALESCE_MS = 400;
+	/** The view still busy (a glide, a mount, routes landing): look again this much later. */
+	const MOVED_RETRY_MS = 150;
 
 	let svg: SVGSVGElement;
 	let tooltip = $state({ text: "", x: 0, y: 0, visible: false });
@@ -357,12 +361,16 @@
 		}
 		svg.dataset["settled"] = settledNow(layoutHot()) ? "1" : "0";
 	}
+	/** A view animation (a jump, a centring: see animateView) is under way. */
+	let animating = false;
+	/** A bundle draw() put off (see bundleDeferred) is still owed: the map isn't settled until it is in. */
+	let bundleWaiting = false;
 	/**
 	 * Settled (`data-settled`, which the e2e and the bench wait on): the layout is at
 	 * rest and nothing is still coming in over frames (structure, elements, a bundle, routes).
 	 */
 	function settledNow(hot: boolean): boolean {
-		return !hot && !structureWaiting && !freshMount && !mountIncomplete && !bundlePending && routeQueue.size === 0 && labelQueue.length === 0 && !edgeSyncPending;
+		return !hot && !structureWaiting && !freshMount && !mountIncomplete && !bundlePending && routeQueue.size === 0 && labelQueue.length === 0 && !edgeSyncPending && movedTimer === null && !animating && !(bundleWaiting && bundleDirty);
 	}
 	/** Can reconcile create an element of this weight this pass? (Spends the budget.) */
 	/** Per LOD pass, elements it may still remove (see REMOVE_PER_PASS). */
@@ -1743,6 +1751,34 @@
 	}
 	/** Clusters whose members posOf placed at the centre while the worker lays them out. */
 	const provisional = new Set<string>();
+	/** Clusters the last LOD pass kept shut because their layout is still queued in the worker. */
+	let awaitingLayout = new Set<string>();
+	/** Does this cluster have a member mounted as a node (a forced neighbour at its centre)? */
+	function mountedIn(cid: string): boolean {
+		for (const m of index.clusters.get(cid)?.members ?? []) if (nodeEls.has(m)) return true;
+		return false;
+	}
+	/**
+	 * Off-screen edge ends that moved off their cluster's centre (a queued layout landed):
+	 * one re-route for all of them, once the view has stopped gliding, mounting and routing.
+	 */
+	let movedTimer: ReturnType<typeof setTimeout> | null = null;
+	function movedLater(): void {
+		if (movedTimer) return;
+		const fire = (): void => {
+			if (animating || mountIncomplete || labelQueue.length || routeQueue.size || bundlePending) {
+				movedTimer = setTimeout(fire, MOVED_RETRY_MS);
+				return;
+			}
+			movedTimer = null;
+			posVersion++;
+			// (The map read as unsettled from the moment this was armed: see settledNow.)
+			bundleDirty = true;
+			scheduleDraw();
+		};
+		movedTimer = setTimeout(fire, MOVED_COALESCE_MS);
+		svg.dataset["settled"] = "0";
+	}
 	/** Clusters asked of the fast worker ahead of the queue (see askNow), per generation. */
 	const memberUrgent = new Set<string>();
 	/** Ask the fast worker to lay this cluster out next; false when there is none (lay it out here). */
@@ -1788,7 +1824,8 @@
 						// The map moved on since (a newer pass, zoom or render set): bundle afresh here.
 						if (`${p.cacheKey}#${view.k}#${edgeEls.size}` !== bundle || `${edgeCache.sig}#${posVersion}#${mode}` !== p.cacheKey) {
 							bundleDirty = true;
-							draw();
+							// Mid-glide or mid-mount: the pass at its end bundles (see draw).
+							if (!bundleDeferred()) draw();
 						} else {
 							routeBudget = ROUTES_PER_FRAME;
 							tiesG.innerHTML = "";
@@ -1831,21 +1868,32 @@
 						return;
 					}
 					local.set(r.cid, toPositions(r));
+					const urgent = memberUrgent.delete(r.cid);
+					// Only a cluster the last pass held shut for want of this layout needs a pass now.
+					// Right after a load the queue's replies land ~15 a second: a full pass for each
+					// (20ms once a jump has opened a cluster) was the far jump's long task on a 4-core box.
+					let pass = awaitingLayout.has(r.cid);
 					// Its members were at the centre meanwhile: positions moved (bundles, backbone), and
 					// a view held on one of them goes to where it really is.
 					if (provisional.delete(r.cid)) {
-						posVersion++;
-						if (centerHold !== null && index.clusterOf.get(centerHold) === r.cid) centreOn(centerHold);
+						// One the user is looking at moves now; one that is only off-screen edge ends
+						// moves with the others in one re-bundle, once the view is at rest (each of them
+						// re-bundled every edge, and dropped the bundle still in flight).
+						if (urgent || targetedCluster(r.cid) || mountedIn(r.cid)) {
+							posVersion++;
+							pass = true;
+							if (centerHold !== null && index.clusterOf.get(centerHold) === r.cid) centreOn(centerHold);
+						} else movedLater();
 					}
 					// For the e2e: member layouts the worker delivered.
 					svg.dataset["workerLayouts"] = String(Number(svg.dataset["workerLayouts"] ?? 0) + 1);
 					// A cluster the LOD pass deferred for want of its layout can open now; one the user
 					// is waiting on (a jump, a click-open) in the very next frame, mid-glide or not.
 					if (mode === "tree") {
-						if (memberUrgent.delete(r.cid)) {
+						if (urgent) {
 							lastLod = -Infinity;
 							lodNextFrame();
-						} else scheduleLod();
+						} else if (pass) scheduleLod();
 					}
 				};
 				memberWorker.onerror = () => {
@@ -2177,6 +2225,9 @@
 	 * One LOD pass. The edge layer's observer is off while it runs: a pass that swaps the
 	 * render set removes and adds hundreds of paths, one mutation record each (garbage, and
 	 * a far jump's long task); the pass marks the edges dirty once instead.
+	 * Force's edges are virtual (they report their own changes) and its few real paths are
+	 * the ties: the observer stays on, and only a pass that changed something re-reads them
+	 * (a re-read after every pass, ~5ms at 5k, added up with the passes right after a load).
 	 */
 	/** When the last LOD pass ended (see edgesFrame). */
 	let lodRanAt = -Infinity;
@@ -2184,6 +2235,18 @@
 		// The exact screen-px units once a zoom has come to rest, in a frame of their own.
 		if (viewport && !inMotion()) scheduleScreenUnits();
 		if (!edgeWatch) return lodPassBody();
+		if (virtualEdges()) {
+			const dirty = edgesDirty;
+			edgesDirty = false;
+			try {
+				lodPassBody();
+			} finally {
+				lodRanAt = performance.now();
+				// Virtual edges that changed set edgesDirty again (see vEdges); the observer has the rest.
+				if (edgeWatch.takeRecords().length || dirty || edgesDirty) scheduleEdges(true);
+			}
+			return;
+		}
 		edgeWatch.disconnect();
 		try {
 			lodPassBody();
@@ -2271,6 +2334,8 @@
 			// (Not mid-animation: the jump that opened it starts zoomed out.)
 			if (!animating) for (const [id, k] of manualOpen) if (view.k < k * 0.6) manualOpen.delete(id);
 			const manualIds = new Set(manualOpen.keys());
+			// The clusters this pass would open but for their queued layout (a reply for one runs a pass).
+			const waiting = (awaitingLayout = new Set<string>());
 			const cands = expansionCandidates(
 				geoms,
 				vs,
@@ -2288,7 +2353,10 @@
 				// selected or centred concept) jumps the queue: the fast worker lays it out next,
 				// and it opens when that lands (a frame or two). Without a worker, here, as before.
 				const targeted = manualOpen.has(c.id) || targetedCluster(c.id);
-				if (memberWorker && memberAsked.has(c.id) && !targeted) return false;
+				if (memberWorker && memberAsked.has(c.id) && !targeted) {
+					waiting.add(c.id);
+					return false;
+				}
 				if (targeted && askNow(c.id)) return false;
 				if (performance.now() - t0 < LOCAL_MS_PER_PASS) return true;
 				deferred = true;
@@ -2908,6 +2976,8 @@
 			if (u) setAttr(g, "transform", `translate(${u.x ?? 0},${u.y ?? 0})`);
 		}
 		if (radial) {
+			// Radial's chords aren't bundled: nothing owed from a Force deferral.
+			bundleWaiting = false;
 			drawRadialEdges();
 			if (freshMount && !mountIncomplete) {
 				freshMount = false;
@@ -2937,6 +3007,18 @@
 		// Not settled while elements or routes are still on their way in over frames.
 		svg.dataset["settled"] = settledNow(hot) ? "1" : "0";
 		if (!hot && !bundleDirty) return;
+		// Bundle once the render set and the zoom hold still. Mid-glide (a jump, a centring)
+		// the zoom changes every frame and a bundle is routed for one zoom; while a mount goes
+		// on over frames, every pass changes the render set. Each time, the bundle in flight was
+		// dropped and every edge packed here again (~5-20ms a time on a 4-core box: a far jump's
+		// long tasks right after a load). The edges keep their routes until the glide's last
+		// pass, or the mount's, bundles them.
+		if (!hot && bundling && bundleDeferred()) {
+			bundleDirty = true;
+			bundleWaiting = true;
+			return;
+		}
+		bundleWaiting = false;
 		const groupCentres = mode === "flat" ? flatGroupCentres() : null;
 		// Overview backbone over the cluster discs — rebuilt only when they moved.
 		if (mode !== "tree" || !bundling || hot) backbone = null;
@@ -3008,6 +3090,11 @@
 			}
 		}
 		applyBundle(bundleEdges(inputs, opts), whole, cacheKey, t0);
+	}
+
+	/** A bundle now would be superseded by the next pass's (a view glide, a mount over frames): see draw. */
+	function bundleDeferred(): boolean {
+		return animating || mountIncomplete;
 	}
 
 	/** A worker bundle that never came back: route the edges here. */
@@ -3644,7 +3731,6 @@
 		animateView(tx, ty, targetK);
 	}
 
-	let animating = false;
 	/** Bumped per animation: a newer one (e.g. a re-centre) cancels the older. */
 	let animation = 0;
 	function animateView(tx: number, ty: number, tk: number): void {
@@ -3857,6 +3943,8 @@
 			svg.removeEventListener("pointerdown", release, { capture: true });
 			svg.removeEventListener("wheel", release, { capture: true });
 			if (lodTimer) clearTimeout(lodTimer);
+			if (movedTimer) clearTimeout(movedTimer);
+			movedTimer = null;
 			sim?.stop();
 			topSim?.stop();
 			memberWorker?.terminate();
