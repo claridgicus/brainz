@@ -6,8 +6,10 @@ import {
   isClaimFresh,
   isClaimStale,
   decodeFeedCursor,
+  decodeGitFeedCursor,
   diffFeedEvents,
   encodeFeedCursor,
+  encodeGitFeedCursor,
   feedLimit,
   feedLineCheck,
   feedSnapshot,
@@ -209,6 +211,52 @@ describe("cursor", () => {
     for (const bad of ["", "42", "tf1.xx.1", "tf1.do.-1", "tf2.do.1", "tf1.do.1.!", "tf1.do.1.extra", "tf1.log.5", "tf1.log.0.abc"]) {
       expect(decodeFeedCursor(bad)).toBeNull();
     }
+  });
+
+  it("tf2 commit cursors round-trip: root, a whole commit, and n events into one", () => {
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    expect(encodeGitFeedCursor({ sha: null })).toBe("tf2.root");
+    expect(encodeGitFeedCursor({ sha })).toBe(`tf2.${sha}`);
+    expect(encodeGitFeedCursor({ sha, consumed: 0 })).toBe(`tf2.${sha}.0`);
+    // The count is base 36, like the tf1 positions.
+    expect(encodeGitFeedCursor({ sha, consumed: 35 })).toBe(`tf2.${sha}.z`);
+    expect(encodeGitFeedCursor({ sha, consumed: 36 })).toBe(`tf2.${sha}.10`);
+    for (const c of [{ sha: null }, { sha }, { sha, consumed: 0 }, { sha, consumed: 1 }, { sha, consumed: 123456 }]) {
+      expect(decodeGitFeedCursor(encodeGitFeedCursor(c))).toEqual(c);
+    }
+    // A fractional or negative count is written as a whole, non-negative one.
+    expect(encodeGitFeedCursor({ sha, consumed: 2.9 })).toBe(`tf2.${sha}.2`);
+    expect(encodeGitFeedCursor({ sha, consumed: -4 })).toBe(`tf2.${sha}.0`);
+    // Surrounding whitespace (a pasted cursor) is ignored.
+    expect(decodeGitFeedCursor(`  tf2.${sha}.a\n`)).toEqual({ sha, consumed: 10 });
+  });
+
+  it("tf2 decoding rejects anything it did not write, tf1 cursors included", () => {
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    for (const bad of [
+      "",
+      "tf2",
+      "tf2.",
+      "tf2.root.0", // root has no count
+      "tf2.ROOT",
+      `tf2.${sha.slice(1)}`, // 39 hex
+      `tf2.${sha}0`, // 41 hex
+      `tf2.${sha.toUpperCase()}`,
+      `tf2.${sha.slice(0, 39)}g`,
+      `tf2.${sha}.`,
+      `tf2.${sha}.-1`,
+      `tf2.${sha}.1.2`,
+      `tf2.${sha}.!`,
+      `tf2.${sha}.${"z".repeat(12)}`, // past a safe integer
+      `tf3.${sha}`,
+      encodeFeedCursor({ store: "do", pos: 3 }),
+      encodeFeedCursor({ store: "log", pos: 5, check: feedLineCheck("x") }),
+    ]) {
+      expect(decodeGitFeedCursor(bad), bad).toBeNull();
+    }
+    // And a tf2 cursor is not a tf1 one.
+    expect(decodeFeedCursor(encodeGitFeedCursor({ sha }))).toBeNull();
+    expect(decodeFeedCursor("tf2.root")).toBeNull();
   });
 
   it("feedLimit clamps", () => {

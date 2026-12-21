@@ -14,6 +14,7 @@ import {
 } from "./domain.js";
 import { orphanAttachReportSchema } from "./api.js";
 import { createTaskResolutionFields } from "./mcp.js";
+import { taskFeedResultSchema } from "./task-feed.js";
 
 /** `brainz search <query> --json` → SearchHit[] (full metas, incl. filePath). */
 export const cliSearchJsonSchema = z.array(searchHitSchema);
@@ -94,3 +95,47 @@ export const cliAddJsonSchema = conceptSchema.extend({
   autoLinked: z.object({ id: z.string(), relation: z.string() }).strict().optional(),
 });
 export type CliAddJson = z.infer<typeof cliAddJsonSchema>;
+
+/** The `git` field of `brainz init --git --json`: the new repository's branch and its first commit. */
+export const cliInitGitSchema = z
+  .object({
+    branch: z.string(),
+    /** The import commit; null when nothing was committed. */
+    commit: z.string().nullable(),
+  })
+  .strict();
+export type CliInitGit = z.infer<typeof cliInitGitSchema>;
+
+/** `brainz init [dir] [--git] --json` → what was scaffolded (paths relative to `dir`), plus `git` with --git. */
+export const cliInitJsonSchema = z
+  .object({
+    dir: z.string(),
+    created: z.array(z.string()),
+    skipped: z.array(z.string()),
+    git: cliInitGitSchema.optional(),
+  })
+  .strict();
+export type CliInitJson = z.infer<typeof cliInitJsonSchema>;
+
+/** `brainz migrate --json` → the migration report (core MigrateResult). */
+export const cliMigrateJsonSchema = z
+  .object({
+    /** `already`: the vault was on git; nothing was written. */
+    status: z.enum(["migrated", "already"]),
+    dir: z.string(),
+    branch: z.string(),
+    /** The import commit (the branch head after migrating). */
+    commit: z.string().nullable(),
+    /** History commits replayed from history/task-events.jsonl. */
+    historyCommits: z.number().int().nonnegative(),
+    /** Legacy task events those commits carry. */
+    events: z.number().int().nonnegative(),
+    concepts: z.number().int().nonnegative(),
+    edges: z.number().int().nonnegative(),
+  })
+  .strict();
+export type CliMigrateJson = z.infer<typeof cliMigrateJsonSchema>;
+
+/** `brainz task-events --json` → the task feed page, the same shape as the `task_events` MCP tool. */
+export const cliTaskEventsJsonSchema = taskFeedResultSchema;
+export type CliTaskEventsJson = z.infer<typeof cliTaskEventsJsonSchema>;

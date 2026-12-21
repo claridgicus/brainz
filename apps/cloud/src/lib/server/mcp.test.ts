@@ -38,6 +38,7 @@ import { DEFAULT_TASK_WORKFLOW, firstFreeTaskId, normalizeDreamSettings, normali
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   buildMcpServer,
+  CLOUD_BASE_COMMIT_UNSUPPORTED,
   buildMultiVaultMcpServer,
   buildPublicVaultMcpServer,
   redactResult,
@@ -752,6 +753,20 @@ describe("task tools", () => {
       error: 'ticket "Bad" does not match the ticket schema (v1)',
       ...details,
     });
+  });
+
+  it("upsert_concept with a baseCommit is refused as isError content and writes nothing (cloud vaults aren't git-backed)", async () => {
+    const result = await client.callTool({
+      name: "upsert_concept",
+      arguments: { id: "lead-scoring", title: "Lead scoring", body: "edited", baseCommit: "0123456789abcdef0123456789abcdef01234567" },
+    });
+    expect(result.isError).toBe(true);
+    expect(textBlocks(result)[0]).toBe(`Error: ${CLOUD_BASE_COMMIT_UNSUPPORTED}`);
+    expect(vault.state.upserts).toEqual([]);
+    // Without it the same write goes through.
+    const ok = await client.callTool({ name: "upsert_concept", arguments: { id: "lead-scoring", title: "Lead scoring", body: "edited" } });
+    expect(ok.isError).toBeFalsy();
+    expect(vault.state.upserts).toHaveLength(1);
   });
 
   it("create_task refuses an existing id as isError content carrying the conflict", async () => {

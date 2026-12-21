@@ -228,7 +228,7 @@ brainz mcp [--vault dir]               # run MCP stdio server
 brainz web [--vault dir --port 4680]   # run graph-view web app
 ```
 
-Global `--vault <dir>` (default cwd). Human-readable output; `--json` flag for machine output.
+Global `--vault <dir>` (default cwd). Human-readable output; `--json` flag for machine output. Each `--json` shape is a schema in `@brainz/contracts` (`packages/contracts/src/cli.ts`): `init` prints `cliInitJsonSchema` (`{dir, created, skipped}` plus `git: {branch, commit}` with `--git`), `migrate` prints `cliMigrateJsonSchema` (`{status: "migrated"|"already", dir, branch, commit, historyCommits, events, concepts, edges}`) and `task-events` prints `cliTaskEventsJsonSchema` (the `task_events` output).
 
 ## `@brainz/web` — graph view
 

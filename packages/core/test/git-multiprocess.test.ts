@@ -2,9 +2,10 @@
  * Several processes writing one git-backed vault at once, with no daemon
  * (spec-git-native-datamodel section 6): the ref's lockfile CAS serializes
  * them. Two child processes race to take the same tasks (each task is
- * claimed exactly once) and race upserts and links on shared and own notes
- * (nothing is lost). The children run the built @brainz/core (dist), like
- * the CLI and the MCP server do.
+ * claimed exactly once), race upserts and links on shared and own notes
+ * (nothing is lost), and race near-duplicate create_task calls (one is
+ * created, the other refused). The children run the built @brainz/core
+ * (dist), like the CLI and the MCP server do.
  */
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, realpathSync } from "node:fs";
@@ -44,6 +45,10 @@ if (mode === "take") {
       out.push(["refused", id, String(err.message)]);
     }
   }
+} else if (mode === "dup") {
+  // Near-duplicate titles with different slugs: the guard must refuse one.
+  const title = who === "a" ? "Invoice retry drops events" : "Invoice retry drops events on replay";
+  out.push(["created", await vault.createTask({ domain: "ops", title, body: "" })]);
 } else {
   for (let i = 0; i < 8; i++) {
     await vault.upsertConcept({ id: who + "-" + i, title: who + " " + i, body: "from " + who + ", see [[hub]]", type: "concept" });
@@ -66,7 +71,7 @@ function runChild(script: string, args: string[]): Promise<{ code: number; out: 
   });
 }
 
-async function race(dir: string, mode: "take" | "write"): Promise<[unknown[][], unknown[][]]> {
+async function race(dir: string, mode: "take" | "write" | "dup"): Promise<[unknown[][], unknown[][]]> {
   const script = path.join(dir, "..", `child-${mode}.mjs`);
   writeFileSync(script, CHILD);
   const go = path.join(dir, "..", `go-${mode}`);
@@ -132,6 +137,27 @@ describe.skipIf(!existsSync(CORE_DIST))("two processes on one git vault", () => 
       const expected = ["a", "b"].flatMap((w) => Array.from({ length: 8 }, (_, i) => `${w}-${i}`)).sort();
       expect(out).toEqual(expected);
       for (const id of expected) expect(vault.getConcept(id)?.body).toContain(`from ${id[0]}`);
+    } finally {
+      vault.close();
+    }
+  }, 60_000);
+
+  it("racing near-duplicate create_task: one task is created, the other refused similar", async () => {
+    const dir = await setup();
+    const seed = await Vault.open(dir);
+    await seed.upsertConcept({ id: "ops", title: "Ops", body: "Operations.", type: "domain" });
+    seed.close();
+    const [a, b] = await race(dir, "dup");
+    const outcomes = [...a, ...b].map((r) => r[1] as { ok: boolean; task?: { id: string }; conflict?: { conflict: string; candidates: { id: string }[] } });
+    const created = outcomes.filter((o) => o.ok);
+    const refused = outcomes.filter((o) => !o.ok);
+    expect(created).toHaveLength(1);
+    expect(refused).toHaveLength(1);
+    expect(refused[0]!.conflict).toMatchObject({ conflict: "similar", candidates: [{ id: created[0]!.task!.id }] });
+    const vault = await Vault.open(dir);
+    try {
+      expect(vault.listConcepts({ type: "task" }).map((t) => t.id)).toEqual([created[0]!.task!.id]);
+      expect(vault.taskEvents().filter((e) => e.kind === "created")).toHaveLength(1);
     } finally {
       vault.close();
     }
