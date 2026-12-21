@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import worker from "./index.js";
-import { pageViewPoint, recordPageView, referrerHost } from "./page-views.js";
+import { pageViewPoint, recordPageView, recordRevalidation, referrerHost } from "./page-views.js";
 
 const html = (status = 200) => new Response("<p>hi</p>", { status, headers: { "content-type": "text/html" } });
 const req = (path, init = {}) => new Request(`https://brownmatter.ai${path}`, init);
+const notModified = () => new Response(null, { status: 304, headers: { "content-type": "text/html", etag: '"abc"' } });
 const cf = { country: "AU", colo: "MEL", city: "Melbourne", asn: 1221 };
 
 function sink() {
@@ -45,10 +46,8 @@ describe("pageViewPoint", () => {
 		}
 	});
 
-	it("counts a 304 revalidation as a view of its path, with status 304", () => {
-		const notModified = new Response(null, { status: 304, headers: { "content-type": "text/html" } });
-		const point = pageViewPoint({ request: req("/docs?v=1"), response: notModified, cf });
-		assert.deepEqual(point, { blobs: ["/docs", "AU", "MEL", ""], doubles: [304], indexes: ["/docs"] });
+	it("does not count a 304 on its own, so it can never write the path of a missing page", () => {
+		assert.equal(pageViewPoint({ request: req("/typo-a@b.example"), response: notModified() }), null);
 	});
 
 	it("records anything not found as 404, never the requested path", () => {
@@ -90,7 +89,68 @@ describe("recordPageView", () => {
 	});
 });
 
+describe("recordRevalidation", () => {
+	/** An asset store that answers 304 to a conditional request, else `status` (like 404-page handling). */
+	function assets(status) {
+		const seen = [];
+		return {
+			seen,
+			fetch: async (request) => {
+				seen.push(request);
+				if (request.headers.has("if-none-match")) return notModified();
+				return new Response("<p>page</p>", { status, headers: { "content-type": "text/html" } });
+			},
+		};
+	}
+	const revalidate = (path) => req(path, { headers: { "if-none-match": '"abc"', "if-modified-since": "Mon, 01 Dec 2026 00:00:00 GMT" } });
+
+	it("counts a 304 for a page that exists as a view of its path, with status 304", async () => {
+		const { points, dataset } = sink();
+		const store = assets(200);
+		await recordRevalidation(store, dataset, { request: revalidate("/docs?v=1"), response: notModified(), cf });
+		assert.deepEqual(points, [{ blobs: ["/docs", "AU", "MEL", ""], doubles: [304], indexes: ["/docs"] }]);
+		assert.equal(store.seen.length, 1);
+		assert.equal(store.seen[0].headers.get("if-none-match"), null);
+		assert.equal(store.seen[0].headers.get("if-modified-since"), null);
+	});
+
+	it("records a 304 revalidating the 404 page as 404, never the requested path", async () => {
+		const { points, dataset } = sink();
+		await recordRevalidation(assets(404), dataset, { request: revalidate("/typo-a@b.example"), response: notModified() });
+		assert.equal(points.length, 1);
+		assert.deepEqual(points[0].blobs, ["404", "", "", ""]);
+		assert.deepEqual(points[0].indexes, ["404"]);
+		assert.ok(!JSON.stringify(points).includes("typo"));
+	});
+
+	it("does nothing without the binding, for non-304s, and never throws", async () => {
+		const store = assets(200);
+		await recordRevalidation(store, undefined, { request: revalidate("/"), response: notModified() });
+		const { points, dataset } = sink();
+		await recordRevalidation(store, dataset, { request: req("/"), response: html() });
+		assert.equal(store.seen.length, 0);
+		assert.equal(points.length, 0);
+		const down = { fetch: async () => { throw new Error("down"); } };
+		await assert.doesNotReject(recordRevalidation(down, dataset, { request: revalidate("/"), response: notModified() }));
+	});
+});
+
 describe("worker", () => {
+	it("serves a 304 unchanged and counts it after a lookup, via waitUntil", async () => {
+		const { points, dataset } = sink();
+		const sent = notModified();
+		const pending = [];
+		const env = {
+			ASSETS: { fetch: async (r) => (r.headers.has("if-none-match") ? sent : html()) },
+			PAGE_VIEWS: dataset,
+		};
+		const res = await worker.fetch(req("/docs", { headers: { "if-none-match": '"abc"' } }), env, { waitUntil: (p) => pending.push(p) });
+		assert.equal(res, sent);
+		assert.equal(pending.length, 1);
+		await Promise.all(pending);
+		assert.deepEqual(points.map((p) => p.blobs[0]), ["/docs"]);
+	});
+
 	it("serves the asset response unchanged and counts the page", async () => {
 		const { points, dataset } = sink();
 		const page = html();

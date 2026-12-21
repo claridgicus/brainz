@@ -9,20 +9,16 @@
  *   doubles [status]
  *   indexes [page]
  * `page` is the path of a page that exists (the site is prerendered, so that
- * is a fixed set): a 200, or a 304 when a returning browser revalidates its
- * cached copy. Any other status is written as the status itself (`404`), so
- * arbitrary URL text never reaches the dataset. No cookie, IP address, user agent or query
+ * is a fixed set); anything that is not found is `404`, so arbitrary URL text
+ * never reaches the dataset. A 304 (a returning browser revalidating its copy)
+ * says nothing about whether the page exists: the asset store answers 304 for
+ * a cached 404 page too. So a 304 is counted only once `recordRevalidation`
+ * has looked the path up again: the page's path if it exists, else `404`. No cookie, IP address, user agent or query
  * string is ever written.
  */
 
 /** Longest string written per blob. */
 const MAX_BLOB = 96;
-
-/**
- * Statuses that mean the page exists, so its path is recorded: 200, and 304
- * Not Modified (a returning visitor's revalidation is still a view of that page).
- */
-const PATH_STATUSES = new Set([200, 304]);
 
 /** @param {string} value */
 function clip(value) {
@@ -64,11 +60,16 @@ export function isPageView(request, response) {
 
 /**
  * The data point for a page view, or null when the request is not one.
- * @param {{ request: Request; response: Response; cf?: unknown }} input
+ * `pageStatus` is the status the page itself has (200 = it exists) when
+ * `response` is a 304; without it a 304 is not counted, so a revalidated
+ * 404 page can never write its requested path.
+ * @param {{ request: Request; response: Response; cf?: unknown; pageStatus?: number }} input
  */
-export function pageViewPoint({ request, response, cf }) {
+export function pageViewPoint({ request, response, cf, pageStatus }) {
 	if (!isPageView(request, response)) return null;
-	const page = PATH_STATUSES.has(response.status) ? clip(new URL(request.url).pathname) : String(response.status);
+	const status = response.status === 304 ? pageStatus : response.status;
+	if (status === undefined) return null;
+	const page = status === 200 ? clip(new URL(request.url).pathname) : String(status);
 	return {
 		blobs: [page, cfField(cf, "country"), cfField(cf, "colo"), referrerHost(request.headers.get("referer"))],
 		doubles: [response.status],
@@ -88,5 +89,32 @@ export function recordPageView(dataset, input) {
 		if (point) dataset.writeDataPoint(point);
 	} catch {
 		// Counting is best-effort; the page goes out regardless.
+	}
+}
+
+/** Request headers that make the asset store answer 304 instead of the page. */
+const CONDITIONAL_HEADERS = ["if-none-match", "if-modified-since", "if-match", "if-unmodified-since", "if-range", "range"];
+
+/**
+ * Counts a 304 revalidation: looks the path up again without the conditional
+ * headers to learn whether the page exists, then records it like any page view
+ * (the page's path if it exists, else its status; doubles keep 304). Only for a
+ * 304 page view with a binding. Never throws.
+ * @param {{ fetch(request: Request): Promise<Response> }} assets
+ * @param {{ writeDataPoint(point: object): void } | undefined} dataset
+ * @param {{ request: Request; response: Response; cf?: unknown }} input
+ */
+export async function recordRevalidation(assets, dataset, input) {
+	if (!dataset || input.response.status !== 304) return;
+	try {
+		if (!isPageView(input.request, input.response)) return;
+		const headers = new Headers(input.request.headers);
+		for (const name of CONDITIONAL_HEADERS) headers.delete(name);
+		const full = await assets.fetch(new Request(input.request.url, { method: "GET", headers }));
+		await full.body?.cancel();
+		const point = pageViewPoint({ ...input, pageStatus: full.status });
+		if (point) dataset.writeDataPoint(point);
+	} catch {
+		// Counting is best-effort; the 304 went out regardless.
 	}
 }
