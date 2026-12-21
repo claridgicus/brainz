@@ -9,13 +9,20 @@
  *   doubles [status]
  *   indexes [page]
  * `page` is the path of a page that exists (the site is prerendered, so that
- * is a fixed set); anything that is not found is `404`, so arbitrary URL text
- * never reaches the dataset. No cookie, IP address, user agent or query
+ * is a fixed set): a 200, or a 304 when a returning browser revalidates its
+ * cached copy. Any other status is written as the status itself (`404`), so
+ * arbitrary URL text never reaches the dataset. No cookie, IP address, user agent or query
  * string is ever written.
  */
 
 /** Longest string written per blob. */
 const MAX_BLOB = 96;
+
+/**
+ * Statuses that mean the page exists, so its path is recorded: 200, and 304
+ * Not Modified (a returning visitor's revalidation is still a view of that page).
+ */
+const PATH_STATUSES = new Set([200, 304]);
 
 /** @param {string} value */
 function clip(value) {
@@ -61,7 +68,7 @@ export function isPageView(request, response) {
  */
 export function pageViewPoint({ request, response, cf }) {
 	if (!isPageView(request, response)) return null;
-	const page = response.status === 200 ? clip(new URL(request.url).pathname) : String(response.status);
+	const page = PATH_STATUSES.has(response.status) ? clip(new URL(request.url).pathname) : String(response.status);
 	return {
 		blobs: [page, cfField(cf, "country"), cfField(cf, "colo"), referrerHost(request.headers.get("referer"))],
 		doubles: [response.status],

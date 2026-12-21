@@ -45,6 +45,12 @@ describe("pageViewPoint", () => {
 		}
 	});
 
+	it("counts a 304 revalidation as a view of its path, with status 304", () => {
+		const notModified = new Response(null, { status: 304, headers: { "content-type": "text/html" } });
+		const point = pageViewPoint({ request: req("/docs?v=1"), response: notModified, cf });
+		assert.deepEqual(point, { blobs: ["/docs", "AU", "MEL", ""], doubles: [304], indexes: ["/docs"] });
+	});
+
 	it("records anything not found as 404, never the requested path", () => {
 		const point = pageViewPoint({ request: req("/typo-a@b.example"), response: html(404) });
 		assert.deepEqual(point?.blobs, ["404", "", "", ""]);
