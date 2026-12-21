@@ -3,6 +3,13 @@
  * The signed-in account's `bzs_` service keys (SPEC-CLOUD.md "Service
  * provisioning"). POST is the ONLY place a plaintext `bzs_` key appears.
  * At most MAX_SERVICE_KEYS_PER_USER active keys per account.
+ *
+ * Every key needs a `vaultPrefix`, which reserves a slug range for the vaults
+ * it provisions (SPEC-CLOUD.md "Service provisioning" → "Reserved prefixes").
+ * A mint is a 409 when the prefix overlaps another active key's (either is a
+ * prefix of the other) or when one of the account's personal vaults already
+ * uses the range; both checks run in the insert itself, so concurrent mints
+ * can't both win.
  */
 import { json } from "@sveltejs/kit";
 import { serviceKeyCreateRequestSchema } from "@brainz/contracts";
@@ -13,6 +20,7 @@ import { createDb, schema } from "$lib/server/db";
 import {
   generateServiceKey,
   MAX_SERVICE_KEYS_PER_USER,
+  prefixesOverlap,
   serviceKeyPrefixOf,
   serviceKeyToWire,
 } from "$lib/server/service-keys";
@@ -32,7 +40,8 @@ export const GET = guarded(async (event) => {
 export const POST = guarded(async (event) => {
   const user = requireUser(event);
   const body = await parseBody(event, serviceKeyCreateRequestSchema);
-  const db = createDb(requirePlatform(event).env.DB);
+  const d1 = requirePlatform(event).env.DB;
+  const db = createDb(d1);
   const [{ n }] = await db
     .select({ n: count() })
     .from(schema.serviceKey)
@@ -52,11 +61,60 @@ export const POST = guarded(async (event) => {
     keyPrefix: serviceKeyPrefixOf(key),
     // Stored in the canonical scope order, deduplicated.
     scopesJson: JSON.stringify([...new Set(body.scopes)].sort()),
-    vaultPrefix: body.vaultPrefix ?? null,
+    vaultPrefix: body.vaultPrefix,
     createdAt: new Date(),
     lastUsedAt: null,
     revokedAt: null,
   };
-  await db.insert(schema.serviceKey).values(row);
+  const prefix = body.vaultPrefix;
+  await d1
+    .prepare(
+      `INSERT INTO service_key (id, user_id, name, key_hash, key_prefix, scopes_json, vault_prefix, created_at)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?
+       WHERE NOT EXISTS (
+               SELECT 1 FROM service_key
+                WHERE user_id = ? AND revoked_at IS NULL
+                  AND vault_prefix IS NOT NULL AND vault_prefix <> ''
+                  AND (substr(?, 1, length(vault_prefix)) = vault_prefix OR substr(vault_prefix, 1, length(?)) = ?))
+         AND NOT EXISTS (
+               SELECT 1 FROM vault
+                WHERE owner_id = ? AND provisioned_by IS NULL AND substr(slug, 1, length(?)) = ?)`,
+    )
+    .bind(
+      row.id, row.userId, row.name, row.keyHash, row.keyPrefix, row.scopesJson, prefix, row.createdAt.getTime(),
+      user.id, prefix, prefix, prefix,
+      user.id, prefix, prefix,
+    )
+    .run();
+  const [inserted] = await db.select({ id: schema.serviceKey.id }).from(schema.serviceKey).where(eq(schema.serviceKey.id, row.id));
+  if (!inserted) throw await prefixRefusal(db, user.id, prefix);
   return json({ ...serviceKeyToWire(row), key }, { status: 201 });
 });
+
+/** Why a mint was refused: the overlapping key, or the personal vaults already in the range (the owner's own). */
+async function prefixRefusal(db: ReturnType<typeof createDb>, userId: string, prefix: string): Promise<HttpError> {
+  const active = await db
+    .select({ name: schema.serviceKey.name, vaultPrefix: schema.serviceKey.vaultPrefix })
+    .from(schema.serviceKey)
+    .where(and(eq(schema.serviceKey.userId, userId), isNull(schema.serviceKey.revokedAt)));
+  const clash = active.find((k) => k.vaultPrefix && prefixesOverlap(k.vaultPrefix, prefix));
+  if (clash) {
+    return new HttpError(
+      409,
+      `vault prefix "${prefix}" overlaps "${clash.vaultPrefix}" of the active service key "${clash.name}"; pick a prefix neither starts with, or revoke that key`,
+    );
+  }
+  const personal = await db
+    .select({ slug: schema.vault.slug })
+    .from(schema.vault)
+    .where(and(eq(schema.vault.ownerId, userId), isNull(schema.vault.provisionedBy)));
+  const inRange = personal.map((v) => v.slug).filter((slug) => slug.startsWith(prefix)).sort();
+  if (inRange.length > 0) {
+    return new HttpError(
+      409,
+      `vault prefix "${prefix}" is already used by your personal vault${inRange.length > 1 ? "s" : ""} ${inRange.slice(0, 5).map((s) => `"${s}"`).join(", ")}${inRange.length > 5 ? ", …" : ""}; pick another prefix`,
+    );
+  }
+  // The range was taken and freed again between the insert and this read: ask for a retry.
+  return new HttpError(409, `vault prefix "${prefix}" is not available right now; try again`);
+}

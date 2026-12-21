@@ -6,8 +6,11 @@
  *   key's prefix. Metadata only, never content.
  * - POST (`vaults:create`) `{name, slug?, metadata?}` — create a vault owned by
  *   the key's account. The slug (given, or derived from the name) must start
- *   with the key's prefix (403 otherwise). Service caps apply, counted apart
- *   from personal vaults (decision-service-provisioning-limits).
+ *   with the key's prefix (403 otherwise; a key minted before prefixes were
+ *   required has none and creates nothing). The prefix range is reserved for
+ *   service vaults, so a 409 here only ever names a vault this key could
+ *   list, never a personal one. Service caps apply, counted apart from
+ *   personal vaults (decision-service-provisioning-limits).
  */
 import { json } from "@sveltejs/kit";
 import { serviceVaultCreateRequestSchema } from "@brainz/contracts";
@@ -31,6 +34,9 @@ export const POST = serviceRoute("vaults.create", "vaults:create", async (call, 
   const prefix = call.key.vaultPrefix ?? null;
   const slug = slugify(body.slug ?? body.name);
   if (!slug) throw new HttpError(400, "could not derive a slug");
+  if (!prefix) {
+    throw new HttpError(403, "forbidden: this service key has no vault prefix; mint a new key with one");
+  }
   if (!slugMatchesPrefix(slug, prefix)) {
     throw new HttpError(403, `forbidden: this service key may only create vaults whose slug starts with "${prefix}"`);
   }

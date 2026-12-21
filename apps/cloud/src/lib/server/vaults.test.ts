@@ -165,3 +165,45 @@ describe("createVault: service vaults (decision-service-provisioning-limits)", (
     expect(await status(createVault(d1, "u1", { name: "x", slug: "mine" }, { limits: { maxVaultsPerUser: 9, createsPerHour: 100 }, now: NOW, provisionedBy: "sk1" }))).toBe(409);
   });
 });
+
+describe("createVault: reserved service-key prefixes", () => {
+  function addServiceKey(d1: ReturnType<typeof fakeD1>, id: string, vaultPrefix: string | null, revokedAt: number | null = null) {
+    d1.db
+      .prepare(
+        `INSERT INTO service_key (id, user_id, name, key_hash, key_prefix, scopes_json, vault_prefix, created_at, revoked_at)
+         VALUES (?, 'u1', ?, ?, 'bzs_x', '[]', ?, 0, ?)`,
+      )
+      .run(id, id, `hash-${id}`, vaultPrefix, revokedAt);
+  }
+  const LIMITS_WIDE: VaultLimits = { maxVaultsPerUser: 50, createsPerHour: 100 };
+
+  it("a personal create inside an active key's prefix is a 409 naming no vault, and writes nothing", async () => {
+    const d1 = setup();
+    addServiceKey(d1, "sk1", "nf-");
+    addServiceKey(d1, "sk-old", "old-", 1); // revoked: its range is free again
+    addServiceKey(d1, "sk-legacy", null); // pre-prefix key: reserves nothing
+    let msg = "";
+    try {
+      await createVault(d1, "u1", { name: "Diary", slug: "nf-diary" }, { limits: LIMITS_WIDE, now: NOW });
+    } catch (err) {
+      msg = err instanceof HttpError ? `${err.status} ${err.message}` : String(err);
+    }
+    expect(msg).toBe(`409 the slug "nf-diary" is reserved for service-provisioned vaults; pick another`);
+    expect(count(d1, `SELECT COUNT(*) AS n FROM vault WHERE slug = 'nf-diary'`)).toBe(0);
+    // The name's slug is checked too.
+    expect(await status(createVault(d1, "u1", { name: "NF Notes" }, { limits: LIMITS_WIDE, now: NOW }))).toBe(409);
+    for (const slug of ["nf", "old-diary", "diary"]) {
+      expect(await status(createVault(d1, "u1", { name: "x", slug }, { limits: LIMITS_WIDE, now: NOW }))).toBe(0);
+    }
+  });
+
+  it("service creates inside the range, and other accounts' personal creates, are unaffected", async () => {
+    const d1 = setup();
+    seedUser(d1, "u2");
+    addServiceKey(d1, "sk1", "nf-");
+    expect(
+      await status(createVault(d1, "u1", { name: "x", slug: "nf-store" }, { limits: LIMITS_WIDE, now: NOW, provisionedBy: "sk1" })),
+    ).toBe(0);
+    expect(await status(createVault(d1, "u2", { name: "x", slug: "nf-diary" }, { limits: LIMITS_WIDE, now: NOW }))).toBe(0);
+  });
+});
