@@ -33,6 +33,8 @@ services:
       HOME: /home/node
       WRANGLER_SEND_METRICS: "false"
       CI: "1"
+      # Read by the image's HEALTHCHECK (demos/stack/Dockerfile).
+      BRAINZ_DEMOS_PORT: "${BRAINZ_DEMOS_PORT:-8800}"
     ports:
       # The same port inside and out: wrangler rebuilds the request URL from its
       # own port, and Better Auth only answers on the BETTER_AUTH_URL origin.
