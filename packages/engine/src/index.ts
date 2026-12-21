@@ -403,6 +403,7 @@ export {
   formatFieldErrors,
   normalizeTypeSchema,
   resolveFieldsInput,
+  storedPatternErrors,
   validateConceptFields,
   validateTypeSchema,
 } from "./type-schema.js";
@@ -414,9 +415,16 @@ export type {
   FieldSchemaType,
   FieldValidationContext,
   FieldsRefusal,
+  SchemaCheckOptions,
   SchemaViolation,
   TypeSchema,
   TypeSchemaInput,
 } from "./type-schema.js";
-export { MAX_PATTERN_PROGRAM, SafePatternError, compileSafePattern, safePattern } from "./safe-pattern.js";
-export type { SafePattern } from "./safe-pattern.js";
+export {
+  MAX_PATTERN_PROGRAM,
+  MAX_PATTERN_STEPS,
+  SafePatternError,
+  compileSafePattern,
+  safePattern,
+} from "./safe-pattern.js";
+export type { PatternRun, SafePattern } from "./safe-pattern.js";

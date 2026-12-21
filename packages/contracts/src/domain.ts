@@ -226,6 +226,12 @@ export const typeSchemaViolationsSchema = z
         .object({ id: z.string(), title: z.string(), errors: z.array(fieldErrorSchema) })
         .strict(),
     ),
+    /**
+     * Problems of the stored schema itself, present only when there are some:
+     * patterns the matcher now refuses (saved before a check or cap existed),
+     * which fail every write that sets their field. Paths point into the schema.
+     */
+    schemaErrors: z.array(fieldErrorSchema).optional(),
   })
   .strict();
 export type TypeSchemaViolations = z.infer<typeof typeSchemaViolationsSchema>;

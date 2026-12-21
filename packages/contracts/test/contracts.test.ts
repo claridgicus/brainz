@@ -64,7 +64,9 @@ import {
 } from "../src/index.js";
 
 describe("CONTRACTS_VERSION", () => {
-  it('is "43"', () => {
+  it('is "44"', () => {
+    // 44: the type violations report gains an optional `schemaErrors`
+    //     (stored patterns the matcher refuses).
     // 43: CLI --json schemas for git vaults — `brainz init --json`
     //     (cliInitJsonSchema, with `git` on --git), `brainz migrate --json`
     //     (cliMigrateJsonSchema) and `brainz task-events --json`
@@ -196,7 +198,7 @@ describe("CONTRACTS_VERSION", () => {
     //     MCP tool (remove a concept + its edges; idempotent no-op on missing id).
     // 8: Wave M — vault membership & email invites (role on vault shapes,
     //    member/invite schemas + endpoints).
-    expect(CONTRACTS_VERSION).toBe("43");
+    expect(CONTRACTS_VERSION).toBe("44");
   });
 });
 

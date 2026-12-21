@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   MAX_PATTERN_PROGRAM,
+  MAX_PATTERN_STEPS,
   SafePatternError,
   compileSafePattern,
+  findSchemaViolations,
+  normalizeTypeSchema,
+  storedPatternErrors,
   validateConceptFields,
   validateTypeSchema,
 } from "../src/index.js";
@@ -41,6 +45,8 @@ const CASES: Array<[string, string[]]> = [
   ["^(?:$){2}x", ["x", ""]],
   ["^(?<ñ>a)$", ["a", "b"]],
   ["^(?:){5}a$", ["a", "aa"]],
+  // One class atom reached by several threads at a non-ASCII position (the per-position atom cache).
+  ["^(?:\\p{L}|\\p{L}\\d)+$", ["éé1é", "é1é1", "1é", "éé11"]],
 ];
 
 describe("compileSafePattern", () => {
@@ -86,6 +92,32 @@ describe("compileSafePattern", () => {
     expect(steps).toBeGreaterThan(32_000 * 900); // really is the worst case
     expect(steps).toBeLessThanOrEqual(bound(re.states, input));
     expect(() => compileSafePattern(`\\p{L}{${MAX_PATTERN_PROGRAM}}x`)).toThrow(/too complex/);
+  });
+
+  it("counts the final match state against the state cap", () => {
+    // n class states + the literal + match.
+    expect(compileSafePattern(`\\p{L}{${MAX_PATTERN_PROGRAM - 2}}x`).states).toBe(MAX_PATTERN_PROGRAM);
+    expect(() => compileSafePattern(`\\p{L}{${MAX_PATTERN_PROGRAM - 1}}x`)).toThrow(/too complex.*maxLength/);
+    expect(() => compileSafePattern("^.{1,5000}$")).toThrow(/capped at 1000.*maxLength/);
+  });
+
+  it("stops a run that spends its step budget, within one input position", () => {
+    const re = compileSafePattern(`[a-z]{${MAX_PATTERN_PROGRAM - 2}}!`);
+    const input = "a".repeat(32_000);
+    const run = re.measure(input, MAX_PATTERN_STEPS);
+    expect(run.exhausted).toBe(true);
+    expect(run.matched).toBe(false);
+    expect(run.steps).toBeGreaterThan(MAX_PATTERN_STEPS);
+    expect(run.steps).toBeLessThanOrEqual(MAX_PATTERN_STEPS + 2 * re.states);
+    // A tiny budget stops at once; a run inside its budget reports the real answer.
+    expect(re.measure(input, 0)).toMatchObject({ exhausted: true, matched: false });
+    expect(re.measure(`${"a".repeat(MAX_PATTERN_PROGRAM)}!`, MAX_PATTERN_STEPS)).toMatchObject({ exhausted: false, matched: true });
+  });
+
+  it("checks a simple pattern over a 32 KB value well inside the budget", () => {
+    const run = compileSafePattern("^[a-z0-9-]+$").measure("a-1".repeat(10_000), MAX_PATTERN_STEPS);
+    expect(run).toMatchObject({ exhausted: false, matched: true });
+    expect(run.steps).toBeLessThan(MAX_PATTERN_STEPS / 10);
   });
 
   it("answers class tests over many distinct non-ASCII characters like RegExp", () => {
@@ -155,6 +187,82 @@ describe("schema patterns", () => {
     const errors = validateConceptFields(schema, { code: "aa" }, "");
     expect(errors.map((e) => e.keyword)).toEqual(["pattern"]);
     expect(errors[0]!.message).toMatch(/is not supported .*backreferences.*edit the type's schema/);
+  });
+
+  it("fails closed when a write's pattern checks spend the step budget", () => {
+    const source = `[a-z]{${MAX_PATTERN_PROGRAM - 2}}!`;
+    const schema: TypeSchema = {
+      version: 1,
+      fields: { type: "object", properties: { code: { type: "string", pattern: source } } },
+    };
+    const errors = validateConceptFields(schema, { code: "a".repeat(30_000) }, "");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ path: "fields.code", keyword: "pattern" });
+    expect(errors[0]!.message).toMatch(/too long to check .*maxLength/);
+    // The same pattern over a short value is checked normally.
+    expect(validateConceptFields(schema, { code: `${"a".repeat(MAX_PATTERN_PROGRAM)}!` }, "")).toEqual([]);
+  });
+
+  it("shares one step budget across every pattern check of a write", () => {
+    const source = "[a-z]{100}!";
+    const value = "a".repeat(16_000);
+    const one = compileSafePattern(source).measure(value);
+    // Each check fits the budget alone; two of them do not.
+    expect(one.steps).toBeLessThan(MAX_PATTERN_STEPS);
+    expect(2 * one.steps).toBeGreaterThan(MAX_PATTERN_STEPS);
+    const prop = { type: "string" as const, pattern: source };
+    const single: TypeSchema = { version: 1, fields: { type: "object", properties: { a: prop } } };
+    expect(validateConceptFields(single, { a: value }, "").map((e) => e.message)).toEqual([`must match /${source}/`]);
+    const pair: TypeSchema = { version: 1, fields: { type: "object", properties: { a: prop, b: prop } } };
+    const messages = validateConceptFields(pair, { a: value, b: value }, "").map((e) => e.message);
+    expect(messages[0]).toBe(`must match /${source}/`);
+    expect(messages[1]).toMatch(/too long to check/);
+  });
+
+  it("lists stored patterns the matcher now refuses in the violations report", () => {
+    // Saved before the caps: a length limit written as a counted quantifier.
+    const schema: TypeSchema = {
+      version: 3,
+      fields: {
+        type: "object",
+        properties: {
+          summary: { type: "string", pattern: "^.{1,600}$" },
+          tags: { type: "array", items: { type: "string", pattern: "(a)\\1" } },
+          ok: { type: "string", pattern: "^[a-z]+$" },
+        },
+      },
+    };
+    const expected = [
+      { path: "fields.properties.summary.pattern", message: /too complex.*maxLength.*every write that sets this field is refused/ },
+      { path: "fields.properties.tags.items.pattern", message: /backreferences/ },
+    ];
+    const check = (errors: { path: string; keyword: string; message: string }[] | undefined) => {
+      expect(errors?.map((e) => e.path)).toEqual(expected.map((e) => e.path));
+      errors!.forEach((e, i) => {
+        expect(e.keyword).toBe("pattern");
+        expect(e.message).toMatch(expected[i]!.message);
+      });
+    };
+    check(storedPatternErrors(schema));
+    // Read back from storage the schema stays in force (dropping it would let
+    // every write through); submitted anew it is refused.
+    const stored = { fields: schema.fields };
+    expect(normalizeTypeSchema(stored, 3, { stored: true })?.fields).toEqual(schema.fields);
+    expect(() => normalizeTypeSchema(stored, 3)).toThrow(/too complex/);
+    expect(() => normalizeTypeSchema({ fields: { type: "object", minLength: -1 } }, 1, { stored: true })).toThrow();
+    // Listed even when no concept of the type sets the field yet.
+    const report = findSchemaViolations(schema, [{ id: "a", title: "A", body: "", fields: { ok: "x" } }]);
+    expect(report.count).toBe(0);
+    check(report.schemaErrors);
+    // A concept that sets the field fails closed, pointing at the schema and maxLength.
+    const failing = findSchemaViolations(schema, [{ id: "b", title: "B", body: "", fields: { summary: "hi" } }]);
+    expect(failing.count).toBe(1);
+    expect(failing.violations[0]!.errors[0]!.message).toMatch(/not supported .*maxLength.*edit the type's schema/);
+    // A schema with nothing wrong carries no schemaErrors key.
+    expect(findSchemaViolations({ version: 1, fields: { type: "object", properties: { ok: { type: "string", pattern: "^a$" } } } }, [])).toEqual({
+      count: 0,
+      violations: [],
+    });
   });
 
   it("refuses an oversized fields map before checking values", () => {
