@@ -64,7 +64,11 @@ import {
 } from "../src/index.js";
 
 describe("CONTRACTS_VERSION", () => {
-  it('is "42"', () => {
+  it('is "43"', () => {
+    // 43: CLI --json schemas for git vaults — `brainz init --json`
+    //     (cliInitJsonSchema, with `git` on --git), `brainz migrate --json`
+    //     (cliMigrateJsonSchema) and `brainz task-events --json`
+    //     (cliTaskEventsJsonSchema = the task_events output). Additive.
     // 42: service provisioning — `bzs_` service keys, /api/service/** shapes,
     //     and vault keys gain an optional `role` (editor | viewer).
     // 41: typed concept schemas — a type registry entry gains an optional
@@ -192,7 +196,7 @@ describe("CONTRACTS_VERSION", () => {
     //     MCP tool (remove a concept + its edges; idempotent no-op on missing id).
     // 8: Wave M — vault membership & email invites (role on vault shapes,
     //    member/invite schemas + endpoints).
-    expect(CONTRACTS_VERSION).toBe("42");
+    expect(CONTRACTS_VERSION).toBe("43");
   });
 });
 

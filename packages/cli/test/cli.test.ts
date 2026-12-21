@@ -13,7 +13,10 @@ import {
   cliContextJsonSchema,
   cliAddJsonSchema,
   cliCreateTaskJsonSchema,
+  cliInitJsonSchema,
+  cliMigrateJsonSchema,
   cliOrphansJsonSchema,
+  cliTaskEventsJsonSchema,
   createTaskConflictSchema,
   cliRelatedJsonSchema,
   cliSearchJsonSchema,
@@ -82,6 +85,18 @@ async function run(args: string[], stdin = ""): Promise<RunResult> {
   return { code, out, err };
 }
 
+const hasGit = spawnSync("git", ["--version"], { stdio: "ignore" }).status === 0;
+
+function git(cwd: string, ...args: string[]): string {
+  const r = spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, GIT_AUTHOR_NAME: "h", GIT_AUTHOR_EMAIL: "h@h", GIT_COMMITTER_NAME: "h", GIT_COMMITTER_EMAIL: "h@h" },
+  });
+  if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+  return r.stdout.trim();
+}
+
 /** Assert a --json payload parses with its @brainz/contracts schema (the anti-drift guarantee). */
 function expectContract(schema: z.ZodTypeAny, value: unknown): void {
   const parsed = schema.safeParse(value);
@@ -119,6 +134,72 @@ describe("brainz init", () => {
     expect(parsed.skipped).toContain("brainz.config.json");
     const config = JSON.parse(await readFile(path.join(dir, "brainz.config.json"), "utf8"));
     expect(config.name).toBe("keep-me");
+  });
+
+  it("--git puts the new vault on git: one import commit, a clean tree, and writes commit", async () => {
+    const dir = realpathSync(await makeDir());
+    const res = await run(["init", dir, "--git", "--json"]);
+    expect(res.code, res.err).toBe(0);
+    const out = JSON.parse(res.out);
+    expectContract(cliInitJsonSchema, out);
+    expect(out).toMatchObject({ dir, skipped: [], git: { branch: "main" } });
+    expect(out.created).toEqual(["brainz.config.json", path.join("concepts", "welcome.md"), ".gitignore"]);
+    expect(out.git.commit).toMatch(/^[0-9a-f]{40}$/);
+    const config = JSON.parse(await readFile(path.join(dir, "brainz.config.json"), "utf8"));
+    expect(config.store).toBe("git");
+    if (hasGit) {
+      expect(git(dir, "rev-parse", "HEAD")).toBe(out.git.commit);
+      expect(git(dir, "rev-list", "--count", "HEAD")).toBe("1");
+      expect(git(dir, "status", "--porcelain")).toBe("");
+      expect(git(dir, "ls-tree", "-r", "--name-only", "HEAD").split("\n")).toContain(".gitignore");
+    }
+
+    // A write is a commit on top of the import.
+    const add = await run(["add", "Session Timeout", "--body", "x", "--part-of", "welcome", "--vault", dir, "--json"]);
+    expect(add.code, add.err).toBe(0);
+    if (hasGit) {
+      expect(git(dir, "rev-list", "--count", "HEAD")).toBe("2");
+      expect(git(dir, "status", "--porcelain")).toBe("");
+    }
+
+    // Again with --git: nothing is created, the vault stays as it is, and `git` names the head.
+    const again = await run(["init", dir, "--git", "--json"]);
+    expect(again.code, again.err).toBe(0);
+    const second = JSON.parse(again.out);
+    expectContract(cliInitJsonSchema, second);
+    expect(second.created).toEqual([]);
+    expect(second.git.branch).toBe("main");
+    expect(second.git.commit).not.toBe(out.git.commit);
+    if (hasGit) expect(second.git.commit).toBe(git(dir, "rev-parse", "HEAD"));
+
+    // The human output names the branch and the commit.
+    const human = await run(["init", dir, "--git"]);
+    expect(human.code, human.err).toBe(0);
+    expect(human.out).toContain(`branch main, commit ${second.git.commit.slice(0, 12)}`);
+  });
+
+  it("--git refuses a dir inside another repository without --standalone, and takes it with it", async () => {
+    const outer = realpathSync(await makeDir());
+    if (!hasGit) return;
+    git(outer, "init", "-q", "-b", "main");
+    const dir = path.join(outer, "vault");
+    const refused = await run(["init", dir, "--git", "--json"]);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toMatch(/standalone/);
+    const ok = await run(["init", dir, "--git", "--standalone", "--json"]);
+    expect(ok.code, ok.err).toBe(0);
+    const out = JSON.parse(ok.out);
+    expectContract(cliInitJsonSchema, out);
+    expect(git(dir, "rev-parse", "--show-toplevel")).toBe(dir);
+    expect(git(dir, "rev-parse", "HEAD")).toBe(out.git.commit);
+  });
+
+  it("--json without --git has no git field", async () => {
+    const dir = await makeDir();
+    const res = await run(["init", dir, "--json"]);
+    const out = JSON.parse(res.out);
+    expectContract(cliInitJsonSchema, out);
+    expect(out.git).toBeUndefined();
   });
 });
 
@@ -693,19 +774,32 @@ describe("brainz task-events / migrate", () => {
     const m = await run(["migrate", "--standalone", "--vault", dir, "--json"]);
     expect(m.code, m.err).toBe(0);
     const migrated = JSON.parse(m.out);
+    expectContract(cliMigrateJsonSchema, migrated);
     expect(migrated).toMatchObject({ status: "migrated", concepts: 13, edges: 54 });
     const head = await run(["task-events", "--since", "now", "--vault", dir, "--json"]);
     expect(head.code, head.err).toBe(0);
-    const { cursor } = JSON.parse(head.out);
+    const headPage = JSON.parse(head.out);
+    expectContract(cliTaskEventsJsonSchema, headPage);
+    const { cursor } = headPage;
     expect(cursor).toMatch(/^tf2\./);
     const add = await run(["create-task", "Migrated vaults keep their feed", "--body", "x", "--domain", "auth-system", "--vault", dir]);
     expect(add.code, add.err).toBe(0);
     const page = await run(["task-events", "--since", cursor, "--vault", dir, "--json"]);
-    expect(JSON.parse(page.out).events.map((e: { kind: string }) => e.kind)).toContain("created");
+    const events = JSON.parse(page.out);
+    expectContract(cliTaskEventsJsonSchema, events);
+    expect(events.events.map((e: { kind: string }) => e.kind)).toContain("created");
+    // An unknown cursor answers reset, still in the contract's shape.
+    const reset = await run(["task-events", "--since", "tf1.do.3", "--vault", dir, "--json"]);
+    expect(reset.code, reset.err).toBe(0);
+    const resetPage = JSON.parse(reset.out);
+    expectContract(cliTaskEventsJsonSchema, resetPage);
+    expect(resetPage.reset).toBe(true);
     const human = await run(["task-events", "--vault", dir]);
     expect(human.out).toContain("cursor tf2.");
     const again = await run(["migrate", "--vault", dir, "--json"]);
-    expect(JSON.parse(again.out).status).toBe("already");
+    const already = JSON.parse(again.out);
+    expectContract(cliMigrateJsonSchema, already);
+    expect(already).toMatchObject({ status: "already", historyCommits: 0, events: 0, concepts: 14 });
   });
 });
 
