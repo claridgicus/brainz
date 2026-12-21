@@ -25,6 +25,12 @@
   "overrides": {
     "@react-email/components": {
       "@react-email/render": "2.3.1"
+    },
+    "@sveltejs/kit": {
+      "cookie": "^0.7.2"
+    },
+    "@esbuild-kit/core-utils": {
+      "esbuild": "^0.25.12"
     }
   }
 }
