@@ -1,16 +1,22 @@
 /**
  * First-party page-view counting (SPEC-CLOUD "Page-view counting"): one
- * Workers Analytics Engine data point per HTML page this Worker serves, in
- * place of Cloudflare's third-party Web Analytics beacon.
+ * Workers Analytics Engine data point per page a visitor opens, in place of
+ * Cloudflare's third-party Web Analytics beacon. A full load is counted as
+ * this Worker serves the HTML (`recordPageView`); a page change inside the
+ * app (SvelteKit's client router fetches no HTML) is counted from the
+ * same-origin ping `POST /_pv` the page sends after it navigates
+ * (`recordNavPing`, client side in `$lib/page-view-ping`).
  *
  * A data point holds only:
- *   blobs   [page, country, colo, referrer host]
+ *   blobs   [page, country, colo, referrer host, kind]
  *   doubles [status]
  *   indexes [page]
  * `page` is the SvelteKit route id (`/(app)/v/[slug]/board`), never the real
  * path, so vault slugs, invite and claim tokens never reach the dataset; an
- * unmatched path is `404`. No cookie, IP address, user agent, query string,
- * user or vault id is ever written.
+ * unmatched path is `404`. `kind` is `load` (full load) or `nav` (page
+ * change). A ping is written only when it names one of the app's own page
+ * routes. No cookie, IP address, user agent, query string, user or vault id
+ * is ever written.
  *
  * Counting must never cost a visitor their page: a missing binding is a no-op
  * and any error is swallowed.
@@ -67,20 +73,92 @@ export function isPageView(request: Request, response: Response): boolean {
   return (response.headers.get("content-type") ?? "").includes("text/html");
 }
 
+function dataPoint(
+  page: string,
+  status: number,
+  kind: "load" | "nav",
+  request: Request,
+  cf: unknown,
+): AnalyticsEngineDataPoint {
+  const name = clip(page);
+  return {
+    blobs: [name, cfField(cf, "country"), cfField(cf, "colo"), referrerHost(request.headers.get("referer")), kind],
+    doubles: [status],
+    indexes: [name],
+  };
+}
+
 /** The data point for a page view, or null when the request is not one. */
 export function pageViewPoint(input: PageViewInput): AnalyticsEngineDataPoint | null {
   if (!isPageView(input.request, input.response)) return null;
-  const page = clip(input.routeId ?? "404");
-  return {
-    blobs: [
-      page,
-      cfField(input.cf, "country"),
-      cfField(input.cf, "colo"),
-      referrerHost(input.request.headers.get("referer")),
-    ],
-    doubles: [input.response.status],
-    indexes: [page],
-  };
+  return dataPoint(input.routeId ?? "404", input.response.status, "load", input.request, input.cf);
+}
+
+/** Path of the page-change ping (client side: `$lib/page-view-ping`). */
+export const NAV_PING_PATH = "/_pv";
+
+/** Longest ping body read; anything longer is not a ping. */
+const MAX_PING_BODY = 512;
+
+/**
+ * The app's page route ids (`/`, `/login`, `/(app)/v/[slug]/board`, …), read
+ * from the route files at build time. Only these are accepted from a ping, so
+ * no text a client makes up reaches the dataset.
+ */
+export const PAGE_ROUTE_IDS: ReadonlySet<string> = new Set(
+  Object.keys(import.meta.glob("/src/routes/**/+page.svelte")).map(
+    (file) => file.slice("/src/routes".length, -"/+page.svelte".length) || "/",
+  ),
+);
+
+export interface NavPingInput {
+  request: Request;
+  /** The request's `cf` properties (`event.platform.cf`), if any. */
+  cf?: unknown;
+  /** Route ids a ping may name (default: the app's own pages). */
+  routes?: ReadonlySet<string>;
+}
+
+/**
+ * The data point for a page-change ping, or null when it is not a valid one:
+ * a same-origin `POST /_pv` whose body is `{"route": <a page route id>,
+ * "status"?: <100-599>}`. Anything else (another origin, an unknown route, a
+ * malformed or oversized body) is dropped.
+ */
+export async function navPingPoint(input: NavPingInput): Promise<AnalyticsEngineDataPoint | null> {
+  const { request } = input;
+  if (request.method !== "POST") return null;
+  const url = new URL(request.url);
+  if (url.pathname !== NAV_PING_PATH || request.headers.get("origin") !== url.origin) return null;
+  const text = await request.text();
+  if (text.length > MAX_PING_BODY) return null;
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!body || typeof body !== "object") return null;
+  const { route, status = 200 } = body as { route?: unknown; status?: unknown };
+  if (typeof route !== "string" || !(input.routes ?? PAGE_ROUTE_IDS).has(route)) return null;
+  if (typeof status !== "number" || !Number.isInteger(status) || status < 100 || status > 599) return null;
+  return dataPoint(route, status, "nav", request, input.cf);
+}
+
+/**
+ * Counts a page-change ping and answers it: always `204`, whether or not it
+ * was valid or recorded, so a client learns nothing from the answer.
+ */
+export async function recordNavPing(dataset: AnalyticsEngineDataset | undefined, input: NavPingInput): Promise<Response> {
+  if (dataset) {
+    try {
+      const point = await navPingPoint(input);
+      if (point) dataset.writeDataPoint(point);
+    } catch {
+      // Best-effort, like recordPageView.
+    }
+  }
+  return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
 }
 
 /** Writes the page view to `dataset`. Never throws; no binding = nothing recorded. */

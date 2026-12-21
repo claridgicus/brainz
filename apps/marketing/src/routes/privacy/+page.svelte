@@ -3,7 +3,7 @@
 	import LegalPage from "$lib/components/LegalPage.svelte";
 	import { APP_URL, SUPPORT_EMAIL } from "$lib/links";
 
-	// Approved by James 2026-10-28; "Last access" approved 2026-12-14; Connected apps approved 2026-12-17; Service keys approved 2026-12-17; First-party page counts approved 2026-12-18. Every statement here is drawn from what
+	// Approved by James 2026-10-28; "Last access" approved 2026-12-14; Connected apps approved 2026-12-17; Service keys approved 2026-12-17; First-party page counts approved 2026-12-18; Page-change counts approved 2026-12-22. Every statement here is drawn from what
 	// apps/cloud actually stores and sends — change the code, change this page.
 	const title = "Privacy Policy — Brainz";
 	const description =
@@ -12,7 +12,7 @@
 
 <Seo {title} {description} path="/privacy" type="article" />
 
-<LegalPage heading="Privacy Policy" updated="18 December 2026">
+<LegalPage heading="Privacy Policy" updated="22 December 2026">
 	<p>
 		Brainz is a hosted knowledge graph for AI agents, run by Plutocracy Pty Ltd ("Brownmatter",
 		"we"). This policy covers <code>brainz.brownmatter.ai</code> (the dashboard, REST API and the
@@ -104,7 +104,7 @@
 		</li>
 	</ul>
 	<p>
-		We count page views ourselves. For each page loaded on <code>brownmatter.ai</code> or
+		We count page views ourselves. For each page you open (a full load or a change of page inside the site) on <code>brownmatter.ai</code> or
 		<code>brainz.brownmatter.ai</code>, Cloudflare Workers Analytics Engine records which page it was
 		(in the app, the kind of page, never a vault's name), the response status, the visitor's country
 		and Cloudflare data centre, and the host name of the site that linked to it. No cookie, IP

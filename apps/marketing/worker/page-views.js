@@ -1,11 +1,14 @@
 /**
  * First-party page-view counting for brownmatter.ai (SPEC-CLOUD "Page-view
- * counting"): one Workers Analytics Engine data point per HTML page served,
- * in place of Cloudflare's third-party Web Analytics beacon. Mirrors
- * apps/cloud/src/lib/server/page-views.ts.
+ * counting"): one Workers Analytics Engine data point per page a visitor
+ * opens, in place of Cloudflare's third-party Web Analytics beacon. Mirrors
+ * apps/cloud/src/lib/server/page-views.ts. A full load is counted as the
+ * Worker serves the HTML; a page change inside the site (SvelteKit's client
+ * router fetches no HTML) from the same-origin ping `POST /_pv` the page
+ * sends after it navigates (src/lib/page-view-ping.ts).
  *
  * A data point holds only:
- *   blobs   [page, country, colo, referrer host]
+ *   blobs   [page, country, colo, referrer host, kind]
  *   doubles [status]
  *   indexes [page]
  * `page` is the path of a page that exists (the site is prerendered, so that
@@ -13,7 +16,9 @@
  * never reaches the dataset. A 304 (a returning browser revalidating its copy)
  * says nothing about whether the page exists: the asset store answers 304 for
  * a cached 404 page too. So a 304 is counted only once `recordRevalidation`
- * has looked the path up again: the page's path if it exists, else `404`. No cookie, IP address, user agent or query
+ * has looked the path up again: the page's path if it exists, else `404`. A
+ * ping is written only for a path the asset store serves as an HTML page.
+ * `kind` is `load` or `nav`. No cookie, IP address, user agent or query
  * string is ever written.
  */
 
@@ -69,11 +74,20 @@ export function pageViewPoint({ request, response, cf, pageStatus }) {
 	if (!isPageView(request, response)) return null;
 	const status = response.status === 304 ? pageStatus : response.status;
 	if (status === undefined) return null;
-	const page = status === 200 ? clip(new URL(request.url).pathname) : String(status);
+	const page = status === 200 ? new URL(request.url).pathname : String(status);
+	return dataPoint(page, response.status, "load", request, cf);
+}
+
+/**
+ * @param {string} page @param {number} status @param {"load" | "nav"} kind
+ * @param {Request} request @param {unknown} cf
+ */
+function dataPoint(page, status, kind, request, cf) {
+	const name = clip(page);
 	return {
-		blobs: [page, cfField(cf, "country"), cfField(cf, "colo"), referrerHost(request.headers.get("referer"))],
-		doubles: [response.status],
-		indexes: [page],
+		blobs: [name, cfField(cf, "country"), cfField(cf, "colo"), referrerHost(request.headers.get("referer")), kind],
+		doubles: [status],
+		indexes: [name],
 	};
 }
 
@@ -117,4 +131,57 @@ export async function recordRevalidation(assets, dataset, input) {
 	} catch {
 		// Counting is best-effort; the 304 went out regardless.
 	}
+}
+
+/** Path of the page-change ping (client side: src/lib/page-view-ping.ts). */
+export const NAV_PING_PATH = "/_pv";
+
+/** Longest ping body read; anything longer is not a ping. */
+const MAX_PING_BODY = 512;
+
+/**
+ * The data point for a page-change ping, or null when it is not a valid one:
+ * a same-origin `POST /_pv` whose body is `{"path": "/…"}` naming a page the
+ * asset store serves (200, text/html). Anything else is dropped.
+ * @param {{ request: Request; cf?: unknown; assets: { fetch(request: Request): Promise<Response> } }} input
+ */
+export async function navPingPoint({ request, cf, assets }) {
+	if (request.method !== "POST") return null;
+	const url = new URL(request.url);
+	if (url.pathname !== NAV_PING_PATH || request.headers.get("origin") !== url.origin) return null;
+	const text = await request.text();
+	if (text.length > MAX_PING_BODY) return null;
+	/** @type {unknown} */
+	let body;
+	try {
+		body = JSON.parse(text);
+	} catch {
+		return null;
+	}
+	if (!body || typeof body !== "object") return null;
+	const path = /** @type {{ path?: unknown }} */ (body).path;
+	if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//") || path.length > MAX_BLOB) return null;
+	const target = new URL(path, url.origin);
+	if (target.origin !== url.origin || target.pathname !== path || path === NAV_PING_PATH) return null;
+	const page = await assets.fetch(new Request(target, { method: "HEAD" }));
+	if (page.status !== 200 || !(page.headers.get("content-type") ?? "").includes("text/html")) return null;
+	return dataPoint(path, 200, "nav", request, cf);
+}
+
+/**
+ * Counts a page-change ping and answers it: always `204`, whether or not it
+ * was valid or recorded.
+ * @param {{ writeDataPoint(point: object): void } | undefined} dataset
+ * @param {{ request: Request; cf?: unknown; assets: { fetch(request: Request): Promise<Response> } }} input
+ */
+export async function recordNavPing(dataset, input) {
+	if (dataset) {
+		try {
+			const point = await navPingPoint(input);
+			if (point) dataset.writeDataPoint(point);
+		} catch {
+			// Best-effort, like recordPageView.
+		}
+	}
+	return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
 }

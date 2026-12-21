@@ -15,7 +15,7 @@ import {
   PASSWORD_SIGN_IN_PATH,
   recordPasswordFailure,
 } from "$lib/server/reviewer-login";
-import { recordPageView } from "$lib/server/page-views";
+import { NAV_PING_PATH, recordNavPing, recordPageView } from "$lib/server/page-views";
 import { resolveRateLimitIp } from "$lib/server/rate-limit";
 import { withVersionHeader } from "$lib/server/version-header";
 
@@ -135,9 +135,14 @@ const appHandle: Handle = async ({ event, resolve }) => {
  * Every response names the Worker version that served it (see
  * version-header.ts), and each HTML page served is counted first-party
  * (see page-views.ts; best-effort, never alters or fails the response).
+ * The page-change ping (`POST /_pv`) is answered here, before sessions or
+ * routing: it reads no cookie and touches no database.
  */
 export const handle: Handle = async (input) => {
   const { event } = input;
+  if (event.request.method === "POST" && event.url.pathname === NAV_PING_PATH) {
+    return recordNavPing(event.platform?.env?.PAGE_VIEWS, { request: event.request, cf: event.platform?.cf });
+  }
   const response = withVersionHeader(await appHandle(input), event.platform?.env?.CF_VERSION_METADATA?.id);
   if (!building) {
     recordPageView(event.platform?.env?.PAGE_VIEWS, {

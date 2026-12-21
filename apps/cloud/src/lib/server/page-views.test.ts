@@ -1,6 +1,14 @@
 import type { AnalyticsEngineDataPoint, AnalyticsEngineDataset } from "@cloudflare/workers-types";
 import { describe, expect, it } from "vitest";
-import { pageViewPoint, recordPageView, referrerHost, type PageViewInput } from "./page-views";
+import {
+  navPingPoint,
+  PAGE_ROUTE_IDS,
+  pageViewPoint,
+  recordNavPing,
+  recordPageView,
+  referrerHost,
+  type PageViewInput,
+} from "./page-views";
 
 const html = (status = 200) => new Response("<p>hi</p>", { status, headers: { "content-type": "text/html" } });
 const json = () => new Response("{}", { headers: { "content-type": "application/json" } });
@@ -28,7 +36,7 @@ describe("pageViewPoint", () => {
       cf,
     });
     expect(point).toEqual({
-      blobs: ["/(app)/v/[slug]/board", "AU", "MEL", "news.example.com"],
+      blobs: ["/(app)/v/[slug]/board", "AU", "MEL", "news.example.com", "load"],
       doubles: [200],
       indexes: ["/(app)/v/[slug]/board"],
     });
@@ -56,7 +64,7 @@ describe("pageViewPoint", () => {
 
   it("records an unmatched path as 404, never the path itself", () => {
     const point = pageViewPoint({ request: req("/some/typo-with-a@b.example"), response: html(404), routeId: null });
-    expect(point?.blobs).toEqual(["404", "", "", ""]);
+    expect(point?.blobs).toEqual(["404", "", "", "", "load"]);
     expect(point?.doubles).toEqual([404]);
   });
 
@@ -122,5 +130,87 @@ describe("recordPageView", () => {
       },
     } as AnalyticsEngineDataset;
     expect(() => recordPageView(broken, { request: req("/"), response: html(), routeId: "/" })).not.toThrow();
+  });
+});
+
+const ORIGIN = "https://brainz.brownmatter.ai";
+
+function ping(body: unknown, headers: Record<string, string> = { origin: ORIGIN }, path = "/_pv"): Request {
+  return new Request(`${ORIGIN}${path}`, {
+    method: "POST",
+    headers: { "content-type": "text/plain;charset=UTF-8", ...headers },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+}
+
+describe("PAGE_ROUTE_IDS", () => {
+  it("lists the app's page routes as SvelteKit route ids", () => {
+    for (const id of ["/", "/login", "/(app)/dashboard", "/(app)/v/[slug]/board"]) expect(PAGE_ROUTE_IDS.has(id), id).toBe(true);
+    for (const id of ["/api/vaults", "/mcp", "", "/v/acme/board"]) expect(PAGE_ROUTE_IDS.has(id), id).toBe(false);
+  });
+});
+
+describe("navPingPoint", () => {
+  it("counts a page change as its route id, status, country, colo, referrer host and kind nav", async () => {
+    const point = await navPingPoint({
+      request: ping({ route: "/(app)/v/[slug]/board", status: 200 }, { origin: ORIGIN, referer: `${ORIGIN}/v/acme-secret/board`, cookie: "s=secret" }),
+      cf,
+    });
+    expect(point).toEqual({
+      blobs: ["/(app)/v/[slug]/board", "AU", "MEL", "brainz.brownmatter.ai", "nav"],
+      doubles: [200],
+      indexes: ["/(app)/v/[slug]/board"],
+    });
+    expect(JSON.stringify(point)).not.toContain("secret");
+  });
+
+  it("defaults the status to 200 and keeps an error status", async () => {
+    expect((await navPingPoint({ request: ping({ route: "/login" }) }))?.doubles).toEqual([200]);
+    expect((await navPingPoint({ request: ping({ route: "/login", status: 404 }) }))?.doubles).toEqual([404]);
+  });
+
+  it("drops a ping naming anything but a known page route", async () => {
+    for (const route of ["/v/acme-secret/board", "/api/vaults", "a@b.example", "", null, 7]) {
+      expect(await navPingPoint({ request: ping({ route }) }), String(route)).toBeNull();
+    }
+  });
+
+  it("drops a cross-origin, origin-less, malformed, oversized or non-POST ping", async () => {
+    const route = "/login";
+    expect(await navPingPoint({ request: ping({ route }, { origin: "https://evil.example" }) })).toBeNull();
+    expect(await navPingPoint({ request: ping({ route }, {}) })).toBeNull();
+    expect(await navPingPoint({ request: ping("{not json") })).toBeNull();
+    expect(await navPingPoint({ request: ping("null") })).toBeNull();
+    expect(await navPingPoint({ request: ping({ route, pad: "x".repeat(600) }) })).toBeNull();
+    expect(await navPingPoint({ request: ping({ route, status: 99 }) })).toBeNull();
+    expect(await navPingPoint({ request: ping({ route, status: "200" }) })).toBeNull();
+    expect(await navPingPoint({ request: ping({ route }, { origin: ORIGIN }, "/_pv/x") })).toBeNull();
+    expect(await navPingPoint({ request: new Request(`${ORIGIN}/_pv`, { headers: { origin: ORIGIN } }) })).toBeNull();
+  });
+
+  it("accepts the route set it is given", async () => {
+    const routes = new Set(["/only"]);
+    expect(await navPingPoint({ request: ping({ route: "/only" }), routes })).not.toBeNull();
+    expect(await navPingPoint({ request: ping({ route: "/login" }), routes })).toBeNull();
+  });
+});
+
+describe("recordNavPing", () => {
+  it("writes valid pings only and always answers 204", async () => {
+    const { points, dataset } = sink();
+    const good = await recordNavPing(dataset, { request: ping({ route: "/login" }) });
+    const bad = await recordNavPing(dataset, { request: ping({ route: "/v/acme" }) });
+    expect([good.status, bad.status]).toEqual([204, 204]);
+    expect(points).toHaveLength(1);
+  });
+
+  it("answers 204 without the binding or when it fails", async () => {
+    expect((await recordNavPing(undefined, { request: ping({ route: "/login" }) })).status).toBe(204);
+    const broken = {
+      writeDataPoint: () => {
+        throw new Error("analytics engine down");
+      },
+    } as AnalyticsEngineDataset;
+    expect((await recordNavPing(broken, { request: ping({ route: "/login" }) })).status).toBe(204);
   });
 });
