@@ -89,6 +89,17 @@ describe("local task workflows", () => {
     expect(vault.hasDefaultWorkflow).toBe(true);
   });
 
+  it("parses the workflow once per config value, not per task row", async () => {
+    const { vault } = await makeVault({ taskWorkflow: TICKETS });
+    const first = vault.taskWorkflow();
+    expect(vault.taskWorkflow()).toBe(first);
+    await vault.configureTaskWorkflow({ ...TICKETS, states: TICKETS.states.map((s) => ({ ...s, label: "X" })) });
+    const next = vault.taskWorkflow();
+    expect(next).not.toBe(first);
+    expect(next.states[0]!.label).toBe("X");
+    expect(vault.taskWorkflow()).toBe(next);
+  });
+
   it("serializes concurrent moves of one task: only one passes the check", async () => {
     const { vault } = await makeVault({ taskWorkflow: TICKETS });
     await vault.upsertConcept({ id: "t", title: "T", body: "b", type: "task" });

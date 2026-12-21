@@ -82,6 +82,62 @@ describe("workflow config", () => {
     expect(workflowErrors(null)[0]!.keyword).toBe("type");
   });
 
+  it("refuses an empty transitions map, but reads a stored one as 'no moves'", () => {
+    const empty = { ...TICKETS, transitions: {} };
+    expect(workflowErrors(empty)).toEqual([expect.objectContaining({ path: "transitions", keyword: "minProperties" })]);
+    expect(() => parseWorkflow(empty)).toThrow(WorkflowConfigError);
+    // A config stored before the rule keeps its meaning instead of becoming the default.
+    const stored = workflowOrDefault(empty);
+    expect(stored.states).toHaveLength(6);
+    expect(allowedTransitions(stored, "new")).toEqual([]);
+    expect(Object.keys(stored.transitions!)).toEqual(TICKETS.states.map((s) => s.id));
+  });
+
+  it("handles a state named like an Object.prototype key", () => {
+    const wf = parseWorkflow({
+      states: [
+        { id: "constructor", bucket: "open" },
+        { id: "taken", bucket: "taken" },
+        { id: "done", bucket: "done" },
+      ],
+      transitions: { taken: ["done"] },
+    });
+    expect(wf.transitions).toEqual({ taken: ["done"] });
+    expect(allowedTransitions(wf, "constructor")).toEqual([]);
+    expect(() => checkTransition(wf, "constructor", "taken")).toThrow(TransitionError);
+    const open = parseWorkflow({
+      states: wf.states,
+      transitions: { constructor: ["taken"], taken: ["done"] },
+    });
+    expect(allowedTransitions(open, "constructor")).toEqual(["taken"]);
+  });
+
+  it("recognises the default workflow by structure, not serialisation", () => {
+    expect(isDefaultWorkflow(DEFAULT_TASK_WORKFLOW)).toBe(true);
+    // key order and an absent label don't matter
+    expect(
+      isDefaultWorkflow({
+        states: [
+          { bucket: "open", id: "open", label: undefined },
+          { bucket: "taken", id: "taken" },
+          { bucket: "done", id: "done" },
+        ],
+      } as never),
+    ).toBe(true);
+    // a transitions map that allows every move is still the default
+    expect(
+      isDefaultWorkflow({
+        states: DEFAULT_TASK_WORKFLOW.states,
+        transitions: { open: ["taken", "done"], taken: ["open", "done"], done: ["open", "taken"] },
+      }),
+    ).toBe(true);
+    expect(isDefaultWorkflow({ states: DEFAULT_TASK_WORKFLOW.states, transitions: { open: ["taken"] } })).toBe(false);
+    expect(
+      isDefaultWorkflow({ states: DEFAULT_TASK_WORKFLOW.states.map((s) => ({ ...s, label: s.id.toUpperCase() })) }),
+    ).toBe(false);
+    expect(isDefaultWorkflow({ states: [...DEFAULT_TASK_WORKFLOW.states].reverse() })).toBe(false);
+  });
+
   it("reads an absent or invalid stored workflow as the default", () => {
     expect(workflowOrDefault(undefined)).toBe(DEFAULT_TASK_WORKFLOW);
     expect(workflowOrDefault({ states: "x" })).toBe(DEFAULT_TASK_WORKFLOW);
@@ -250,6 +306,11 @@ describe("transition feed events", () => {
     expect(events).toEqual([
       { at: "2026-12-17T00:00:00.000Z", task: "t", kind: "transition", from: "triaged", to: "in_progress", by: "ops", note: "picked up" },
     ]);
+  });
+
+  it("stamps the host's authenticated actor next to the advisory by", () => {
+    const [e] = diffFeedEvents(snap("triaged"), snap("in_progress"), "x", { by: "lane-x", actor: "key:k1" });
+    expect(e).toMatchObject({ kind: "transition", by: "lane-x", actor: "key:k1" });
   });
 
   it("never on creation; a refs change is an edit", () => {

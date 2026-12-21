@@ -133,6 +133,42 @@ describe("VaultDO task workflows", () => {
     expect(vault.taskFeed({ since: feed.cursor }).events).toEqual([]);
   });
 
+  it("records the authenticated caller as `actor` next to the advisory `by`", async () => {
+    const { vault } = await freshVault();
+    vault.configureTaskWorkflow(TICKETS);
+    await vault.upsertConcept({ id: "t", title: "T", body: "b", type: "task", state: "triaged" });
+    const head = vault.taskFeed({ since: "now" }).cursor;
+    vault.transitionTask({ id: "t", to: "in_progress", by: "lane-x", actor: "key:k1" });
+    vault.transitionTask({ id: "t", to: "needs_merchant", by: "ops" });
+    const feed = vault.taskFeed({ since: head });
+    expect(taskFeedResultSchema.safeParse(feed).success).toBe(true);
+    const moves = feed.events.filter((e) => e.kind === "transition");
+    expect(moves[0]).toMatchObject({ by: "lane-x", actor: "key:k1" });
+    expect(moves[1]!.by).toBe("ops");
+    expect(moves[1]!.actor).toBeUndefined();
+  });
+
+  it("caches the parsed workflow until the next configure", async () => {
+    const { vault } = await freshVault();
+    vault.configureTaskWorkflow(TICKETS);
+    const wf = vault.taskWorkflow();
+    expect(vault.taskWorkflow()).toBe(wf);
+    vault.configureTaskWorkflow(null);
+    expect(vault.taskWorkflowResult().isDefault).toBe(true);
+  });
+
+  it("refuses an empty transitions map with fieldErrors", async () => {
+    const { vault } = await freshVault();
+    let err: unknown;
+    try {
+      vault.configureTaskWorkflow({ ...TICKETS, transitions: {} });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(WorkflowConfigError);
+    expect((err as WorkflowConfigError).fieldErrors[0]).toMatchObject({ path: "transitions", keyword: "minProperties" });
+  });
+
   it("answers a refused move as 409 with the allowed list over fetch", async () => {
     const { vault } = await freshVault();
     vault.configureTaskWorkflow(TICKETS);

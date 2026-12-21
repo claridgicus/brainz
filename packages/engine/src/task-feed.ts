@@ -78,6 +78,12 @@ export interface TaskFeedEvent extends Omit<TaskEvent, "kind"> {
   to?: string;
   /** `transition`: why, as given to transition_task. */
   note?: string;
+  /**
+   * `transition`: the authenticated caller who made the move (a cloud session
+   * user `user:<id>` or API key `key:<id>`), set by the host and never taken
+   * from the request. `by` is the caller's own, advisory label.
+   */
+  actor?: string;
 }
 
 const LIFECYCLE = new Set<string>(TASK_EVENT_KINDS);
@@ -408,6 +414,7 @@ export function diffFeedEvents(
         to: nextTask.state,
         ...(ctx.by ? { by: ctx.by } : {}),
         ...(ctx.note ? { note: ctx.note } : {}),
+        ...(ctx.actor ? { actor: ctx.actor } : {}),
       });
     }
     if (laneKey(prevTask?.lane) !== laneKey(nextTask.lane)) {
@@ -448,8 +455,11 @@ export function diffFeedEvents(
 
 /** Who made a write and why: stamped on the `transition` event it records. */
 export interface TransitionContext {
+  /** Who the caller says made it: advisory, shown as the mover. */
   by?: string;
   note?: string;
+  /** The authenticated caller, set by the host (never from a request body). */
+  actor?: string;
 }
 
 // ------------------------------------------------------------------- cursor

@@ -50,6 +50,12 @@ export interface VaultAccess {
    * the signed-in user's name, or the bz_ key's name.
    */
   accessor: string;
+  /**
+   * The authenticated caller as a stable id, `user:<id>` or `key:<id>`:
+   * recorded as a transition's `actor` (SPEC-CLOUD.md "Task workflows"),
+   * next to the advisory `by` a request may name.
+   */
+  actor: string;
 }
 
 /** Role lattice: viewer < editor < owner. Pure + exported for unit testing. */
@@ -194,7 +200,7 @@ export async function requireVaultAccess(
       throw new HttpError(403, insufficientRoleMessage(required));
     }
     const accessor = event.locals.user.name?.trim() || "a user";
-    return { vault: rows[0].vault, via: "session", role, accessor };
+    return { vault: rows[0].vault, via: "session", role, accessor, actor: `user:${event.locals.user.id}` };
   }
 
   if (!opts.sessionOnly) {
@@ -209,7 +215,13 @@ export async function requireVaultAccess(
         if (required === "owner") throw new HttpError(401, "authentication required");
         throw new HttpError(403, insufficientRoleMessage(required));
       }
-      return { vault: resolved.vault, via: "key", role, accessor: resolved.key.name };
+      return {
+        vault: resolved.vault,
+        via: "key",
+        role,
+        accessor: resolved.key.name,
+        actor: `key:${resolved.key.id}`,
+      };
     }
   }
 

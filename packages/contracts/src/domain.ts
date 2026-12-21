@@ -360,6 +360,21 @@ export const taskRefSchema = z
   })
   .strict();
 
+/**
+ * A task ref as a WRITE takes it (upsert_concept, create_task and their REST
+ * routes): shaped like {@link taskRefSchema} but loose, so a bad `kind`, a
+ * non-http `url`, an unknown key or more than 20 refs reach the host's
+ * validator and come back as `fieldErrors` (`refs/0/kind` …) like every other
+ * typed-field refusal, not as a schema error. Reads use {@link taskRefSchema}.
+ */
+export const taskRefInputSchema = z
+  .object({
+    kind: z.string().describe(`One of ${TASK_REF_KINDS.join(", ")}.`),
+    id: z.string().optional(),
+    url: z.string().describe("An http(s) URL."),
+  })
+  .passthrough();
+
 /** Full concept metadata as the local vault emits it (includes absolute filePath). */
 export const conceptMetaSchema = z
   .object({
