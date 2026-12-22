@@ -39,6 +39,12 @@ const value = (name: string): string | undefined => {
   return i >= 0 ? argv[i + 1] : undefined;
 };
 
+/** A path flag, relative to where the command was typed (npm runs a workspace script from demos/). */
+const pathValue = (name: string): string | undefined => {
+  const raw = value(name);
+  return raw === undefined ? undefined : resolvePath(process.env.INIT_CWD ?? process.cwd(), raw);
+};
+
 const MIME: Record<string, string> = {
   ".html": "text/html",
   ".js": "text/javascript",
@@ -82,8 +88,8 @@ const lengthOf = (id: string): number => {
  * here, not on a GPU box: the stack is local, and the board needs no WebGL.
  */
 const appShots = async (out: string): Promise<void> => {
-  const snapshotFile = value("--snapshot");
-  const planFile = value("--plan");
+  const snapshotFile = pathValue("--snapshot");
+  const planFile = pathValue("--plan");
   if (snapshotFile === undefined || planFile === undefined) throw new Error("--app needs --snapshot <file> and --plan <json>");
   const picks = JSON.parse(readFileSync(planFile, "utf8")) as { task?: string; hub?: string; agent?: string };
   if (!picks.task) throw new Error("the plan names no briefing task (\"task\")");
@@ -129,21 +135,21 @@ const appShots = async (out: string): Promise<void> => {
 
 const main = async (): Promise<void> => {
   if (argv.includes("--encode")) {
-    await encode(value("--out") ?? join(root, "demos/.takes/film"));
+    await encode(pathValue("--out") ?? join(root, "demos/.takes/film"));
     return;
   }
   if (argv.includes("--app")) {
-    await appShots(value("--out") ?? join(root, "demos/.takes/film"));
+    await appShots(pathValue("--out") ?? join(root, "demos/.takes/film"));
     return;
   }
   const dist = join(root, "apps/cloud/bench/graph/dist");
   if (!existsSync(join(dist, "index.html"))) throw new Error(`build the bench first: ${dist} has no index.html`);
   const synthetic = argv.includes("--synthetic");
-  const snapshot = value("--snapshot");
+  const snapshot = pathValue("--snapshot");
   if (!synthetic && snapshot === undefined) throw new Error("pass --snapshot <file> or --synthetic");
-  const plan = value("--plan");
+  const plan = pathValue("--plan");
   const picks = plan === undefined ? {} : (JSON.parse(readFileSync(plan, "utf8")) as Partial<ShotPlan>);
-  const out = value("--out") ?? join(root, "demos/.takes/film");
+  const out = pathValue("--out") ?? join(root, "demos/.takes/film");
   const aspect = value("--aspect") ?? "both";
   const aspects: Aspect[] = aspect === "both" ? ["wide", "square"] : [aspect as Aspect];
   const ids = (value("--shots") ?? Object.keys(SPHERE_SHOTS).filter((id) => !synthetic || id !== "burndown").join(",")).split(",");

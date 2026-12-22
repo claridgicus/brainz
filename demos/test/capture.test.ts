@@ -72,3 +72,10 @@ describe("the MCP split", () => {
     expect(graph).toContain("[t][s]hstack");
   });
 });
+
+describe("an empty window", () => {
+  it("is an error, not an empty clip", () => {
+    expect(() => frameList([{ t: 5000, file: "f.jpg" }], 0, 100, "/d")).toThrow(/no frame/);
+    expect(() => frameList([{ t: 0, file: "f.jpg" }, { t: 10, file: "g.jpg" }], 20, 20, "/d")).toThrow(/no frame/);
+  });
+});

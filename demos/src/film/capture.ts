@@ -204,6 +204,7 @@ export const frameList = (frames: ReadonlyArray<Frame>, fromMs: number, endMs: n
     if (end <= start) continue;
     lines.push(`file '${join(dir, frames[i]!.file).replaceAll("'", "'\\''")}'`, `duration ${((end - start) / 1000).toFixed(6)}`);
   }
+  if (lines.length === 1) throw new Error(`no frame falls inside ${fromMs}–${endMs}ms of the capture`);
   // The concat demuxer drops the last entry's duration: repeat the final file.
   const last = lines.findLast((line) => line.startsWith("file "));
   if (last !== undefined) lines.push(last);

@@ -54,7 +54,7 @@ export const STORYBOARD: ReadonlyArray<Shot> = [
     length: 3000,
     camera: "Locked, slight push-in",
     screen: "Black; the vault core blooms, the shells assemble core → middle → outer",
-    captions: [{ at: 1200, text: "One project. A fleet of agents." }],
+    captions: [{ at: 1200, text: "One project. 538 agent lanes." }],
     out: { kind: "cut" },
   },
   {

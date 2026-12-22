@@ -49,9 +49,10 @@ export type ShotScript = (capture: Capture, plan: ShotPlan, lengthMs: number) =>
 /** 1 · Black, then the sphere assembles (the entry intro) on today's vault. */
 const coldOpen: ShotScript = async (capture, plan, lengthMs) => {
   await capture.start();
-  await capture.hold(250);
-  const from = capture.now();
   await open(capture, plan, "");
+  // A big vault takes a while to load: the clip opens on a beat of black
+  // just before the data lands and the intro starts, not on the wait.
+  const from = Math.max(0, capture.now() - 250);
   await capture.hold(lengthMs + 300);
   return from;
 };
