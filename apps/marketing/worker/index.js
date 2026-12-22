@@ -1,10 +1,11 @@
 /**
  * brownmatter.ai Worker: serves the prerendered site from static assets and
- * counts each HTML page first-party (./page-views.js). wrangler.jsonc runs
- * this Worker first only for page paths; /_app, /fonts and /demos assets are
- * served straight from the asset store.
+ * counts each page first-party (./page-views.js): HTML pages as they are
+ * served, page changes inside the site from the `POST /_pv` ping.
+ * wrangler.jsonc runs this Worker first only for page paths; /_app, /fonts
+ * and /demos assets are served straight from the asset store.
  */
-import { recordPageView, recordRevalidation } from "./page-views.js";
+import { NAV_PING_PATH, recordNavPing, recordPageView, recordRevalidation } from "./page-views.js";
 
 export default {
 	/**
@@ -13,8 +14,12 @@ export default {
 	 * @param {{ waitUntil(promise: Promise<unknown>): void }} [ctx]
 	 */
 	async fetch(request, env, ctx) {
+		const cf = /** @type {{ cf?: unknown }} */ (request).cf;
+		if (request.method === "POST" && new URL(request.url).pathname === NAV_PING_PATH) {
+			return recordNavPing(env.PAGE_VIEWS, { request, cf, assets: env.ASSETS });
+		}
 		const response = await env.ASSETS.fetch(request);
-		const input = { request, response, cf: /** @type {{ cf?: unknown }} */ (request).cf };
+		const input = { request, response, cf };
 		if (response.status === 304) {
 			// Whether a revalidated page exists needs a second asset lookup; it
 			// runs after the 304 has gone out.

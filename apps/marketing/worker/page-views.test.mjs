@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import worker from "./index.js";
-import { pageViewPoint, recordPageView, recordRevalidation, referrerHost } from "./page-views.js";
+import { navPingPoint, pageViewPoint, recordNavPing, recordPageView, recordRevalidation, referrerHost } from "./page-views.js";
 
 const html = (status = 200) => new Response("<p>hi</p>", { status, headers: { "content-type": "text/html" } });
 const req = (path, init = {}) => new Request(`https://brownmatter.ai${path}`, init);
@@ -21,7 +21,7 @@ describe("pageViewPoint", () => {
 			cf,
 		});
 		assert.deepEqual(point, {
-			blobs: ["/docs", "AU", "MEL", "news.example.com"],
+			blobs: ["/docs", "AU", "MEL", "news.example.com", "load"],
 			doubles: [200],
 			indexes: ["/docs"],
 		});
@@ -52,7 +52,7 @@ describe("pageViewPoint", () => {
 
 	it("records anything not found as 404, never the requested path", () => {
 		const point = pageViewPoint({ request: req("/typo-a@b.example"), response: html(404) });
-		assert.deepEqual(point?.blobs, ["404", "", "", ""]);
+		assert.deepEqual(point?.blobs, ["404", "", "", "", "load"]);
 		assert.deepEqual(point?.doubles, [404]);
 	});
 
@@ -108,7 +108,7 @@ describe("recordRevalidation", () => {
 		const { points, dataset } = sink();
 		const store = assets(200);
 		await recordRevalidation(store, dataset, { request: revalidate("/docs?v=1"), response: notModified(), cf });
-		assert.deepEqual(points, [{ blobs: ["/docs", "AU", "MEL", ""], doubles: [304], indexes: ["/docs"] }]);
+		assert.deepEqual(points, [{ blobs: ["/docs", "AU", "MEL", "", "load"], doubles: [304], indexes: ["/docs"] }]);
 		assert.equal(store.seen.length, 1);
 		assert.equal(store.seen[0].headers.get("if-none-match"), null);
 		assert.equal(store.seen[0].headers.get("if-modified-since"), null);
@@ -118,7 +118,7 @@ describe("recordRevalidation", () => {
 		const { points, dataset } = sink();
 		await recordRevalidation(assets(404), dataset, { request: revalidate("/typo-a@b.example"), response: notModified() });
 		assert.equal(points.length, 1);
-		assert.deepEqual(points[0].blobs, ["404", "", "", ""]);
+		assert.deepEqual(points[0].blobs, ["404", "", "", "", "load"]);
 		assert.deepEqual(points[0].indexes, ["404"]);
 		assert.ok(!JSON.stringify(points).includes("typo"));
 	});
@@ -166,5 +166,81 @@ describe("worker", () => {
 		assert.equal(await worker.fetch(req("/"), env), page);
 		const broken = { writeDataPoint() { throw new Error("down"); } };
 		assert.equal(await worker.fetch(req("/"), { ...env, PAGE_VIEWS: broken }), page);
+	});
+});
+
+const ORIGIN = "https://brownmatter.ai";
+const PAGES = new Set(["/", "/docs", "/privacy"]);
+/** An asset store serving PAGES as HTML, everything else as the 404 page. */
+const assets = {
+	async fetch(request) {
+		const { pathname } = new URL(request.url);
+		if (PAGES.has(pathname)) return html();
+		if (pathname === "/og.png") return new Response("", { headers: { "content-type": "image/png" } });
+		return html(404);
+	},
+};
+
+function ping(body, headers = { origin: ORIGIN }, path = "/_pv") {
+	return new Request(`${ORIGIN}${path}`, {
+		method: "POST",
+		headers: { "content-type": "text/plain;charset=UTF-8", ...headers },
+		body: typeof body === "string" ? body : JSON.stringify(body),
+	});
+}
+
+describe("navPingPoint", () => {
+	it("counts a page change as its path, country, colo, referrer host and kind nav", async () => {
+		const point = await navPingPoint({
+			request: ping({ path: "/docs" }, { origin: ORIGIN, referer: `${ORIGIN}/docs`, cookie: "x=secret" }),
+			cf,
+			assets,
+		});
+		assert.deepEqual(point, {
+			blobs: ["/docs", "AU", "MEL", "brownmatter.ai", "nav"],
+			doubles: [200],
+			indexes: ["/docs"],
+		});
+	});
+
+	it("drops a path that is not an HTML page the site serves", async () => {
+		for (const path of ["/typo-a@b.example", "/og.png", "/_pv", "docs", "//evil.example/docs", "/docs?email=a@b.example", "/docs#x", 7, null]) {
+			assert.equal(await navPingPoint({ request: ping({ path }), assets }), null, String(path));
+		}
+	});
+
+	it("drops a cross-origin, origin-less, malformed, oversized or non-POST ping", async () => {
+		const path = "/docs";
+		assert.equal(await navPingPoint({ request: ping({ path }, { origin: "https://evil.example" }), assets }), null);
+		assert.equal(await navPingPoint({ request: ping({ path }, {}), assets }), null);
+		assert.equal(await navPingPoint({ request: ping("{oops"), assets }), null);
+		assert.equal(await navPingPoint({ request: ping("null"), assets }), null);
+		assert.equal(await navPingPoint({ request: ping({ path, pad: "x".repeat(600) }), assets }), null);
+		assert.equal(await navPingPoint({ request: new Request(`${ORIGIN}/_pv`, { headers: { origin: ORIGIN } }), assets }), null);
+	});
+});
+
+describe("recordNavPing", () => {
+	it("writes valid pings only and always answers 204", async () => {
+		const { points, dataset } = sink();
+		const good = await recordNavPing(dataset, { request: ping({ path: "/privacy" }), assets });
+		const bad = await recordNavPing(dataset, { request: ping({ path: "/nope" }), assets });
+		assert.deepEqual([good.status, bad.status], [204, 204]);
+		assert.equal(points.length, 1);
+	});
+
+	it("answers 204 without the binding or when it fails", async () => {
+		assert.equal((await recordNavPing(undefined, { request: ping({ path: "/" }), assets })).status, 204);
+		const broken = { writeDataPoint() { throw new Error("down"); } };
+		assert.equal((await recordNavPing(broken, { request: ping({ path: "/" }), assets })).status, 204);
+	});
+});
+
+describe("worker ping", () => {
+	it("answers POST /_pv itself and counts the page change", async () => {
+		const { points, dataset } = sink();
+		const res = await worker.fetch(ping({ path: "/docs" }), { ASSETS: assets, PAGE_VIEWS: dataset });
+		assert.equal(res.status, 204);
+		assert.deepEqual(points.map((p) => [p.blobs[0], p.blobs[4]]), [["/docs", "nav"]]);
 	});
 });
