@@ -5,6 +5,8 @@ import type {
   CliSearchJson,
   CliShowJson,
   CliShowNeighbor,
+  CliTransitionJson,
+  CliWorkflowJson,
   DreamSettingsPatchWire,
 } from "@brainz/contracts";
 import { BURNDOWN_METRIC_NAMES, burndownInputSchema, dreamSettingsPatchSchema } from "@brainz/contracts";
@@ -971,7 +973,10 @@ export function buildProgram(ctx: Ctx): Command {
           throw err;
         }
         if (g.json) {
-          printJson(ctx, { task: r.task.id, from: r.from, to: r.to, taskStatus: r.task.taskStatus ?? "open" });
+          // The task without its body or file path, as transition_task and REST answer it.
+          const { body: _body, filePath: _filePath, ...task } = r.task;
+          const out: CliTransitionJson = { task, from: r.from, to: r.to };
+          printJson(ctx, out);
           return;
         }
         ctx.out(`${pc.green("✓")} ${pc.cyan(r.task.id)}: ${r.from} → ${pc.bold(r.to)} (${r.task.taskStatus ?? "open"})\n`);
@@ -1006,7 +1011,8 @@ export function buildProgram(ctx: Ctx): Command {
           }
         }
         if (g.json) {
-          printJson(ctx, { workflow: wf, isDefault: vault.hasDefaultWorkflow });
+          const out: CliWorkflowJson = { workflow: wf, isDefault: vault.hasDefaultWorkflow };
+          printJson(ctx, out);
           return;
         }
         for (const st of wf.states) {

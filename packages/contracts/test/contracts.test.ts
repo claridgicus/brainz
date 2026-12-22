@@ -64,7 +64,11 @@ import {
 } from "../src/index.js";
 
 describe("CONTRACTS_VERSION", () => {
-  it('is "46"', () => {
+  it('is "47"', () => {
+    // 47: `brainz transition --json` (cliTransitionJsonSchema) prints
+    //     `{task: {…}, from, to}` like transition_task and REST, not
+    //     `{task: <id>, from, to, taskStatus}`; cliWorkflowJsonSchema names the
+    //     existing `brainz workflow --json` shape.
     // 46: a service key's `vaultPrefix` is required on create (it reserves the
     //     slug range its vaults live in).
     // 45: task workflow hardening — the `transition` feed event gains optional
@@ -204,7 +208,7 @@ describe("CONTRACTS_VERSION", () => {
     //     MCP tool (remove a concept + its edges; idempotent no-op on missing id).
     // 8: Wave M — vault membership & email invites (role on vault shapes,
     //    member/invite schemas + endpoints).
-    expect(CONTRACTS_VERSION).toBe("46");
+    expect(CONTRACTS_VERSION).toBe("47");
   });
 });
 

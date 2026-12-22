@@ -13,8 +13,9 @@ import {
   vaultStatsSchema,
 } from "./domain.js";
 import { orphanAttachReportSchema } from "./api.js";
-import { createTaskResolutionFields } from "./mcp.js";
+import { createTaskResolutionFields, transitionTaskOutputSchema } from "./mcp.js";
 import { taskFeedResultSchema } from "./task-feed.js";
+import { taskWorkflowResponseSchema } from "./workflow.js";
 
 /** `brainz search <query> --json` → SearchHit[] (full metas, incl. filePath). */
 export const cliSearchJsonSchema = z.array(searchHitSchema);
@@ -139,3 +140,11 @@ export type CliMigrateJson = z.infer<typeof cliMigrateJsonSchema>;
 /** `brainz task-events --json` → the task feed page, the same shape as the `task_events` MCP tool. */
 export const cliTaskEventsJsonSchema = taskFeedResultSchema;
 export type CliTaskEventsJson = z.infer<typeof cliTaskEventsJsonSchema>;
+
+/** `brainz transition <id> <to> --json` → `{task, from, to}`, the same shape as the `transition_task` MCP tool. */
+export const cliTransitionJsonSchema = transitionTaskOutputSchema;
+export type CliTransitionJson = z.infer<typeof cliTransitionJsonSchema>;
+
+/** `brainz workflow [--set | --reset] --json` → `{workflow, isDefault}`, the same shape as REST …/task-workflow. */
+export const cliWorkflowJsonSchema = taskWorkflowResponseSchema;
+export type CliWorkflowJson = z.infer<typeof cliWorkflowJsonSchema>;
