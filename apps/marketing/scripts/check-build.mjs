@@ -11,6 +11,7 @@
  *      prerendered pages.
  *   4. /changelog renders src/lib/changelog.json (mchangelog's json shape),
  *      the Atom feed has one entry per day, nav + footer link it everywhere.
+ *   5. the MCP Registry auth record ships as the bare record, typed text/plain.
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, extname } from "node:path";
@@ -236,6 +237,29 @@ try {
 	if (!(v.sha === null || /^[0-9a-f]{40}$/.test(v.sha))) errors.push("version.json: sha must be a full commit hash or null");
 } catch (e) {
 	errors.push(`version.json: missing or unreadable (${e.message}); npm run build writes it`);
+}
+
+// --- 1g. MCP Registry auth record -----------------------------------------------
+// The registry reads /.well-known/mcp-registry-auth to verify that we own the
+// ai.brownmatter/* namespace. The file must be the bare record (public key
+// only), and _headers must type it, since it has no extension.
+{
+	const RECORD_PATH = "/.well-known/mcp-registry-auth";
+	try {
+		const record = readFileSync(join(buildDir, RECORD_PATH), "utf8");
+		const key = record.match(/^v=MCPv1; k=ed25519; p=([A-Za-z0-9+/]{43}=)$/)?.[1];
+		if (!key) errors.push(`${RECORD_PATH}: must be exactly "v=MCPv1; k=ed25519; p=<base64 32-byte public key>"`);
+	} catch {
+		errors.push(`${RECORD_PATH}: missing from build/`);
+	}
+	try {
+		const headers = readFileSync(join(buildDir, "_headers"), "utf8");
+		if (!headers.includes(`${RECORD_PATH}\n  Content-Type: text/plain`)) {
+			errors.push(`_headers: must serve ${RECORD_PATH} as text/plain`);
+		}
+	} catch {
+		errors.push("_headers: missing from build/");
+	}
 }
 
 // --- 2. no external assets --------------------------------------------------

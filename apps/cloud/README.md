@@ -254,12 +254,13 @@ Account-specific steps, in order:
    - Also **delete the stale `brain.brownmatter.ai` DNS record** if it still
      exists (the app moved to `brainz.brownmatter.ai`; `brain.*` currently 530s).
 7. **MCP Registry (one-time)**: install `mcp-publisher` and run the
-   `login dns --domain=brownmatter.ai` domain verification (exact steps in
-   "MCP discovery & registry publication" below) so deploys can publish
-   `server.json` to registry.modelcontextprotocol.io. Skippable — deploys
-   just warn until it's done.
-8. `npm run deploy` — builds, deploys the Worker, then auto-publishes
-   `server.json` to the MCP Registry when its version is new.
+   `login http --domain=brownmatter.ai` domain verification (exact steps in
+   "MCP discovery & registry publication" below) on the machine you publish
+   from, so you can publish `server.json` to registry.modelcontextprotocol.io
+   by hand after a deploy. Skippable — deploys only warn without it.
+8. `npm run deploy` — builds, deploys the Worker, then runs the registry
+   publish script, which publishes a new `server.json` version only if this
+   machine has the CLI and a current login, and otherwise warns.
 9. Verify: sign in at https://brainz.brownmatter.ai (enter your email, open the
    magic link), create a vault + API key,
    then:
@@ -332,15 +333,18 @@ sync (`src/lib/server/discovery.test.ts` enforces it):
 - `server.json` (this directory) — the MCP Registry publish artifact
   (same document minus `_meta`; the registry caps `description` at 100 chars).
 
-**Registry publication is part of `npm run deploy`**: after `wrangler deploy`,
+**Publishing a new version is a manual step after the deploy**
+(`npm run registry:publish`, exact command at the end of this section).
 `scripts/publish-registry.mjs` compares `server.json`'s version against the
-live registry and publishes only when it's new — already-published versions
-skip instantly, and a missing CLI/login warns loudly without failing the
-deploy (set `MCP_PUBLISH_STRICT=1` in CI to hard-fail instead). Manual run:
-`npm run registry:publish`.
+live registry and publishes only when it's new; already-published versions
+skip instantly. The automatic deploy and `npm run deploy` both run it after
+`wrangler deploy`, but the automatic deploy has no registry login, so there it
+only warns. A missing CLI or login never fails a deploy. Don't set
+`MCP_PUBLISH_STRICT=1` in CI: it turns that warning into a failed deploy step.
+It is for the manual run, where a failed publish should exit non-zero.
 
-One-time setup before the first publish can succeed (needs brownmatter.ai DNS
-access; registry is in preview — see
+One-time setup before the first publish can succeed (the registry is in
+preview — see
 https://modelcontextprotocol.io/registry/remote-servers):
 
 1. Install the publisher CLI: `brew install mcp-publisher`, or on Linux the
@@ -349,25 +353,25 @@ https://modelcontextprotocol.io/registry/remote-servers):
    B=https://github.com/modelcontextprotocol/registry/releases/latest/download
    curl -sL $B/mcp-publisher_linux_amd64.tar.gz | tar -xz -C ~/.local/bin mcp-publisher
    ```
-2. Generate an ed25519 keypair (the maintainer's lives at
-   `~/.config/mcp-registry/brownmatter-ed25519.pem`, never in the repo):
+2. Log in with the HTTP method, which verifies the `ai.brownmatter/*`
+   namespace against the public key served at
+   `https://brownmatter.ai/.well-known/mcp-registry-auth`. That record is
+   `apps/marketing/static/.well-known/mcp-registry-auth`; the private key is
+   held by the orchestrator under `~/.config/orchestrate/brainz/`, never in
+   the repo:
    ```sh
-   openssl genpkey -algorithm Ed25519 -out key.pem
+   HEX=$(openssl pkey -in <private-key>.pem -outform DER | tail -c 32 | xxd -p -c 64)
+   mcp-publisher login http --domain=brownmatter.ai --private-key="$HEX"
+   ```
+   The login expires; run it again before a later publish. To rotate the key,
+   generate a new one, put its public half in the record and deploy the
+   marketing site before logging in:
+   ```sh
+   openssl genpkey -algorithm Ed25519 -out key.pem   # outside the repo
    PUB=$(openssl pkey -in key.pem -pubout -outform DER | tail -c 32 | base64)
-   HEX=$(openssl pkey -in key.pem -outform DER | tail -c 32 | xxd -p -c 64)
+   printf 'v=MCPv1; k=ed25519; p=%s' "$PUB"          # the record, no newline
    ```
-   and verify the `ai.brownmatter/*` namespace — either DNS:
-   ```
-   brownmatter.ai. IN TXT "v=MCPv1; k=ed25519; p=<PUBLIC_KEY>"
-   mcp-publisher login dns --domain=brownmatter.ai --private-key=<HEX_KEY>
-   ```
-   or HTTP (host the same `v=MCPv1; k=ed25519; p=<PUBLIC_KEY>` string at
-   `https://brownmatter.ai/.well-known/mcp-registry-auth`, which lives in the
-   marketing app):
-   ```
-   mcp-publisher login http --domain=brownmatter.ai --private-key=<HEX_KEY>
-   ```
-3. Verify after the next deploy:
+3. Verify after publishing:
    `curl https://registry.modelcontextprotocol.io/v0/servers?search=brainz`
 
 Bump `version` in `server.json` and the two well-known files alongside
