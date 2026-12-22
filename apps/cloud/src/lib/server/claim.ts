@@ -122,6 +122,12 @@ export interface ClaimDb {
   vaultsOwnedBy(userId: string): Promise<ProvisionalVault[]>;
   /** Slugs already taken on the target account — to dedupe on reconcile. */
   vaultSlugsOwnedBy(userId: string): Promise<Set<string>>;
+  /**
+   * The vault prefixes of the target account's ACTIVE service keys: slug
+   * ranges reserved for service vaults (SPEC-CLOUD.md "Reserved prefixes"),
+   * which a moved vault is renamed out of on reconcile.
+   */
+  activeServicePrefixesOf(userId: string): Promise<string[]>;
   deletePendingClaims(userId: string): Promise<void>;
   insertClaim(row: ClaimRow): Promise<void>;
   getClaimByHash(tokenHash: string): Promise<ClaimRow | null>;
@@ -198,6 +204,13 @@ export function claimDbFrom(db: Db): ClaimDb {
         .from(schema.vault)
         .where(eq(schema.vault.ownerId, userId));
       return new Set(rows.map((r) => r.slug));
+    },
+    activeServicePrefixesOf: async (userId) => {
+      const rows = await db
+        .select({ vaultPrefix: schema.serviceKey.vaultPrefix })
+        .from(schema.serviceKey)
+        .where(and(eq(schema.serviceKey.userId, userId), isNull(schema.serviceKey.revokedAt)));
+      return rows.flatMap((r) => (r.vaultPrefix ? [r.vaultPrefix] : []));
     },
     workspaceSummary: async (userId) => {
       const rows = await db
@@ -489,6 +502,33 @@ export function dedupeSlug(slug: string, taken: Set<string>): string {
 }
 
 /**
+ * The slug a vault moved onto an account by reconcile gets: free on that
+ * account (`taken`) AND outside every reserved service-key range
+ * (`prefixes`), so a claimed vault never sits where a service key's 409 could
+ * reveal it. Keeps the slug when it can; a reserved one moves to
+ * `claimed-<slug>` or, when a prefix covers that too, `<c>-<slug>` for a
+ * leading character no prefix starts with (one always exists: at most 20
+ * active keys, 36 characters). Pure + exported for testing.
+ */
+export function claimSlug(slug: string, taken: Set<string>, prefixes: readonly string[]): string {
+  const reserved = (s: string) => prefixes.some((p) => p !== "" && s.startsWith(p));
+  const free = (s: string) => !taken.has(s) && !reserved(s);
+  const bases = [slug, `claimed-${slug}`];
+  const firsts = new Set(prefixes.map((p) => p[0]));
+  const lead = [..."abcdefghijklmnopqrstuvwxyz0123456789"].find((c) => !firsts.has(c));
+  if (lead) bases.push(`${lead}-${slug}`);
+  for (const base of bases) {
+    if (reserved(base)) continue;
+    // Suffixing can step into a longer prefix (`claimed-x-2` under `claimed-x-`), so check each.
+    for (let n = 1; n < 1000; n++) {
+      const candidate = n === 1 ? base : `${base}-${n}`;
+      if (free(candidate)) return candidate;
+    }
+  }
+  return `${lead ?? "v"}-${crypto.randomUUID().slice(0, 8)}`;
+}
+
+/**
  * Approve a claim — the ONLY path that persists a provisional workspace. The
  * INVARIANT: two users must never share an email, and a provisional identity
  * must never survive for an email that already has a real account.
@@ -537,12 +577,14 @@ export async function approveClaim(
   if (existing && existing.id !== owner.id) {
     // RECONCILE to the existing account. Move every vault the provisional user
     // owns, renaming any slug that would collide with the target's existing
-    // vaults so the (owner_id, slug) unique index holds after the move.
+    // vaults so the (owner_id, slug) unique index holds after the move, or
+    // that falls inside one of its active service keys' reserved prefixes.
     const vaults = await db.vaultsOwnedBy(owner.id);
     const taken = await db.vaultSlugsOwnedBy(existing.id);
+    const prefixes = await db.activeServicePrefixesOf(existing.id);
     const vaultRenames: { vaultId: string; slug: string }[] = [];
     for (const v of vaults) {
-      const deduped = dedupeSlug(v.slug, taken);
+      const deduped = claimSlug(v.slug, taken, prefixes);
       taken.add(deduped); // reserve so sibling vaults don't collide with each other
       if (deduped !== v.slug) vaultRenames.push({ vaultId: v.id, slug: deduped });
     }

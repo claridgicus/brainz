@@ -17,6 +17,7 @@ import {
   approveClaim,
   CLAIM_TTL_MS,
   declineClaim,
+  claimSlug,
   dedupeSlug,
   handleClaimTool,
   hashClaimToken,
@@ -85,6 +86,8 @@ interface FakeState {
   }[];
   emailCount: number;
   ipCount: number;
+  /** Active service-key vault prefixes per user (reserved slug ranges). */
+  servicePrefixes?: Map<string, string[]>;
 }
 
 function provisionalOwner(id = "user-1"): ClaimOwner {
@@ -124,6 +127,7 @@ function fakeDb(overrides: Partial<FakeState> = {}) {
         .map((v) => ({ id: v.id, slug: v.slug })),
     vaultSlugsOwnedBy: async (userId) =>
       new Set([...state.vaults.values()].filter((v) => v.ownerId === userId).map((v) => v.slug)),
+    activeServicePrefixesOf: async (userId) => state.servicePrefixes?.get(userId) ?? [],
     deletePendingClaims: async (userId) => {
       state.claims = state.claims.filter((c) => c.userId !== userId || c.approvedAt !== null);
     },
@@ -237,6 +241,18 @@ describe("provisional identity helpers", () => {
     expect(dedupeSlug("agent-vault", new Set(["agent-vault", "agent-vault-2"]))).toBe(
       "agent-vault-3",
     );
+  });
+
+  it("claimSlug keeps a free slug and moves a reserved one out of every service-key range", () => {
+    expect(claimSlug("notes", new Set(), ["nf-"])).toBe("notes");
+    expect(claimSlug("notes", new Set(["notes"]), [])).toBe("notes-2");
+    expect(claimSlug("nf-notes", new Set(), ["nf-"])).toBe("claimed-nf-notes");
+    expect(claimSlug("nf-notes", new Set(["claimed-nf-notes"]), ["nf-"])).toBe("claimed-nf-notes-2");
+    // A prefix that covers `claimed-…` too: a leading character no prefix starts with.
+    expect(claimSlug("nf-notes", new Set(), ["nf-", "c"])).toBe("a-nf-notes");
+    expect(claimSlug("nf-notes", new Set(), ["nf-", "claimed-", "a"])).toBe("b-nf-notes");
+    // Suffixing never steps into a longer prefix.
+    expect(claimSlug("x", new Set(["x"]), ["x-2"])).toBe("x-3");
   });
 
   it("tokens are 32 bytes hex, unique, and hashed to a different value", async () => {
@@ -579,6 +595,20 @@ describe("approveClaim", () => {
       .sort();
     expect(jamesSlugs).toEqual(["agent-vault", "agent-vault-2"]);
     expect(state.reconciles[0].vaultRenames).toEqual([{ vaultId: "vault-1", slug: "agent-vault-2" }]);
+  });
+
+  it("existing email with active service keys → a moved vault inside a reserved prefix is renamed out of it", async () => {
+    const { db, state } = fakeDb({
+      vaults: new Map([["vault-1", { id: "vault-1", ownerId: "user-1", slug: "nf-notes" }]]),
+      servicePrefixes: new Map([["james", ["nf-"]]]),
+    });
+    registerUser(state, "james", "human@example.com");
+    const { mailer, sent } = fakeMailer();
+    await requestClaim(deps(db, mailer), { userId: "user-1", email: "human@example.com" });
+    const result = await approveClaim(db, tokenFrom(sent[0].url!), NOW);
+    expect(result.ok).toBe(true);
+    expect(state.vaults.get("vault-1")).toMatchObject({ ownerId: "james", slug: "claimed-nf-notes" });
+    expect(state.reconciles[0].vaultRenames).toEqual([{ vaultId: "vault-1", slug: "claimed-nf-notes" }]);
   });
 
   it("existing email matched case-insensitively (James@… vs james@…)", async () => {

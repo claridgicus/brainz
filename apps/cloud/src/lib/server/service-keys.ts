@@ -7,8 +7,14 @@
  *   `/api/account/service-keys`), hashed at rest (SHA-256, like `bz_` keys),
  *   shown once, soft-revoked (`revoked_at`) so the audit trail keeps it.
  * - Scopes: `vaults:create` (create, archive, unarchive), `keys:mint` (mint and
- *   revoke vault keys), `vaults:read-meta` (list vaults and keys). An optional
- *   `vault_prefix` holds every vault it creates or manages to a slug prefix.
+ *   revoke vault keys), `vaults:read-meta` (list vaults and keys).
+ * - Prefix (required since contracts 46): `vault_prefix` holds every vault it
+ *   creates or manages to a slug prefix, and RESERVES that range: the
+ *   account's active keys never overlap, personal vault creates inside an
+ *   active key's range are refused (createVault), and a key can't be minted
+ *   over a range a personal vault already uses. So a slug clash a service key
+ *   sees (409) is always with a vault it could list anyway, never a personal
+ *   one. A key minted before then has no prefix and reaches no vault.
  * - Reach (decision-service-provisioning-limits): a service key acts only on
  *   vaults the SAME account created through ANY of its service keys
  *   (`vault.provisioned_by` set) that match its prefix. The account's
@@ -78,10 +84,20 @@ export function parseScopes(json: string): ServiceKeyScope[] {
   });
 }
 
-/** Does a vault slug fall inside a key's prefix? A null prefix allows any slug. */
+/**
+ * Does a vault slug fall inside a key's prefix? A null prefix (a key minted
+ * before prefixes were required) matches nothing: such a key reaches and
+ * creates no vault until it is re-minted with a prefix.
+ */
 export function slugMatchesPrefix(slug: string, prefix: string | null): boolean {
-  return prefix === null || slug.startsWith(prefix);
+  return prefix !== null && prefix !== "" && slug.startsWith(prefix);
 }
+
+/** Two prefixes overlap when either starts with the other (their slug ranges intersect). */
+export function prefixesOverlap(a: string, b: string): boolean {
+  return a.startsWith(b) || b.startsWith(a);
+}
+
 
 function positiveInt(raw: string | undefined, fallback: number): number {
   if (raw === undefined || raw.trim() === "") return fallback;

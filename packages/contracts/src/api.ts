@@ -445,7 +445,11 @@ export const serviceKeySchema = z.object({
   name: z.string(),
   keyPrefix: z.string(),
   scopes: z.array(serviceKeyScopeSchema),
-  /** Slug prefix every vault it creates or manages must start with; null = any. */
+  /**
+   * Slug prefix every vault it creates or manages must start with. Required
+   * since contracts 46; null only on a key minted before then, which reaches
+   * and creates no vault (re-mint it with a prefix).
+   */
   vaultPrefix: z.string().nullable(),
   createdAt: z.string(),
   lastUsedAt: z.string().nullable(),
@@ -459,7 +463,11 @@ export const serviceKeyCreateRequestSchema = z
   .object({
     name: z.string().trim().min(1).max(100),
     scopes: z.array(serviceKeyScopeSchema).min(1),
-    vaultPrefix: serviceKeyVaultPrefixSchema.nullable().optional(),
+    /**
+     * Required: it reserves a slug range for the key's vaults, so personal
+     * vaults can't land in it and a 409 never reveals one.
+     */
+    vaultPrefix: serviceKeyVaultPrefixSchema,
   })
   .strict();
 

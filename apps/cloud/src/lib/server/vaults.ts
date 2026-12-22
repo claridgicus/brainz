@@ -22,6 +22,10 @@
  * Service provisioning (`opts.provisionedBy`): service vaults have their own
  * caps (SERVICE_MAX_VAULTS_PER_USER, SERVICE_VAULT_CREATE_RATE_LIMIT) and are
  * counted apart from personal vaults, so neither kind can starve the other.
+ * The slug namespace is shared, but every active service key reserves its
+ * `vault_prefix` range: a personal create whose slug falls inside one is a
+ * 409 (checked inside the same batch), so a service key's 409 can never
+ * reveal a personal vault.
  */
 import type { vaultCreateRequestSchema } from "@brainz/contracts";
 import { slugify } from "@brainz/engine";
@@ -59,6 +63,23 @@ export function vaultLimitsFromEnv(env: {
     maxVaultsPerUser: positiveInt(env.MAX_VAULTS_PER_USER, DEFAULT_MAX_VAULTS_PER_USER),
     createsPerHour: positiveInt(env.VAULT_CREATE_RATE_LIMIT, DEFAULT_VAULT_CREATE_RATE_LIMIT),
   };
+}
+
+/**
+ * SQL condition: the slug bound as `?` falls inside the prefix of an ACTIVE
+ * service key of the user bound as `?` (bind order: userId, slug). Personal
+ * vault creates are refused when it holds, so personal vaults never land in a
+ * service key's reserved range.
+ */
+export const SLUG_IN_ACTIVE_SERVICE_PREFIX = `EXISTS (
+  SELECT 1 FROM service_key
+   WHERE user_id = ? AND revoked_at IS NULL
+     AND vault_prefix IS NOT NULL AND vault_prefix <> ''
+     AND substr(?, 1, length(vault_prefix)) = vault_prefix)`;
+
+/** The 409 for a personal slug inside a reserved range: generic on purpose, it names no vault and no key. */
+export function reservedSlugError(slug: string): HttpError {
+  return new HttpError(409, `the slug "${slug}" is reserved for service-provisioned vaults; pick another`);
 }
 
 /** A bound D1 statement, as `prepare().bind()` returns it (real D1 or the test fake). */
@@ -113,8 +134,13 @@ export async function createVault(
   const windowStart = now.getTime() - RATE_WINDOW_MS;
   const { maxVaultsPerUser, createsPerHour } = opts.limits;
   const provisionedBy = opts.provisionedBy ?? null;
-  // Personal and service vaults are counted apart; the slug namespace is shared.
-  const kind = provisionedBy === null ? "provisioned_by IS NULL" : "provisioned_by IS NOT NULL";
+  // Personal and service vaults are counted apart; the slug namespace is
+  // shared, but a personal vault may not take a slug an active service key
+  // reserves (its prefix range).
+  const personal = provisionedBy === null;
+  const kind = personal ? "provisioned_by IS NULL" : "provisioned_by IS NOT NULL";
+  const reserved = personal ? `AND NOT ${SLUG_IN_ACTIVE_SERVICE_PREFIX}` : "";
+  const reservedArgs = personal ? [ownerId, slug] : [];
   const metadataJson = opts.metadata && Object.keys(opts.metadata).length > 0 ? JSON.stringify(opts.metadata) : null;
 
   const vault: VaultRow = {
@@ -144,9 +170,10 @@ export async function createVault(
            SELECT ?, ?, ?, ?, ?, 0, ?, ?
            WHERE (SELECT COUNT(*) FROM vault WHERE owner_id = ? AND ${kind} AND created_at > ?) < ?
              AND (SELECT COUNT(*) FROM vault WHERE owner_id = ? AND ${kind}) < ?
-             AND NOT EXISTS (SELECT 1 FROM vault WHERE owner_id = ? AND slug = ?)`,
+             AND NOT EXISTS (SELECT 1 FROM vault WHERE owner_id = ? AND slug = ?)
+             ${reserved}`,
         )
-        .bind(vault.id, ownerId, slug, vault.name, now.getTime(), provisionedBy, metadataJson, ownerId, windowStart, createsPerHour, ownerId, maxVaultsPerUser, ownerId, slug),
+        .bind(vault.id, ownerId, slug, vault.name, now.getTime(), provisionedBy, metadataJson, ownerId, windowStart, createsPerHour, ownerId, maxVaultsPerUser, ownerId, slug, ...reservedArgs),
       db
         .prepare(
           `INSERT INTO vault_member (id, vault_id, user_id, role, created_at)
@@ -171,11 +198,15 @@ export async function createVault(
       `SELECT
          (SELECT COUNT(*) FROM vault WHERE owner_id = ? AND slug = ?) AS clash,
          (SELECT COUNT(*) FROM vault WHERE owner_id = ? AND ${kind}) AS owned,
-         (SELECT COUNT(*) FROM vault WHERE owner_id = ? AND ${kind} AND created_at > ?) AS recent`,
+         (SELECT COUNT(*) FROM vault WHERE owner_id = ? AND ${kind} AND created_at > ?) AS recent,
+         ${personal ? SLUG_IN_ACTIVE_SERVICE_PREFIX : "0"} AS reserved`,
     )
-    .bind(ownerId, slug, ownerId, ownerId, windowStart)
-    .first<{ clash: number; owned: number; recent: number }>();
+    .bind(ownerId, slug, ownerId, ownerId, windowStart, ...reservedArgs)
+    .first<{ clash: number; owned: number; recent: number; reserved: number }>();
   if (why && why.clash > 0) throw new HttpError(409, `a vault with slug "${slug}" already exists`);
+  if (why && why.reserved) {
+    throw reservedSlugError(slug);
+  }
   if (why && why.owned >= maxVaultsPerUser) {
     throw new HttpError(
       403,

@@ -64,7 +64,9 @@ import {
 } from "../src/index.js";
 
 describe("CONTRACTS_VERSION", () => {
-  it('is "45"', () => {
+  it('is "46"', () => {
+    // 46: a service key's `vaultPrefix` is required on create (it reserves the
+    //     slug range its vaults live in).
     // 45: task workflow hardening — the `transition` feed event gains optional
     //     `actor` (the authenticated caller, host-set); upsert_concept /
     //     create_task take refs loosely (taskRefInputSchema) so a bad ref is a
@@ -202,7 +204,7 @@ describe("CONTRACTS_VERSION", () => {
     //     MCP tool (remove a concept + its edges; idempotent no-op on missing id).
     // 8: Wave M — vault membership & email invites (role on vault shapes,
     //    member/invite schemas + endpoints).
-    expect(CONTRACTS_VERSION).toBe("45");
+    expect(CONTRACTS_VERSION).toBe("46");
   });
 });
 
@@ -1119,7 +1121,7 @@ describe("directory surfaces", () => {
   });
 });
 
-describe("service provisioning shapes (contracts 42)", () => {
+describe("service provisioning shapes (contracts 42, 46)", () => {
   it("normalizes a vault prefix and refuses bad ones", () => {
     expect(serviceKeyVaultPrefixSchema.parse("nf-store-*")).toBe("nf-store-");
     expect(serviceKeyVaultPrefixSchema.parse(" nf-store- ")).toBe("nf-store-");
@@ -1134,6 +1136,12 @@ describe("service provisioning shapes (contracts 42)", () => {
     expect(
       serviceKeyCreateRequestSchema.parse({ name: "nf", scopes: ["vaults:create", "keys:mint"], vaultPrefix: "nf-*" }),
     ).toEqual({ name: "nf", scopes: ["vaults:create", "keys:mint"], vaultPrefix: "nf-" });
+  });
+
+  it("a service key needs a vault prefix (contracts 46)", () => {
+    expect(serviceKeyCreateRequestSchema.safeParse({ name: "nf", scopes: ["vaults:create"] }).success).toBe(false);
+    expect(serviceKeyCreateRequestSchema.safeParse({ name: "nf", scopes: ["vaults:create"], vaultPrefix: null }).success).toBe(false);
+    expect(serviceKeyCreateRequestSchema.safeParse({ name: "nf", scopes: ["vaults:create"], vaultPrefix: "" }).success).toBe(false);
   });
 
   it("a vault-scoped key is viewer or editor, never owner", () => {

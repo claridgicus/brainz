@@ -530,8 +530,9 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
 		Running a platform with one vault per customer? Create a <strong>service key</strong>
 		(<code>bzs_…</code>) under <a href="{APP_URL}/account">Account settings</a>.
 		Pick its scopes (<code>vaults:create</code>, <code>keys:mint</code>,
-		<code>vaults:read-meta</code>) and, if you like, a vault prefix such as <code>acme-store-*</code>.
-		Your backend then provisions without anyone signing in:
+		<code>vaults:read-meta</code>) and its vault prefix, such as <code>acme-store-*</code>. The prefix is
+		required: it reserves those slugs for the key's vaults, so your own vaults can't use them and
+		no two active keys may overlap. Your backend then provisions without anyone signing in:
 	</p>
 	<pre><code>{serviceCurl}</code></pre>
 	<p>

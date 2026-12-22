@@ -451,7 +451,7 @@ export function createApi(fetchFn: Fetch) {
       return (await request(serviceKeyListResponseSchema, "/api/account/service-keys")).keys;
     },
     /** Mint a `bzs_` service key: the response is the ONLY time the plaintext appears. */
-    createServiceKey(body: { name: string; scopes: ServiceKeyScope[]; vaultPrefix?: string | null }) {
+    createServiceKey(body: { name: string; scopes: ServiceKeyScope[]; vaultPrefix: string }) {
       return request(serviceKeyCreateResponseSchema, "/api/account/service-keys", { method: "POST", body });
     },
     async revokeServiceKey(keyId: string): Promise<void> {

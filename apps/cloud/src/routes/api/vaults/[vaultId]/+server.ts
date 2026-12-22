@@ -2,6 +2,10 @@
  * GET/PATCH/DELETE /api/vaults/:vaultId.
  * GET: any member (or the vault's bearer key, which reads as role "editor").
  * PATCH/DELETE: OWNER role, session only (Wave M role gates).
+ * PATCH renaming a PERSONAL vault into an active service key's reserved
+ * prefix is a 409 that names no vault, checked inside the UPDATE itself
+ * (SPEC-CLOUD.md "Reserved prefixes"), so a service key's 409 can never
+ * reveal a personal vault.
  * DELETE destroys the vault's DO storage and cascades api keys + members.
  */
 import { json } from "@sveltejs/kit";
@@ -13,6 +17,7 @@ import { createDb, schema } from "$lib/server/db";
 import { prepareGrantsForVaultDelete } from "$lib/server/oauth";
 import { deleteVaultPrefs, type PrefsDb } from "$lib/server/prefs";
 import { requireVaultAccess } from "$lib/server/vault-access";
+import { reservedSlugError, SLUG_IN_ACTIVE_SERVICE_PREFIX } from "$lib/server/vaults";
 import { normalizeWebsite } from "$lib/server/vault-icon";
 import { vaultClient } from "$lib/server/vault-client";
 
@@ -72,7 +77,22 @@ export const PATCH = guarded(async (event) => {
     website = w.website;
   }
 
-  await db.update(schema.vault).set({ name, slug, website }).where(eq(schema.vault.id, vault.id));
+  // A personal vault moving to a new slug may not enter a reserved range; a
+  // service vault (the owner's own) and an unchanged slug are not checked.
+  const guardRange = slug !== vault.slug && vault.provisionedBy === null;
+  const d1 = requirePlatform(event).env.DB;
+  await d1
+    .prepare(
+      `UPDATE vault SET name = ?, slug = ?, website = ? WHERE id = ?${guardRange ? ` AND NOT ${SLUG_IN_ACTIVE_SERVICE_PREFIX}` : ""}`,
+    )
+    .bind(name, slug, website, vault.id, ...(guardRange ? [vault.ownerId, slug] : []))
+    .run();
+  if (guardRange) {
+    const [after] = await db.select({ slug: schema.vault.slug }).from(schema.vault).where(eq(schema.vault.id, vault.id));
+    if (after?.slug !== slug) {
+      throw reservedSlugError(slug);
+    }
+  }
   return json({
     id: vault.id,
     slug,

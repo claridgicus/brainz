@@ -47,7 +47,7 @@
 			const created = await api.createServiceKey({
 				name: name.trim(),
 				scopes: chosen,
-				vaultPrefix: prefix.trim() || null,
+				vaultPrefix: prefix.trim(),
 			});
 			fresh = { name: created.name, key: created.key };
 			name = "";
@@ -95,6 +95,10 @@
 		vault content, and it only reaches vaults made with a service key, never the vaults you
 		made here. Keys are hashed at rest and shown once.
 	</p>
+	<p class="muted">
+		Each key's vault prefix reserves those slugs for its vaults: your own vaults can't use them,
+		and no two active keys may overlap.
+	</p>
 
 	<form onsubmit={create}>
 		<div class="row">
@@ -108,9 +112,10 @@
 			<input
 				class="input grow"
 				bind:value={prefix}
-				placeholder="Vault prefix (optional), e.g. nf-store-*"
+				placeholder="Vault prefix, e.g. nf-store-*"
 				aria-label="Vault prefix"
 				pattern="[a-z0-9][a-z0-9\-]*\*?"
+				required
 			/>
 		</div>
 		<fieldset class="scopes">
@@ -145,7 +150,7 @@
 						</div>
 						<div class="skey-meta muted">
 							<span>{k.scopes.join(" · ")}</span>
-							<span>prefix {k.vaultPrefix ? `${k.vaultPrefix}*` : "any"}</span>
+							<span>prefix {k.vaultPrefix ? `${k.vaultPrefix}*` : "none (reaches no vault)"}</span>
 							<span>
 								{#if k.revokedAt}revoked {fmtDate(k.revokedAt)}{:else}last used {k.lastUsedAt ? fmtDate(k.lastUsedAt) : "never"}{/if}
 							</span>
