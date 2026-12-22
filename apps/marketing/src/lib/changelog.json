@@ -1,11 +1,17 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "a9838d76992a403d4ea435da74d3bffb04fc30d4",
+  "mchangelog": "3ead0b824244cbcde373aa5b3243e61d65c527bc",
   "days": [
     {
       "date": "2026-12-22",
       "added": [],
       "fixed": [
+        {
+          "text": "Harden task workflows and record the transition actor",
+          "pr": 50,
+          "breaking": false,
+          "sha": "3ead0b824244cbcde373aa5b3243e61d65c527bc"
+        },
         {
           "text": "Hide pre-migration repo commits from the task feed",
           "pr": 53,
