@@ -19,20 +19,67 @@ export interface GitDirs {
   commonDir: string;
 }
 
-/** The git dirs of a repository whose working tree root is `root`, or null when `root/.git` is absent. */
-export function findGitDirs(root: string): GitDirs | null {
+/**
+ * Whether `gitDir` (with its shared `commonDir`) is a git directory by git's
+ * own test (setup.c is_git_directory): a HEAD that names a ref or a commit,
+ * plus objects/ and refs/.
+ */
+export function isGitDir({ gitDir, commonDir }: GitDirs): boolean {
+  try {
+    const head = path.join(gitDir, "HEAD");
+    const lst = fs.lstatSync(head);
+    if (lst.isSymbolicLink()) {
+      if (!fs.readlinkSync(head).startsWith("refs/")) return false;
+    } else {
+      // Like git's validate_headref: "ref:" then a refs/ name, or a hex object id.
+      const text = fs.readFileSync(head, "utf8");
+      if (!/^ref:\s*refs\//.test(text) && !/^[0-9a-fA-F]{40}/.test(text)) return false;
+    }
+    // objects/ itself, not $GIT_OBJECT_DIRECTORY: FsObjectStore reads only it.
+    return fs.statSync(path.join(commonDir, "objects")).isDirectory() && fs.existsSync(path.join(commonDir, "refs"));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * What `root/.git` is:
+ * - `absent`: no `.git` at all;
+ * - `stray`: a `.git` directory git does not treat as a repository that is
+ *   empty or holds only `info/`, `hooks/` and `description` (what tools leave
+ *   behind). Git's discovery walks past it, and so does brainz; migrate
+ *   completes one in the vault root;
+ * - `repo`: a repository git recognises ({@link isGitDir});
+ * - `damaged`: anything else (repository data such as objects/, refs/,
+ *   HEAD, config or index without a whole repository; a gitfile that names no
+ *   git dir). Not a repository, but not safe to ignore or to
+ *   `git init` over either: callers refuse it, naming `reason`.
+ */
+export type GitDirState =
+  | { state: "absent" }
+  | { state: "stray" }
+  | { state: "repo"; dirs: GitDirs }
+  | { state: "damaged"; dotGit: string; reason: string };
+
+/** What a `.git` may hold and still be stray: nothing a repository's state lives in. */
+const STRAY_ENTRIES = new Set(["info", "hooks", "description"]);
+
+export function inspectGitDir(root: string): GitDirState {
   const dotGit = path.join(root, ".git");
   let st: fs.Stats;
   try {
     st = fs.statSync(dotGit);
   } catch {
-    return null;
+    return { state: "absent" };
   }
   let gitDir = dotGit;
   if (st.isFile()) {
     const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, "utf8"));
-    if (!m) return null;
+    if (!m) return { state: "damaged", dotGit, reason: "the .git file has no gitdir: line" };
     gitDir = path.resolve(root, m[1].trim());
+    if (!fs.existsSync(gitDir)) return { state: "damaged", dotGit, reason: `the .git file points to ${gitDir}, which does not exist` };
+  } else if (!st.isDirectory()) {
+    return { state: "damaged", dotGit, reason: ".git is neither a directory nor a gitdir file" };
   }
   let commonDir = gitDir;
   try {
@@ -40,10 +87,39 @@ export function findGitDirs(root: string): GitDirs | null {
   } catch {
     /* not a linked worktree */
   }
-  return { gitDir, commonDir };
+  const dirs = { gitDir, commonDir };
+  if (isGitDir(dirs)) return { state: "repo", dirs };
+  if (gitDir === dotGit) {
+    const data = fs.readdirSync(dotGit).filter((e) => !STRAY_ENTRIES.has(e)).sort();
+    if (data.length === 0) return { state: "stray" };
+    return { state: "damaged", dotGit, reason: `it holds ${data.join(", ")} but is not a whole repository (a valid HEAD, objects/ and refs/)` };
+  }
+  return { state: "damaged", dotGit, reason: `its git dir ${gitDir} has no valid HEAD, objects/ and refs/` };
 }
 
-/** The nearest ancestor of `dir` (excluding `dir` itself) that is a git working tree root, or null. */
+/** The error that refuses a damaged `.git` ({@link inspectGitDir}). */
+export function damagedGitError(s: { dotGit: string; reason: string }): Error {
+  return new Error(
+    `${s.dotGit} is a damaged git repository: ${s.reason}. brainz won't treat it as absent or initialise over it; repair it (git fsck, restore HEAD) or move it away`,
+  );
+}
+
+/**
+ * The git dirs of the repository whose working tree root is `root`, or null
+ * when `root/.git` is absent or is not a repository git would recognise
+ * (stray or damaged: {@link inspectGitDir}).
+ */
+export function findGitDirs(root: string): GitDirs | null {
+  const s = inspectGitDir(root);
+  return s.state === "repo" ? s.dirs : null;
+}
+
+/**
+ * The nearest ancestor of `dir` (excluding `dir` itself) that is a git
+ * working tree root, or null. Like git's discovery it walks past a stray
+ * `.git` and stops at GIT_CEILING_DIRECTORIES. A damaged `.git` on the way
+ * ({@link inspectGitDir}) throws: it may be the repository the vault is in.
+ */
 export function enclosingRepo(dir: string): string | null {
   // Like git, never look into or above a GIT_CEILING_DIRECTORIES entry.
   const ceilings = new Set(
@@ -68,7 +144,9 @@ export function enclosingRepo(dir: string): string | null {
   let cur = path.dirname(start);
   for (;;) {
     if (ceilings.has(cur)) return null;
-    if (fs.existsSync(path.join(cur, ".git"))) return cur;
+    const s = inspectGitDir(cur);
+    if (s.state === "repo") return cur;
+    if (s.state === "damaged") throw damagedGitError(s);
     const up = path.dirname(cur);
     if (up === cur) return null;
     cur = up;

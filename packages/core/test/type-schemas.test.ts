@@ -12,6 +12,11 @@ import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { TypeSchemaError, Vault, migrateVault } from "../src/index.js";
 
+// The git-vault test below migrates a vault under the temp dir. A repository
+// (or a stray .git) above TMPDIR must not count as its enclosing repository:
+// brainz and git both honour the ceiling.
+process.env.GIT_CEILING_DIRECTORIES = [tmpdir(), realpathSync(tmpdir())].join(path.delimiter);
+
 const cleanups: (() => Promise<void>)[] = [];
 
 beforeEach(() => {

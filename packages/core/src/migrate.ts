@@ -39,7 +39,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { blobSha } from "./git/fs-objects.js";
 import { parseIndex, statFields } from "./git/index-file.js";
-import { GitRepo, enclosingRepo, findGitDirs, ignoredPaths, initRepo } from "./git/repo.js";
+import { GitRepo, damagedGitError, enclosingRepo, ignoredPaths, initRepo, inspectGitDir } from "./git/repo.js";
 import { openMetaDb, stateSet } from "./meta-db.js";
 import { Vault, isNodePath } from "./vault.js";
 
@@ -161,7 +161,11 @@ export async function migrateVault(dir: string, opts: MigrateOptions = {}): Prom
   const configPath = path.join(abs, "brainz.config.json");
   let config: Record<string, unknown> = {};
   if (fs.existsSync(configPath)) config = JSON.parse(fs.readFileSync(configPath, "utf8")) as Record<string, unknown>;
-  const ownDirs = findGitDirs(abs);
+  // A damaged .git (repository data without a valid HEAD) is refused before
+  // anything changes: initialising over it could lose what it still holds.
+  const own = inspectGitDir(abs);
+  if (own.state === "damaged") throw damagedGitError(own);
+  const ownDirs = own.state === "repo" ? own.dirs : null;
   if (config.store === "git" && ownDirs) {
     const vault = await Vault.open(abs);
     try {

@@ -5,12 +5,12 @@
  * committed, and a rebuild from history that keeps cursors valid.
  */
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync, mkdirSync, realpathSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync, mkdirSync, realpathSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { MergeConflictError, Vault, migrateVault } from "../src/index.js";
+import { MergeConflictError, Vault, enclosingRepo, findGitDirs, inspectGitDir, migrateVault } from "../src/index.js";
 
 // These tests make git vaults under the temp dir. When TMPDIR sits inside a
 // git checkout, that checkout must not count as their enclosing repository
@@ -120,6 +120,127 @@ describe("brainz migrate", () => {
     const r = await migrateVault(dir, { standalone: true });
     expect(r.status).toBe("migrated");
     expect(existsSync(path.join(dir, ".git"))).toBe(true);
+  });
+
+  // A stray .git (no repository data, e.g. only info/) is walked past like
+  // git does; a damaged one (objects/refs but no valid HEAD) is refused with
+  // its path, and nothing on disk changes.
+  const folderVault = (dir: string) => {
+    mkdirSync(path.join(dir, "concepts"), { recursive: true });
+    writeFileSync(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "v", embedding: { provider: "none" } }));
+  };
+  const damageGit = (root: string) => {
+    mkdirSync(path.join(root, ".git", "objects", "ab"), { recursive: true });
+    mkdirSync(path.join(root, ".git", "refs", "heads"), { recursive: true });
+    writeFileSync(path.join(root, ".git", "objects", "ab", "cdef"), "blob");
+    writeFileSync(path.join(root, ".git", "refs", "heads", "main"), `${"1".repeat(40)}\n`);
+  };
+  const snapshot = (root: string): Record<string, string> => {
+    const out: Record<string, string> = {};
+    const walk = (d: string) => {
+      for (const e of readdirSync(d, { withFileTypes: true })) {
+        const p = path.join(d, e.name);
+        if (e.isDirectory()) {
+          out[`${path.relative(root, p)}/`] = "";
+          walk(p);
+        } else out[path.relative(root, p)] = readFileSync(p, "utf8");
+      }
+    };
+    walk(root);
+    return out;
+  };
+
+  it("walks past a stray .git above the vault, like git does", async () => {
+    const outer = tmp();
+    mkdirSync(path.join(outer, ".git", "info"), { recursive: true });
+    const dir = path.join(outer, "vault");
+    folderVault(dir);
+    expect(inspectGitDir(outer)).toEqual({ state: "stray" });
+    expect(enclosingRepo(dir)).toBeNull();
+    const r = await migrateVault(dir);
+    expect(r.status).toBe("migrated");
+    expect(findGitDirs(dir)).not.toBeNull();
+    if (hasGit) expect(git(dir, "rev-parse", "--show-toplevel").trim()).toBe(realpathSync(dir));
+  });
+
+  it("completes a vault's own stray .git on migrate", async () => {
+    const dir = tmp();
+    mkdirSync(path.join(dir, ".git", "info"), { recursive: true });
+    folderVault(dir);
+    expect(findGitDirs(dir)).toBeNull();
+    const r = await migrateVault(dir);
+    expect(r.status).toBe("migrated");
+    expect(findGitDirs(dir)).not.toBeNull();
+  });
+
+  it("refuses a damaged .git above the vault, naming it, and changes nothing", async () => {
+    const outer = tmp();
+    damageGit(outer);
+    const dir = path.join(outer, "vault");
+    folderVault(dir);
+    expect(inspectGitDir(outer)).toMatchObject({ state: "damaged", dotGit: path.join(outer, ".git") });
+    const before = snapshot(outer);
+    await expect(migrateVault(dir)).rejects.toThrow(`${path.join(outer, ".git")} is a damaged git repository`);
+    await expect(migrateVault(dir, { standalone: true })).rejects.toThrow(/damaged git repository/);
+    expect(snapshot(outer)).toEqual(before);
+  });
+
+  it("refuses a vault whose own .git is damaged, naming it, and changes nothing", async () => {
+    const dir = tmp();
+    folderVault(dir);
+    damageGit(dir);
+    const before = snapshot(dir);
+    await expect(migrateVault(dir)).rejects.toThrow(`${path.join(dir, ".git")} is a damaged git repository`);
+    expect(snapshot(dir)).toEqual(before);
+    // A git-store vault whose .git got damaged is refused on open too.
+    writeFileSync(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "v", store: "git", embedding: { provider: "none" } }));
+    await expect(Vault.open(dir)).rejects.toThrow(/damaged git repository/);
+    expect(existsSync(path.join(dir, ".git", "HEAD"))).toBe(false);
+  });
+
+  it("refuses a .git holding a lone HEAD or config instead of adopting it", async () => {
+    for (const [file, text] of [
+      ["HEAD", `${"1".repeat(40)}\n`],
+      ["config", "[core]\n\tbare = true\n"],
+    ] as const) {
+      const dir = tmp();
+      folderVault(dir);
+      mkdirSync(path.join(dir, ".git", "hooks"), { recursive: true });
+      writeFileSync(path.join(dir, ".git", file), text);
+      expect(inspectGitDir(dir)).toMatchObject({ state: "damaged" });
+      const before = snapshot(dir);
+      await expect(migrateVault(dir)).rejects.toThrow(new RegExp(`damaged git repository: it holds ${file}`));
+      expect(snapshot(dir)).toEqual(before);
+    }
+  });
+
+  it("opens a git-store vault whose .git is only stray with the no-repository error", async () => {
+    const dir = tmp();
+    mkdirSync(path.join(dir, ".git", "info"), { recursive: true });
+    mkdirSync(path.join(dir, "concepts"), { recursive: true });
+    writeFileSync(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "v", store: "git", embedding: { provider: "none" } }));
+    await expect(Vault.open(dir)).rejects.toThrow(/has no git repository/);
+  });
+
+  it("sees a linked worktree (a .git file plus commondir) as a repository", () => {
+    if (!hasGit) return;
+    const main = tmp();
+    git(main, "init", "-q", "-b", "main");
+    git(main, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "c");
+    const wt = path.join(tmp(), "wt");
+    git(main, "worktree", "add", "-q", wt);
+    const s = inspectGitDir(wt);
+    expect(s.state).toBe("repo");
+    if (s.state === "repo") expect(realpathSync(s.dirs.commonDir)).toBe(realpathSync(path.join(main, ".git")));
+    expect(enclosingRepo(path.join(wt, "vault"))).toBe(realpathSync(wt));
+  });
+
+  it("refuses a .git file that points to a missing git dir", async () => {
+    const dir = tmp();
+    folderVault(dir);
+    writeFileSync(path.join(dir, ".git"), "gitdir: ../nowhere/.git\n");
+    await expect(migrateVault(dir)).rejects.toThrow(/points to .*nowhere.*which does not exist/);
+    expect(readFileSync(path.join(dir, ".git"), "utf8")).toBe("gitdir: ../nowhere/.git\n");
   });
 });
 
