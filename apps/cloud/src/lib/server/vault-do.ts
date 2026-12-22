@@ -1049,10 +1049,11 @@ export class VaultDO {
     try {
       switch (method) {
         case "upsertConcept": {
-          // `lifecycle` is internal (the vault client's onboarding/sync summary
-          // writes), never part of the concept input.
-          const { lifecycle, ...input } = args as unknown as UpsertInput & { lifecycle?: unknown };
-          return json(await this.upsertConcept(input, { lifecycle: lifecycle === true }));
+          // `lifecycle` (the vault client's onboarding/sync summary writes) and
+          // `actor` (the authenticated caller) are internal, never part of the
+          // concept input.
+          const { lifecycle, actor, ...input } = args as unknown as UpsertInput & { lifecycle?: unknown; actor?: unknown };
+          return json(await this.upsertConcept(input, { lifecycle: lifecycle === true, ...actorOpt(actor) }));
         }
         case "deleteConcept":
           return json(
@@ -1078,13 +1079,15 @@ export class VaultDO {
         case "configureTaskWorkflow":
           return json(this.configureTaskWorkflow(args.workflow ?? null));
         case "takeTask":
-          return json(await this.takeTask(args as { id?: string; takenBy?: string }));
+          return json(await this.takeTask(args as { id?: string; takenBy?: string; actor?: string }));
         case "completeTask":
-          return json(await this.completeTask(args as { id: string; outcome: string }));
+          return json(await this.completeTask(args as { id: string; outcome: string; actor?: string }));
         case "reopenTask":
-          return json(this.reopenTask(args as { id: string }));
-        case "createTask":
-          return json(await this.createTask(args as unknown as CreateTaskRequest));
+          return json(this.reopenTask(args as { id: string; actor?: string }));
+        case "createTask": {
+          const { actor, ...req } = args as unknown as CreateTaskRequest & { actor?: unknown };
+          return json(await this.createTask(req, actorOpt(actor)));
+        }
         case "taskGuard":
           return json(this.taskGuardSettings());
         case "configureTaskGuard":
@@ -1210,10 +1213,12 @@ export class VaultDO {
    * `lifecycle` marks an internal state write (the onboarding/sync summary,
    * system concepts): it keeps the stored typed fields and skips the type's
    * schema (SPEC.md "Typed concept schemas"), as core's lifecycle writes do.
+   * `actor` is the authenticated caller, recorded on a `transition` event when
+   * the write moves a task to another state (SPEC.md "Task workflows").
    */
   async upsertConcept(
     input: UpsertInput,
-    opts: { allowOrphan?: boolean; lifecycle?: boolean } = {},
+    opts: { allowOrphan?: boolean; lifecycle?: boolean; actor?: string } = {},
   ): Promise<{ concept: WireConcept; autoLinked?: { id: string; relation: string } } & DecisionNudge> {
     const title = input.title?.trim();
     if (!title) throw new Error("upsertConcept requires a non-empty title");
@@ -1248,7 +1253,7 @@ export class VaultDO {
       } else {
         this.#assertOrphanWrite({ kind: "upsert", id, targets: targetsOf(input) });
       }
-      this.#writeConceptNow(id, title, body, hash, input, { validate: opts.lifecycle !== true });
+      this.#writeConceptNow(id, title, body, hash, input, { validate: opts.lifecycle !== true }, actorOpt(opts.actor));
     });
 
     // Re-embed only when content changed; failures never fail the write.
@@ -1293,8 +1298,9 @@ export class VaultDO {
     hash: string,
     input: UpsertInput,
     opts: { validate?: boolean } = {},
+    ctx: TransitionContext = {},
   ): void {
-    this.#atomic(() => this.#writeConceptNow(id, title, body, hash, input, opts));
+    this.#atomic(() => this.#writeConceptNow(id, title, body, hash, input, opts, ctx));
   }
 
   /**
@@ -1876,7 +1882,7 @@ export class VaultDO {
    * (oldest open by createdAt then id). Returns the task plus a get_context-grade
    * bundle for its part_of domain + realizes / governed_by neighbors.
    */
-  async takeTask(args: { id?: string; takenBy?: string } = {}): Promise<{
+  async takeTask(args: { id?: string; takenBy?: string; actor?: string } = {}): Promise<{
     task: ReturnType<typeof compactMeta> & { createdAt?: string; updatedAt?: string };
     body: string;
     context: {
@@ -1937,7 +1943,7 @@ export class VaultDO {
         takenAt,
         target.id,
       );
-      this.#recordTaskDiff(before, this.#taskState(target.id), takenAt);
+      this.#recordTaskDiff(before, this.#taskState(target.id), takenAt, actorOpt(args.actor));
     });
 
     const claimed = this.#getRow(row.id);
@@ -1983,7 +1989,7 @@ export class VaultDO {
   }
 
   /** Mark a task done: set task_status=done + done_at, append the outcome to the body. */
-  async completeTask(args: { id: string; outcome: string }): Promise<{
+  async completeTask(args: { id: string; outcome: string; actor?: string }): Promise<{
     task: ReturnType<typeof compactMeta> & { createdAt?: string; updatedAt?: string };
     reminder: string;
   } & DecisionNudge> {
@@ -2016,7 +2022,7 @@ export class VaultDO {
         body,
         taskStatus: "done",
         doneAt: new Date().toISOString(),
-      });
+      }, {}, actorOpt(args.actor));
       const prev = this.#sql
         .exec<{ hash: string }>(`SELECT hash FROM embedding WHERE concept_id = ?`, row.id)
         .toArray();
@@ -2414,7 +2420,7 @@ export class VaultDO {
         row.hash,
         { id: row.id, title: row.title, body: row.body, state: target.id, ...lifecycle },
         {},
-        { by, ...(note ? { note } : {}), ...(args.actor ? { actor: args.actor } : {}) },
+        { by, ...(note ? { note } : {}), ...actorOpt(args.actor) },
       );
       const saved = this.#getRow(row.id);
       if (!saved) throw new Error(`failed to move task: ${row.id}`);
@@ -2454,8 +2460,10 @@ export class VaultDO {
    * normal (200) result with `ok: false`; callers map it to isError / 409.
    * Each commit hashes first, then re-reads and writes inside one `#atomic`
    * section (row, FTS, edges and history in one transaction, no await).
+   * `opts.actor` is the authenticated caller, recorded when `duplicateOf`
+   * reopens a done task.
    */
-  async createTask(req: CreateTaskRequest): Promise<CreateTaskOutcome<WireConcept>> {
+  async createTask(req: CreateTaskRequest, opts: { actor?: string } = {}): Promise<CreateTaskOutcome<WireConcept>> {
     // Request-local: search and the cosine rescoring share one query embed.
     const memo = new Map<string, Float32Array | null>();
     const outcome = await runCreateTask<WireConcept>(
@@ -2518,7 +2526,7 @@ export class VaultDO {
                 relations: write.relations,
               });
               // Reopen in the same transaction, only from done (the plan read it just now).
-              if (write.reopen) this.#reopenTaskNow({ id });
+              if (write.reopen) this.#reopenTaskNow({ id, ...actorOpt(opts.actor) });
               return "ok";
             });
             if (result === "gone") return null;
@@ -2594,13 +2602,13 @@ export class VaultDO {
   }
 
   /** Reopen a task: back to open, clear takenBy/takenAt (board "move to Open"). */
-  reopenTask(args: { id: string }): {
+  reopenTask(args: { id: string; actor?: string }): {
     task: ReturnType<typeof compactMeta> & { createdAt?: string; updatedAt?: string };
   } {
     return this.#atomic(() => this.#reopenTaskNow(args));
   }
 
-  #reopenTaskNow(args: { id: string }): {
+  #reopenTaskNow(args: { id: string; actor?: string }): {
     task: ReturnType<typeof compactMeta> & { createdAt?: string; updatedAt?: string };
   } {
     const row = this.#getRow(args.id);
@@ -2613,7 +2621,7 @@ export class VaultDO {
       now,
       args.id,
     );
-    this.#recordTaskDiff(before, this.#taskState(args.id), now);
+    this.#recordTaskDiff(before, this.#taskState(args.id), now, actorOpt(args.actor));
     const saved = this.#getRow(args.id);
     if (!saved) throw new Error(`failed to reopen task: ${args.id}`);
     const meta = this.#rowToMeta(saved);
@@ -4169,6 +4177,11 @@ export class VaultDO {
 }
 
 // ------------------------------------------------------------- wire types
+
+/** The authenticated caller as a transition's `actor`, or nothing when the host named none. */
+function actorOpt(actor: unknown): { actor?: string } {
+  return typeof actor === "string" && actor ? { actor } : {};
+}
 
 export interface WireConcept {
   id: string;

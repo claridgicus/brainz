@@ -22,14 +22,14 @@ export const GET = guarded(async (event) => {
 });
 
 export const PUT = guarded(async (event) => {
-  const { vault } = await requireVaultAccess(event, event.params.vaultId!, { role: "editor" });
+  const { vault, actor } = await requireVaultAccess(event, event.params.vaultId!, { role: "editor" });
   const input = await parseBody(event, conceptUpsertRequestSchema);
   if (input.baseCommit !== undefined) throw new HttpError(400, CLOUD_BASE_COMMIT_UNSUPPORTED);
   if (input.id !== undefined && input.id !== event.params.id) {
     throw new HttpError(400, "body id does not match the URL");
   }
   const client = vaultClient(requirePlatform(event).env.VAULT_DO, vault.id);
-  const { concept, ...notes } = await client.upsertConcept({ ...input, id: event.params.id! });
+  const { concept, ...notes } = await client.upsertConcept({ ...input, id: event.params.id! }, { actor });
   // The orphan guard's notes ride along (conceptUpsertResponseSchema).
   return json({ ...concept, ...guardNotes(notes) });
 });

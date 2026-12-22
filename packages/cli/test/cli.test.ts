@@ -20,7 +20,9 @@ import {
   createTaskConflictSchema,
   cliRelatedJsonSchema,
   cliSearchJsonSchema,
+  cliTransitionJsonSchema,
   cliValidateJsonSchema,
+  cliWorkflowJsonSchema,
 } from "@brainz/contracts";
 import type { z } from "zod";
 import { runCli } from "../src/program.js";
@@ -942,5 +944,118 @@ describe("brainz burndown", () => {
     expect(res.err).toContain("unknown burndown scope");
     const bad = await run(["add", "X", "--start", "soon", "--vault", dir]);
     expect(bad.code).not.toBe(0);
+  });
+});
+
+describe("brainz workflow / transition", () => {
+  const TICKETS = {
+    states: [
+      { id: "new", bucket: "open" },
+      { id: "in_progress", label: "In progress", bucket: "taken" },
+      { id: "done", bucket: "done" },
+      { id: "rejected", bucket: "done" },
+    ],
+    transitions: { new: ["in_progress", "rejected"], in_progress: ["done"] },
+  };
+
+  /** The demo vault with the ticket workflow and one new task; returns the workflow file and task id too. */
+  async function ticketVault(): Promise<{ dir: string; file: string; id: string }> {
+    const dir = await copyDemoVault();
+    const file = path.join(await makeDir(), "workflow.json");
+    await writeFile(file, JSON.stringify(TICKETS));
+    expect((await run(["workflow", "--set", file, "--vault", dir])).code).toBe(0);
+    const made = await run(["create-task", "Theme publish fails", "--domain", "contact-import", "--vault", dir, "--json"]);
+    expect(made.code).toBe(0);
+    return { dir, file, id: (JSON.parse(made.out) as { id: string }).id };
+  }
+
+  async function workflowOf(dir: string): Promise<unknown> {
+    const res = await run(["workflow", "--vault", dir, "--json"]);
+    expect(res.code).toBe(0);
+    const value: unknown = JSON.parse(res.out);
+    expectContract(cliWorkflowJsonSchema, value);
+    return value;
+  }
+
+  it("shows the default, --set replaces it, --reset goes back (--json parses with the contract)", async () => {
+    const dir = await copyDemoVault();
+    expect(await workflowOf(dir)).toMatchObject({ isDefault: true, workflow: { states: [{ id: "open" }, { id: "taken" }, { id: "done" }] } });
+    const file = path.join(await makeDir(), "workflow.json");
+    await writeFile(file, JSON.stringify(TICKETS));
+    const set = await run(["workflow", "--set", file, "--vault", dir, "--json"]);
+    expect(set.code).toBe(0);
+    expectContract(cliWorkflowJsonSchema, JSON.parse(set.out));
+    expect(JSON.parse(set.out)).toEqual({ workflow: TICKETS, isDefault: false });
+    expect(await workflowOf(dir)).toEqual({ workflow: TICKETS, isDefault: false });
+
+    const human = await run(["workflow", "--vault", dir]);
+    expect(human.out).toMatch(/in_progress.*taken.*In progress.*→ done/);
+    expect(human.out).toMatch(/rejected.*→ \(none\)/);
+
+    const reset = await run(["workflow", "--reset", "--vault", dir, "--json"]);
+    expect(reset.code).toBe(0);
+    expectContract(cliWorkflowJsonSchema, JSON.parse(reset.out));
+    expect(JSON.parse(reset.out)).toMatchObject({ isDefault: true });
+    expect(await workflowOf(dir)).toMatchObject({ isDefault: true });
+  });
+
+  it("exits 1 and changes nothing on --set with --reset, a missing file, bad JSON or an invalid workflow", async () => {
+    const { dir, file } = await ticketVault();
+    const both = await run(["workflow", "--set", file, "--reset", "--vault", dir]);
+    expect(both.code).toBe(1);
+    expect(both.err).toContain("--set and --reset conflict");
+
+    const missing = await run(["workflow", "--set", `${file}.nope`, "--vault", dir]);
+    expect(missing.code).toBe(1);
+    expect(missing.err).toContain("cannot read");
+
+    await writeFile(file, "{not json");
+    const bad = await run(["workflow", "--set", file, "--vault", dir, "--json"]);
+    expect(bad.code).toBe(1);
+    expect(bad.err).toContain("cannot read");
+    expect(bad.out).toBe("");
+
+    await writeFile(file, JSON.stringify({ ...TICKETS, transitions: { new: ["ghost"] } }));
+    const invalid = await run(["workflow", "--set", file, "--vault", dir]);
+    expect(invalid.code).toBe(1);
+    expect(invalid.err).toContain("invalid task workflow: transitions");
+
+    expect(await workflowOf(dir)).toEqual({ workflow: TICKETS, isDefault: false });
+  });
+
+  it("transition moves a task; --json is {task, from, to} like transition_task", async () => {
+    const { dir, id } = await ticketVault();
+    const moved = await run(["transition", id, "in_progress", "--by", "ops", "--note", "on it", "--vault", dir, "--json"]);
+    expect(moved.code).toBe(0);
+    const value = JSON.parse(moved.out);
+    expectContract(cliTransitionJsonSchema, value);
+    expect(value).toMatchObject({
+      from: "new",
+      to: "in_progress",
+      task: { id, type: "task", state: "in_progress", taskStatus: "taken", takenBy: "ops" },
+    });
+    const human = await run(["transition", id, "done", "--vault", dir]);
+    expect(human.code).toBe(0);
+    expect(human.out).toContain(id);
+    expect(human.out).toMatch(/in_progress → .*done.* \(done\)/);
+  });
+
+  it("transition exits 1 on a refused move, an unknown state, an unknown id and a non-task", async () => {
+    const { dir, id } = await ticketVault();
+    const refused = await run(["transition", id, "done", "--vault", dir, "--json"]);
+    expect(refused.code).toBe(1);
+    expect(refused.out).toBe("");
+    expect(refused.err).toContain("in_progress, rejected");
+    const unknown = await run(["transition", id, "ghost", "--vault", dir]);
+    expect(unknown.code).toBe(1);
+    expect(unknown.err).toContain("ghost");
+    const missing = await run(["transition", "nope", "done", "--vault", dir]);
+    expect(missing.code).toBe(1);
+    expect(missing.err).toContain('no task with id "nope"');
+    const domain = await run(["transition", "contact-import", "done", "--vault", dir]);
+    expect(domain.code).toBe(1);
+    expect(domain.err).toContain("is not a task");
+    const show = await run(["show", id, "--vault", dir, "--json"]);
+    expect(JSON.parse(show.out)).toMatchObject({ state: "new", taskStatus: "open" });
   });
 });

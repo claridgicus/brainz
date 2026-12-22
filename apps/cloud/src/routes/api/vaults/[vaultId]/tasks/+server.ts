@@ -21,13 +21,13 @@ export const GET = guarded(async (event) => {
 export const POST = guarded(async (event) => {
   // Board mutations are session-auth (creating work is a human/UI action);
   // Wave M: task creation is a write — editor+ (viewers are read-only).
-  const { vault } = await requireVaultAccess(event, event.params.vaultId!, {
+  const { vault, actor } = await requireVaultAccess(event, event.params.vaultId!, {
     sessionOnly: true,
     role: "editor",
   });
   const input = await parseBody(event, taskCreateRequestSchema);
   const client = vaultClient(requirePlatform(event).env.VAULT_DO, vault.id);
-  const outcome = await client.createTask(input);
+  const outcome = await client.createTask(input, { actor });
   if (!outcome.ok) {
     if ("conflict" in outcome) return json(outcome.conflict, { status: 409 });
     // The task type's schema refused the fields/body (SPEC.md "Typed concept schemas").

@@ -3,6 +3,8 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { readFrontmatter, type DreamConcept } from "@brainz/engine";
+import { serializeDreamConcept } from "../src/dream.js";
 import { Vault, type DreamLlm } from "../src/index.js";
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -264,5 +266,43 @@ describe("Vault.dream (local)", () => {
     const res = await vault.applyDream(run.id!, []);
     expect(res).toMatchObject({ status: "dismissed", applied: 0, rejected: 2 });
     expect(await snapshotFiles(dir)).toEqual(before);
+  });
+});
+
+describe("serializeDreamConcept: workflow state and refs", () => {
+  const REFS = [{ kind: "workitem", id: "NF-1", url: "https://tickets.test/NF-1" }];
+  const planned = (over: Partial<DreamConcept>): DreamConcept => ({
+    id: "t",
+    title: "T",
+    type: "task",
+    status: "active",
+    tags: [],
+    codeAreas: [],
+    relations: {},
+    body: "b\n",
+    ...over,
+  });
+  /** The frontmatter a dream writes over a note that stored `prior`. */
+  const written = (prior: Record<string, unknown>, over: Partial<DreamConcept>) =>
+    readFrontmatter(serializeDreamConcept(planned(over), note({ id: "t", title: "T", type: "task", ...prior }, "b\n"))).frontmatter;
+
+  it("clears the stored state when the task's status changes, and keeps its refs", () => {
+    const fm = written({ task_status: "taken", state: "needs_merchant", refs: REFS }, { taskStatus: "done" });
+    expect(fm.task_status).toBe("done");
+    expect(fm).not.toHaveProperty("state");
+    expect(fm.refs).toEqual(REFS);
+  });
+
+  it("keeps the state while the status is the same, reading an absent status as open", () => {
+    expect(written({ task_status: "taken", state: "needs_merchant" }, { taskStatus: "taken" }).state).toBe("needs_merchant");
+    expect(written({ state: "triaged" }, { taskStatus: "open" }).state).toBe("triaged");
+    expect(written({ task_status: "open", state: "triaged" }, {}).state).toBe("triaged");
+  });
+
+  it("drops state and refs from a concept that is no longer a task", () => {
+    const fm = written({ state: "triaged", refs: REFS }, { type: "feature" });
+    expect(fm.type).toBe("feature");
+    expect(fm).not.toHaveProperty("state");
+    expect(fm).not.toHaveProperty("refs");
   });
 });

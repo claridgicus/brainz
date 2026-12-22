@@ -23,14 +23,17 @@ vi.mock("$lib/server/db", () => {
 });
 
 const upserts: unknown[] = [];
+/** The options each upsert carried (the authenticated caller). */
+const upsertOpts: unknown[] = [];
 
 vi.mock("$lib/server/vault-client", async () => {
   const actual = await vi.importActual<typeof import("$lib/server/vault-client")>("$lib/server/vault-client");
   return {
     ...actual,
     vaultClient: () => ({
-      upsertConcept: async (input: { id?: string; title: string; body?: string }) => {
+      upsertConcept: async (input: { id?: string; title: string; body?: string }, opts?: unknown) => {
         upserts.push(input);
+        upsertOpts.push(opts);
         const now = "2026-12-22T00:00:00.000Z";
         return {
           concept: {
@@ -69,6 +72,7 @@ function event(method: "POST" | "PUT", body: unknown, id?: string): RequestEvent
 
 beforeEach(() => {
   upserts.length = 0;
+  upsertOpts.length = 0;
   vaultRows = [{ vault: { id: "vault-1", ownerId: "someone" }, role: "editor" }];
 });
 
@@ -101,5 +105,7 @@ describe("baseCommit on cloud concept writes", () => {
       { title: "Auth", body: "x" },
       { title: "Auth", body: "y", id: "auth" },
     ]);
+    // The caller rides next to the input, for the transition event it may record.
+    expect(upsertOpts).toEqual([{ actor: "user:user-1" }, { actor: "user:user-1" }]);
   });
 });
