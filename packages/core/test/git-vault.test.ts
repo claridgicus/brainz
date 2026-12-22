@@ -1003,6 +1003,15 @@ describe("review regressions", () => {
     expect(feed.filter((k) => ["taken", "released", "done", "reopened"].includes(k))).toEqual(["taken", "released", "taken", "released", "taken", "released", "taken", "done", "reopened", "taken", "done", "reopened", "taken", "done", "reopened"]);
   });
 
+  it("take_task drops a done stamp an open task still carries (git)", async () => {
+    const { vault } = await gitVault();
+    await vault.upsertConcept({ id: "w", title: "W", body: "w", type: "domain" });
+    await vault.upsertConcept({ id: "t", title: "T", body: "t", type: "task", doneAt: "2026-12-21T00:00:00.000Z", relations: { part_of: ["w"] } });
+    const { task } = await vault.takeTask({ id: "t", takenBy: "ops" });
+    expect(task).toMatchObject({ taskStatus: "taken", takenBy: "ops" });
+    expect(task).not.toHaveProperty("doneAt");
+  });
+
   it("a release merged from a stale baseCommit leaves no done stamp from the head", async () => {
     const { vault } = await gitVault();
     await vault.upsertConcept({ id: "w", title: "W", body: "w", type: "domain" });
