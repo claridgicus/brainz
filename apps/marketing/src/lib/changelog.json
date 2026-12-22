@@ -1,6 +1,6 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "a65dd985e5f5d8d2465662c9234be9850d936b0e",
+  "mchangelog": "c5e15c8ea4872f43e070a7362fa31dff8e818cc9",
   "days": [
     {
       "date": "2026-12-22",
@@ -13,6 +13,12 @@
         }
       ],
       "fixed": [
+        {
+          "text": "Require a reserved vault prefix on every service key",
+          "pr": 49,
+          "breaking": true,
+          "sha": "c5e15c8ea4872f43e070a7362fa31dff8e818cc9"
+        },
         {
           "text": "Harden task workflows and record the transition actor",
           "pr": 50,
