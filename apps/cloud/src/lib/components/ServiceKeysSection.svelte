@@ -30,7 +30,9 @@
 	});
 	let creating = $state(false);
 	let error = $state<string | null>(null);
-	let fresh = $state<{ name: string; key: string } | null>(null);
+	let fresh = $state<{ name: string; key: string; previousUntil: string | null } | null>(null);
+	let rotateTarget = $state<ServiceKey | null>(null);
+	let rotating = $state(false);
 	let revokeTarget = $state<ServiceKey | null>(null);
 	let revokeMinted = $state(false);
 	let revoking = $state(false);
@@ -50,7 +52,7 @@
 				scopes: chosen,
 				vaultPrefix: prefix.trim(),
 			});
-			fresh = { name: created.name, key: created.key };
+			fresh = { name: created.name, key: created.key, previousUntil: null };
 			name = "";
 			prefix = "";
 			keys = await api.listServiceKeys();
@@ -81,6 +83,28 @@
 			error = errMsg(err, "Failed to revoke the service key.");
 		} finally {
 			revoking = false;
+		}
+	}
+
+	function askRotate(k: ServiceKey) {
+		error = null;
+		rotateTarget = k;
+	}
+
+	async function rotate() {
+		if (!rotateTarget) return;
+		rotating = true;
+		error = null;
+		try {
+			const rotated = await api.rotateServiceKey(rotateTarget.id, rotateTarget.keyPrefix);
+			fresh = { name: rotated.name, key: rotated.key, previousUntil: rotated.previousKeyValidUntil };
+			rotateTarget = null;
+			// The new secret is on screen: a failed refresh must not look like a failed rotate.
+			keys = await api.listServiceKeys().catch(() => keys);
+		} catch (err) {
+			error = errMsg(err, "Failed to rotate the service key.");
+		} finally {
+			rotating = false;
 		}
 	}
 
@@ -163,11 +187,15 @@
 							<span>
 								{#if k.revokedAt}revoked {fmtDate(k.revokedAt)}{:else}last used {k.lastUsedAt ? fmtDate(k.lastUsedAt) : "never"}{/if}
 							</span>
+							{#if k.previousKeyValidUntil}
+								<span>previous secret valid until {fmtTime(k.previousKeyValidUntil)}</span>
+							{/if}
 						</div>
 					</div>
 					<span class="row-actions">
 						<button type="button" class="btn btn-sm" onclick={() => showAudit(k)}>Activity</button>
 						{#if !k.revokedAt}
+							<button type="button" class="btn btn-sm" onclick={() => askRotate(k)}>Rotate</button>
 							<button type="button" class="btn btn-danger btn-sm" onclick={() => askRevoke(k)}>
 								Revoke
 							</button>
@@ -184,7 +212,7 @@
 </section>
 
 {#if fresh}
-	<Modal title="Service key created" onclose={() => (fresh = null)}>
+	<Modal title={fresh.previousUntil ? "Service key rotated" : "Service key created"} onclose={() => (fresh = null)}>
 		<p>
 			Key <strong>{fresh.name}</strong> — copy it now. <strong>You won't see this again.</strong>
 		</p>
@@ -192,7 +220,34 @@
 			<code class="key">{fresh.key}</code>
 			<CopyButton text={fresh.key} />
 		</div>
+		{#if fresh.previousUntil}
+			<p>The previous secret works until {fmtTime(fresh.previousUntil)}. Switch your backend before then.</p>
+		{/if}
 		<button type="button" class="btn" onclick={() => (fresh = null)}>Done — I copied it</button>
+	</Modal>
+{/if}
+
+{#if rotateTarget}
+	<Modal title="Rotate service key?" onclose={() => (rotateTarget = null)}>
+		<p>
+			<strong>{rotateTarget.name}</strong> gets a new secret, shown once. The current secret keeps
+			working for 24 hours so your backend can switch. Its vaults and vault keys don't change.
+		</p>
+		{#if rotateTarget.previousKeyValidUntil}
+			<p>
+				This key was rotated recently. The secret from before that rotation, valid until
+				{fmtTime(rotateTarget.previousKeyValidUntil)}, stops working at once.
+			</p>
+		{/if}
+		<p class="muted">If a secret leaked, rotate twice to end it at once, or revoke the key.</p>
+		{#if error}<p class="error-text" role="alert">{error}</p>{/if}
+		<div class="row">
+			<button type="button" class="btn btn-primary" onclick={rotate} disabled={rotating}>
+				{#if rotating}<span class="spinner"></span>{/if}
+				Rotate
+			</button>
+			<button type="button" class="btn" onclick={() => (rotateTarget = null)} disabled={rotating}>Cancel</button>
+		</div>
 	</Modal>
 {/if}
 

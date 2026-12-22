@@ -1,7 +1,7 @@
 /**
  * GET/POST /api/account/service-keys — session only (keys can't mint keys).
  * The signed-in account's `bzs_` service keys (SPEC-CLOUD.md "Service
- * provisioning"). POST is the ONLY place a plaintext `bzs_` key appears.
+ * provisioning"). POST (and `:keyId/rotate`) is the ONLY place a plaintext `bzs_` key appears.
  * At most MAX_SERVICE_KEYS_PER_USER active keys per account.
  *
  * Every key needs a `vaultPrefix`, which reserves a slug range for the vaults
@@ -61,6 +61,8 @@ export const POST = guarded(async (event) => {
     name: body.name,
     keyHash: await hashApiKey(key),
     keyPrefix: serviceKeyPrefixOf(key),
+    previousKeyHash: null,
+    previousExpiresAt: null,
     // Stored in the canonical scope order, deduplicated.
     scopesJson: JSON.stringify([...new Set(body.scopes)].sort()),
     vaultPrefix: body.vaultPrefix,

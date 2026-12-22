@@ -346,6 +346,9 @@ export const serviceKey = sqliteTable(
     name: text("name").notNull(),
     keyHash: text("key_hash").notNull().unique(),
     keyPrefix: text("key_prefix").notNull(),
+    /** The secret a rotate replaced: also accepted until `previous_expires_at`, then refused. */
+    previousKeyHash: text("previous_key_hash").unique(),
+    previousExpiresAt: integer("previous_expires_at", { mode: "timestamp_ms" }),
     scopesJson: text("scopes_json").notNull(),
     vaultPrefix: text("vault_prefix"),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),

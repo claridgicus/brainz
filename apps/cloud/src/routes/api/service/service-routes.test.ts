@@ -32,6 +32,7 @@ import * as personalVaults from "../vaults/+server";
 import * as personalVault from "../vaults/[vaultId]/+server";
 import * as accountKeys from "../account/service-keys/+server";
 import * as accountKey from "../account/service-keys/[keyId]/+server";
+import * as accountKeyRotate from "../account/service-keys/[keyId]/rotate/+server";
 import * as accountKeyEvents from "../account/service-keys/[keyId]/events/+server";
 import * as sessionKey from "../keys/[keyId]/+server";
 import * as keySelf from "../keys/self/+server";
@@ -184,6 +185,111 @@ describe("service keys in settings (session only)", () => {
     expect(res.status).toBe(409);
     expect(String(res.body?.error)).toContain(`"personal"`);
     expect(rows(`SELECT id FROM service_key`)).toEqual([]);
+  });
+});
+
+describe("rotating a service key", () => {
+  const HOUR = 60 * 60_000;
+  const t0 = new Date("2026-12-22T00:00:00.000Z").getTime();
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(t0);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const rotate = (keyId: string, keyPrefix: string, user = "u1") =>
+    call(accountKeyRotate.POST, { user, method: "POST", params: { keyId }, body: { keyPrefix } });
+  async function rotated(k: { id: string; keyPrefix: string }) {
+    const res = await rotate(k.id, k.keyPrefix);
+    expect(res.status).toBe(200);
+    return serviceKeyCreateResponseSchema.parse(res.body);
+  }
+  const works = async (bearer: string) => (await call(self.GET, { bearer })).status;
+  const listed = async (id: string) =>
+    serviceKeyListResponseSchema
+      .parse((await call(accountKeys.GET, { user: "u1" })).body)
+      .keys.find((k) => k.id === id)!;
+
+  it("keeps the key and swaps its secret; the previous one works for 24 hours, then is refused", async () => {
+    const first = await mintServiceKey("u1", { vaultPrefix: "nf-" });
+    expect(first.previousKeyValidUntil).toBeNull();
+    const v = serviceVaultSchema.parse((await createServiceVault(first, { name: "Store" })).body);
+    const minted = await mintVaultKey(first.key, v.id, "editor");
+
+    const second = await rotated(first);
+    const until = new Date(t0 + 24 * HOUR).toISOString();
+    expect(second).toMatchObject({ id: first.id, vaultPrefix: "nf-", scopes: first.scopes, mintedKeyCount: 1, previousKeyValidUntil: until });
+    expect(second.key).not.toBe(first.key);
+    expect(JSON.stringify(rows(`SELECT * FROM service_key`))).not.toContain(second.key);
+    expect(await listed(first.id)).toMatchObject({ keyPrefix: second.keyPrefix, previousKeyValidUntil: until });
+
+    vi.setSystemTime(t0 + 24 * HOUR - 1);
+    expect([await works(first.key), await works(second.key)]).toEqual([200, 200]);
+    vi.setSystemTime(t0 + 24 * HOUR);
+    expect([await works(first.key), await works(second.key)]).toEqual([401, 200]);
+    expect((await listed(first.id)).previousKeyValidUntil).toBeNull();
+    // The new secret still manages what the old one made.
+    expect(
+      (await call(key.DELETE, { bearer: second.key, method: "DELETE", params: { vaultId: v.id, keyId: minted.id } })).status,
+    ).toBe(204);
+  });
+
+  it("rotating again ends the earlier overlap at once", async () => {
+    const first = await mintServiceKey("u1");
+    const second = await rotated(first);
+    vi.setSystemTime(t0 + HOUR);
+    const third = await rotated(second);
+    expect([await works(first.key), await works(second.key), await works(third.key)]).toEqual([401, 200, 200]);
+    expect(third.previousKeyValidUntil).toBe(new Date(t0 + 25 * HOUR).toISOString());
+  });
+
+  it("revoking refuses both secrets at once, and a revoked key can't be rotated", async () => {
+    const first = await mintServiceKey("u1");
+    const second = await rotated(first);
+    expect((await call(accountKey.DELETE, { user: "u1", method: "DELETE", params: { keyId: first.id } })).status).toBe(204);
+    expect([await works(first.key), await works(second.key)]).toEqual([401, 401]);
+    expect((await listed(first.id)).previousKeyValidUntil).toBeNull();
+    const res = await rotate(first.id, second.keyPrefix);
+    expect(res.status).toBe(409);
+    expect(String(res.body?.error)).toContain("revoked");
+    expect([await works(first.key), await works(second.key)]).toEqual([401, 401]);
+  });
+
+  it("of two concurrent rotates one wins, and the secret in use keeps working", async () => {
+    const first = await mintServiceKey("u1");
+    const results = await Promise.all([rotate(first.id, first.keyPrefix), rotate(first.id, first.keyPrefix)]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    const winner = serviceKeyCreateResponseSchema.parse(results.find((r) => r.status === 200)?.body);
+    expect([await works(first.key), await works(winner.key)]).toEqual([200, 200]);
+    // Nor does a late double click push it out.
+    expect((await rotate(first.id, first.keyPrefix)).status).toBe(409);
+    expect(await works(first.key)).toBe(200);
+    expect(rows(`SELECT id FROM service_key_event WHERE action = 'rotate'`)).toHaveLength(1);
+  });
+
+  it("is the owner's alone, and needs the prefix of the secret it replaces", async () => {
+    const k = await mintServiceKey("u1");
+    expect((await rotate(k.id, k.keyPrefix, "u2")).status).toBe(404);
+    expect((await call(accountKeyRotate.POST, { bearer: k.key, method: "POST", params: { keyId: k.id }, body: { keyPrefix: k.keyPrefix } })).status).toBe(401);
+    expect((await call(accountKeyRotate.POST, { user: "u1", method: "POST", params: { keyId: k.id }, body: {} })).status).toBe(400);
+    expect(await works(k.key)).toBe(200);
+    expect(rows(`SELECT previous_key_hash FROM service_key`)).toEqual([{ previous_key_hash: null }]);
+    expect(rows(`SELECT id FROM service_key_event WHERE action = 'rotate'`)).toEqual([]);
+  });
+
+  it("is in the key's activity, with no IP, and doesn't use up its rate limit", async () => {
+    env.SERVICE_KEY_RATE_LIMIT = "2";
+    const first = await mintServiceKey("u1");
+    const second = await rotated(first);
+    // The budget belongs to the key: both secrets share it, the rotate costs nothing.
+    expect([await works(first.key), await works(second.key), await works(second.key)]).toEqual([200, 200, 429]);
+    const { events } = serviceKeyEventListResponseSchema.parse(
+      (await call(accountKeyEvents.GET, { user: "u1", params: { keyId: first.id } })).body,
+    );
+    expect(events.filter((e) => e.action === "rotate")).toMatchObject([{ outcome: "ok", status: 200, ip: null, vaultId: null }]);
   });
 });
 

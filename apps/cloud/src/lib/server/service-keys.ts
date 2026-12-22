@@ -6,6 +6,9 @@
  * - A service key is minted by a signed-in account in settings (session only,
  *   `/api/account/service-keys`), hashed at rest (SHA-256, like `bz_` keys),
  *   shown once, soft-revoked (`revoked_at`) so the audit trail keeps it.
+ * - Rotating (`…/:keyId/rotate`) gives the same row a new secret; the previous
+ *   one also works for SERVICE_KEY_ROTATION_OVERLAP_MS, unless the key is
+ *   rotated again or revoked first.
  * - Scopes: `vaults:create` (create, archive, unarchive), `keys:mint` (mint and
  *   revoke vault keys), `vaults:read-meta` (list vaults and keys).
  * - Prefix (required since contracts 46): `vault_prefix` holds every vault it
@@ -31,7 +34,7 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import type { RequestEvent } from "@sveltejs/kit";
 import { serviceKeyScopeSchema, type ServiceKeyScope } from "@brainz/contracts";
-import { and, count, eq, gt, isNotNull, isNull, ne } from "drizzle-orm";
+import { and, count, eq, gt, isNotNull, isNull, ne, or } from "drizzle-orm";
 import { hashApiKey, parseBearer } from "./api-keys";
 import { guarded, HttpError, requirePlatform } from "./api-util";
 import { createDb, schema } from "./db";
@@ -45,6 +48,12 @@ const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789
 
 /** Active (unrevoked) service keys one account may hold. */
 export const MAX_SERVICE_KEYS_PER_USER = 20;
+
+/** How long a rotated-out secret keeps working (James, 2026-12-22). The Rotate dialog states it. */
+export const SERVICE_KEY_ROTATION_OVERLAP_MS = 24 * 60 * 60 * 1000;
+
+/** The audit action of a rotate: written by the owner's session, so it is not one of the key's rate-limited calls. */
+export const ROTATE_ACTION = "rotate";
 
 /** Default service vaults one account may own (wrangler var SERVICE_MAX_VAULTS_PER_USER). */
 export const DEFAULT_SERVICE_MAX_VAULTS_PER_USER = 500;
@@ -133,6 +142,7 @@ type Db = ReturnType<typeof createDb>;
 
 /** The wire shape of a service key (never the hash or plaintext); `mintedKeyCount` = live vault keys it minted. */
 export function serviceKeyToWire(k: ServiceKeyRow, mintedKeyCount: number) {
+  const overlapping = k.revokedAt === null && k.previousExpiresAt !== null && k.previousExpiresAt.getTime() > Date.now();
   return {
     id: k.id,
     name: k.name,
@@ -142,6 +152,7 @@ export function serviceKeyToWire(k: ServiceKeyRow, mintedKeyCount: number) {
     createdAt: k.createdAt.toISOString(),
     lastUsedAt: k.lastUsedAt ? k.lastUsedAt.toISOString() : null,
     revokedAt: k.revokedAt ? k.revokedAt.toISOString() : null,
+    previousKeyValidUntil: overlapping ? k.previousExpiresAt!.toISOString() : null,
     mintedKeyCount,
   };
 }
@@ -156,17 +167,30 @@ export interface ServiceCall {
   apiKeyId: string | null;
 }
 
-/** Resolve the `bzs_` bearer to an active key whose account is not expired; null when none. */
+/**
+ * Resolve the `bzs_` bearer to an active key whose account is not expired; null
+ * when none. A rotated-out secret still resolves until its overlap ends.
+ */
 export async function resolveServiceKey(db: Db, token: string | null): Promise<ServiceKeyRow | null> {
   if (!token || !isServiceKeyFormat(token)) return null;
+  const hash = await hashApiKey(token);
+  const now = new Date();
   const rows = await db
     .select({ key: schema.serviceKey, ownerExpiresAt: schema.user.expiresAt })
     .from(schema.serviceKey)
     .innerJoin(schema.user, eq(schema.serviceKey.userId, schema.user.id))
-    .where(and(eq(schema.serviceKey.keyHash, await hashApiKey(token)), isNull(schema.serviceKey.revokedAt)))
+    .where(
+      and(
+        isNull(schema.serviceKey.revokedAt),
+        or(
+          eq(schema.serviceKey.keyHash, hash),
+          and(eq(schema.serviceKey.previousKeyHash, hash), gt(schema.serviceKey.previousExpiresAt, now)),
+        ),
+      ),
+    )
     .limit(1);
   if (rows.length === 0) return null;
-  if (isOwnerExpired(rows[0].ownerExpiresAt, new Date())) {
+  if (isOwnerExpired(rows[0].ownerExpiresAt, now)) {
     throw new HttpError(401, WORKSPACE_EXPIRED_MESSAGE);
   }
   return rows[0].key;
@@ -225,6 +249,7 @@ export function serviceRoute(
           // A refused retry must not extend the lockout (this call's own row is
           // still "pending", so it counts).
           ne(schema.serviceKeyEvent.outcome, "rate_limited"),
+          ne(schema.serviceKeyEvent.action, ROTATE_ACTION),
         ),
       );
     const limit = serviceKeyRateLimitFromEnv(env);

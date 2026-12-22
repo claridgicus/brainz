@@ -454,6 +454,13 @@ export function createApi(fetchFn: Fetch) {
     createServiceKey(body: { name: string; scopes: ServiceKeyScope[]; vaultPrefix: string }) {
       return request(serviceKeyCreateResponseSchema, "/api/account/service-keys", { method: "POST", body });
     },
+    /** Give a service key a new secret (in the response, once); the current one, named by `keyPrefix`, works 24 more hours. */
+    rotateServiceKey(keyId: string, keyPrefix: string) {
+      return request(serviceKeyCreateResponseSchema, `/api/account/service-keys/${enc(keyId)}/rotate`, {
+        method: "POST",
+        body: { keyPrefix },
+      });
+    },
     /** Revoke a service key; the vault keys it minted keep working unless `mintedKeys` is "revoke". */
     async revokeServiceKey(keyId: string, mintedKeys: "keep" | "revoke" = "keep"): Promise<void> {
       await expectNoContent(

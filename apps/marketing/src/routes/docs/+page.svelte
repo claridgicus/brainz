@@ -542,7 +542,8 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
 		their keys. Your personal vaults are out of its reach. Every call is rate-limited and logged in
 		the key's Activity view, and revoking the service key stops it at once. The vault keys it
 		minted keep working unless you tick the box to revoke them too, and a replacement service key
-		with the same prefix can revoke them later.
+		with the same prefix can revoke them later. To change a secret, <strong>rotate</strong> the key:
+		you get a new secret and the previous one works for 24 more hours.
 	</p>
 
 	<h2 id="onboard">Onboard your product</h2>
