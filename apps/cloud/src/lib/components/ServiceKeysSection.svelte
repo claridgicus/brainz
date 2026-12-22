@@ -3,6 +3,7 @@
 	import { ApiError, createApi } from "#lib/api.ts";
 	import CopyButton from "#lib/components/CopyButton.svelte";
 	import Modal from "#lib/components/Modal.svelte";
+	import { SERVICE_KEY_EVENT_RETENTION_DAYS } from "#lib/service-key-retention.ts";
 
 	/** The account's service keys from the page load; null = the load failed. */
 	let { initialKeys }: { initialKeys: ServiceKey[] | null } = $props();
@@ -286,7 +287,7 @@
 		{:else if audit === null}
 			<p class="muted"><span class="spinner"></span> Loading…</p>
 		{:else if audit.length === 0}
-			<p class="muted">No calls in the last 90 days.</p>
+			<p class="muted">No calls in the last {SERVICE_KEY_EVENT_RETENTION_DAYS} days.</p>
 		{:else}
 			<ul class="events">
 				{#each audit as e (e.id)}
@@ -298,7 +299,7 @@
 					</li>
 				{/each}
 			</ul>
-			<p class="muted note">The last 100 calls, up to 90 days back.</p>
+			<p class="muted note">The last 100 calls, up to {SERVICE_KEY_EVENT_RETENTION_DAYS} days back.</p>
 		{/if}
 	</Modal>
 {/if}

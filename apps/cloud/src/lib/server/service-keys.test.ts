@@ -1,6 +1,8 @@
 /** Service-key audit log retention (SPEC-CLOUD.md "Service provisioning", Audit retention). */
+import { readFileSync } from "node:fs";
 import type { D1Database, ExecutionContext, ScheduledController } from "@cloudflare/workers-types";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { SERVICE_KEY_EVENT_RETENTION_DAYS } from "#lib/service-key-retention.ts";
 import { fakeD1, seedOwner } from "./fake-d1.testutil";
 import { scheduled } from "./scheduled";
 import { purgeServiceKeyEvents } from "./service-keys";
@@ -50,6 +52,21 @@ describe("service-key audit retention", () => {
     await purgeServiceKeyEvents(d1 as unknown as D1Database, new Date(NOW));
     expect(eventIds()).toEqual(["b-boundary", "c-new", "e-revoked-new"]);
     expect(d1.db.prepare(`SELECT count(*) AS n FROM service_key`).get()).toEqual({ n: 2 });
+  });
+
+  it("leaves no orphan rows for the purge to miss: deleting a key deletes its rows", () => {
+    d1.db.prepare(`DELETE FROM service_key WHERE id = 'revoked'`).run();
+    expect(eventIds()).toEqual(["a-old", "b-boundary", "c-new"]);
+  });
+
+  it("matches the number of days /privacy states", () => {
+    const page = readFileSync(
+      new URL("../../../../marketing/src/routes/privacy/+page.svelte", import.meta.url),
+      "utf8",
+    );
+    expect(page.match(/Service-key activity records:\s+(\d+)\s+days/)?.[1]).toBe(
+      String(SERVICE_KEY_EVENT_RETENTION_DAYS),
+    );
   });
 
   it("runs from the daily cron, against the scheduled time", async () => {
