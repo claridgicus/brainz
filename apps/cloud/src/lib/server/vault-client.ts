@@ -133,7 +133,7 @@ export interface VaultClient {
   createTask(req: CreateTaskRequest): Promise<CreateTaskOutcome<WireConcept>>;
   taskGuard(): Promise<TaskGuardSettings>;
   /** Task workflows (SPEC.md "Task workflows"). A refused move ⇒ 409 with details {from, to, allowed}. */
-  transitionTask(args: { id: string; to: string; note?: string; by?: string }): Promise<{
+  transitionTask(args: { id: string; to: string; note?: string; by?: string; actor?: string }): Promise<{
     task: WireConcept;
     from: string;
     to: string;

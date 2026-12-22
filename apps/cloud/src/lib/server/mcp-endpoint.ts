@@ -288,6 +288,7 @@ export async function handleMcpRequest(event: RequestEvent, surface: McpSurface)
               notices: "neutral",
               accountTools: oauthTools,
               accessor,
+              actor: `user:${access.userId}`,
             })
           : buildMcpServer(vault, {
               ...mirrorHooks(platform.env.DB, only.id),
@@ -297,6 +298,7 @@ export async function handleMcpRequest(event: RequestEvent, surface: McpSurface)
               notices: "neutral",
               accountTools: oauthTools,
               accessor,
+              actor: `user:${access.userId}`,
             });
     } else {
       // Multi-vault grant: every vault tool takes a required `vault` arg, the
@@ -306,7 +308,7 @@ export async function handleMcpRequest(event: RequestEvent, surface: McpSurface)
         includesFutureVaults: access.vaultScope === "all",
         open: (vaultId) => ({
           client: vaultClient(platform.env.VAULT_DO, vaultId),
-          hooks: { ...mirrorHooks(platform.env.DB, vaultId), accessor },
+          hooks: { ...mirrorHooks(platform.env.DB, vaultId), accessor, actor: `user:${access.userId}` },
         }),
         exclude: DIRECTORY_HIDDEN_TOOL_NAMES,
         accountTools: oauthTools,
@@ -376,6 +378,7 @@ export async function handleMcpRequest(event: RequestEvent, surface: McpSurface)
     const ownerId = resolved.vault.ownerId;
     const keyVault = resolved.vault;
     const keyName = resolved.key.name;
+    const keyActor = `key:${resolved.key.id}`;
     if (keyRole(resolved.key) === "viewer") {
       // A viewer key (minted by a service key): the read tools only, enforced by
       // absence like the public-token surface. No claim, no create_vault.
@@ -383,12 +386,14 @@ export async function handleMcpRequest(event: RequestEvent, surface: McpSurface)
         ...mirrorHooks(platform.env.DB, vaultId),
         only: PUBLIC_VAULT_READ_TOOL_NAMES,
         accessor: async () => keyName,
+        actor: keyActor,
       });
     } else {
       server = buildMcpServer(vaultClient(platform.env.VAULT_DO, vaultId), {
         ...mirrorHooks(platform.env.DB, vaultId),
         // Reads record the key's name as their accessor (SPEC.md "Last accessed").
         accessor: async () => keyName,
+        actor: keyActor,
         // A key on a SERVICE vault stays strictly vault-scoped: no account tools
         // (claim, create_vault), so a tenant's key can't reach the account.
         extraTools: keyVault.provisionedBy !== null ? [] : [

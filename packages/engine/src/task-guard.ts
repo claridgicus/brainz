@@ -23,7 +23,7 @@ import {
 import type { FieldsRefusal } from "./type-schema.js";
 import { slugify } from "./slugify.js";
 import { createTaskRelations, type CreateTaskLinks } from "./tasks.js";
-import type { TaskRef, TaskStatus, UpsertInput } from "./types.js";
+import type { TaskRefInput, TaskStatus, UpsertInput } from "./types.js";
 import { DEFAULT_TASK_WORKFLOW, validateTaskFields, workflowState, type TaskWorkflow } from "./workflow.js";
 
 // ----------------------------------------------------------------- settings
@@ -166,8 +166,8 @@ export interface CreateTaskRequest extends CreateTaskLinks {
   force?: boolean;
   /** Initial workflow state (SPEC.md "Task workflows"); must be an `open` state. */
   state?: string;
-  /** Typed external refs. */
-  refs?: TaskRef[];
+  /** Typed external refs, as given (validated before anything is written). */
+  refs?: TaskRefInput[];
   /** Typed values (frontmatter `fields:`), checked by the host's `checkFields` before anything else. */
   fields?: Record<string, unknown>;
 }

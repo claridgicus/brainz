@@ -1347,7 +1347,7 @@ export class Vault {
     if (resolved.state !== null) data.state = resolved.state;
     else delete data.state;
     if (input.refs === null || data.type !== "task") delete data.refs;
-    else if (input.refs !== undefined) data.refs = input.refs.length > 0 ? input.refs : undefined;
+    else if (input.refs !== undefined) data.refs = normalizeRefs(input.refs);
     if (data.refs === undefined) delete data.refs;
     if (input.takenBy !== undefined) data.taken_by = input.takenBy;
     if (input.takenAt !== undefined) data.taken_at = input.takenAt;
@@ -1807,9 +1807,20 @@ export class Vault {
 
   // ---------------------------------------------------------- task workflow
 
+  /**
+   * The parsed workflow and the raw config value it came from: the row-to-meta
+   * step reads the workflow once per task row, so it is parsed once per config
+   * value (a configure or a config reload stores a new object, which misses).
+   */
+  #workflowCache: { raw: unknown; wf: TaskWorkflow } | null = null;
+
   /** The vault's task workflow (brainz.config.json `taskWorkflow`; an absent or invalid one is the default). */
   taskWorkflow(): TaskWorkflow {
-    return workflowOrDefault(this.#config.taskWorkflow);
+    const raw = this.#config.taskWorkflow;
+    if (this.#workflowCache && this.#workflowCache.raw === raw) return this.#workflowCache.wf;
+    const wf = workflowOrDefault(raw);
+    this.#workflowCache = { raw, wf };
+    return wf;
   }
 
   /** Whether the vault uses the built-in open/taken/done workflow. */

@@ -52,6 +52,8 @@ interface FakeTask {
 }
 
 let fakeTasks: Record<string, FakeTask>;
+/** What the transition route passed to the vault client's transitionTask. */
+let transitionCalls: Record<string, unknown>[] = [];
 
 vi.mock("$lib/server/vault-client", async () => {
   const actual = await vi.importActual<typeof import("$lib/server/vault-client")>(
@@ -130,6 +132,13 @@ vi.mock("$lib/server/vault-client", async () => {
         t.doneAt = "2026-07-11T01:00:00.000Z";
         return { task: meta(t), reminder: "index what changed" };
       },
+      transitionTask: async (args: { id: string; to: string; by?: string; actor?: string }) => {
+        transitionCalls.push(args);
+        const t = fakeTasks[args.id];
+        if (!t) throw new actual.VaultDoError(`no task with id "${args.id}"`, 404);
+        t.taskStatus = "taken";
+        return { task: { ...wire(t), state: args.to }, from: "open", to: args.to };
+      },
       reopenTask: async (args: { id: string }) => {
         const t = fakeTasks[args.id];
         if (!t) throw new actual.VaultDoError(`no task with id "${args.id}"`, 404);
@@ -146,6 +155,7 @@ vi.mock("$lib/server/vault-client", async () => {
 // Imported AFTER the mocks so the route binds to the stubbed modules.
 const { PATCH } = await import("./[id]/+server");
 const { POST } = await import("./+server");
+const { POST: TRANSITION } = await import("./[id]/transition/+server");
 
 // ---------------------------------------------------------------- test helpers
 
@@ -395,5 +405,46 @@ describe("POST /api/vaults/:vaultId/tasks (create_task guard)", () => {
     vaultRows = [{ vault: { id: "vault-1", ownerId: "user-2" }, role: "viewer" }];
     const res = await POST(postEvent({ vaultId: "vault-1", body: { title: "New", body: "x" }, user }));
     expect(res.status).toBe(403);
+  });
+});
+
+describe("POST /api/vaults/:vaultId/tasks/:id/transition attribution", () => {
+  beforeEach(() => {
+    vaultRows = [{ vault: { id: "vault-1", ownerId: "someone-else" }, role: "editor" }];
+    fakeTasks = { "task-a": { id: "task-a", taskStatus: "open" } };
+    transitionCalls = [];
+  });
+  afterEach(() => vi.clearAllMocks());
+
+  function transitionEvent(body: unknown, user: { id: string; name?: string }): RequestEvent {
+    const request = new Request("https://x/api/vaults/vault-1/tasks/task-a/transition", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return {
+      request,
+      params: { vaultId: "vault-1", id: "task-a" },
+      url: new URL(request.url),
+      locals: { user },
+      platform: { env: { DB: {}, VAULT_DO: {} }, context: { waitUntil: () => {} } },
+    } as unknown as RequestEvent;
+  }
+
+  it("keeps the body's `by` as the label and records the session caller as `actor`", async () => {
+    const res = await TRANSITION(transitionEvent({ to: "taken", by: "someone-else" }, { id: "user-2", name: "Ed" }));
+    expect(res.status).toBe(200);
+    expect(transitionCalls).toEqual([{ id: "task-a", to: "taken", by: "someone-else", actor: "user:user-2" }]);
+  });
+
+  it("defaults `by` to the caller's name; `actor` is still the caller's id", async () => {
+    await TRANSITION(transitionEvent({ to: "taken" }, { id: "user-2", name: "Ed" }));
+    expect(transitionCalls[0]).toMatchObject({ by: "Ed", actor: "user:user-2" });
+  });
+
+  it("never takes `actor` from the body (the strict body schema refuses it)", async () => {
+    const res = await TRANSITION(transitionEvent({ to: "taken", actor: "user:james" }, { id: "user-2", name: "Ed" }));
+    expect(res.status).toBe(400);
+    expect(transitionCalls).toEqual([]);
   });
 });

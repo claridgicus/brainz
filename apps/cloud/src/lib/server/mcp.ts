@@ -170,6 +170,12 @@ export interface McpServerHooks {
    */
   accessor?: () => Promise<string>;
   /**
+   * The authenticated caller as a stable id (`user:<id>` / `key:<id>`),
+   * recorded as a transition's `actor` next to the advisory `by` label
+   * (SPEC-CLOUD.md "Task workflows"). Never taken from tool arguments.
+   */
+  actor?: string;
+  /**
    * Strip lastAccessedAt / lastAccessedBy from every result (the public-token
    * surface): anonymous viewers never see who read a concept, or when.
    */
@@ -708,12 +714,13 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
     // allowed list (guarded passes VaultDoError details through).
     transition_task: async ({ id, to, note, by }) =>
       guarded(async () => {
-        const actor = by?.trim() || (hooks.accessor ? await hooks.accessor() : undefined);
+        const label = by?.trim() || (hooks.accessor ? await hooks.accessor() : undefined);
         const { task, from, to: entered } = await vault.transitionTask({
           id,
           to,
           ...(note !== undefined ? { note } : {}),
-          ...(actor ? { by: actor } : {}),
+          ...(label ? { by: label } : {}),
+          ...(hooks.actor ? { actor: hooks.actor } : {}),
         });
         return ok({ task: laneTaskMeta(task), from, to: entered });
       }),

@@ -27,7 +27,9 @@ export interface WorkflowState {
 /**
  * A vault's task workflow: its states in display order and, optionally, the
  * moves allowed from each state. Without `transitions` any state can move to
- * any other.
+ * any other; with it, a state the map doesn't name has no moves out. An empty
+ * map is refused (it would block every move while reading like "no rules"):
+ * leave `transitions` out to allow every move, or list each state with `[]`.
  */
 export interface TaskWorkflow {
   states: WorkflowState[];
@@ -97,7 +99,8 @@ export class TransitionError extends Error {
 /**
  * Check a raw workflow config; returns the problems (empty = valid). Rules:
  * 1–30 states, ids unique and slug-like (lowercase alnum, `_`, `-`), every
- * bucket used at least once, and transitions only between known states.
+ * bucket used at least once, and transitions only between known states (a
+ * `transitions` map, when given, names at least one state).
  */
 export function workflowErrors(raw: unknown): FieldError[] {
   const errors: FieldError[] = [];
@@ -147,6 +150,12 @@ export function workflowErrors(raw: unknown): FieldError[] {
   if (src.transitions !== undefined && src.transitions !== null) {
     if (typeof src.transitions !== "object" || Array.isArray(src.transitions)) {
       errors.push({ path: "transitions", keyword: "type", message: "must be a map {from: [to, …]}" });
+    } else if (Object.keys(src.transitions).length === 0) {
+      errors.push({
+        path: "transitions",
+        keyword: "minProperties",
+        message: "an empty map would block every move: leave transitions out to allow any move, or list each state's moves",
+      });
     } else {
       for (const [from, tos] of Object.entries(src.transitions as Record<string, unknown>)) {
         if (!ids.has(from)) {
@@ -188,8 +197,9 @@ export function parseWorkflow(raw: unknown): TaskWorkflow {
   const order = new Map(states.map((s, i) => [s.id, i]));
   const transitions: Record<string, string[]> = {};
   for (const s of states) {
-    const tos = src.transitions[s.id];
-    if (!tos) continue;
+    // Own keys only: a state id like `constructor` must not reach Object.prototype.
+    if (!Object.hasOwn(src.transitions, s.id)) continue;
+    const tos = src.transitions[s.id]!;
     transitions[s.id] = [...new Set(tos)]
       .filter((t) => t !== s.id)
       .sort((a, b) => order.get(a)! - order.get(b)!);
@@ -205,15 +215,49 @@ export function parseWorkflow(raw: unknown): TaskWorkflow {
 export function workflowOrDefault(raw: unknown): TaskWorkflow {
   if (raw === undefined || raw === null) return DEFAULT_TASK_WORKFLOW;
   try {
-    return parseWorkflow(raw);
+    return parseWorkflow(withoutEmptyTransitions(raw));
   } catch {
     return DEFAULT_TASK_WORKFLOW;
   }
 }
 
-/** True when the workflow is the default open/taken/done one. */
+/**
+ * A config stored before an empty `transitions` map was refused kept its
+ * meaning, "no moves at all": read it as every state listed with `[]` (the
+ * explicit, valid form of the same thing) instead of dropping the workflow.
+ */
+function withoutEmptyTransitions(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const src = raw as Record<string, unknown>;
+  const t = src.transitions;
+  if (!t || typeof t !== "object" || Array.isArray(t) || Object.keys(t).length > 0) return raw;
+  if (!Array.isArray(src.states)) return raw;
+  const transitions: Record<string, string[]> = {};
+  for (const s of src.states) {
+    const id = s && typeof s === "object" ? (s as Record<string, unknown>).id : undefined;
+    if (typeof id === "string") transitions[id] = [];
+  }
+  return { ...src, transitions };
+}
+
+/**
+ * True when the workflow is the default open/taken/done one: the three
+ * states in that order, each in its own bucket, unlabelled, and every move
+ * allowed (no transitions map, or one that allows every move). Compared by
+ * structure, not serialisation, so key order or an unused `label: undefined`
+ * doesn't matter. It decides whether the board shows per-state columns.
+ */
 export function isDefaultWorkflow(wf: TaskWorkflow): boolean {
-  return JSON.stringify(wf) === JSON.stringify(DEFAULT_TASK_WORKFLOW);
+  const def = DEFAULT_TASK_WORKFLOW.states;
+  if (wf.states.length !== def.length) return false;
+  const sameStates = wf.states.every(
+    (s, i) => s.id === def[i]!.id && s.bucket === def[i]!.bucket && (s.label === undefined || s.label === ""),
+  );
+  if (!sameStates) return false;
+  return wf.states.every((s) => {
+    const allowed = new Set(allowedTransitions(wf, s.id));
+    return wf.states.every((t) => t.id === s.id || allowed.has(t.id));
+  });
 }
 
 /** The enums a typed-field schema can name (`x-enumFrom`): `taskStates` = the state ids. */
@@ -251,7 +295,8 @@ export function effectiveTaskState(
 /** The states a task in `from` may move to (never `from` itself). */
 export function allowedTransitions(wf: TaskWorkflow, from: string): string[] {
   if (!wf.transitions) return wf.states.map((s) => s.id).filter((id) => id !== from);
-  return [...(wf.transitions[from] ?? [])];
+  // Own keys only: a state id like `constructor` must not reach Object.prototype.
+  return Object.hasOwn(wf.transitions, from) ? [...(wf.transitions[from] ?? [])] : [];
 }
 
 /**

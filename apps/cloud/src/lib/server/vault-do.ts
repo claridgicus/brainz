@@ -1070,7 +1070,9 @@ export class VaultDO {
         case "listTasks":
           return json(this.listTasks(args as { taskStatus?: TaskStatus; state?: string; domain?: string; includeDone?: boolean }));
         case "transitionTask":
-          return json(this.transitionTask(args as { id: string; to: string; note?: string; by?: string }));
+          return json(
+            this.transitionTask(args as { id: string; to: string; note?: string; by?: string; actor?: string }),
+          );
         case "taskWorkflow":
           return json(this.taskWorkflowResult());
         case "configureTaskWorkflow":
@@ -2384,10 +2386,11 @@ export class VaultDO {
    * of the vault's workflow. The move is checked (TransitionError ⇒ 409 with
    * the allowed list), the state's bucket becomes taskStatus (entering taken
    * records takenBy/takenAt, entering done doneAt), and the `transition`
-   * event carries `by` and `note`. One synchronous section: the row read is
+   * event carries `by` (advisory), `note` and `actor` (the authenticated
+   * caller, set by the route, never from a body). One synchronous section: the row read is
    * the row written. Body unchanged, so no re-embed.
    */
-  transitionTask(args: { id: string; to: string; note?: string; by?: string }): {
+  transitionTask(args: { id: string; to: string; note?: string; by?: string; actor?: string }): {
     task: WireConcept;
     from: string;
     to: string;
@@ -2411,7 +2414,7 @@ export class VaultDO {
         row.hash,
         { id: row.id, title: row.title, body: row.body, state: target.id, ...lifecycle },
         {},
-        { by, ...(note ? { note } : {}) },
+        { by, ...(note ? { note } : {}), ...(args.actor ? { actor: args.actor } : {}) },
       );
       const saved = this.#getRow(row.id);
       if (!saved) throw new Error(`failed to move task: ${row.id}`);
@@ -3833,6 +3836,7 @@ export class VaultDO {
     if (f.from !== undefined) data.from = f.from;
     if (f.to !== undefined) data.to = f.to;
     if (f.note !== undefined) data.note = f.note;
+    if (f.actor !== undefined) data.actor = f.actor;
     this.#sql.exec(
       `INSERT INTO task_event (at, task, kind, by, scope, points, backfilled, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       e.at,
@@ -3998,6 +4002,7 @@ export class VaultDO {
           if (typeof d.from === "string") e.from = d.from;
           if (typeof d.to === "string") e.to = d.to;
           if (typeof d.note === "string") e.note = d.note;
+          if (typeof d.actor === "string") e.actor = d.actor;
         } catch {
           /* a mangled payload: the event still carries its kind */
         }

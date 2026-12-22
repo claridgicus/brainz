@@ -16,6 +16,7 @@ export type {
   VaultStats,
   TaskLane,
   TaskRef,
+  TaskRefInput,
   TaskRefKind,
 } from "./types.js";
 

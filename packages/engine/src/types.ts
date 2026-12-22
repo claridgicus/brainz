@@ -82,6 +82,19 @@ export interface TaskRef {
   url: string;
 }
 
+/**
+ * A task ref as a write takes it, before validation: shaped like
+ * {@link TaskRef} but with any `kind` and extra keys, so a bad ref reaches
+ * `validateTaskFields` and is refused with fieldErrors (contracts
+ * `taskRefInputSchema`). Hosts store it through `normalizeRefs`.
+ */
+export interface TaskRefInput {
+  kind: string;
+  id?: string;
+  url: string;
+  [key: string]: unknown;
+}
+
 export interface ConceptMeta {
   id: string;
   title: string;
@@ -224,7 +237,7 @@ export interface UpsertInput {
    */
   state?: string | null;
   /** External refs (frontmatter `refs`); null clears them, absent keeps them. */
-  refs?: TaskRef[] | null;
+  refs?: TaskRefInput[] | null;
   relations?: Record<string, string[]>;
   /**
    * Typed values (frontmatter `fields:`): an object replaces the stored map,

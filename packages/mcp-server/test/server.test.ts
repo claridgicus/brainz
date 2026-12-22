@@ -961,6 +961,26 @@ describe("transition_task (task workflows)", () => {
       const bad = await callTool("upsert_concept", { id: "wf-ticket", title: "Workflow ticket", body: "x", state: "ghost" });
       expect(bad.isError).toBe(true);
       expect(bad.content[0].text).toContain("fieldErrors");
+
+      // A bad ref (unknown kind, too many refs) is a fieldErrors refusal too, not a schema error.
+      const badKind = await callTool("upsert_concept", {
+        id: "wf-ticket",
+        title: "Workflow ticket",
+        body: "x",
+        refs: [{ kind: "jira", url: "https://tickets.test/NF-9" }],
+      });
+      expect(badKind.isError).toBe(true);
+      const kindDetails = JSON.parse(badKind.content[0].text.split("\n").slice(1).join("\n"));
+      expect(kindDetails.fieldErrors).toEqual([expect.objectContaining({ path: "refs/0/kind", keyword: "enum" })]);
+      const tooMany = await callTool("upsert_concept", {
+        id: "wf-ticket",
+        title: "Workflow ticket",
+        body: "x",
+        refs: Array.from({ length: 21 }, (_, i) => ({ kind: "url", url: `https://a.test/${i}` })),
+      });
+      expect(tooMany.isError).toBe(true);
+      const manyDetails = JSON.parse(tooMany.content[0].text.split("\n").slice(1).join("\n"));
+      expect(manyDetails.fieldErrors).toEqual([expect.objectContaining({ path: "refs", keyword: "maxItems" })]);
     } finally {
       await vault.configureTaskWorkflow(null);
     }

@@ -35,6 +35,7 @@ import {
   edgeSchema,
   embeddingStatusSchema,
   taskLaneSchema,
+  taskRefInputSchema,
   taskRefSchema,
   taskStatusSchema,
   vaultStatsSchema,
@@ -214,12 +215,11 @@ export const upsertConceptInputSchema = z.object({
       "For tasks: workflow state, one of the vault's states (list_tasks returns the workflow). Sets taskStatus to the state's bucket. To move a task with its history recorded, prefer transition_task.",
     ),
   refs: z
-    .array(taskRefSchema)
-    .max(20)
+    .array(taskRefInputSchema)
     .nullable()
     .optional()
     .describe(
-      "For tasks: typed external refs [{kind: workitem|pr|preview|url, id?, url}] (null clears them).",
+      "For tasks: typed external refs [{kind: workitem|pr|preview|url, id?, url}], at most 20 (null clears them). A bad ref is refused with fieldErrors.",
     ),
   relations: z
     .record(z.string(), z.array(z.string()))
@@ -573,10 +573,11 @@ export const createTaskInputSchema = z.object({
     .optional()
     .describe("Initial workflow state (default: the vault's first open state); its bucket must be open."),
   refs: z
-    .array(taskRefSchema)
-    .max(20)
+    .array(taskRefInputSchema)
     .optional()
-    .describe("Typed external refs [{kind: workitem|pr|preview|url, id?, url}], e.g. the ticket this task tracks."),
+    .describe(
+      "Typed external refs [{kind: workitem|pr|preview|url, id?, url}], at most 20, e.g. the ticket this task tracks. A bad ref is refused with fieldErrors.",
+    ),
   fields: conceptFieldsSchema
     .optional()
     .describe(

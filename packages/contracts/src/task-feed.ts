@@ -39,6 +39,11 @@ export const taskFeedEventSchema = z
     to: z.string().optional(),
     /** `transition`: the note given to transition_task. */
     note: z.string().optional(),
+    /**
+     * `transition`: the authenticated caller (cloud: `user:<id>` or `key:<id>`),
+     * set by the host, never from the request. `by` is the caller's advisory label.
+     */
+    actor: z.string().optional(),
   })
   .strict();
 

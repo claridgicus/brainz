@@ -76,6 +76,8 @@ interface FakeVault extends VaultClient {
     dream: Record<string, unknown>;
     /** ack_decisions calls the fake saw. */
     acks: { id: string; by?: string }[];
+    /** transitionTask calls the fake saw. */
+    transitions: { id: string; to: string; by?: string; actor?: string }[];
   };
 }
 
@@ -86,6 +88,7 @@ function fakeVault(): FakeVault {
     dream: {},
     upserts: [],
     acks: [],
+    transitions: [],
     concepts: new Set(["lead-scoring", "junk-node"]),
     deletes: [],
     tasks: [
@@ -430,7 +433,8 @@ function fakeVault(): FakeVault {
       return { task: id, ackedAt: "2026-02-03T00:00:00.000Z", acked: [] };
     },
     // Task workflows: a move to "done" from "open" is refused with the allowed list.
-    transitionTask: async ({ id, to, by }) => {
+    transitionTask: async ({ id, to, by, actor }) => {
+      state.transitions.push({ id, to, ...(by ? { by } : {}), ...(actor ? { actor } : {}) });
       const t = state.tasks.find((x) => x.id === id);
       if (!t) throw new VaultDoError(`no task with id "${id}"`, 404);
       if (to === "done") {
@@ -672,6 +676,19 @@ describe("task tools", () => {
     expect(line).toMatch(/^Error: cannot move/);
     expect(JSON.parse(json.join("\n"))).toMatchObject({ from: "open", to: "done", allowed: ["taken"] });
     expect((await client.callTool({ name: "transition_task", arguments: { id: "nope", to: "taken" } })).isError).toBe(true);
+  });
+
+  it("transition_task keeps `by` as the label and records the connection's caller as `actor`", async () => {
+    const vault = fakeVault();
+    const keyed = await connect(vault, { accessor: async () => "orch-key", actor: "key:k1" });
+    await keyed.callTool({ name: "transition_task", arguments: { id: "task-a", to: "taken", by: "lane-x" } });
+    await keyed.callTool({ name: "transition_task", arguments: { id: "task-b", to: "taken" } });
+    expect(vault.state.transitions).toEqual([
+      { id: "task-a", to: "taken", by: "lane-x", actor: "key:k1" },
+      { id: "task-b", to: "taken", by: "orch-key", actor: "key:k1" },
+    ]);
+    // `actor` is not a tool argument: a caller can't set it.
+    expect(Object.keys(getMcpTool("transition_task").inputSchema.shape)).not.toContain("actor");
   });
 
   it("list_tasks returns tasks oldest-first, parsing with the contract schema", async () => {
