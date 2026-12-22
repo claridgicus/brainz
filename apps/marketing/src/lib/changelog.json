@@ -1,7 +1,21 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "aabd1b326c43b5ef678b6b8a9dda5f371e735781",
+  "mchangelog": "1e2532c809d5fdaf2bfa438e35203070005b65e5",
   "days": [
+    {
+      "date": "2026-12-23",
+      "added": [
+        {
+          "text": "Record and cut a cinematic 60fps Twitter film of Brainz",
+          "pr": 19,
+          "breaking": false,
+          "sha": "1e2532c809d5fdaf2bfa438e35203070005b65e5"
+        }
+      ],
+      "fixed": [],
+      "improved": [],
+      "changed": []
+    },
     {
       "date": "2026-12-22",
       "added": [
