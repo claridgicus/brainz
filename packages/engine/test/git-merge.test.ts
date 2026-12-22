@@ -88,6 +88,13 @@ describe("mergeLines (diff3)", () => {
     });
   });
 
+  it("gives overlapping hunks to the preferred side and merges the rest", () => {
+    const ours = ["ONE", "two", "THREE", "four", "five"];
+    const theirs = ["one", "two", "tres", "four", "cinco"];
+    expect(mergeLines(base, ours, theirs, "ours")).toEqual({ clean: true, lines: ["ONE", "two", "THREE", "four", "cinco"] });
+    expect(mergeLines(base, ours, theirs, "theirs")).toEqual({ clean: true, lines: ["ONE", "two", "tres", "four", "cinco"] });
+  });
+
   it("takes an identical appended block once, whatever else changed", () => {
     const b = ["intro", "--", "end", ""];
     const ours = ["INTRO", "--", "end", "", "## Outcome", "", "done", ""];
@@ -97,6 +104,30 @@ describe("mergeLines (diff3)", () => {
 
   it("keeps a delete on one side with an untouched other side", () => {
     expect(mergeLines(base, ["one", "five"], base)).toEqual({ clean: true, lines: ["one", "five"] });
+  });
+});
+
+describe("mergeNode: prefer", () => {
+  const base = node({ id: "n", title: "Old", tags: ["a"], relations: { part_of: ["x"] } }, "one\n");
+  // Later `updatedAt`s would win without `prefer`.
+  const ours = node({ id: "n", title: "Ours", status: "draft", tags: ["o"], relations: { part_of: ["x"], uses: ["u"] }, updatedAt: "2026-12-02T00:00:00Z" }, "ours\n");
+  const theirs = node({ id: "n", title: "Theirs", tags: ["t"], relations: { part_of: ["y"] }, updatedAt: "2026-12-01T00:00:00Z" }, "theirs\n");
+
+  it("wins every overlap, keeping what only the other side changed", () => {
+    expect(mergeNode(base, ours, theirs, { prefer: "theirs" })).toMatchObject({
+      status: "merged",
+      node: { frontmatter: { title: "Theirs", status: "draft", tags: ["o", "t"] }, body: "theirs\n" },
+    });
+    expect(mergeNode(base, ours, theirs, { prefer: "ours" })).toMatchObject({
+      status: "merged",
+      node: { frontmatter: { title: "Ours", tags: ["o", "t"] }, body: "ours\n" },
+    });
+  });
+
+  it("takes a list both changed whole with wholeLists", () => {
+    expect(mergeNode(base, ours, theirs, { prefer: "theirs", wholeLists: true })).toMatchObject({
+      node: { frontmatter: { tags: ["t"], relations: { part_of: ["y"], uses: ["u"] } } },
+    });
   });
 });
 

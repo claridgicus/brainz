@@ -195,8 +195,8 @@ import { configDistance, mergeConfig, parseConfigText } from "./config.js";
 import { openDb } from "./db.js";
 import { blobSha } from "./git/fs-objects.js";
 import { acquireLock } from "./git/fs-refs.js";
-import { parseIndex } from "./git/index-file.js";
-import { GitRepo, damagedGitError, ignoredPaths, inspectGitDir } from "./git/repo.js";
+import { type IndexEntry, parseIndex } from "./git/index-file.js";
+import { GitRepo, type StageChange, damagedGitError, ignoredPaths, inspectGitDir, stagedSha } from "./git/repo.js";
 import { openMetaDb, readLaneMeta, stateGet, stateSet, writeLaneMeta, type LaneMeta } from "./meta-db.js";
 import { dropStaleClaim } from "./claim.js";
 import { serializeDreamConcept, type LocalDreamOp, type LocalDreamRecord } from "./dream.js";
@@ -3292,8 +3292,21 @@ export class Vault {
       const recorded = stateGet(g.meta, "store_state", "worktree_commit");
       const base = recorded && g.repo.objects.hasSync(recorded) ? recorded : null;
       const head = g.repo.refs.readSync(g.branch);
-      const unstaged = (g.meta.prepare("SELECT path FROM worktree_unstaged").all() as { path: string }[]).map((r) => r.path);
-      if (base === head && unstaged.length === 0) return;
+      const unstaged = new Map(
+        (
+          g.meta.prepare("SELECT path, index_sha, file_wins FROM worktree_unstaged").all() as {
+            path: string;
+            index_sha: string | null;
+            file_wins: number;
+          }[]
+        ).map((r) => [r.path, r]),
+      );
+      const pins = new Map(
+        (g.meta.prepare("SELECT path, base_sha FROM worktree_pin").all() as { path: string; base_sha: string | null }[]).map(
+          (r) => [r.path, r.base_sha],
+        ),
+      );
+      if (base === head && unstaged.size === 0 && pins.size === 0) return;
       const headTree = await this.#treeOf(head);
       const changes = base === head ? [] : await diffTrees(g.repo.objects, await this.#treeOf(base), headTree);
       // Whether a file the branch dropped is ours to remove:
@@ -3303,16 +3316,37 @@ export class Vault {
       // - any other file goes only when git's index tracks it or brainz wrote
       //   it unstaged (worktree_unstaged). A file the user untracked here is
       //   theirs to keep. An index we can't read keeps such files.
-      let tracked: Set<string> | null = null;
-      try {
-        const idx = parseIndex(fs.readFileSync(path.join(g.repo.dirs.gitDir, "index")));
-        tracked = idx ? new Set(idx.entries.map((e) => e.path)) : null;
-      } catch {
-        tracked = new Set();
-      }
-      const staged: { path: string; sha: string | null; mode?: string | null }[] = [];
+      const index = this.#readGitIndex();
+      const indexSha = (rel: string): string | null => stagedSha(index?.get(rel));
+      const staged: StageChange[] = [];
+      const lagging = new Map<string, string | null>();
+      // Move a path's index entry to the branch's blob. An entry at one of
+      // `behind` (blobs the branch, or an earlier sync, left it at) is only
+      // behind; any other is the user's own `git add`, kept and merged with
+      // what the branch changed since `from`: since the last commit the entry
+      // took in, which is older when a sync missed git's lock. Left behind, an
+      // entry would put the old blob back on the next plain `git commit`.
+      const stage = (rel: string, sha: string | null, mode: string | null, synced: string | null, behind: Iterable<string | null>): void => {
+        const left = unstaged.get(rel)?.index_sha;
+        const from = typeof left === "string" ? left || null : synced;
+        const known = new Set<string | null>([synced, from, ...behind]);
+        const unknown = base === null || left === null;
+        if (pins.has(rel)) known.add(pins.get(rel)!);
+        const fileWins = unstaged.get(rel)?.file_wins === 1;
+        staged.push({
+          path: rel,
+          sha,
+          mode,
+          resolve: (current) =>
+            unknown || current === sha || known.has(current) ? sha : this.#mergeStaged(rel, from, sha, current, fileWins),
+        });
+        const now = indexSha(rel);
+        lagging.set(rel, index === null || unknown ? null : ((now === sha || known.has(now) ? now : from) ?? ""));
+      };
+      const versions = await this.#versionsBetween(base, head, changes);
       for (const c of changes) {
-        if (c.newMode !== null && c.newMode !== "100644" && c.newMode !== "100755") continue;
+        if (c.newMode !== null && !isRegularFile(c.newMode)) continue;
+        const between = versions.get(c.path) ?? new Set<string | null>();
         let file: string;
         try {
           file = this.#abs(c.path);
@@ -3327,16 +3361,20 @@ export class Vault {
         }
         const currentSha = current ? blobSha(current) : null;
         if (currentSha !== c.newSha) {
-          if (currentSha !== c.oldSha) {
+          if (currentSha !== c.oldSha && !between.has(currentSha)) {
             // Edited by hand since: not ours to overwrite. Pin the blob the
-            // edit was based on, so committing it later merges against that.
+            // edit was based on, so committing it later merges against that:
+            // the one a human's `git commit` left in the index, if any.
             if (isNodePath(c.path) || c.path === CONFIG_FILE) {
-              g.meta.prepare("INSERT OR IGNORE INTO worktree_pin (path, base_sha) VALUES (?, ?)").run(c.path, c.oldSha);
+              const now = indexSha(c.path);
+              const from = now !== null && (now === c.newSha || between.has(now)) ? now : c.oldSha;
+              g.meta.prepare("INSERT OR IGNORE INTO worktree_pin (path, base_sha) VALUES (?, ?)").run(c.path, from);
             }
+            stage(c.path, c.newSha, c.newMode, c.oldSha, between);
             continue;
           }
           if (c.newSha === null) {
-            if (!isNodePath(c.path) && !unstaged.includes(c.path) && (tracked === null || !tracked.has(c.path))) continue;
+            if (!isNodePath(c.path) && !unstaged.has(c.path) && !index?.has(c.path)) continue;
             fs.rmSync(file, { force: true });
             this.#pruneEmptyDirs(path.dirname(file));
           } else {
@@ -3345,22 +3383,22 @@ export class Vault {
             if (c.newMode === "100755") fs.chmodSync(file, 0o755);
           }
         }
-        staged.push({ path: c.path, sha: c.newSha, mode: c.newMode });
+        stage(c.path, c.newSha, c.newMode, c.oldSha, between);
         g.meta.prepare("DELETE FROM worktree_pin WHERE path = ?").run(c.path);
       }
-      // Paths a sync wrote while git held .git/index.lock: staged now if the
-      // file still holds the branch's blob (else a hand edit owns it).
-      for (const rel of unstaged) {
-        if (staged.some((x) => x.path === rel)) continue;
-        let current: Buffer | null = null;
-        try {
-          current = fs.readFileSync(this.#abs(rel));
-        } catch {
-          current = null;
-        }
+      // Paths whose entry may be behind though this round changed nothing in
+      // them: written while git held .git/index.lock, or with a hand edit
+      // pending (an older brainz left those entries behind).
+      for (const rel of new Set([...unstaged.keys(), ...pins.keys()])) {
+        if (lagging.has(rel)) continue;
+        // A pin alone needs git's lock only while the entry is still at the
+        // blob the edit was based on.
+        if (!unstaged.has(rel) && (index === null || indexSha(rel) !== pins.get(rel))) continue;
         const entry = headTree ? await readPath(g.repo.objects, headTree, rel) : undefined;
-        const want = entry?.sha ?? null;
-        if ((current ? blobSha(current) : null) === want) staged.push({ path: rel, sha: want, mode: entry?.mode ?? null });
+        if (entry && !isRegularFile(entry.mode)) continue;
+        const sha = entry?.sha ?? null;
+        if (!unstaged.has(rel) && indexSha(rel) === sha) continue;
+        stage(rel, sha, entry?.mode ?? null, sha, []);
       }
       // The files are written, so the base always advances (it records what
       // the working tree holds). When a git command holds .git/index.lock the
@@ -3368,11 +3406,81 @@ export class Vault {
       if (g.repo.stageWorktree(staged)) {
         g.meta.prepare("DELETE FROM worktree_unstaged").run();
       } else {
-        const add = g.meta.prepare("INSERT OR IGNORE INTO worktree_unstaged (path) VALUES (?)");
-        for (const x of staged) add.run(x.path);
+        const add = g.meta.prepare("INSERT OR IGNORE INTO worktree_unstaged (path, index_sha) VALUES (?, ?)");
+        for (const [rel, sha] of lagging) add.run(rel, sha);
       }
       stateSet(g.meta, "store_state", "worktree_commit", head);
       if (base === head) return;
+    }
+  }
+
+  /** git's index by path (a path in a merge conflict only when it has a resolved entry), empty when there is none; null when it can't be read. */
+  #readGitIndex(): Map<string, IndexEntry> | null {
+    const file = path.join(this.#git!.repo.dirs.gitDir, "index");
+    try {
+      const index = parseIndex(fs.readFileSync(file));
+      return index ? new Map(index.entries.filter((e) => e.stage === 0).map((e) => [e.path, e])) : null;
+    } catch {
+      return fs.existsSync(file) ? null : new Map();
+    }
+  }
+
+  /**
+   * The blobs each changed path held on the branch between two commits (a
+   * human's `git commit`s since the last sync): a file or index entry at one
+   * of them is behind the branch, not edited. Empty when `head` doesn't
+   * descend from `base`.
+   */
+  async #versionsBetween(
+    base: string | null,
+    head: string | null,
+    changes: readonly { path: string }[],
+  ): Promise<Map<string, Set<string | null>>> {
+    const out = new Map<string, Set<string | null>>();
+    if (base === null || head === null || changes.length === 0) return out;
+    const objects = this.#git!.repo.objects;
+    const trees: string[] = [];
+    let last: string | null = null;
+    for await (const { sha, commit } of walkFirstParent(objects, head, { until: base, limit: 1_000 })) {
+      if (sha !== head) trees.push(commit.tree);
+      last = commit.parents[0] ?? null;
+    }
+    if (last !== base) return out;
+    const paths = new Set(changes.map((c) => c.path));
+    let newer = await this.#treeOf(head);
+    for (const tree of trees) {
+      for (const c of await diffTrees(objects, tree, newer)) {
+        if (!paths.has(c.path)) continue;
+        const seen = out.get(c.path) ?? new Set<string | null>();
+        out.set(c.path, seen.add(c.oldSha));
+      }
+      newer = tree;
+    }
+    return out;
+  }
+
+  /**
+   * The blob to stage for a path the user staged their own version of
+   * (`git add`) while the branch moved it from `from` to `to`: both changes,
+   * 3-way merged. Where they overlap (one setting, field or run of lines) the
+   * staged version wins over a brainz write, and the file's over an older
+   * staged one when `to` is the user's own hand edit, just committed
+   * (`fileWins`): else the next plain `git commit` would undo that edit.
+   */
+  #mergeStaged(rel: string, from: string | null, to: string | null, staged: string | null, fileWins: boolean): string | null {
+    if (staged === null || to === null || from === to || !(isNodePath(rel) || rel === CONFIG_FILE)) return staged;
+    const say = (what: string): void => void process.stderr.write(`brainz: ${rel} is staged in git ${what}\n`);
+    try {
+      const base = from ? this.#blobText(from) : null;
+      const [branch, mine] = [this.#blobText(to), this.#blobText(staged)];
+      const text = fileWins ? mergePreferring(rel, base, mine, branch, true) : mergePreferring(rel, base, branch, mine);
+      if (!fileWins && !sameContent(rel, text, mergePreferring(rel, base, mine, branch))) {
+        say("with changes that overlap a brainz write; keeping what you staged there");
+      }
+      return this.#git!.repo.objects.writeSync(textBlob(text));
+    } catch {
+      say(`but can't be parsed; ${fileWins ? "staging the file's committed version instead" : "keeping it as you staged it"}`);
+      return fileWins ? to : staged;
     }
   }
 
@@ -3438,6 +3546,7 @@ export class Vault {
         (r) => [r.path, r.base_sha],
       ),
     );
+    const index = this.#readGitIndex();
     const edits: { path: string; content: string | null; baseSha: string | null }[] = [];
     const stale: string[] = [];
     for (const rel of new Set([...worktree.keys(), ...baseFiles.keys(), ...pins.keys()])) {
@@ -3457,47 +3566,22 @@ export class Vault {
         fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.writeFileSync(file, g.repo.objects.getSync(want)!.data);
       }
-      if (!g.repo.stageWorktree([{ path: rel, sha: want }])) {
-        g.meta.prepare("INSERT OR IGNORE INTO worktree_unstaged (path) VALUES (?)").run(rel);
-      }
+      // The sync that follows brings the index entry along.
+      g.meta.prepare("INSERT OR IGNORE INTO worktree_unstaged (path, index_sha) VALUES (?, ?)").run(rel, pins.get(rel) ?? "");
       g.meta.prepare("DELETE FROM worktree_pin WHERE path = ?").run(rel);
     }
     if (edits.length === 0) return;
-    const idOf = (rel: string, raw: string | null): string => {
-      const fallback = path.posix.basename(rel).replace(/\.md$/i, "");
-      if (raw === null) return slugify(fallback);
-      try {
-        return parseNote(raw, { fallbackId: fallback }).meta.id;
-      } catch {
-        return slugify(fallback);
-      }
-    };
     const rewrite = await this.#commit<Map<string, string | null>>(async (ctx) => {
       const writes: { path: string; content: string | null }[] = [];
       for (const e of edits) {
         const ours = await ctx.readText(e.path);
         const base = e.baseSha ? this.#blobText(e.baseSha) : null;
         if (ours === e.content) continue;
-        if (ours === base) {
-          writes.push({ path: e.path, content: e.content });
-          continue;
-        }
-        if (e.path === CONFIG_FILE) {
-          const oursConfig = parseConfigText(ours);
-          const theirs = parseConfigText(e.content)!;
-          const merged = oursConfig ? mergeConfig(parseConfigText(base) ?? {}, oursConfig, theirs) : theirs;
-          const text = sameJson(merged, theirs) ? e.content : sameJson(merged, oursConfig) ? ours : `${JSON.stringify(merged, null, 2)}\n`;
-          writes.push({ path: e.path, content: text });
-          continue;
-        }
-        const parse = (raw: string | null): NodeDoc | null => (raw === null ? null : parseNodeDoc(raw));
-        const merged = mergeNode(parse(base), parse(ours), parse(e.content), { id: idOf(e.path, e.content ?? ours) });
-        if (merged.status === "conflict") {
+        const merged = mergeHandEdit(e.path, base, ours, e.content);
+        if (merged.conflict) {
           process.stderr.write(`brainz: ${e.path} was edited by hand and by a brainz write; keeping the hand edit\n`);
-          writes.push({ path: e.path, content: e.content });
-        } else {
-          writes.push({ path: e.path, content: merged.node ? canonicalNote(merged.node.frontmatter, merged.node.body) : null });
         }
+        writes.push({ path: e.path, content: merged.conflict ? e.content : merged.text });
       }
       if (writes.length === 0) return { result: new Map() };
       const notes = writes.filter((w) => w.path !== CONFIG_FILE);
@@ -3510,12 +3594,24 @@ export class Vault {
         op: "edit",
         actor: this.actor,
         summary: `Commit hand edits to ${what}`,
-        nodes: [...new Set(notes.map((w) => idOf(w.path, w.content ?? edits.find((e) => e.path === w.path)?.content ?? null)))].sort(),
+        nodes: [...new Set(notes.map((w) => noteIdAt(w.path, w.content ?? edits.find((e) => e.path === w.path)?.content ?? null)))].sort(),
         done: () => new Map(writes.map((w) => [w.path, w.content])),
       };
     });
     // The hand edits are committed: their pins are done.
     for (const e of edits) g.meta.prepare("DELETE FROM worktree_pin WHERE path = ?").run(e.path);
+    // Their index entries follow the committed file. Content the user staged
+    // is merged under it by the sync (file_wins): an earlier state of the same
+    // edit gives way, a change only the index has stays staged.
+    for (const e of edits) {
+      const now = stagedSha(index?.get(e.path));
+      const synced = baseFiles.get(e.path) ?? null;
+      const committed = rewrite.has(e.path) ? rewrite.get(e.path)! : e.content;
+      const userStaged = committed !== null && index !== null && now !== null && now !== synced && now !== e.baseSha;
+      g.meta
+        .prepare("INSERT OR REPLACE INTO worktree_unstaged (path, index_sha, file_wins) VALUES (?, ?, ?)")
+        .run(e.path, index === null ? null : ((userStaged ? synced : now) ?? ""), userStaged ? 1 : 0);
+    }
     // Where a merge changed the hand edit, put the merged note in the file
     // (it still holds exactly what we read), so the working tree is clean.
     for (const [rel, content] of rewrite) {
@@ -4282,6 +4378,81 @@ class HeadMoved extends Error {
   constructor() {
     super("head moved");
   }
+}
+
+/** The id of the note at `rel`: its own, else its file name's. */
+function noteIdAt(rel: string, raw: string | null): string {
+  const fallback = path.posix.basename(rel).replace(/\.md$/i, "");
+  if (raw === null) return slugify(fallback);
+  try {
+    return parseNote(raw, { fallbackId: fallback }).meta.id;
+  } catch {
+    return slugify(fallback);
+  }
+}
+
+/**
+ * 3-way merge of a hand edit (`theirs`) with the branch (`ours`), both based
+ * on `base`: a note by the engine's `mergeNode`, the config setting by
+ * setting. A side that already holds the result keeps its exact text. On a
+ * conflict the caller keeps the hand edit.
+ */
+function mergeHandEdit(
+  rel: string,
+  base: string | null,
+  ours: string | null,
+  theirs: string | null,
+): { conflict: false; text: string | null } | { conflict: true } {
+  if (ours === theirs || ours === base) return { conflict: false, text: theirs };
+  if (theirs === base) return { conflict: false, text: ours };
+  if (rel === CONFIG_FILE) {
+    const theirsConfig = parseConfigText(theirs);
+    if (!theirsConfig) return { conflict: true };
+    const oursConfig = parseConfigText(ours);
+    const merged = oursConfig ? mergeConfig(parseConfigText(base) ?? {}, oursConfig, theirsConfig) : theirsConfig;
+    const text = sameJson(merged, theirsConfig) ? theirs : sameJson(merged, oursConfig) ? ours : `${JSON.stringify(merged, null, 2)}\n`;
+    return { conflict: false, text };
+  }
+  const parse = (raw: string | null): NodeDoc | null => (raw === null ? null : parseNodeDoc(raw));
+  const canonical = (doc: NodeDoc | null): string | null => (doc ? canonicalNote(doc.frontmatter, doc.body) : null);
+  const [o, t] = [parse(ours), parse(theirs)];
+  const merged = mergeNode(parse(base), o, t, { id: noteIdAt(rel, theirs ?? ours) });
+  if (merged.status === "conflict") return { conflict: true };
+  const text = canonical(merged.node);
+  return { conflict: false, text: text === canonical(o) ? ours : text === canonical(t) ? theirs : text };
+}
+
+/**
+ * 3-way merge of two versions of a note or the config that never conflicts:
+ * where both changed one setting, field or run of lines, `winner`'s stays
+ * (with `wholeLists`, so does a list both changed). A side that already holds
+ * the result keeps its exact text. Throws when a version can't be parsed.
+ */
+function mergePreferring(rel: string, base: string | null, other: string, winner: string, wholeLists = false): string {
+  if (other === winner || other === base) return winner;
+  if (winner === base) return other;
+  if (rel === CONFIG_FILE) {
+    const [o, w] = [parseConfigText(other), parseConfigText(winner)];
+    if (!o || !w) throw new Error(`${rel} is not a JSON object`);
+    const merged = mergeConfig(parseConfigText(base) ?? {}, o, w);
+    if (configDistance(merged, w) === 0) return winner;
+    return configDistance(merged, o) === 0 ? other : `${JSON.stringify(merged, null, 2)}\n`;
+  }
+  const parse = (raw: string): NodeDoc => parseNodeDoc(raw, { strict: true });
+  const [o, w] = [parse(other), parse(winner)];
+  const merged = mergeNode(base === null ? null : parse(base), o, w, { prefer: "theirs", wholeLists });
+  if (merged.status === "conflict" || merged.node === null) return winner; // neither happens with `prefer` and both sides present
+  const text = canonicalNote(merged.node.frontmatter, merged.node.body);
+  if (text === canonicalNote(w.frontmatter, w.body)) return winner;
+  return text === canonicalNote(o.frontmatter, o.body) ? other : text;
+}
+
+/** Whether two versions of a note or the config say the same, whatever their formatting. */
+function sameContent(rel: string, a: string, b: string): boolean {
+  if (a === b) return true;
+  if (rel === CONFIG_FILE) return configDistance(parseConfigText(a) ?? {}, parseConfigText(b) ?? {}) === 0;
+  const [x, y] = [parseNodeDoc(a), parseNodeDoc(b)];
+  return canonicalNote(x.frontmatter, x.body) === canonicalNote(y.frontmatter, y.body);
 }
 
 /** True when `.brainz/worktree.lock` names a process on this host that no longer runs. */

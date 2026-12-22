@@ -188,6 +188,13 @@ describe("extractWikiLinks", () => {
 });
 
 describe("serializeNote / readFrontmatter", () => {
+  it("strict throws on broken YAML every time", () => {
+    const broken = "---\ntitle: [broken\n---\nbody\n";
+    expect(() => readFrontmatter(broken)).toThrow(); // now cached
+    expect(() => readFrontmatter(broken, { strict: true })).toThrow();
+    expect(() => readFrontmatter(broken, { strict: true })).toThrow();
+  });
+
   it("round-trips a note through serialize -> parse", () => {
     const md = serializeNote(
       { id: "round-trip", title: "Round Trip", tags: ["a", "b"] },

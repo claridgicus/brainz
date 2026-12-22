@@ -8,9 +8,9 @@
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { FsObjectStore } from "./fs-objects.js";
+import { FsObjectStore, blobSha } from "./fs-objects.js";
 import { acquireLock, FsRefStore } from "./fs-refs.js";
-import { parseIndex, serializeIndex, statFields, type GitIndex } from "./index-file.js";
+import { parseIndex, serializeIndex, statFields, type GitIndex, type IndexEntry } from "./index-file.js";
 
 export interface GitDirs {
   /** Per-worktree git dir (HEAD, index). */
@@ -284,8 +284,14 @@ export class GitRepo {
     }
   }
 
-  /** Point the index entries of `paths` at the blobs now in the working tree (sha given), or drop them. */
-  stageWorktree(changes: readonly { path: string; sha: string | null; mode?: string | null }[]): boolean {
+  /**
+   * Point index entries at the branch's blobs (or drop them, sha null). With
+   * `resolve`, the entry's new blob is decided under the index lock from the
+   * one it holds now (null = no entry). An entry whose file holds something
+   * else (a pending hand edit, a deleted file) gets no stat data, so git
+   * compares the content and reports an ordinary unstaged change.
+   */
+  stageWorktree(changes: readonly StageChange[]): boolean {
     if (changes.length === 0) return true;
     let unreadable = false;
     const locked = this.withIndex((index) => {
@@ -297,23 +303,32 @@ export class GitRepo {
       }
       const byPath = new Map(index.entries.filter((e) => e.stage === 0).map((e) => [e.path, e]));
       const conflicted = new Set(index.entries.filter((e) => e.stage !== 0).map((e) => e.path));
+      let dirty = false;
       for (const c of changes) {
         if (conflicted.has(c.path)) continue;
-        if (c.sha === null) {
-          byPath.delete(c.path);
-          continue;
-        }
         const prev = byPath.get(c.path);
-        // The tree's mode (an executable stays 100755), else the entry's own.
-        const mode = c.mode ? Number.parseInt(c.mode, 8) : (prev?.stat[6] ?? 0o100644);
-        let stat: number[];
-        try {
-          stat = statFields(path.join(this.root, c.path), mode);
-        } catch {
+        const current = stagedSha(prev);
+        const sha = c.resolve ? c.resolve(current) : c.sha;
+        if (sha === null) {
+          if (current !== null) dirty = byPath.delete(c.path);
           continue;
         }
-        byPath.set(c.path, { path: c.path, stat, sha: c.sha, stage: 0, assumeValid: false, ...(prev?.extended !== undefined ? { extended: prev.extended } : {}) });
+        // The tree's mode (an executable stays 100755), else the entry's own.
+        const mode = c.mode && sha === c.sha ? Number.parseInt(c.mode, 8) : (prev?.stat[6] ?? 0o100644);
+        const stat = cleanStat(path.join(this.root, c.path), sha, mode);
+        if (stat === null && sha === current) continue;
+        const extended = (prev?.extended ?? 0) & ~INTENT_TO_ADD;
+        byPath.set(c.path, {
+          path: c.path,
+          stat: stat ?? [0, 0, 0, 0, 0, 0, mode, 0, 0, 0],
+          sha,
+          stage: 0,
+          assumeValid: false,
+          ...(extended !== 0 ? { extended } : {}),
+        });
+        dirty = true;
       }
+      if (!dirty) return null;
       return {
         version: index.version,
         entries: [...byPath.values(), ...index.entries.filter((e) => e.stage !== 0)],
@@ -329,5 +344,31 @@ export class GitRepo {
 
   close(): void {
     this.objects.close();
+  }
+}
+
+/** One path for `stageWorktree`: the branch's blob, and optionally how to treat what the index holds. */
+export interface StageChange {
+  path: string;
+  sha: string | null;
+  mode?: string | null;
+  resolve?: (current: string | null) => string | null;
+}
+
+/** Index v3 flag of `git add -N`: the path is announced, its content is not staged. */
+const INTENT_TO_ADD = 0x2000;
+
+/** The blob an index entry stages, or null when it stages none (absent, or `git add -N`). */
+export function stagedSha(entry: IndexEntry | undefined): string | null {
+  return entry && !((entry.extended ?? 0) & INTENT_TO_ADD) ? entry.sha : null;
+}
+
+/** The file's stat fields when it holds exactly `sha`, else null. Stat first: a later write then never looks clean. */
+function cleanStat(file: string, sha: string, mode: number): number[] | null {
+  try {
+    const stat = statFields(file, mode);
+    return blobSha(fs.readFileSync(file)) === sha ? stat : null;
+  } catch {
+    return null;
   }
 }
