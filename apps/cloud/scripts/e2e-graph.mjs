@@ -820,13 +820,15 @@ try {
 		const shown = () => page.evaluate(`(() => { const s = ${SVG}; const edges = s.__edges?.() ?? [...s.querySelectorAll('g.edges > path:not(.probe)')].map((p) => ({ key: p.dataset.key ?? '', d: p.getAttribute('d') }));
 			return { routes: edges.map((e) => e.key + ' ' + e.d).sort(), ties: [...s.querySelectorAll('g.ties path')].map((p) => p.getAttribute('d')), trunks: [...s.querySelectorAll('text.weight.trunk')].map((t) => [t.textContent, t.getAttribute('x'), t.getAttribute('y')].join(' ')) }; })()`);
 		const before = await shown();
-		// Drag the map well away, so its edges leave the view.
-		for (let i = 0; i < 4; i++) {
-			await page.mouse("mousePressed", 1200, 800);
-			await page.mouse("mouseMoved", 700, 450);
-			await page.mouse("mouseMoved", 200, 100);
-			await page.mouse("mouseReleased", 200, 100);
-			await sleep(300);
+		// Drag the map well away, so its edges leave the view: each time from the empty spot nearest the bottom right.
+		for (let i = 0; i < 12 && (await shown()).routes.length > 0; i++) {
+			const from = await page.evaluate(`(() => { const s = ${SVG}; for (let y = innerHeight - 20; y > 200; y -= 20) for (let x = innerWidth - 20; x > 300; x -= 20) if (document.elementFromPoint(x, y) === s) return { x, y }; return null; })()`);
+			if (!from) break;
+			await page.mouse("mousePressed", from.x, from.y);
+			await page.mouse("mouseMoved", from.x / 2, from.y / 2);
+			await page.mouse("mouseMoved", 20, 20);
+			await page.mouse("mouseReleased", 20, 20);
+			await sleep(400);
 		}
 		await still();
 		const away = (await shown()).routes.length;
