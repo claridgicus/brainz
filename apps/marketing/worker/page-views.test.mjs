@@ -218,6 +218,50 @@ describe("navPingPoint", () => {
 		assert.equal(await navPingPoint({ request: ping({ path, pad: "x".repeat(600) }), assets }), null);
 		assert.equal(await navPingPoint({ request: new Request(`${ORIGIN}/_pv`, { headers: { origin: ORIGIN } }), assets }), null);
 	});
+
+	/** An endless body, and what was read of it. */
+	function endlessPing(headers = {}) {
+		const seen = { pulled: 0, cancelled: false };
+		const body = new ReadableStream(
+			{
+				pull(ctrl) {
+					seen.pulled++;
+					ctrl.enqueue(new Uint8Array(256).fill(32));
+				},
+				cancel() {
+					seen.cancelled = true;
+				},
+			},
+			{ highWaterMark: 0 },
+		);
+		const init = { method: "POST", headers: { origin: ORIGIN, ...headers }, body, duplex: "half" };
+		return { seen, request: new Request(`${ORIGIN}/_pv`, init) };
+	}
+
+	it("refuses a body declared over 512 bytes without reading it", async () => {
+		const { seen, request } = endlessPing({ "content-length": "513" });
+		assert.equal(await navPingPoint({ request, assets }), null);
+		assert.equal(seen.pulled, 0);
+	});
+
+	it("stops reading past 512 bytes when the size is undeclared or understated", async () => {
+		for (const headers of [{}, { "content-length": "20" }]) {
+			const { seen, request } = endlessPing(headers);
+			assert.equal(await navPingPoint({ request, assets }), null);
+			assert.deepEqual(seen, { pulled: 3, cancelled: true });
+		}
+	});
+
+	it("limits bytes, not characters: 512 bytes pass, 513 do not", async () => {
+		const sized = (bytes) => {
+			const empty = JSON.stringify({ path: "/docs", pad: "" }).length;
+			const room = bytes - empty;
+			return JSON.stringify({ path: "/docs", pad: "é".repeat(Math.floor(room / 2)) + "x".repeat(room % 2) });
+		};
+		for (const n of [512, 513]) assert.equal(new TextEncoder().encode(sized(n)).length, n);
+		assert.notEqual(await navPingPoint({ request: ping(sized(512)), assets }), null);
+		assert.equal(await navPingPoint({ request: ping(sized(513)), assets }), null);
+	});
 });
 
 describe("recordNavPing", () => {

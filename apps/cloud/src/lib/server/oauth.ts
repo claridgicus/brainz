@@ -584,13 +584,13 @@ export async function fetchClientMetadataDocument(
 }
 
 /**
- * Read a response body with a running byte count, cancelling the stream as
+ * Read a request or response body with a running byte count, cancelling the stream as
  * soon as it passes `maxBytes` (content-length can be absent or lie, and a
  * buffered `res.text()` would let a hostile URL exhaust isolate memory).
  */
-export async function readCapped(res: Response, maxBytes: number): Promise<string | null> {
-  if (!res.body) return "";
-  const reader = res.body.getReader();
+export async function readCapped(from: Pick<Body, "body">, maxBytes: number): Promise<string | null> {
+  if (!from.body) return "";
+  const reader = from.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
   for (;;) {

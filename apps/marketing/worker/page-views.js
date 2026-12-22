@@ -136,8 +136,33 @@ export async function recordRevalidation(assets, dataset, input) {
 /** Path of the page-change ping (client side: src/lib/page-view-ping.ts). */
 export const NAV_PING_PATH = "/_pv";
 
-/** Longest ping body read; anything longer is not a ping. */
+/** Longest ping body read, in bytes; anything longer is not a ping. */
 const MAX_PING_BODY = 512;
+
+/**
+ * The request's body as text, or null when it is over `maxBytes`. A declared
+ * size over the limit is refused without reading; it can be absent or wrong,
+ * so the read itself also stops at the limit.
+ * @param {Request} request @param {number} maxBytes
+ */
+async function readCapped(request, maxBytes) {
+	if (Number(request.headers.get("content-length")) > maxBytes) return null;
+	if (!request.body) return "";
+	const reader = request.body.getReader();
+	const decoder = new TextDecoder();
+	let text = "";
+	let total = 0;
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) return text + decoder.decode();
+		total += value.byteLength;
+		if (total > maxBytes) {
+			await reader.cancel().catch(() => {});
+			return null;
+		}
+		text += decoder.decode(value, { stream: true });
+	}
+}
 
 /**
  * The data point for a page-change ping, or null when it is not a valid one:
@@ -149,8 +174,8 @@ export async function navPingPoint({ request, cf, assets }) {
 	if (request.method !== "POST") return null;
 	const url = new URL(request.url);
 	if (url.pathname !== NAV_PING_PATH || request.headers.get("origin") !== url.origin) return null;
-	const text = await request.text();
-	if (text.length > MAX_PING_BODY) return null;
+	const text = await readCapped(request, MAX_PING_BODY);
+	if (text === null) return null;
 	/** @type {unknown} */
 	let body;
 	try {
