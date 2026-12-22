@@ -92,9 +92,41 @@ const setCondensed = (context: SKRSContext2D): void => {
   (context as unknown as { fontStretch: string }).fontStretch = "condensed";
 };
 
+/** A code point no font has: what a missing glyph draws as (its "tofu"). */
+const NO_GLYPH = "\u{10FFFD}";
+
+const drawOne = (font: string, char: string): Buffer => {
+  const canvas = createCanvas(96, 96);
+  const context = canvas.getContext("2d");
+  context.font = font;
+  context.fillStyle = "#000";
+  context.textBaseline = "middle";
+  context.fillText(char, 8, 48);
+  return Buffer.from(context.getImageData(0, 0, 96, 96).data.buffer);
+};
+
+/**
+ * The characters of `text` that `font` can't draw: each one that comes out
+ * pixel for pixel like a code point no font has. Spaces are skipped (they
+ * draw nothing either way). The film's faces are Latin subsets, so an arrow
+ * or a dash outside them would burn a box into every frame.
+ */
+export const missingGlyphs = (root: string, font: string, text: string): ReadonlyArray<string> => {
+  loadFilmFonts(root);
+  const tofu = drawOne(font, NO_GLYPH);
+  const missing = new Set<string>();
+  for (const char of new Set([...text])) {
+    if (/\s/.test(char)) continue;
+    if (drawOne(font, char).equals(tofu)) missing.add(char);
+  }
+  return [...missing];
+};
+
 /** A full-frame transparent PNG with the caption's tile on it. */
 export const renderCaption = (root: string, aspect: Aspect, text: string): Buffer => {
   loadFilmFonts(root);
+  const unknown = missingGlyphs(root, captionFont(CAPTION_SIZE[aspect]), text.toUpperCase());
+  if (unknown.length > 0) throw new Error(`caption "${text}" has characters Archivo can't draw: ${unknown.join(" ")}`);
   const { width, height } = FILM_CANVAS[aspect];
   const canvas = createCanvas(width, height);
   const context = canvas.getContext("2d");

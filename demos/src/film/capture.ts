@@ -1,23 +1,32 @@
 /**
- * Real-time capture for the film's shots. The marketing clips' `Take` credits
- * holds instead of sleeping them, which suits a page that sits still; the
- * film's shots are a WebGL scene that never does, so here every moment is
- * lived through and every frame the page paints (a CDP screencast) is kept
- * with its capture time. `frameList` and `clipArgs` then turn those frames
- * into a constant-rate clip, each frame held until the next one arrived.
+ * Frame-stepped capture for the film's shots: true 60fps, whatever the box.
+ *
+ * A screencast only gets the frames the page manages to paint (a heavy
+ * WebGL scene on a GPU box painted 25–35 a second), and resampling those to
+ * 60fps is not 60fps. So the page's clock is taken over instead (`CLOCK`,
+ * an init script): once frozen, `performance.now`, `Date` and
+ * `requestAnimationFrame` only move when the capture steps them, exactly
+ * one 60th of a second per frame, and every CSS animation and transition is
+ * pinned to the same clock (`document.getAnimations()`, paused and seeked).
+ * Each step runs the page's frame callbacks, lets the compositor present,
+ * and takes a screenshot. However slow a frame is to draw, the clip has
+ * one distinct moment per 60th of a second.
  *
  * The cursor is a DOM element injected into the page (an arrow and a click
- * ripple), so it is in the very frames the browser paints.
+ * ripple, both CSS transitions), so it is in the frames and on the clock.
  */
+import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium, type Browser, type CDPSession, type Page } from "playwright";
 import { FILM_FPS } from "./storyboard.js";
 
 export interface Frame {
-  /** When it was painted, ms since `start()`. */
+  /** Its moment on the page's clock, ms since `start()`. */
   readonly t: number;
   readonly file: string;
+  /** sha1 of the image, to count frames that repeat the one before. */
+  readonly hash?: string;
 }
 
 export interface CaptureOptions {
@@ -35,7 +44,57 @@ export interface CaptureOptions {
 /** Chrome flags for hardware WebGL on the GPU boxes (as bench/graph/gource-shots.mjs uses). */
 export const GPU_ARGS = ["--ignore-gpu-blocklist", "--use-angle=vulkan", "--enable-features=Vulkan", "--enable-gpu-rasterization"];
 
+/** One frame of the film, ms. */
+export const FRAME_MS = 1000 / FILM_FPS;
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * The page clock, installed before any page script. Real until `freeze()`
+ * (or from the first instant, when `window.__filmFreezeAtStart` is set by an
+ * earlier init script), then moved only by `step(ms)`.
+ */
+const CLOCK = `(() => {
+  if (window.__film) return;
+  const realNow = performance.now.bind(performance);
+  const RealDate = Date;
+  const realRaf = window.requestAnimationFrame.bind(window);
+  const realCaf = window.cancelAnimationFrame.bind(window);
+  let frozen = false, fake = 0, dateAtFreeze = 0, nowAtFreeze = 0, next = 1;
+  const queue = new Map();
+  const pinned = new WeakMap();
+  performance.now = () => (frozen ? fake : realNow());
+  class FilmDate extends RealDate {
+    constructor(...args) { if (args.length === 0) super(FilmDate.now()); else super(...args); }
+    static now() { return frozen ? dateAtFreeze + (fake - nowAtFreeze) : RealDate.now(); }
+  }
+  window.Date = FilmDate;
+  window.requestAnimationFrame = (cb) => { if (!frozen) return realRaf(cb); const id = next++; queue.set(id, cb); return id; };
+  window.cancelAnimationFrame = (id) => { if (!queue.delete(id)) realCaf(id); };
+  const pin = () => {
+    for (const a of document.getAnimations()) {
+      if (!pinned.has(a)) { pinned.set(a, fake - (a.currentTime ?? 0)); a.pause(); }
+      a.currentTime = fake - pinned.get(a);
+    }
+  };
+  window.__film = {
+    freeze() {
+      if (frozen) return;
+      nowAtFreeze = realNow(); fake = nowAtFreeze; dateAtFreeze = RealDate.now(); frozen = true;
+    },
+    get frozen() { return frozen; },
+    /** Move the clock on by ms, run the frame callbacks, pin the animations; resolves once presented. */
+    step(ms) {
+      fake += ms;
+      const due = [...queue.values()];
+      queue.clear();
+      for (const cb of due) { try { cb(fake); } catch (e) { console.error(e); } }
+      pin();
+      return new Promise((resolve) => realRaf(() => realRaf(resolve)));
+    },
+  };
+  if (window.__filmFreezeAtStart) window.__film.freeze();
+})()`;
 
 /** The cursor and its ripple, as a page script (no dependencies, idempotent). */
 const CURSOR_SCRIPT = `(() => {
@@ -47,10 +106,10 @@ const CURSOR_SCRIPT = `(() => {
   document.documentElement.appendChild(root);
   const ripple = (x, y) => {
     const r = document.createElement("div");
-    r.style.cssText = "position:fixed;z-index:2147483646;pointer-events:none;border:3px solid #e2457a;border-radius:50%;width:16px;height:16px;left:" + (x - 8) + "px;top:" + (y - 8) + "px;transition:transform .5s ease-out,opacity .5s ease-out";
+    r.style.cssText = "position:fixed;z-index:2147483646;pointer-events:none;border:3px solid #e2457a;border-radius:50%;width:16px;height:16px;left:" + (x - 8) + "px;top:" + (y - 8) + "px";
     document.documentElement.appendChild(r);
-    requestAnimationFrame(() => { r.style.transform = "scale(5)"; r.style.opacity = "0"; });
-    setTimeout(() => r.remove(), 700);
+    r.animate([{ transform: "scale(1)", opacity: 1 }, { transform: "scale(5)", opacity: 0 }], { duration: 500, easing: "ease-out", fill: "forwards" })
+      .finished.then(() => r.remove(), () => r.remove());
   };
   window.__filmCursor = {
     show(x, y) { root.style.transition = "opacity .25s"; root.style.opacity = "1"; root.style.transform = "translate(" + x + "px," + y + "px)"; },
@@ -64,7 +123,7 @@ export class Capture {
   private readonly frames: Frame[] = [];
   private readonly writes: Promise<void>[] = [];
   private cdp: CDPSession | null = null;
-  private started = 0;
+  private recording = false;
 
   private constructor(
     readonly page: Page,
@@ -92,58 +151,63 @@ export class Capture {
       // The app's dark theme from first paint (ThemeToggle's stored choice).
       await context.addInitScript(`try { localStorage.setItem("brainz-theme", "dark") } catch {}`);
     }
+    await context.addInitScript(CLOCK);
     const page = await context.newPage();
     await page.setContent('<html style="background:#0f0f0e"></html>');
     return new Capture(page, browser, options);
   }
 
-  /** Milliseconds since `start()`. */
-  now(): number {
-    return performance.now() - this.started;
+  /**
+   * Freeze the clock from the first instant of the next page load, so the
+   * page's own entry (an intro animation) waits for the steps to play it.
+   */
+  async freezeNextLoad(): Promise<void> {
+    await this.page.addInitScript("window.__filmFreezeAtStart = true; window.__film && window.__film.freeze();");
   }
 
-  /** Start keeping every painted frame. */
+  /** Milliseconds of film so far (the page's clock since `start()`). */
+  now(): number {
+    return this.frames.length * FRAME_MS;
+  }
+
+  /** Freeze the page's clock and start keeping one frame per step. */
   async start(): Promise<void> {
     this.cdp = await this.page.context().newCDPSession(this.page);
-    this.started = performance.now();
-    this.cdp.on("Page.screencastFrame", (frame) => {
-      const t = Math.max(Math.round(this.now()), this.frames.at(-1)?.t ?? 0);
-      const file = `frames/${String(this.frames.length).padStart(5, "0")}.jpg`;
-      this.frames.push({ t, file });
-      this.writes.push(writeFile(join(this.options.dir, file), Buffer.from(frame.data, "base64")));
-      void this.cdp?.send("Page.screencastFrameAck", { sessionId: frame.sessionId }).catch(() => undefined);
-    });
-    await this.cdp.send("Page.startScreencast", {
-      format: "jpeg",
-      quality: 92,
-      maxWidth: this.options.width,
-      maxHeight: this.options.height,
-      everyNthFrame: 1,
-    });
+    await this.page.evaluate("window.__film.freeze()");
+    this.recording = true;
+  }
+
+  /** Advance the page one frame and keep what it shows. */
+  private async step(): Promise<void> {
+    await this.page.evaluate(`window.__film.step(${FRAME_MS})`);
+    const shot = await this.cdp!.send("Page.captureScreenshot", { format: "jpeg", quality: 92, optimizeForSpeed: false });
+    const bytes = Buffer.from(shot.data, "base64");
+    const file = `frames/${String(this.frames.length).padStart(5, "0")}.jpg`;
+    this.frames.push({ t: this.now(), file, hash: createHash("sha1").update(bytes).digest("hex") });
+    this.writes.push(writeFile(join(this.options.dir, file), bytes));
   }
 
   /** Stop, close the browser, and hand back the frames. */
   async stop(): Promise<ReadonlyArray<Frame>> {
-    if (this.cdp !== null) {
-      await this.cdp.send("Page.stopScreencast").catch(() => undefined);
-      await this.cdp.detach().catch(() => undefined);
-    }
+    await this.cdp?.detach().catch(() => undefined);
     await Promise.all(this.writes);
     await this.browser.close();
     return this.frames;
   }
 
-  /** Live through `ms`. */
+  /** Let `ms` pass: frame by frame while recording, a real wait before. */
   async hold(ms: number): Promise<void> {
-    await sleep(ms);
+    if (!this.recording) return void (await sleep(ms));
+    for (let i = 0, n = Math.round(ms / FRAME_MS); i < n; i++) await this.step();
   }
 
-  /** Wait until a page condition holds (polled), at most `timeout` ms. */
-  async until(condition: string, timeout = 30_000): Promise<void> {
+  /** Wait until a page condition holds (polled in real time, before recording), at most `timeout` ms. */
+  async until(condition: string, timeout = 60_000): Promise<void> {
     const deadline = Date.now() + timeout;
     while (!(await this.page.evaluate(condition).catch(() => false))) {
       if (Date.now() > deadline) throw new Error(`timed out waiting for ${condition}`);
-      await sleep(50);
+      if (this.recording) await this.step();
+      else await sleep(50);
     }
   }
 
@@ -157,10 +221,10 @@ export class Capture {
     await this.page.evaluate(`window.__filmCursor.show(${x}, ${y})`);
   }
 
-  /** Glide the drawn cursor to a point over `ms` (eased), and wait for it. */
+  /** Glide the drawn cursor to a point over `ms` (eased). */
   async glide(x: number, y: number, ms: number): Promise<void> {
     await this.page.evaluate(`window.__filmCursor.move(${x}, ${y}, ${ms})`);
-    await sleep(ms);
+    await this.hold(ms);
   }
 
   /** A click ripple where the drawn cursor is. */
@@ -169,29 +233,44 @@ export class Capture {
   }
 
   /**
-   * A real mouse drag (the scene orbits), from `from` to `to` over `ms`,
-   * one move per frame, eased at both ends.
+   * A real mouse drag (the scene orbits) from `from` to `to` over `ms`: one
+   * move per frame, eased at both ends.
    */
   async drag(from: { x: number; y: number }, to: { x: number; y: number }, ms: number, button: "left" | "right" = "left"): Promise<void> {
     const mouse = this.page.mouse;
     await mouse.move(from.x, from.y);
     await mouse.down({ button });
-    const start = performance.now();
-    for (;;) {
-      const u = Math.min(1, (performance.now() - start) / ms);
+    const n = Math.max(1, Math.round(ms / FRAME_MS));
+    for (let i = 1; i <= n; i++) {
+      const u = i / n;
       const e = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
       await mouse.move(from.x + (to.x - from.x) * e, from.y + (to.y - from.y) * e);
-      if (u >= 1) break;
-      await sleep(1000 / FILM_FPS);
+      if (this.recording) await this.step();
+      else await sleep(FRAME_MS);
     }
     await mouse.up({ button });
   }
 }
 
 /**
- * The ffconcat list that plays `frames` as captured: each frame lasts until
- * the next was painted, the last until `endMs`, everything before `fromMs`
- * cut (the frame showing at `fromMs` starts the clip).
+ * What a clip's window holds: its frames and how many are byte-for-byte the
+ * frame before them (a still moment repeats honestly; a stalled capture
+ * would show up here as a high ratio).
+ */
+export const frameStats = (
+  frames: ReadonlyArray<Frame>,
+  fromMs: number,
+  endMs: number,
+): { readonly frames: number; readonly duplicates: number; readonly ratio: number } => {
+  const inside = frames.filter((f) => f.t >= fromMs - 0.5 && f.t < endMs - 0.5);
+  const duplicates = inside.reduce((n, f, i) => n + (i > 0 && f.hash !== undefined && f.hash === inside[i - 1]!.hash ? 1 : 0), 0);
+  return { frames: inside.length, duplicates, ratio: inside.length > 1 ? duplicates / (inside.length - 1) : 0 };
+};
+
+/**
+ * The ffconcat list that plays `frames` from `fromMs` to `endMs`: each frame
+ * lasts until the next one's moment, the last until `endMs`. Stepped frames
+ * are exactly a 60th apart, so at 60fps out each is shown once.
  */
 export const frameList = (frames: ReadonlyArray<Frame>, fromMs: number, endMs: number, dir: string): string => {
   if (frames.length === 0) throw new Error("no frames were captured");
@@ -215,7 +294,7 @@ export const frameList = (frames: ReadonlyArray<Frame>, fromMs: number, endMs: n
 export const clipArgs = (list: string, lengthMs: number, width: number, height: number, output: string): string[] => [
   "-y", "-hide_banner", "-loglevel", "error",
   "-f", "concat", "-safe", "0", "-i", list,
-  // A scene that stops painting stops sending frames: hold the last one to the full length.
+  // A clip a frame short of its length holds its last frame to the end.
   "-vf", `fps=${FILM_FPS},scale=${width}:${height}:flags=lanczos:out_range=tv,format=yuv420p,tpad=stop_mode=clone:stop_duration=${(lengthMs / 1000).toFixed(3)}`,
   "-color_range", "tv",
   "-t", (lengthMs / 1000).toFixed(3),

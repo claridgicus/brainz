@@ -8,7 +8,7 @@
  */
 import { spawn } from "node:child_process";
 import { createCanvas } from "@napi-rs/canvas";
-import { PINK } from "./captions.js";
+import { PINK, missingGlyphs } from "./captions.js";
 import { FILM_CANVAS, FILM_FPS, type Aspect } from "./storyboard.js";
 
 export interface Transcript {
@@ -19,6 +19,21 @@ export interface Transcript {
   /** The briefing's lines as they come back. */
   readonly output: ReadonlyArray<string>;
 }
+
+/**
+ * Characters a vault's text often carries that the terminal's Martian Mono
+ * (a Latin subset) can't draw, and what the terminal shows instead.
+ */
+export const TERMINAL_SUBSTITUTES: Readonly<Record<string, string>> = {
+  "→": "->", "←": "<-", "↔": "<->", "⇒": "=>", "≥": ">=", "≤": "<=", "≠": "!=", "×": "x",
+  "✓": "v", "✗": "x", "•": "*", "…": "...", "—": "-", "–": "-", "“": '"', "”": '"', "‘": "'", "’": "'",
+};
+
+/** A transcript with its text in characters the terminal can draw (`missingGlyphs` checks the rest). */
+export const terminalSafe = (transcript: Transcript): Transcript => {
+  const safe = (line: string) => [...line].map((c) => TERMINAL_SUBSTITUTES[c] ?? c).join("");
+  return { agent: safe(transcript.agent), command: safe(transcript.command), output: transcript.output.map(safe) };
+};
 
 /** The pace: a beat before typing, per-key, the wait for the answer, per line. */
 export const TERMINAL_PACE = { leadMs: 300, keyMs: 32, answerMs: 350, lineMs: 110, blinkMs: 530 } as const;
@@ -118,11 +133,18 @@ export const renderTerminal = (aspect: Aspect, transcript: Transcript, frame: Te
 /** Render the terminal shot, `ms` long, into an MP4 the cut reads. */
 export const terminalClip = async (
   aspect: Aspect,
-  transcript: Transcript,
+  raw: Transcript,
   ms: number,
   output: string,
   size: TerminalSize = fullFrame(aspect),
+  root?: string,
 ): Promise<void> => {
+  const transcript = terminalSafe(raw);
+  if (root !== undefined) {
+    const text = [transcript.agent, transcript.command, ...transcript.output].join("\n");
+    const unknown = missingGlyphs(root, `500 24px "Martian Mono"`, text);
+    if (unknown.length > 0) throw new Error(`the terminal can't draw: ${unknown.join(" ")} (add them to TERMINAL_SUBSTITUTES)`);
+  }
   const { width, height } = size;
   const ffmpeg = spawn(
     "ffmpeg",

@@ -28,7 +28,7 @@ import { boardShot, briefingShot, contextTranscript, seedCopy } from "./app-shot
 import { loadFilmFonts } from "./captions.js";
 import { splitLayout, splitArgs } from "./split.js";
 import { terminalClip, type Transcript } from "./terminal.js";
-import { Capture, clipArgs, frameList, type Frame } from "./capture.js";
+import { Capture, clipArgs, frameList, frameStats, type Frame } from "./capture.js";
 import { SPHERE_SHOTS, type ShotPlan } from "./shots.js";
 import { FILM_CANVAS, STORYBOARD, clipLength, type Aspect } from "./storyboard.js";
 
@@ -242,7 +242,7 @@ const mcpSplits = async (out: string): Promise<void> => {
     const length = lengthOf("mcp");
     const layout = splitLayout(aspectName);
     const terminal = join(out, `mcp-terminal.${aspectName}.mp4`);
-    await terminalClip(aspectName, transcript, length, terminal, layout.terminal);
+    await terminalClip(aspectName, transcript, length, terminal, layout.terminal, root);
     const clip = join(out, `mcp.${aspectName}.mp4`);
     execFileSync("ffmpeg", splitArgs(aspectName, sphere, terminal, length, clip), { stdio: ["ignore", "inherit", "inherit"] });
     say(`${clip}: terminal beside the sphere`);
@@ -260,7 +260,11 @@ const encodeTakes = (out: string): void => {
     writeFileSync(list, frameList(take.frames, take.from, take.from + take.length, dir));
     const clip = join(out, `${take.id}.${take.aspect}.mp4`);
     execFileSync("ffmpeg", clipArgs(list, take.length, take.width, take.height, clip), { stdio: ["ignore", "inherit", "inherit"] });
-    say(`${clip}: ${take.frames.length} frames over ${(take.length / 1000).toFixed(1)}s`);
+    const stats = frameStats(take.frames, take.from, take.from + take.length);
+    say(
+      `${clip}: ${stats.frames} captured frames for ${(take.length / 1000).toFixed(2)}s ` +
+        `(${(stats.frames / (take.length / 1000)).toFixed(1)}fps), ${stats.duplicates} repeat the frame before (${(stats.ratio * 100).toFixed(1)}%)`,
+    );
   }
 };
 

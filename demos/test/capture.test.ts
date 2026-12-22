@@ -81,3 +81,12 @@ describe("an empty window", () => {
     expect(() => frameList([{ t: 0, file: "f.jpg" }, { t: 10, file: "g.jpg" }], 20, 20, "/d")).toThrow(/no frame/);
   });
 });
+
+describe("frame stats", () => {
+  it("counts the window's frames and the ones that repeat the frame before", async () => {
+    const { frameStats } = await import("../src/film/capture.js");
+    const f = (i: number, hash: string) => ({ t: (i * 1000) / 60, file: `${i}.jpg`, hash });
+    const frames = [f(0, "a"), f(1, "b"), f(2, "b"), f(3, "c"), f(4, "c"), f(5, "c"), f(6, "d")];
+    expect(frameStats(frames, (1 * 1000) / 60, (6 * 1000) / 60)).toEqual({ frames: 5, duplicates: 3, ratio: 0.75 });
+  });
+});

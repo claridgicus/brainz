@@ -73,7 +73,7 @@ export const STORYBOARD: ReadonlyArray<Shot> = [
     length: 4000,
     camera: "Fly in outer → middle → core",
     screen: "Shells fade as the camera passes; domains at the core",
-    captions: [{ at: 300, text: "Tasks → decisions → domains" }],
+    captions: [{ at: 300, text: "Tasks. Decisions. Domains." }],
     out: { kind: "cut" },
   },
   {

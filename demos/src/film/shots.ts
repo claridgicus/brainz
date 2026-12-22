@@ -48,10 +48,14 @@ export type ShotScript = (capture: Capture, plan: ShotPlan, lengthMs: number) =>
 
 /** 1 · Black, then the sphere assembles (the entry intro) on today's vault. */
 const coldOpen: ShotScript = async (capture, plan, lengthMs) => {
+  // The clock is frozen from the first instant of the load, so the intro
+  // waits for the frame steps and plays at 60fps however long the data takes.
+  await capture.freezeNextLoad();
+  await capture.page.goto(`${plan.scene}`);
+  await capture.page.addStyleTag({ content: FILM_CSS });
   await capture.start();
-  await open(capture, plan, "");
-  // A big vault takes a while to load: the clip opens on a beat of black
-  // just before the data lands and the intro starts, not on the wait.
+  await capture.until(loaded);
+  // A beat of black, then the intro from its first frame.
   const from = Math.max(0, capture.now() - 250);
   await capture.hold(lengthMs + 300);
   return from;
@@ -128,13 +132,13 @@ const burndown: ShotScript = async (capture, plan, lengthMs) => {
   // The square has no width to spare: a gentler drift keeps the chart's edges in frame.
   const square = capture.page.viewportSize()!.width <= capture.page.viewportSize()!.height;
   const [a, b] = square ? ["scale(0.96)", "scale(1.01)"] : ["scale(1.04) translateX(1.5%)", "scale(1.12) translateX(-2.5%)"];
-  await capture.page.addStyleTag({
-    content: `@keyframes film-drift { from { transform: ${a}; } to { transform: ${b}; } }
-      [data-testid="bench-burndown"] section { animation: film-drift ${lengthMs + 600}ms cubic-bezier(.4,0,.2,1) both paused; }`,
-  });
   await capture.hold(400);
   await capture.start();
-  await capture.page.addStyleTag({ content: `[data-testid="bench-burndown"] section { animation-play-state: running; }` });
+  // Added once the clock is the film's, so the drift starts on frame 0.
+  await capture.page.addStyleTag({
+    content: `@keyframes film-drift { from { transform: ${a}; } to { transform: ${b}; } }
+      [data-testid="bench-burndown"] section { animation: film-drift ${lengthMs + 600}ms cubic-bezier(.4,0,.2,1) both; }`,
+  });
   const from = capture.now();
   await capture.hold(lengthMs + 300);
   return from;

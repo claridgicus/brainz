@@ -184,7 +184,7 @@ const run = async (flags: Flags): Promise<number> => {
         const transcript = flags.transcript === undefined
           ? PLACEHOLDER_TRANSCRIPT
           : (JSON.parse(await readFile(flags.transcript, "utf8")) as Transcript);
-        await terminalClip(aspect, transcript, clipLength(shot), clip);
+        await terminalClip(aspect, transcript, clipLength(shot), clip, undefined, root);
         clips.push(clip);
         continue;
       }
