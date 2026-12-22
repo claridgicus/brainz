@@ -1,6 +1,6 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "e36363b136a22cc8e2a2e9ff0b81abbab919b16f",
+  "mchangelog": "5883e83e8db3e470991cad3ffad7d0a36cd05fdb",
   "days": [
     {
       "date": "2026-12-22",
@@ -19,6 +19,12 @@
         }
       ],
       "fixed": [
+        {
+          "text": "Ask clients to sign in when they connect",
+          "pr": 59,
+          "breaking": true,
+          "sha": "5883e83e8db3e470991cad3ffad7d0a36cd05fdb"
+        },
         {
           "text": "Stop counting the OAuth consent page on page changes",
           "pr": 66,
