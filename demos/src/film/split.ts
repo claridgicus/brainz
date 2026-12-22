@@ -29,7 +29,26 @@ export const splitLayout = (aspect: Aspect): SplitLayout => {
 };
 
 /** How much the sphere is dimmed behind the terminal (ffmpeg `eq` brightness). */
-export const SPHERE_DIM = -0.12;
+export const SPHERE_DIM = -0.03;
+
+/**
+ * How far the sphere's part is zoomed in on the upper middle of its frame,
+ * where the click view holds the hub: the sphere fills its half instead of
+ * floating small in the dark.
+ */
+export const SPHERE_ZOOM = 1.3;
+
+/** The part of the full-frame sphere clip shown: its half's shape, zoomed, centred across and leaning to the top (the hub). */
+export const sphereCrop = (aspect: Aspect): string => {
+  const { width: fw, height: fh } = FILM_CANVAS[aspect];
+  const { width, height } = splitLayout(aspect).sphere;
+  const scale = Math.min(fw / width, fh / height) / SPHERE_ZOOM;
+  const cw = even(width * scale);
+  const ch = even(height * scale);
+  const x = even((fw - cw) / 2);
+  const y = even(Math.max(0, (fh - ch) * 0.25));
+  return `crop=${cw}:${ch}:${x}:${y}`;
+};
 
 /** Join the sphere clip (full frame, centre-cropped to its part) and the terminal clip. */
 export const splitArgs = (aspect: Aspect, sphere: string, terminal: string, lengthMs: number, output: string): string[] => {
@@ -41,7 +60,7 @@ export const splitArgs = (aspect: Aspect, sphere: string, terminal: string, leng
     "-i", sphere,
     "-i", terminal,
     "-filter_complex",
-    `[0:v]crop=${width}:${height},eq=brightness=${SPHERE_DIM}:saturation=0.85,setsar=1[s];[1:v]setsar=1[t];${order},fps=${FILM_FPS},format=yuv420p[v]`,
+    `[0:v]${sphereCrop(aspect)},scale=${width}:${height}:flags=lanczos,eq=brightness=${SPHERE_DIM},setsar=1[s];[1:v]setsar=1[t];${order},fps=${FILM_FPS},format=yuv420p[v]`,
     "-map", "[v]",
     "-t", (lengthMs / 1000).toFixed(3),
     "-c:v", "libx264", "-preset", "medium", "-crf", "12",

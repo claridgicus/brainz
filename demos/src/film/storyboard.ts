@@ -118,11 +118,12 @@ export const STORYBOARD: ReadonlyArray<Shot> = [
   },
   {
     id: "end-card",
-    length: 5000,
+    // Its last half second is part of the shot, still drifting: a cloned hold would be 30 identical frames.
+    length: 5500,
     camera: "Static",
     screen: "End card: the mark, the line, brainz.brownmatter.ai",
     captions: [],
-    out: { kind: "end", holdMs: 500 },
+    out: { kind: "end", holdMs: 0 },
   },
 ];
 

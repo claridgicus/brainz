@@ -68,6 +68,19 @@ const BONE = "#e9e6df";
 const DIM = "#8b8880";
 const GREEN = "#7fd18b";
 
+/** `text` cut to fit `width` (by `measure`), ending "..." when it was cut: ASCII, so the mono face draws it. */
+export const fitLine = (measure: (text: string) => number, text: string, width: number): string => {
+  if (measure(text) <= width) return text;
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (measure(`${text.slice(0, mid).trimEnd()}...`) <= width) lo = mid;
+    else hi = mid - 1;
+  }
+  return `${text.slice(0, lo).trimEnd()}...`;
+};
+
 /** A terminal frame's size: the whole cut, or the part of a split it fills. */
 export interface TerminalSize {
   readonly width: number;
@@ -103,7 +116,7 @@ export const renderTerminal = (aspect: Aspect, transcript: Transcript, frame: Te
   context.font = `500 ${type}px "Martian Mono"`;
   context.textBaseline = "top";
   context.fillStyle = DIM;
-  context.fillText(transcript.agent, panel.x + 110, panel.y + 12);
+  context.fillText(fitLine((t) => context.measureText(t).width, transcript.agent, panel.width - 134), panel.x + 110, panel.y + 12);
   const lineHeight = Math.round(type * 1.5);
   const left = panel.x + 32;
   let y = panel.y + 70;
@@ -119,14 +132,21 @@ export const renderTerminal = (aspect: Aspect, transcript: Transcript, frame: Te
   y += lineHeight * 1.4;
   const room = panel.y + panel.height - 24;
   const visible = Math.max(0, Math.floor((room - y) / lineHeight));
+  // Every line stays inside the panel: ellipsized to its inner width, and clipped to it besides.
+  const inner = panel.x + panel.width - 24 - left;
+  context.save();
+  context.beginPath();
+  context.rect(panel.x, panel.y, panel.width, panel.height);
+  context.clip();
   for (const line of frame.lines.slice(-visible)) {
     // A heading line (markdown "#") in pink caps; ids in bone; the rest dim.
     const heading = line.startsWith("#");
     context.fillStyle = heading ? PINK : line.startsWith("-") ? BONE : DIM;
-    context.fillText(heading ? line.replace(/^#+\s*/, "").toUpperCase() : line, left, y);
+    const text = heading ? line.replace(/^#+\s*/, "").toUpperCase() : line;
+    context.fillText(fitLine((t) => context.measureText(t).width, text, inner), left, y);
     y += lineHeight;
   }
-  // Long lines are cut at the panel's edge rather than wrapped: a briefing is skimmed, not read.
+  context.restore();
   return Buffer.from(context.getImageData(0, 0, width, height).data.buffer);
 };
 

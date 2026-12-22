@@ -70,7 +70,9 @@ describe("the MCP split", () => {
   it("crops the sphere to its part and stacks the terminal first", async () => {
     const { splitArgs } = await import("../src/film/split.js");
     const graph = splitArgs("wide", "s.mp4", "t.mp4", 6400, "o.mp4").find((a) => a.includes("hstack"))!;
-    expect(graph).toContain("crop=1152:1080");
+    // The wide sphere half (1152×1080) is a 1.3× zoom: an 886×830 crop, centred across, leaning up.
+    expect(graph).toContain("crop=886:830:518:62");
+    expect(graph).toContain("scale=1152:1080");
     expect(graph).toContain("[t][s]hstack");
   });
 });
@@ -88,5 +90,16 @@ describe("frame stats", () => {
     const f = (i: number, hash: string) => ({ t: (i * 1000) / 60, file: `${i}.jpg`, hash });
     const frames = [f(0, "a"), f(1, "b"), f(2, "b"), f(3, "c"), f(4, "c"), f(5, "c"), f(6, "d")];
     expect(frameStats(frames, (1 * 1000) / 60, (6 * 1000) / 60)).toEqual({ frames: 5, duplicates: 3, ratio: 0.75 });
+  });
+});
+
+describe("terminal lines", () => {
+  it("fit the panel: whole when they do, ellipsized in ASCII when they don't", async () => {
+    const { fitLine } = await import("../src/film/terminal.js");
+    const measure = (t: string) => t.length * 10;
+    expect(fitLine(measure, "short", 100)).toBe("short");
+    const cut = fitLine(measure, "GRAPH-RUN ORCHESTRATION AND MORE", 150);
+    expect(cut.endsWith("...")).toBe(true);
+    expect(measure(cut)).toBeLessThanOrEqual(150);
   });
 });

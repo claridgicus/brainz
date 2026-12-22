@@ -31,7 +31,7 @@ import { dirname, join } from "node:path";
 import { root } from "../stack.js";
 import { loadFilmFonts, renderCaption } from "./captions.js";
 import { cutArgs, moovFirst, posterArgs, probeProblems, type Probe } from "./cut.js";
-import { renderEndCard } from "./end-card.js";
+import { endCardClip } from "./end-card.js";
 import { renderSlate } from "./slate.js";
 import { actorsOf, densestWindow, hubCandidates, takeSnapshot, vaultReader, type Snapshot } from "./snapshot.js";
 import { terminalClip, type Transcript } from "./terminal.js";
@@ -170,10 +170,8 @@ const run = async (flags: Flags): Promise<number> => {
         let clip = join(flags.clips!, `${shot.id}.${aspect}.mp4`);
         // The end card is drawn, not recorded: render it unless a clip stands in.
         if (!existsSync(clip) && shot.id === "end-card") {
-          const png = join(work, `end-card.${aspect}.png`);
-          await writeFile(png, await renderEndCard(aspect));
           clip = join(work, `cut-end-card.${aspect}.mp4`);
-          stillClip(png, clipLength(shot), clip);
+          await endCardClip(aspect, clipLength(shot), clip);
         }
         if (!existsSync(clip)) throw new Error(`no clip for ${shot.id} (${aspect}): ${clip}`);
         clips.push(clip);
@@ -189,9 +187,7 @@ const run = async (flags: Flags): Promise<number> => {
         continue;
       }
       if (shot.id === "end-card") {
-        const png = join(work, `end-card.${aspect}.png`);
-        await writeFile(png, await renderEndCard(aspect));
-        stillClip(png, clipLength(shot), clip);
+        await endCardClip(aspect, clipLength(shot), clip);
         clips.push(clip);
         continue;
       }
