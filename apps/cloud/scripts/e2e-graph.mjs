@@ -868,6 +868,17 @@ try {
 				const p = pos.get(id); const c = p && discs.get(p.cid); if (!c || Math.hypot(p.x, p.y) <= 80) continue;
 				out.push({ end: key + '>' + id, cid: p.cid, centre: Math.hypot(x - c.x, y - c.y) < 40, own: Math.hypot(x - c.x - p.x, y - c.y - p.y) < 40 }); } }
 		return out; })()`);
+	await selectAcross();
+	const atCentre = (await edgeEnds()).filter((e) => e.centre && !e.own);
+	const viewBefore = (await stats()).expanded;
+	// Only those clusters' replies: any other could open a cluster on screen and re-route everything.
+	await page.evaluate(`window.__release(${JSON.stringify([...new Set(atCentre.map((e) => e.cid))])})`);
+	await sleep(1000);
+	await until(calm, (v) => v === true);
+	const endsNow = new Map((await edgeEnds()).map((e) => [e.end, e]));
+	const atOwn = atCentre.filter((e) => endsNow.get(e.end)?.own);
+	step("edges to off-screen neighbours move from their cluster's centre to the concepts once its layout lands", atCentre.length > 0 && atOwn.length === atCentre.length, JSON.stringify({ atCentre: atCentre.length, thenAtConcept: atOwn.length, sameClustersOpen: (await stats()).expanded === viewBefore }));
+
 	// Close the selection: the neighbours are gone when their layouts land. One late re-route (the map reads as
 	// unsettled until it has run), after which no edge ends at a centre in place of its concept.
 	await selectAcross();

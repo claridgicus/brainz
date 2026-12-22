@@ -1905,6 +1905,8 @@
 						// re-bundled every edge, and dropped the bundle still in flight).
 						if (urgent || targetedCluster(r.cid) || mountedIn(r.cid)) {
 							posVersion++;
+							// Its edges were routed to the centre: route them again.
+							bundleDirty = true;
 							pass = true;
 							if (centerHold !== null && index.clusterOf.get(centerHold) === r.cid) centreOn(centerHold);
 						} else movedLater();
