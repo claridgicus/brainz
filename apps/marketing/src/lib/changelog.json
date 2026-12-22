@@ -1,6 +1,6 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "8d3d3d20a512b7d030bb5cc30bd71267103b2f73",
+  "mchangelog": "d40b284bb4a6c41ef84d665555bd958230a48421",
   "days": [
     {
       "date": "2026-12-22",
@@ -152,7 +152,14 @@
           "sha": "8f982ddfc9be219d19359a7af71c48444b415afe"
         }
       ],
-      "improved": [],
+      "improved": [
+        {
+          "text": "Fewer stalls on a far jump right after a 5k load",
+          "pr": 51,
+          "breaking": false,
+          "sha": "d40b284bb4a6c41ef84d665555bd958230a48421"
+        }
+      ],
       "changed": [
         {
           "text": "Upgrade to SvelteKit 3, vite 8 and TypeScript 6",
