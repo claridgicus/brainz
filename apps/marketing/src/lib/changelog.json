@@ -1,6 +1,6 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "1bc28f51dddfd111732b1137a72348258418deb5",
+  "mchangelog": "17d47eb878bac958f191016b358b2919c730b441",
   "days": [
     {
       "date": "2026-12-22",
@@ -13,6 +13,12 @@
         }
       ],
       "fixed": [
+        {
+          "text": "Date git vault task history from commits only",
+          "pr": 60,
+          "breaking": false,
+          "sha": "17d47eb878bac958f191016b358b2919c730b441"
+        },
         {
           "text": "Record who moved a task on every write",
           "pr": 55,
