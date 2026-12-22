@@ -41,7 +41,7 @@ import { blobSha } from "./git/fs-objects.js";
 import { parseIndex, statFields } from "./git/index-file.js";
 import { GitRepo, damagedGitError, enclosingRepo, ignoredPaths, initRepo, inspectGitDir } from "./git/repo.js";
 import { openMetaDb, stateSet } from "./meta-db.js";
-import { Vault, isNodePath } from "./vault.js";
+import { Vault, fileBirth, isNodePath } from "./vault.js";
 
 export interface MigrateOptions {
   /** Give a vault that sits inside another repository its own repository. */
@@ -202,12 +202,17 @@ export async function migrateVault(dir: string, opts: MigrateOptions = {}): Prom
   let rawHistory = "";
   const titles = new Map<string, string>();
   const paths = new Map<string, string>();
+  // Task notes without `createdAt` are dated by their file's birth time in a
+  // folder vault. Commits don't keep that, so the import commit records it.
+  const births = new Map<string, string>();
   try {
     events = sortTaskEvents(legacy.taskEvents()).filter((e) => !Number.isNaN(Date.parse(e.at)));
     rawHistory = fs.existsSync(path.join(abs, HISTORY_FILE)) ? fs.readFileSync(path.join(abs, HISTORY_FILE), "utf8") : "";
     for (const m of legacy.listConcepts()) {
       titles.set(m.id, m.title);
       paths.set(m.id, path.relative(legacy.dir, m.filePath).split(path.sep).join("/"));
+      const born = m.type === "task" && !m.createdAt ? fileBirth(m.filePath) : undefined;
+      if (born !== undefined) births.set(m.id, born);
     }
   } finally {
     legacy.close();
@@ -321,6 +326,11 @@ export async function migrateVault(dir: string, opts: MigrateOptions = {}): Prom
           return true;
         }
       });
+    // Only for notes the import carries (never the id of an ignored one).
+    const birthLines = [...births]
+      .filter(([id]) => files.has(paths.get(id)!))
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([task, at]) => JSON.stringify({ at, task, kind: "created", backfilled: true }));
     const message = formatCommitMessage(
       "Import the vault into git",
       [...brainzTrailers({ actor: "brainz migrate", op: "edit", nodes: [] }), ["Brainz-Import", "legacy"]],
@@ -330,6 +340,9 @@ export async function migrateVault(dir: string, opts: MigrateOptions = {}): Prom
           : "Notes imported as they were.",
         ...(unreplayed.length > 0
           ? [`Lines of history/task-events.jsonl not replayed (kept verbatim):\n${unreplayed.map((l) => `> ${l}`).join("\n")}`]
+          : []),
+        ...(birthLines.length > 0
+          ? [`Task notes without createdAt, dated by their files:\n${birthLines.join("\n")}`]
           : []),
       ].join("\n\n"),
     );

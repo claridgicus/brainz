@@ -285,6 +285,12 @@ const IMPORT_TRAILER = "Brainz-Import";
 const HISTORY_TRAILER = "Brainz-History";
 /** Most attempts a write makes when other writers keep moving the branch. */
 const COMMIT_ATTEMPTS = 24;
+/**
+ * The rules a git vault's task history is derived by. Change it whenever the
+ * same commits would derive different events: an index built under another
+ * value is rebuilt from history, so every clone agrees.
+ */
+const HISTORY_RULES = "2";
 
 /** The vault's own config file (committed in a git-backed vault). */
 const CONFIG_FILE = "brainz.config.json";
@@ -1448,16 +1454,15 @@ export class Vault {
     return { meta: this.#datedMeta(meta), edges, snap: taskSnapshot(meta, edges) };
   }
 
-  /** Task meta with `createdAt` filled from the note's file birth time when the frontmatter lacks it. */
+  /**
+   * Task meta with `createdAt` filled from the note's file birth time when the
+   * frontmatter lacks it. Folder vaults only: a git vault's history comes from
+   * its commits alone, and the files of a fresh clone are born at the clone.
+   */
   #datedMeta(m: ConceptMeta): ConceptMeta {
-    if (m.type !== "task" || m.createdAt) return m;
-    try {
-      const st = fs.statSync(m.filePath);
-      const born = st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs;
-      return { ...m, createdAt: new Date(born).toISOString() };
-    } catch {
-      return m;
-    }
+    if (this.#git || m.type !== "task" || m.createdAt) return m;
+    const born = fileBirth(m.filePath);
+    return born === undefined ? m : { ...m, createdAt: born };
   }
 
   #recordTaskDiff(
@@ -1540,7 +1545,8 @@ export class Vault {
 
   /**
    * Burndown metrics for a scope (SPEC.md "Burndown"). A task note with no
-   * `createdAt` frontmatter is dated by its file's birth time for backfill.
+   * `createdAt` frontmatter is dated by its file's birth time for backfill
+   * (in a git vault, by the commits that made it).
    */
   burndown(opts: BurndownOptions = {}, now: Date = new Date()): BurndownResult {
     const concepts = this.listConcepts().map((m) => this.#datedMeta(m));
@@ -2807,13 +2813,17 @@ export class Vault {
     const g = this.#git!;
     const objects = g.repo.objects;
     // The index holds absolute paths: built for another location (the vault
-    // was moved, copied or cloned with its .brainz/), it is rebuilt from history.
-    if (this.#gitStateGet("vault_root") !== this.dir) {
+    // was moved, copied or cloned with its .brainz/), it is rebuilt from
+    // history. So is one whose history was derived by older rules.
+    const current = (): boolean =>
+      this.#gitStateGet("vault_root") === this.dir && this.#gitStateGet("history_rules") === HISTORY_RULES;
+    if (!current()) {
       this.#db
         .transaction(() => {
-          if (this.#gitStateGet("vault_root") === this.dir) return;
+          if (current()) return;
           this.#clearGitIndex();
           this.#gitStateSet("vault_root", this.dir);
+          this.#gitStateSet("history_rules", HISTORY_RULES);
         })
         .immediate();
     }
@@ -2930,7 +2940,7 @@ export class Vault {
       kind === "history"
         ? historyEvents(commit.message)
         : kind === "import"
-          ? this.#importEvents(ids, after)
+          ? this.#importEvents(ids, after, importedBirths(commit.message), at)
           : this.#deriveEvents(ids, before, after, at, {
               by: trailers.find(([k]) => k === "Brainz-Actor")?.[1],
               note: trailers.find(([k]) => k === "Brainz-Note")?.[1],
@@ -3083,13 +3093,23 @@ export class Vault {
     });
   }
 
-  /** `brainz migrate`'s import commit: each task's history from its fields, recorded hidden (backfill). */
-  #importEvents(ids: string[], after: Map<string, NodeState | null>): DerivedEvent[] {
+  /**
+   * `brainz migrate`'s import commit: each task's history from its fields,
+   * recorded hidden (backfill). A task note without `createdAt` is dated by the
+   * birth time the commit's message carries for it, else by the commit (`at`).
+   */
+  #importEvents(
+    ids: string[],
+    after: Map<string, NodeState | null>,
+    births: Map<string, string>,
+    at: string,
+  ): DerivedEvent[] {
     const out: DerivedEvent[] = [];
     for (const id of ids) {
       const a = after.get(id);
       if (!a || a.meta.type !== "task") continue;
-      for (const e of missingTaskHistory(this.#datedMeta(a.meta), a.edges, this.#loggedTaskEvents(id))) {
+      const meta = a.meta.createdAt ? a.meta : { ...a.meta, createdAt: births.get(id) ?? at };
+      for (const e of missingTaskHistory(meta, a.edges, this.#loggedTaskEvents(id))) {
         out.push({ event: e, hidden: true });
       }
     }
@@ -4088,6 +4108,28 @@ export class MergeConflictError extends Error {
 /** A task body ready for an appended section: trailing blank lines collapsed to one newline. */
 function outcomeBase(body: string): string {
   return body.endsWith("\n") ? body.replace(/\n+$/, "\n") : `${body}\n`;
+}
+
+/** When a file was created on this disk (its mtime where the filesystem doesn't say), ISO. */
+export function fileBirth(filePath: string): string | undefined {
+  try {
+    const st = fs.statSync(filePath);
+    return new Date(st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs).toISOString();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The creation dates `brainz migrate`'s import commit carries for task notes
+ * without `createdAt`: one backfilled `created` event per line of its body.
+ */
+function importedBirths(message: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const { event: e } of historyEvents(message)) {
+    if (e.kind === "created" && !Number.isNaN(Date.parse(e.at))) out.set(e.task, e.at);
+  }
+  return out;
 }
 
 /** The legacy task events a replayed history commit carries (one JSON object per line of its body). */
