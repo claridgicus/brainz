@@ -1,10 +1,16 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "d40b284bb4a6c41ef84d665555bd958230a48421",
+  "mchangelog": "aabd1b326c43b5ef678b6b8a9dda5f371e735781",
   "days": [
     {
       "date": "2026-12-22",
       "added": [
+        {
+          "text": "Serve the MCP Registry auth record",
+          "pr": 72,
+          "breaking": false,
+          "sha": "aabd1b326c43b5ef678b6b8a9dda5f371e735781"
+        },
         {
           "text": "Rotate service keys and close their races",
           "pr": 64,
