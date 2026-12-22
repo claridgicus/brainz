@@ -2840,7 +2840,14 @@ export class Vault {
         continue;
       }
       chain.reverse();
-      for (const { sha, commit } of chain) {
+      // Commits before `brainz migrate`'s import (a repository that was in git
+      // without a task log) are backfill: burndown counts their events, the
+      // feed hides them, so a read from the start begins after the migration.
+      let importAt = -1;
+      chain.forEach(({ commit }, i) => {
+        if (parseTrailers(commit.message).some(([k]) => k === IMPORT_TRAILER)) importAt = i;
+      });
+      for (const [i, { sha, commit }] of chain.entries()) {
         const parent = commit.parents[0] ?? null;
         const changes = await diffTrees(objects, await this.#treeOf(parent), commit.tree);
         const files = changes
@@ -2851,7 +2858,7 @@ export class Vault {
           .transaction(() => {
             if (this.#gitStateGet("indexed_commit") !== parent) return false;
             if (parent === null) this.#clearGitIndex();
-            this.#applyCommit(sha, commit, files, pending);
+            this.#applyCommit(sha, commit, files, pending, i < importAt);
             this.#gitStateSet("indexed_commit", sha);
             return true;
           })
@@ -2871,6 +2878,7 @@ export class Vault {
     commit: Commit,
     files: { path: string; oldSha: string | null; newSha: string | null; text: string | null }[],
     pending: PendingEmbedding[],
+    preImport = false,
   ): void {
     const at = new Date(commit.committer.timestamp * 1000).toISOString();
     const trailers = parseTrailers(commit.message);
@@ -2926,7 +2934,8 @@ export class Vault {
       `INSERT INTO git_event (pos, n, at, task, kind, by, scope, points, backfilled, hidden, data)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
-    events.forEach(({ event: e, hidden }, n) => {
+    events.forEach(({ event: e, hidden: derivedHidden }, n) => {
+      const hidden = derivedHidden || preImport;
       const data: Record<string, unknown> = {};
       if (e.fields !== undefined) data.fields = e.fields;
       if (e.concept !== undefined) data.concept = e.concept;

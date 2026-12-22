@@ -559,6 +559,44 @@ describe("review regressions", () => {
     expect(git(dir, "log", "--format=%s", "--grep=Import the vault")).toBe("Import the vault into git");
   });
 
+  it("migrating a repository with history but no task log starts the feed empty; burndown keeps the history", async () => {
+    if (!hasGit) return;
+    const dir = tmp();
+    git(dir, "init", "-q", "-b", "main");
+    writeFileSync(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "t", embedding: { provider: "none" } }));
+    mkdirSync(path.join(dir, "concepts"));
+    const note = (status: string, extra = "") =>
+      writeFileSync(path.join(dir, "concepts", "t1.md"), `---\nid: t1\ntitle: T1\ntype: task\ntask_status: ${status}\n${extra}---\n\nx\n`);
+    note("open");
+    git(dir, "add", ".");
+    git(dir, "commit", "-q", "-m", "add t1");
+    note("taken", "taken_by: w\ntaken_at: 2026-12-01T00:00:00.000Z\n");
+    git(dir, "commit", "-q", "-am", "take t1");
+    note("done", "taken_by: w\ntaken_at: 2026-12-01T00:00:00.000Z\ndone_at: 2026-12-02T00:00:00.000Z\n");
+    git(dir, "commit", "-q", "-am", "finish t1");
+
+    const r = await migrateVault(dir);
+    expect(r.status).toBe("migrated");
+    expect(r.historyCommits).toBe(0);
+    const vault = await open(dir);
+    // The repository's earlier commits are backfill: burndown counts them...
+    expect(vault.taskEvents().filter((e) => e.task === "t1").map((e) => e.kind)).toEqual(
+      expect.arrayContaining(["created", "done"]),
+    );
+    // ...but a feed read from the start begins after the migration.
+    const start = await vault.taskFeed({});
+    expect(start.events).toEqual([]);
+    await vault.upsertConcept({ id: "t2", title: "T2", body: "Follows [[t1]].", type: "task", taskStatus: "open" });
+    const next = await vault.taskFeed({});
+    expect(next.events.map((e) => [e.task, e.kind])).toEqual([["t2", "created"]]);
+
+    // A rebuilt index (from the root of the branch's history) agrees.
+    vault.close();
+    rmSync(path.join(dir, ".brainz", "index.db"), { force: true });
+    const rebuilt = await open(dir);
+    expect((await rebuilt.taskFeed({})).events.map((e) => [e.task, e.kind])).toEqual([["t2", "created"]]);
+  });
+
   it("refuses a detached HEAD", async () => {
     if (!hasGit) return;
     const dir = tmp();
