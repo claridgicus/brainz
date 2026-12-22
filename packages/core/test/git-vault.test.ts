@@ -198,6 +198,43 @@ describe("brainz migrate", () => {
     expect(existsSync(path.join(dir, ".git", "HEAD"))).toBe(false);
   });
 
+  it("refuses a .git holding a lone HEAD or config instead of adopting it", async () => {
+    for (const [file, text] of [
+      ["HEAD", `${"1".repeat(40)}\n`],
+      ["config", "[core]\n\tbare = true\n"],
+    ] as const) {
+      const dir = tmp();
+      folderVault(dir);
+      mkdirSync(path.join(dir, ".git", "hooks"), { recursive: true });
+      writeFileSync(path.join(dir, ".git", file), text);
+      expect(inspectGitDir(dir)).toMatchObject({ state: "damaged" });
+      const before = snapshot(dir);
+      await expect(migrateVault(dir)).rejects.toThrow(new RegExp(`damaged git repository: it holds ${file}`));
+      expect(snapshot(dir)).toEqual(before);
+    }
+  });
+
+  it("opens a git-store vault whose .git is only stray with the no-repository error", async () => {
+    const dir = tmp();
+    mkdirSync(path.join(dir, ".git", "info"), { recursive: true });
+    mkdirSync(path.join(dir, "concepts"), { recursive: true });
+    writeFileSync(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "v", store: "git", embedding: { provider: "none" } }));
+    await expect(Vault.open(dir)).rejects.toThrow(/has no git repository/);
+  });
+
+  it("sees a linked worktree (a .git file plus commondir) as a repository", () => {
+    if (!hasGit) return;
+    const main = tmp();
+    git(main, "init", "-q", "-b", "main");
+    git(main, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "c");
+    const wt = path.join(tmp(), "wt");
+    git(main, "worktree", "add", "-q", wt);
+    const s = inspectGitDir(wt);
+    expect(s.state).toBe("repo");
+    if (s.state === "repo") expect(realpathSync(s.dirs.commonDir)).toBe(realpathSync(path.join(main, ".git")));
+    expect(enclosingRepo(path.join(wt, "vault"))).toBe(realpathSync(wt));
+  });
+
   it("refuses a .git file that points to a missing git dir", async () => {
     const dir = tmp();
     folderVault(dir);

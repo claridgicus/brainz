@@ -35,8 +35,8 @@ export function isGitDir({ gitDir, commonDir }: GitDirs): boolean {
       const text = fs.readFileSync(head, "utf8");
       if (!/^ref:\s*refs\//.test(text) && !/^[0-9a-fA-F]{40}/.test(text)) return false;
     }
-    const objects = process.env.GIT_OBJECT_DIRECTORY || path.join(commonDir, "objects");
-    return fs.statSync(objects).isDirectory() && fs.existsSync(path.join(commonDir, "refs"));
+    // objects/ itself, not $GIT_OBJECT_DIRECTORY: FsObjectStore reads only it.
+    return fs.statSync(path.join(commonDir, "objects")).isDirectory() && fs.existsSync(path.join(commonDir, "refs"));
   } catch {
     return false;
   }
@@ -45,12 +45,14 @@ export function isGitDir({ gitDir, commonDir }: GitDirs): boolean {
 /**
  * What `root/.git` is:
  * - `absent`: no `.git` at all;
- * - `stray`: a `.git` directory git does not treat as a repository and that
- *   holds no repository data (no objects/, refs/ or packed-refs), e.g. one
- *   holding only `info/`. Git's discovery walks past it, and so does brainz;
+ * - `stray`: a `.git` directory git does not treat as a repository that is
+ *   empty or holds only `info/`, `hooks/` and `description` (what tools leave
+ *   behind). Git's discovery walks past it, and so does brainz; migrate
+ *   completes one in the vault root;
  * - `repo`: a repository git recognises ({@link isGitDir});
- * - `damaged`: anything else (repository data without a valid HEAD, a gitfile
- *   that names no git dir). Not a repository, but not safe to ignore or to
+ * - `damaged`: anything else (repository data such as objects/, refs/,
+ *   HEAD, config or index without a whole repository; a gitfile that names no
+ *   git dir). Not a repository, but not safe to ignore or to
  *   `git init` over either: callers refuse it, naming `reason`.
  */
 export type GitDirState =
@@ -58,6 +60,9 @@ export type GitDirState =
   | { state: "stray" }
   | { state: "repo"; dirs: GitDirs }
   | { state: "damaged"; dotGit: string; reason: string };
+
+/** What a `.git` may hold and still be stray: nothing a repository's state lives in. */
+const STRAY_ENTRIES = new Set(["info", "hooks", "description"]);
 
 export function inspectGitDir(root: string): GitDirState {
   const dotGit = path.join(root, ".git");
@@ -84,16 +89,12 @@ export function inspectGitDir(root: string): GitDirState {
   }
   const dirs = { gitDir, commonDir };
   if (isGitDir(dirs)) return { state: "repo", dirs };
-  const data = ["objects", "refs", "packed-refs"].filter((d) => fs.existsSync(path.join(commonDir, d)));
-  if (gitDir === dotGit && data.length === 0) return { state: "stray" };
-  return {
-    state: "damaged",
-    dotGit,
-    reason:
-      data.length > 0
-        ? `it holds repository data (${data.join(", ")}) but no valid HEAD, objects/ and refs/`
-        : `its git dir ${gitDir} has no valid HEAD, objects/ and refs/`,
-  };
+  if (gitDir === dotGit) {
+    const data = fs.readdirSync(dotGit).filter((e) => !STRAY_ENTRIES.has(e)).sort();
+    if (data.length === 0) return { state: "stray" };
+    return { state: "damaged", dotGit, reason: `it holds ${data.join(", ")} but is not a whole repository (a valid HEAD, objects/ and refs/)` };
+  }
+  return { state: "damaged", dotGit, reason: `its git dir ${gitDir} has no valid HEAD, objects/ and refs/` };
 }
 
 /** The error that refuses a damaged `.git` ({@link inspectGitDir}). */
