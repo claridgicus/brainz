@@ -51,7 +51,8 @@ export const sphereCrop = (aspect: Aspect): string => {
   const ch = even(height * scale);
   // Wide: the take's orbit leaves the hub right of centre, so the crop hugs the right edge (the vault stays in).
   const x = aspect === "wide" ? fw - cw : even((fw - cw) / 2);
-  const y = even(Math.max(0, (fh - ch) * 0.25));
+  // Wide: from the top edge, so the counters panel in the corner stays whole.
+  const y = aspect === "wide" ? 0 : even(Math.max(0, (fh - ch) * 0.25));
   return `crop=${cw}:${ch}:${x}:${y}`;
 };
 

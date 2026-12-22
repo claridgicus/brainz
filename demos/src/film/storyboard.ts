@@ -105,7 +105,7 @@ export const STORYBOARD: ReadonlyArray<Shot> = [
     length: 2600,
     camera: "Slow pan along the line",
     screen: "The iteration's burndown",
-    captions: [{ at: 150, text: "155 of 265 tasks done" }],
+    captions: [{ at: 150, text: "Scope grows. Work ships." }],
     out: { kind: "dissolve", ms: 300 },
   },
   {

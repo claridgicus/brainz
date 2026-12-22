@@ -70,8 +70,8 @@ describe("the MCP split", () => {
   it("crops the sphere to its part and stacks the terminal first", async () => {
     const { splitArgs } = await import("../src/film/split.js");
     const graph = splitArgs("wide", "s.mp4", "t.mp4", 6400, "o.mp4").find((a) => a.includes("hstack"))!;
-    // The wide sphere half (1152×1080) is a 1.12× zoom: a 1028×964 crop at the right edge, leaning up.
-    expect(graph).toContain("crop=1028:964:892:30");
+    // The wide sphere half (1152×1080) is a 1.12× zoom: a 1028×964 crop in the top-right corner (the counters stay whole).
+    expect(graph).toContain("crop=1028:964:892:0");
     expect(graph).toContain("scale=1152:1080");
     expect(graph).toContain("[t][s]hstack");
   });

@@ -127,7 +127,11 @@ export const boardShot = async (capture: Capture, origin: string, plan: AppPlan,
   await openBoard(capture, origin, plan);
   // Bring a live lane into the middle of the view first: pushing toward a
   // badge below the fold slides the whole board out of frame.
-  const live = capture.page.locator(".lane-badge").first();
+  // A live claim's pill on a task card (not a column header or a stale claim), else any card's pill.
+  const liveSelector = '.task-card .lane-badge[data-live="true"]';
+  const live = (await capture.page.locator(liveSelector).count()) > 0
+    ? capture.page.locator(liveSelector).first()
+    : capture.page.locator(".task-card .lane-badge").first();
   await live.evaluate((el) => el.scrollIntoView({ block: "center", inline: "center" })).catch(() => undefined);
   await capture.hold(300);
   const badge = await live.boundingBox().catch(() => null);
@@ -135,7 +139,8 @@ export const boardShot = async (capture: Capture, origin: string, plan: AppPlan,
   await capture.start();
   await capture.hold(150);
   const from = capture.now();
-  await push(capture, badge ? badge.x + badge.width / 2 : size.width / 2, badge ? badge.y : size.height / 3, lengthMs, 1.18);
+  // The push's fixed point is the badge's centre: it stays put and grows while the board closes in round it.
+  await push(capture, badge ? badge.x + badge.width / 2 : size.width / 2, badge ? badge.y + badge.height / 2 : size.height / 3, lengthMs, 1.35);
   await capture.hold(lengthMs + 300);
   return from;
 };
