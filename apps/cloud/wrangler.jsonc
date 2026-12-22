@@ -75,8 +75,9 @@
     "SUPPORT_VAULT_ID": "969ff944-48cb-4721-813b-48f65ab6e7d8"
   },
   // Daily housekeeping (src/lib/server/scheduled.ts): purges expired/revoked
-  // OAuth codes, tokens and grants and idle DCR clients. The `scheduled`
-  // handler is attached by scripts/patch-worker.mjs.
+  // OAuth codes, tokens and grants, idle DCR clients, old raw support mail and
+  // service-key audit rows past 90 days. The `scheduled` handler is attached
+  // by scripts/patch-worker.mjs.
   "triggers": { "crons": ["23 4 * * *"] },
   // Support inbox (SPEC-CLOUD "Support inbox"): Email Routing delivers
   // support@brownmatter.ai to this Worker's `email` handler (attached by

@@ -210,7 +210,7 @@
 		{:else if audit === null}
 			<p class="muted"><span class="spinner"></span> Loading…</p>
 		{:else if audit.length === 0}
-			<p class="muted">No calls yet.</p>
+			<p class="muted">No calls in the last 90 days.</p>
 		{:else}
 			<ul class="events">
 				{#each audit as e (e.id)}
@@ -222,7 +222,7 @@
 					</li>
 				{/each}
 			</ul>
-			<p class="muted note">The last 100 calls.</p>
+			<p class="muted note">The last 100 calls, up to 90 days back.</p>
 		{/if}
 	</Modal>
 {/if}

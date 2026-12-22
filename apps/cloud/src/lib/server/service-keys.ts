@@ -26,7 +26,9 @@
  *   per-key rate limit (insert-then-count, so concurrent calls can't overshoot).
  *   Calls refused with a 429 (`rate_limited`) don't count, so a client that
  *   keeps retrying is let back in once its allowed calls leave the window.
+ *   The daily cron deletes rows older than SERVICE_KEY_EVENT_RETENTION_DAYS.
  */
+import type { D1Database } from "@cloudflare/workers-types";
 import type { RequestEvent } from "@sveltejs/kit";
 import { serviceKeyScopeSchema, type ServiceKeyScope } from "@brainz/contracts";
 import { and, count, eq, gt, isNotNull, isNull, ne } from "drizzle-orm";
@@ -50,6 +52,9 @@ export const DEFAULT_SERVICE_MAX_VAULTS_PER_USER = 500;
 export const DEFAULT_SERVICE_VAULT_CREATE_RATE_LIMIT = 60;
 /** Default authenticated calls per service key per rolling hour (SERVICE_KEY_RATE_LIMIT). */
 export const DEFAULT_SERVICE_KEY_RATE_LIMIT = 600;
+
+/** Days an audit row is kept (James, 2026-12-22). `/privacy` and the Activity view state this number. */
+export const SERVICE_KEY_EVENT_RETENTION_DAYS = 90;
 
 /** Generate a plaintext service key: bzs_<32 base62 chars>. */
 export function generateServiceKey(): string {
@@ -258,6 +263,22 @@ export function serviceRoute(
       throw err;
     }
   });
+}
+
+/**
+ * Daily retention (scheduled.ts): delete audit rows older than
+ * SERVICE_KEY_EVENT_RETENTION_DAYS, for active and revoked keys alike. Going
+ * through the key ids lets the (service_key_id, created_at) index find the old
+ * rows, so a run never scans the whole log.
+ */
+export async function purgeServiceKeyEvents(db: D1Database, now: Date): Promise<void> {
+  await db
+    .prepare(
+      `DELETE FROM service_key_event
+        WHERE service_key_id IN (SELECT id FROM service_key) AND created_at < ?`,
+    )
+    .bind(now.getTime() - SERVICE_KEY_EVENT_RETENTION_DAYS * 24 * 60 * 60 * 1000)
+    .run();
 }
 
 type VaultRow = typeof schema.vault.$inferSelect;
