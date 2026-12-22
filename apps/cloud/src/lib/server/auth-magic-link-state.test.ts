@@ -40,7 +40,8 @@ const ORIGIN = "http://localhost:8787";
 const ENV = {
   DB: {},
   BETTER_AUTH_URL: ORIGIN,
-  BETTER_AUTH_SECRET: "test-secret-0123456789abcdefghijklmnop",
+  // Obviously fake, built at runtime so secret scanners see no key-like literal.
+  BETTER_AUTH_SECRET: `fake-test-secret-${"x".repeat(32)}`,
   GITHUB_CLIENT_ID: "gh-client",
   GITHUB_CLIENT_SECRET: "gh-secret",
 } as unknown as CloudEnv;
