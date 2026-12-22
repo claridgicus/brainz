@@ -10,7 +10,7 @@ import { hostname, tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { MergeConflictError, Vault, migrateVault } from "../src/index.js";
+import { MergeConflictError, Vault, enclosingRepo, findGitDirs, migrateVault } from "../src/index.js";
 
 // These tests make git vaults under the temp dir. When TMPDIR sits inside a
 // git checkout, that checkout must not count as their enclosing repository
@@ -120,6 +120,32 @@ describe("brainz migrate", () => {
     const r = await migrateVault(dir, { standalone: true });
     expect(r.status).toBe("migrated");
     expect(existsSync(path.join(dir, ".git"))).toBe(true);
+  });
+
+  it("walks past a stray .git that is not a repository, like git does", async () => {
+    // A `.git` holding only an empty info/ (no HEAD, objects or refs) above
+    // the vault: git's discovery skips it, so migrate must not refuse.
+    const outer = tmp();
+    mkdirSync(path.join(outer, ".git", "info"), { recursive: true });
+    const dir = path.join(outer, "vault");
+    mkdirSync(path.join(dir, "concepts"), { recursive: true });
+    writeFileSync(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "v", embedding: { provider: "none" } }));
+    expect(enclosingRepo(dir)).toBeNull();
+    const r = await migrateVault(dir);
+    expect(r.status).toBe("migrated");
+    expect(findGitDirs(dir)).not.toBeNull();
+    if (hasGit) expect(git(dir, "rev-parse", "--show-toplevel").trim()).toBe(realpathSync(dir));
+  });
+
+  it("treats a vault's own stray .git as no repository and completes it on migrate", async () => {
+    const dir = tmp();
+    mkdirSync(path.join(dir, ".git", "info"), { recursive: true });
+    mkdirSync(path.join(dir, "concepts"), { recursive: true });
+    writeFileSync(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "v", embedding: { provider: "none" } }));
+    expect(findGitDirs(dir)).toBeNull();
+    const r = await migrateVault(dir);
+    expect(r.status).toBe("migrated");
+    expect(findGitDirs(dir)).not.toBeNull();
   });
 });
 

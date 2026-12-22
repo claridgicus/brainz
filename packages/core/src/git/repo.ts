@@ -19,7 +19,34 @@ export interface GitDirs {
   commonDir: string;
 }
 
-/** The git dirs of a repository whose working tree root is `root`, or null when `root/.git` is absent. */
+/**
+ * Whether `gitDir` (with its shared `commonDir`) is a git directory by git's
+ * own test (setup.c is_git_directory): a HEAD that names a ref or a commit,
+ * plus objects/ and refs/. A stray `.git` (say one holding only `info/`) is
+ * not a repository, and git's discovery walks past it.
+ */
+export function isGitDir({ gitDir, commonDir }: GitDirs): boolean {
+  try {
+    const head = path.join(gitDir, "HEAD");
+    const lst = fs.lstatSync(head);
+    if (lst.isSymbolicLink()) {
+      if (!fs.readlinkSync(head).startsWith("refs/")) return false;
+    } else {
+      const text = fs.readFileSync(head, "utf8");
+      if (!/^ref:\s*refs\//.test(text) && !/^[0-9a-f]{40}([0-9a-f]{24})?\s*$/.test(text)) return false;
+    }
+    const objects = process.env.GIT_OBJECT_DIRECTORY || path.join(commonDir, "objects");
+    return fs.statSync(objects).isDirectory() && fs.existsSync(path.join(commonDir, "refs"));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The git dirs of the repository whose working tree root is `root`, or null
+ * when `root/.git` is absent or is not a repository git would recognise
+ * ({@link isGitDir}).
+ */
 export function findGitDirs(root: string): GitDirs | null {
   const dotGit = path.join(root, ".git");
   let st: fs.Stats;
@@ -40,10 +67,15 @@ export function findGitDirs(root: string): GitDirs | null {
   } catch {
     /* not a linked worktree */
   }
-  return { gitDir, commonDir };
+  const dirs = { gitDir, commonDir };
+  return isGitDir(dirs) ? dirs : null;
 }
 
-/** The nearest ancestor of `dir` (excluding `dir` itself) that is a git working tree root, or null. */
+/**
+ * The nearest ancestor of `dir` (excluding `dir` itself) that is a git
+ * working tree root, or null. Like git's discovery it skips a `.git` that is
+ * not a repository ({@link findGitDirs}) and stops at GIT_CEILING_DIRECTORIES.
+ */
 export function enclosingRepo(dir: string): string | null {
   // Like git, never look into or above a GIT_CEILING_DIRECTORIES entry.
   const ceilings = new Set(
@@ -68,7 +100,7 @@ export function enclosingRepo(dir: string): string | null {
   let cur = path.dirname(start);
   for (;;) {
     if (ceilings.has(cur)) return null;
-    if (fs.existsSync(path.join(cur, ".git"))) return cur;
+    if (findGitDirs(cur)) return cur;
     const up = path.dirname(cur);
     if (up === cur) return null;
     cur = up;

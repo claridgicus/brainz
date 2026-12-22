@@ -461,7 +461,7 @@ export class Vault {
       if (!dirs) {
         db.close();
         throw new Error(
-          `${abs}: brainz.config.json says "store": "git" but the vault has no .git — restore the repository or remove "store"`,
+          `${abs}: brainz.config.json says "store": "git" but the vault has no git repository (.git is missing or has no HEAD, objects and refs) — restore the repository or remove "store"`,
         );
       }
       const repo = new GitRepo(abs, dirs);
