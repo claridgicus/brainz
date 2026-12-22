@@ -1,6 +1,6 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "83ffb348444d72b49124b02145429dd3406f7153",
+  "mchangelog": "04a74a6c6c0ae29757228a51b662b2c1874ab362",
   "days": [
     {
       "date": "2026-12-22",
@@ -19,6 +19,12 @@
         }
       ],
       "fixed": [
+        {
+          "text": "Say sign-in is needed in the registry entry",
+          "pr": 70,
+          "breaking": false,
+          "sha": "04a74a6c6c0ae29757228a51b662b2c1874ab362"
+        },
         {
           "text": "Name the app version on page-change ping answers",
           "pr": 67,
