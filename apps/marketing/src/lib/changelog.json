@@ -1,11 +1,17 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "3e111deaad371c1741cf2882e89cdf5f325d0f2b",
+  "mchangelog": "a67c359cf3dbb710b7d297e8f88b57c469769810",
   "days": [
     {
       "date": "2026-12-22",
       "added": [],
       "fixed": [
+        {
+          "text": "Skip a stray .git and refuse a damaged one when finding the repository",
+          "pr": 52,
+          "breaking": false,
+          "sha": "a67c359cf3dbb710b7d297e8f88b57c469769810"
+        },
         {
           "text": "Cap each write's pattern checks with a step budget",
           "pr": 46,
