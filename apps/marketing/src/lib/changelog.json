@@ -1,6 +1,6 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "fbcb82f540151c94156f939001560443ec33a2ed",
+  "mchangelog": "1bc28f51dddfd111732b1137a72348258418deb5",
   "days": [
     {
       "date": "2026-12-22",
@@ -69,7 +69,14 @@
         }
       ],
       "improved": [],
-      "changed": []
+      "changed": [
+        {
+          "text": "Upgrade to SvelteKit 3, vite 8 and TypeScript 6",
+          "pr": 56,
+          "breaking": true,
+          "sha": "1bc28f51dddfd111732b1137a72348258418deb5"
+        }
+      ]
     },
     {
       "date": "2026-12-20",
