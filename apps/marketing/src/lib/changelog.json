@@ -1,11 +1,17 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "88b1fb4480ab4862e97203adbc3e8ff7cfeb1e18",
+  "mchangelog": "3e111deaad371c1741cf2882e89cdf5f325d0f2b",
   "days": [
     {
       "date": "2026-12-22",
       "added": [],
       "fixed": [
+        {
+          "text": "Cap each write's pattern checks with a step budget",
+          "pr": 46,
+          "breaking": false,
+          "sha": "3e111deaad371c1741cf2882e89cdf5f325d0f2b"
+        },
         {
           "text": "Override nested cookie and esbuild to patched versions",
           "pr": 44,
