@@ -45,6 +45,14 @@ export default defineConfig({
     // hoisted zod v3 — wrangler would otherwise resolve both to v3.
     noExternal: ["better-auth", /^@better-auth\//, "zod", "better-call"],
   },
+  environments: {
+    ssr: {
+      // The adapter turns on dependency pre-bundling for the server in `vite
+      // dev`. Pre-bundled, kit is a second copy whose redirect()/error() the
+      // running kit doesn't recognize, so both came back as a 500.
+      optimizeDeps: { exclude: ["@sveltejs/kit"] },
+    },
+  },
   build: {
     rolldownOptions: {
       // `cloudflare:email` is a workerd built-in module (provides EmailMessage
