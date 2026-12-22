@@ -362,7 +362,7 @@ export const serviceKey = sqliteTable(
  * The service-key audit log, one row per authenticated call (and the basis of
  * its per-key rate limit: the (service_key_id, created_at) index serves the
  * rolling-hour count). `outcome` is ok | denied | rate_limited | error. The
- * daily cron deletes rows older than 90 days (purgeServiceKeyEvents).
+ * daily cron deletes rows older than SERVICE_KEY_EVENT_RETENTION_DAYS (purgeServiceKeyEvents).
  */
 export const serviceKeyEvent = sqliteTable(
   "service_key_event",

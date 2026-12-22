@@ -35,6 +35,7 @@ import type { D1Database } from "@cloudflare/workers-types";
 import type { RequestEvent } from "@sveltejs/kit";
 import { serviceKeyScopeSchema, type ServiceKeyScope } from "@brainz/contracts";
 import { and, count, eq, gt, isNotNull, isNull, ne, or } from "drizzle-orm";
+import { SERVICE_KEY_EVENT_RETENTION_DAYS } from "#lib/service-key-retention.ts";
 import { hashApiKey, parseBearer } from "./api-keys";
 import { guarded, HttpError, requirePlatform } from "./api-util";
 import { createDb, schema } from "./db";
@@ -61,9 +62,6 @@ export const DEFAULT_SERVICE_MAX_VAULTS_PER_USER = 500;
 export const DEFAULT_SERVICE_VAULT_CREATE_RATE_LIMIT = 60;
 /** Default authenticated calls per service key per rolling hour (SERVICE_KEY_RATE_LIMIT). */
 export const DEFAULT_SERVICE_KEY_RATE_LIMIT = 600;
-
-/** Days an audit row is kept (James, 2026-12-22). `/privacy` and the Activity view state this number. */
-export const SERVICE_KEY_EVENT_RETENTION_DAYS = 90;
 
 /** Generate a plaintext service key: bzs_<32 base62 chars>. */
 export function generateServiceKey(): string {
@@ -295,7 +293,13 @@ export function serviceRoute(
  * Daily retention (scheduled.ts): delete audit rows older than
  * SERVICE_KEY_EVENT_RETENTION_DAYS, for active and revoked keys alike. Going
  * through the key ids lets the (service_key_id, created_at) index find the old
- * rows, so a run never scans the whole log.
+ * rows, so a run never scans the whole log. It can't miss a row whose key is
+ * gone: service_key_event.service_key_id is ON DELETE CASCADE, so deleting a
+ * key (with its account) deletes its rows.
+ *
+ * One unbatched DELETE: each key writes few rows a day
+ * (DEFAULT_SERVICE_KEY_RATE_LIMIT). Batch it if service-key traffic grows, as
+ * a failed run is only logged and leaves rows past the promised days.
  */
 export async function purgeServiceKeyEvents(db: D1Database, now: Date): Promise<void> {
   await db
