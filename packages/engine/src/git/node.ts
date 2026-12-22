@@ -13,8 +13,8 @@ export interface NodeDoc {
 }
 
 /** Parse a node file. The body loses the one blank line after the frontmatter. */
-export function parseNodeDoc(markdown: string): NodeDoc {
-  const { frontmatter, content } = readFrontmatter(markdown);
+export function parseNodeDoc(markdown: string, opts: { strict?: boolean } = {}): NodeDoc {
+  const { frontmatter, content } = readFrontmatter(markdown, opts);
   return { frontmatter, body: content.replace(/^\r?\n/, "") };
 }
 

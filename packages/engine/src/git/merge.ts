@@ -39,6 +39,13 @@ export interface MergeOptions {
    */
   oursTime?: string | Date;
   theirsTime?: string | Date;
+  /**
+   * The side that wins wherever both changed the same field or lines, in
+   * place of "the later write" and of a body conflict. The rest still merges.
+   */
+  prefer?: "ours" | "theirs";
+  /** With `prefer`: a list both sides changed goes whole to that side, instead of merging item by item. */
+  wholeLists?: boolean;
 }
 
 /** A node the merge could not resolve; bodies (or null when that side has no node). */
@@ -231,13 +238,13 @@ function mergeRecord(
   ours: Record<string, unknown>,
   theirs: Record<string, unknown>,
   winner: Winner,
-  topLevel: boolean,
+  mergeLists: boolean,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const key of orderedKeys(base, ours, theirs)) {
     let merged: unknown;
-    if (topLevel && TOP_LEVEL_SET_KEYS.has(key)) merged = mergeSet(base[key], ours[key], theirs[key]);
-    else if (topLevel && key === "relations") merged = mergeRelations(base[key], ours[key], theirs[key]);
+    if (mergeLists && TOP_LEVEL_SET_KEYS.has(key)) merged = mergeSet(base[key], ours[key], theirs[key]);
+    else if (mergeLists && key === "relations") merged = mergeRelations(base[key], ours[key], theirs[key]);
     else merged = mergeField(base[key], ours[key], theirs[key], winner);
     if (merged !== undefined) out[key] = merged;
   }
@@ -287,12 +294,16 @@ export function mergeNode(
   if (base !== null && sameNode(base, theirs)) return { status: "merged", node: ours, flagged: false };
 
   const b = base ?? EMPTY_NODE;
-  const winner = laterWriteWins(
-    timeOf(opts.oursTime ?? ours.frontmatter.updatedAt),
-    timeOf(opts.theirsTime ?? theirs.frontmatter.updatedAt),
-  );
-  const frontmatter = mergeRecord(b.frontmatter, ours.frontmatter, theirs.frontmatter, winner, true);
-  const body = mergeLines(b.body.split("\n"), ours.body.split("\n"), theirs.body.split("\n"));
+  const { prefer } = opts;
+  const winner: Winner = prefer
+    ? (o, t) => (prefer === "ours" ? o : t)
+    : laterWriteWins(
+        timeOf(opts.oursTime ?? ours.frontmatter.updatedAt),
+        timeOf(opts.theirsTime ?? theirs.frontmatter.updatedAt),
+      );
+  const mergeLists = !(prefer && opts.wholeLists);
+  const frontmatter = mergeRecord(b.frontmatter, ours.frontmatter, theirs.frontmatter, winner, mergeLists);
+  const body = mergeLines(b.body.split("\n"), ours.body.split("\n"), theirs.body.split("\n"), prefer);
   if (!body.clean) {
     return {
       status: "conflict",
@@ -452,12 +463,14 @@ function sameLines(a: readonly string[], b: readonly string[]): boolean {
  * diff3 merge of line arrays. Lines all three sides agree on (per the
  * base→ours and base→theirs diffs) are stable; each run between them is
  * resolved by taking the side that changed it, or either when both made the
- * same change. A run both sides changed differently is a conflict hunk.
+ * same change. A run both sides changed differently is a conflict hunk, or
+ * goes to `prefer` when given.
  */
 export function mergeLines(
   base: readonly string[],
   ours: readonly string[],
   theirs: readonly string[],
+  prefer?: "ours" | "theirs",
 ): LineMergeResult {
   const toOurs = new Int32Array(base.length).fill(-1);
   const toTheirs = new Int32Array(base.length).fill(-1);
@@ -480,6 +493,7 @@ export function mergeLines(
       const t = theirs.slice(ib, eb);
       if (sameLines(a, o)) lines.push(...t);
       else if (sameLines(t, o) || sameLines(a, t)) lines.push(...a);
+      else if (prefer) lines.push(...(prefer === "ours" ? a : t));
       else conflicts.push({ baseStart: io, base: o, ours: a, theirs: t });
     }
     if (j >= base.length) break;

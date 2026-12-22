@@ -31,15 +31,31 @@ export function openMetaDb(file: string): Database.Database {
     -- the blob it was based on (NULL = it didn't exist), so the hand edit is
     -- later merged against that, not against a newer commit it never saw.
     -- Paths written to the working tree while git held .git/index.lock:
-    -- their index entries are updated by the next sync.
+    -- their index entries are updated by the next sync. index_sha is the blob
+    -- the entry was left at ('' = no entry, NULL = unknown), so content the
+    -- user stages in between is told apart from an entry that merely lags.
+    -- file_wins: a hand edit to the file was just committed, so where staged
+    -- content overlaps it the file's version goes into the entry.
     CREATE TABLE IF NOT EXISTS worktree_unstaged (
-      path TEXT PRIMARY KEY
+      path      TEXT PRIMARY KEY,
+      index_sha TEXT,
+      file_wins INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS worktree_pin (
       path     TEXT PRIMARY KEY,
       base_sha TEXT
     );
   `);
+  const has = (column: string) =>
+    (db.pragma("table_info(worktree_unstaged)") as { name: string }[]).some((c) => c.name === column);
+  for (const [column, type] of [["index_sha", "TEXT"], ["file_wins", "INTEGER NOT NULL DEFAULT 0"]]) {
+    if (has(column)) continue;
+    try {
+      db.exec(`ALTER TABLE worktree_unstaged ADD COLUMN ${column} ${type}`);
+    } catch (err) {
+      if (!has(column)) throw err; // else another process added it first
+    }
+  }
   return db;
 }
 

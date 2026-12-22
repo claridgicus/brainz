@@ -192,12 +192,16 @@ export function parseNote(markdown: string, opts: ParseNoteOptions): ParsedNote 
  * Split a note into its frontmatter map (shallow copy) and raw content
  * (leading newline preserved) — for read-modify-write flows that must keep
  * unknown frontmatter keys and byte-identical bodies.
+ *
+ * Broken YAML throws the first time only: gray-matter caches a text before
+ * parsing it, and then reads it as having no frontmatter. `strict` skips the
+ * cache, so it always throws.
  */
-export function readFrontmatter(markdown: string): {
+export function readFrontmatter(markdown: string, opts: { strict?: boolean } = {}): {
   frontmatter: Record<string, unknown>;
   content: string;
 } {
-  const parsed = matter(markdown);
+  const parsed = opts.strict ? matter(markdown, {}) : matter(markdown); // any options object skips the cache
   return { frontmatter: { ...(parsed.data as Record<string, unknown>) }, content: parsed.content };
 }
 
