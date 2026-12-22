@@ -7,8 +7,10 @@
  * created, the other refused). The children run the built @brainz/core
  * (dist), like the CLI and the MCP server do.
  */
-import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, realpathSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import Database from "better-sqlite3";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -207,5 +209,92 @@ vault.close();
     } finally {
       viaLink.close();
     }
+  }, 60_000);
+
+  it("two processes on different branches alternate without rebuilding each other's index", async () => {
+    const dir = realpathSync(await setup());
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=h", "-c", "user.email=h@h", ...args], { cwd: dir, encoding: "utf8" });
+    const seed = await Vault.open(dir);
+    await seed.upsertConcept({ id: "hub", title: "Hub", body: "h", type: "domain" });
+    const main = seed.branch!;
+    seed.close();
+    // `side` names itself in its committed config, so a process opened there stays on it.
+    git("switch", "-q", "-c", "side");
+    const configPath = path.join(dir, "brainz.config.json");
+    writeFileSync(configPath, JSON.stringify({ ...JSON.parse(readFileSync(configPath, "utf8")), branch: "side" }));
+    git("commit", "-q", "-am", "side is its own branch");
+    git("switch", "-q", main);
+    const onMain = await Vault.open(dir);
+    cleanups.push(() => onMain.close());
+    git("switch", "-q", "side");
+
+    const script = path.join(dir, "..", "child-branch.mjs");
+    writeFileSync(
+      script,
+      `const [coreUrl, dir] = process.argv.slice(2);
+const { Vault } = await import(coreUrl);
+const { createInterface } = await import("node:readline");
+const vault = await Vault.open(dir);
+const say = (x) => process.stdout.write(JSON.stringify(x) + "\\n");
+let cursor = (await vault.taskFeed({ since: "now" })).cursor;
+say({ branch: vault.branch });
+for await (const id of createInterface({ input: process.stdin })) {
+  // Before any refresh: the rows are still this branch's.
+  const stale = vault.listConcepts().map((c) => c.id).sort();
+  await vault.upsertConcept({ id, title: id, body: "see [[hub]]", type: "task" });
+  const feed = await vault.taskFeed({ since: cursor });
+  cursor = feed.cursor;
+  say({ stale, ids: vault.listConcepts().map((c) => c.id).sort(), feed: feed.events.map((e) => e.task), reset: feed.reset ?? false });
+}
+vault.close();
+`,
+    );
+    const child = spawn(process.execPath, [script, pathToFileURL(CORE_DIST).href, dir], { stdio: ["pipe", "pipe", "inherit"] });
+    cleanups.push(() => child.kill());
+    const exited = new Promise((r) => child.on("close", r));
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    const next = async () => JSON.parse((await lines.next()).value as string) as Record<string, unknown>;
+    expect(await next()).toEqual({ branch: "side" });
+    expect(onMain.branch).toBe(main);
+
+    // A row a rebuild would delete, in each index.
+    const indexes = readdirSync(path.join(dir, ".brainz")).filter((f) => /^index.*\.db$/.test(f));
+    expect(indexes).toHaveLength(2);
+    const withIndexes = <T>(fn: (db: Database.Database) => T): T[] =>
+      indexes.map((f) => {
+        const db = new Database(path.join(dir, ".brainz", f));
+        try {
+          return fn(db);
+        } finally {
+          db.close();
+        }
+      });
+    withIndexes((db) => db.prepare("INSERT INTO git_commit (pos, sha, at) VALUES (-1, 'canary', '')").run());
+
+    let cursor = (await onMain.taskFeed({ since: "now" })).cursor;
+    const sideIds = ["hub"];
+    const mainIds = ["hub"];
+    for (let i = 0; i < 3; i++) {
+      git("switch", "-q", "side");
+      const stale = [...sideIds].sort();
+      sideIds.push(`side-${i}`);
+      child.stdin.write(`side-${i}\n`);
+      expect(await next()).toEqual({ stale, ids: [...sideIds].sort(), feed: [`side-${i}`], reset: false });
+
+      git("switch", "-q", main);
+      expect(onMain.listConcepts().map((c) => c.id).sort()).toEqual([...mainIds].sort());
+      mainIds.push(`main-${i}`);
+      await onMain.upsertConcept({ id: `main-${i}`, title: `main-${i}`, body: "see [[hub]]", type: "task" });
+      expect(onMain.listConcepts().map((c) => c.id).sort()).toEqual([...mainIds].sort());
+      const feed = await onMain.taskFeed({ since: cursor });
+      cursor = feed.cursor;
+      expect(feed.reset).toBeUndefined();
+      expect(feed.events.map((e) => e.task)).toEqual([`main-${i}`]);
+    }
+    child.stdin.end();
+    expect(await exited).toBe(0);
+    expect(withIndexes((db) => db.prepare("SELECT 1 FROM git_commit WHERE sha = 'canary'").get() !== undefined)).toEqual([true, true]);
+    expect(git("status", "--porcelain")).toBe("");
   }, 60_000);
 });

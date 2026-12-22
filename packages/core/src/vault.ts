@@ -455,28 +455,22 @@ export class Vault {
     // A git vault has one spelling: a symlink and the real path index the
     // same rows (its index stores absolute paths).
     if (config.store === "git") abs = await fsp.realpath(abs);
-    const db = openDb(path.join(abs, ".brainz", "index.db"));
-    const vault = new Vault(abs, db, config);
-    if (config.store === "git") {
-      const own = inspectGitDir(abs);
-      if (own.state === "damaged") {
-        db.close();
-        throw damagedGitError(own);
-      }
-      const dirs = own.state === "repo" ? own.dirs : null;
-      if (!dirs) {
-        db.close();
-        throw new Error(
-          `${abs}: brainz.config.json says "store": "git" but the vault has no git repository (.git is missing or has no HEAD, objects and refs) — restore the repository or remove "store"`,
-        );
-      }
-      const repo = new GitRepo(abs, dirs);
-      vault.#git = {
-        repo,
-        branch: vaultBranch(config, repo),
-        meta: openMetaDb(path.join(abs, ".brainz", "meta.db")),
-      };
+    if (config.store !== "git") {
+      const vault = new Vault(abs, openDb(path.join(abs, ".brainz", "index.db")), config);
+      await vault.reindex();
+      return vault;
     }
+    const own = inspectGitDir(abs);
+    if (own.state === "damaged") throw damagedGitError(own);
+    if (own.state !== "repo") {
+      throw new Error(
+        `${abs}: brainz.config.json says "store": "git" but the vault has no git repository (.git is missing or has no HEAD, objects and refs) — restore the repository or remove "store"`,
+      );
+    }
+    const repo = new GitRepo(abs, own.dirs);
+    const branch = vaultBranch(config, repo);
+    const vault = new Vault(abs, openBranchIndex(path.join(abs, ".brainz"), branch), config);
+    vault.#git = { repo, branch, meta: openMetaDb(path.join(abs, ".brainz", "meta.db")) };
     await vault.reindex();
     return vault;
   }
@@ -2708,7 +2702,7 @@ export class Vault {
   // spec-git-native-datamodel sections 4–7. The branch's commits are the
   // source of truth: every write plans against the head, writes objects,
   // then compare-and-swaps the ref (lockfile CAS) and re-plans when another
-  // writer won. The index (.brainz/index.db) is a cache keyed by the commit
+  // writer won. The index (one file per branch, see openBranchIndex) is a cache keyed by the commit
   // it reflects, brought forward commit by commit; the task history and the
   // feed are derived from those commits in the same step.
 
@@ -4151,4 +4145,28 @@ function vaultBranch(config: VaultConfig, repo: GitRepo): string {
   if (head) return head;
   for (const b of ["main", "master"]) if (repo.refs.readSync(b) !== null) return b;
   return "main";
+}
+
+/**
+ * The index of one branch. A process keeps the branch it opened on, so two
+ * processes can read different branches of one vault; sharing an index, each
+ * would clear the other's. `index.db` belongs to the first branch that opens
+ * it (recorded in its `git_state`), and every other branch has its own
+ * `index-<slug>-<hash>.db` beside it. The hash tells apart names that slug alike,
+ * including on a case-insensitive file system.
+ */
+function openBranchIndex(brainzDir: string, branch: string): DatabaseType.Database {
+  const shared = openDb(path.join(brainzDir, "index.db"));
+  const owner = shared
+    .transaction(() => {
+      const recorded = stateGet(shared, "git_state", "branch");
+      if (recorded !== null) return recorded;
+      stateSet(shared, "git_state", "branch", branch);
+      return branch;
+    })
+    .immediate();
+  if (owner === branch) return shared;
+  shared.close();
+  const slug = slugify(branch).slice(0, 40);
+  return openDb(path.join(brainzDir, `index-${slug}-${sha256(branch).slice(0, 12)}.db`));
 }
