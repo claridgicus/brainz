@@ -490,6 +490,24 @@ describe("mergeDreamConcept", () => {
     const after = { ...base, takenBy: undefined };
     expect(mergeDreamConcept(base, after, base)).not.toHaveProperty("takenBy");
   });
+
+  const claimed = { ...base, takenAt: T0, doneAt: NOW };
+  const claimOf = (c: DreamConcept) => [c.taskStatus, c.takenBy, c.takenAt, c.doneAt];
+  it("a move to open drops the claim and doneAt, a move to taken drops doneAt, a move to done keeps the claim", () => {
+    const done = { ...claimed, taskStatus: "done" as const };
+    expect(claimOf(mergeDreamConcept(claimed, { ...claimed, taskStatus: "open" }, claimed))).toEqual(["open", undefined, undefined, undefined]);
+    expect(claimOf(mergeDreamConcept(done, { ...done, taskStatus: undefined }, done))).toEqual([undefined, undefined, undefined, undefined]);
+    expect(claimOf(mergeDreamConcept(done, { ...done, taskStatus: "taken" }, done))).toEqual(["taken", "w", T0, undefined]);
+    expect(claimOf(mergeDreamConcept(claimed, { ...claimed, taskStatus: "done" }, claimed))).toEqual(["done", "w", T0, NOW]);
+  });
+  it("judges the move from the status the task has now, and only for a task that stays one", () => {
+    // Claimed after the dream planned done → open: that claim goes with the move.
+    const planned = { ...base, taskStatus: "done" as const, takenBy: undefined };
+    expect(claimOf(mergeDreamConcept(planned, { ...planned, taskStatus: "open" }, claimed))).toEqual(["open", undefined, undefined, undefined]);
+    // An edit inside the bucket, and a retype, keep all three.
+    expect(claimOf(mergeDreamConcept(claimed, { ...claimed, title: "New" }, claimed))).toEqual(claimOf(claimed));
+    expect(mergeDreamConcept(claimed, { ...claimed, type: "story", taskStatus: undefined }, claimed)).toMatchObject({ takenBy: "w", takenAt: T0, doneAt: NOW });
+  });
 });
 
 describe("attach orphans", () => {

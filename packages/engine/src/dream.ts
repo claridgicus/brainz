@@ -23,6 +23,7 @@ import { findOrphans, planOrphanAttach } from "./orphans.js";
 import { cosineSim } from "./search.js";
 import { slugify } from "./slugify.js";
 import type { TaskStatus } from "./types.js";
+import { staleClaimFields } from "./workflow.js";
 
 // ------------------------------------------------------------------ options
 
@@ -397,7 +398,9 @@ const DREAM_CONCEPT_FIELDS = [
  * (a lane move, a claim, an edit) is in `current`. Each field the dream
  * changed takes the dream's value; every other field keeps the current one,
  * so a dream that only adds a link never puts back a tag, claim or body from
- * its snapshot. With no `current` (gone meanwhile) or no `before` (a dream
+ * its snapshot. A task the write moves to another bucket (from the one it is
+ * in now) drops the claim fields that no longer hold, like an upsert
+ * (staleClaimFields). With no `current` (gone meanwhile) or no `before` (a dream
  * create), the dream's concept is written as planned.
  */
 export function mergeDreamConcept(
@@ -410,6 +413,9 @@ export function mergeDreamConcept(
   const merged: Record<string, unknown> = { ...current, id: after.id };
   for (const f of DREAM_CONCEPT_FIELDS) {
     if (!same(before[f], after[f])) merged[f] = after[f];
+  }
+  if (current.type === "task" && merged.type === "task") {
+    for (const f of staleClaimFields(current.taskStatus, merged.taskStatus as TaskStatus | undefined)) delete merged[f];
   }
   for (const f of DREAM_CONCEPT_FIELDS) if (merged[f] === undefined) delete merged[f];
   return merged as unknown as DreamConcept;

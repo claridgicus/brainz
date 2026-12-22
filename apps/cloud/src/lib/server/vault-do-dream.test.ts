@@ -664,6 +664,60 @@ describe("VaultDO dreaming: lane details never outlive the lane (privacy)", () =
   });
 });
 
+describe("a dream that moves a task to another status", () => {
+  afterEach(() => {
+    planHook.edit = null;
+  });
+
+  const CLAIM = { takenBy: "alice", takenAt: "2026-10-01T00:00:00.000Z", doneAt: "2026-10-02T00:00:00.000Z" };
+
+  /** Run a dream that edits `login-task` (stored as `from`) and, when `to` is given, moves it there. */
+  async function dreamMove(from: "open" | "taken" | "done", to?: "open" | "taken" | "done") {
+    const { vault, db } = await seededVault(billed({ AI: fakeAi() }).env);
+    vault.deleteConcept("login-flow");
+    await vault.upsertConcept({
+      id: "login-task",
+      title: "Login task",
+      type: "task",
+      body: "Uses [[session-refreshing]].",
+      relations: { depends_on: ["session-refreshing"] },
+    });
+    // The stale fields, as a vault written before they were cleared may hold them.
+    db.prepare("UPDATE concept SET task_status = ?, taken_by = ?, taken_at = ?, done_at = ? WHERE id = 'login-task'").run(
+      from, CLAIM.takenBy, CLAIM.takenAt, CLAIM.doneAt,
+    );
+    const before = dump(db);
+    // No dream phase moves a task, so the plan gets the move.
+    planHook.edit = (plan) => {
+      const op = plan.ops.find((o) => o.id === "login-task")!;
+      if (to) op.after = { ...op.after!, taskStatus: to };
+    };
+    const run = await vault.dreamRun();
+    expect(run.entry?.status).toBe("applied");
+    const row = db.prepare("SELECT task_status, taken_by, taken_at, done_at, body FROM concept WHERE id = 'login-task'").get() as Record<string, unknown>;
+    expect(row.body).toContain("[[session-refresh]]");
+    return { vault, db, before, run, claim: [row.task_status, row.taken_by, row.taken_at, row.done_at] };
+  }
+
+  it("into open clears the claim and doneAt; the revert restores them", async () => {
+    const { vault, db, before, run, claim } = await dreamMove("taken", "open");
+    expect(claim).toEqual(["open", null, null, null]);
+    expect(await vault.dreamRevert(run.id!)).toMatchObject({ reverted: true, conflicts: [] });
+    expect(dump(db)).toEqual(before);
+  });
+
+  it("into taken clears doneAt only; the revert restores it", async () => {
+    const { vault, db, before, run, claim } = await dreamMove("done", "taken");
+    expect(claim).toEqual(["taken", CLAIM.takenBy, CLAIM.takenAt, null]);
+    expect(await vault.dreamRevert(run.id!)).toMatchObject({ reverted: true, conflicts: [] });
+    expect(dump(db)).toEqual(before);
+  });
+
+  it("an edit that keeps the status keeps all three", async () => {
+    expect((await dreamMove("done")).claim).toEqual(["done", CLAIM.takenBy, CLAIM.takenAt, CLAIM.doneAt]);
+  });
+});
+
 describe("VaultDO schema v15 migration", () => {
   it("drops the lane from dream preimages already stored", async () => {
     const fake = fakeState();

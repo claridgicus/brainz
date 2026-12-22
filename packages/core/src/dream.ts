@@ -6,6 +6,7 @@
  */
 import { readFrontmatter, serializeNote } from "@brainz/engine";
 import type { DreamConcept, DreamDiaryEntry, DreamSweepState } from "@brainz/engine";
+import { dropStaleClaim } from "./claim.js";
 
 /** One applied write, as raw markdown so revert is byte-exact. */
 export interface LocalDreamOp {
@@ -28,6 +29,7 @@ export interface LocalDreamRecord {
 /** Render a planned concept as markdown, keeping unknown frontmatter keys of the prior file. */
 export function serializeDreamConcept(c: DreamConcept, priorRaw: string | null): string {
   const data = priorRaw ? readFrontmatter(priorRaw).frontmatter : {};
+  const before = { type: data.type, task_status: data.task_status };
   const setOrDelete = (key: string, value: unknown, keep: boolean) => {
     if (keep) data[key] = value;
     else delete data[key];
@@ -50,6 +52,8 @@ export function serializeDreamConcept(c: DreamConcept, priorRaw: string | null):
   setOrDelete("taken_by", c.takenBy, c.takenBy !== undefined);
   setOrDelete("taken_at", c.takenAt, c.takenAt !== undefined);
   setOrDelete("done_at", c.doneAt, c.doneAt !== undefined);
+  // The same move drops the claim fields that no longer hold, as an upsert does.
+  dropStaleClaim(data, before);
   setOrDelete("relations", c.relations, Object.keys(c.relations).length > 0);
   setOrDelete("createdAt", c.createdAt, c.createdAt !== undefined);
   setOrDelete("updatedAt", c.updatedAt, c.updatedAt !== undefined);

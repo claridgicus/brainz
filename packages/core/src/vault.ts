@@ -89,7 +89,6 @@ import {
   normalizeRefs,
   parseWorkflow,
   resolveTaskWrite,
-  staleClaimFields,
   transitionLifecycle,
   workflowOrDefault,
   // git-native store (SPEC.md "Vault format")
@@ -199,6 +198,7 @@ import { acquireLock } from "./git/fs-refs.js";
 import { parseIndex } from "./git/index-file.js";
 import { GitRepo, damagedGitError, ignoredPaths, inspectGitDir } from "./git/repo.js";
 import { openMetaDb, readLaneMeta, stateGet, stateSet, writeLaneMeta, type LaneMeta } from "./meta-db.js";
+import { dropStaleClaim } from "./claim.js";
 import { serializeDreamConcept, type LocalDreamOp, type LocalDreamRecord } from "./dream.js";
 import { createEmbedder, type Embedder, type EmbeddingConfig } from "./embeddings.js";
 
@@ -1391,22 +1391,10 @@ export class Vault {
       if (value === null) delete data[key];
       else if (value !== undefined) data[key] = value;
     }
-    this.#dropStaleClaim(data, before);
+    dropStaleClaim(data, before);
     if (input.relations !== undefined) data.relations = input.relations;
     if (input.fields === null || (input.fields && Object.keys(input.fields).length === 0)) delete data.fields;
     else if (input.fields !== undefined) data.fields = input.fields;
-  }
-
-  /**
-   * Drop the claim fields a task's move out of `before`'s bucket made stale
-   * (engine staleClaimFields). Only an existing task moves: a new one, or a
-   * concept retyped to or from `task`, keeps what it was given.
-   */
-  #dropStaleClaim(data: Record<string, unknown>, before: Record<string, unknown>): void {
-    if (before.type !== "task" || data.type !== "task") return;
-    const bucket = (v: unknown) => (TASK_BUCKETS.includes(v as TaskStatus) ? (v as TaskStatus) : null);
-    const keys = { takenBy: "taken_by", takenAt: "taken_at", doneAt: "done_at" } as const;
-    for (const field of staleClaimFields(bucket(before.task_status), bucket(data.task_status))) delete data[keys[field]];
   }
 
   /**
@@ -3715,7 +3703,7 @@ export class Vault {
           next = merged.node ?? theirs;
           // Per-field merging can pair this edit's bucket with a stamp the
           // head gained since the base (released here, completed there).
-          if (cur) this.#dropStaleClaim(next.frontmatter, cur.doc.frontmatter);
+          if (cur) dropStaleClaim(next.frontmatter, cur.doc.frontmatter);
         }
       }
       // Typed fields (SPEC.md "Typed concept schemas"): the node this commit
