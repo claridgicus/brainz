@@ -1,6 +1,6 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "04a74a6c6c0ae29757228a51b662b2c1874ab362",
+  "mchangelog": "8ec10a90182b6dd18f3fd87308de090977e7a289",
   "days": [
     {
       "date": "2026-12-22",
@@ -19,6 +19,12 @@
         }
       ],
       "fixed": [
+        {
+          "text": "Clear stale claims when a dream moves a task",
+          "pr": 69,
+          "breaking": false,
+          "sha": "8ec10a90182b6dd18f3fd87308de090977e7a289"
+        },
         {
           "text": "Say sign-in is needed in the registry entry",
           "pr": 70,
