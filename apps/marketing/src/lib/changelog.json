@@ -1,6 +1,6 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "ed0c6edfb8ce1df4711bfda427c9ad0d4b19f68d",
+  "mchangelog": "e36363b136a22cc8e2a2e9ff0b81abbab919b16f",
   "days": [
     {
       "date": "2026-12-22",
@@ -19,6 +19,12 @@
         }
       ],
       "fixed": [
+        {
+          "text": "Stop counting the OAuth consent page on page changes",
+          "pr": 66,
+          "breaking": false,
+          "sha": "e36363b136a22cc8e2a2e9ff0b81abbab919b16f"
+        },
         {
           "text": "Clear stale claims when an upsert moves a task back to open",
           "pr": 65,
