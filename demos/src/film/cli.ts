@@ -35,7 +35,7 @@ import { renderEndCard } from "./end-card.js";
 import { renderSlate } from "./slate.js";
 import { actorsOf, densestWindow, hubCandidates, takeSnapshot, vaultReader, type Snapshot } from "./snapshot.js";
 import { terminalClip, type Transcript } from "./terminal.js";
-import { FILM_FPS, STORYBOARD, clipLength, cuesOf, startsOf, storyboardProblems, type Aspect } from "./storyboard.js";
+import { FILM_FPS, STORYBOARD, clipLength, cuesOf, filmLength, startsOf, storyboardProblems, type Aspect } from "./storyboard.js";
 
 const say = (line: string) => console.log(line); // lint: allow-log(CLI output for a person)
 
@@ -104,7 +104,7 @@ const check = (file: string, aspect: Aspect): ReadonlyArray<string> => {
   const fd = openSync(file, "r");
   const read = readSync(fd, head, 0, head.length, 0);
   closeSync(fd);
-  return probeProblems(probe, aspect, moovFirst(head.subarray(0, read)));
+  return probeProblems(probe, aspect, moovFirst(head.subarray(0, read)), filmLength(STORYBOARD));
 };
 
 /** Default snapshot file: beside the cuts, outside git. */

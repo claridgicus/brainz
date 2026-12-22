@@ -101,9 +101,9 @@ describe("the cut", () => {
   const graph = args[args.indexOf("-filter_complex") + 1]!;
 
   it("trims each clip to its shot plus its overlap and fits it to the frame", () => {
-    expect(graph).toContain("[0:v]trim=duration=1.000");
-    expect(graph).toContain("[1:v]trim=duration=2.100");
-    expect(graph).toContain("[2:v]trim=duration=1.800");
+    expect(graph).toContain("[0:v]tpad=stop_mode=clone:stop_duration=1.000,trim=duration=1.000");
+    expect(graph).toContain("trim=duration=2.100");
+    expect(graph).toContain("trim=duration=1.800");
     expect(graph).toContain("crop=1080:1080");
   });
 
@@ -136,6 +136,14 @@ describe("the spec check", () => {
 
   it("passes a cut that meets it", () => {
     expect(probeProblems(good, "wide", true)).toEqual([]);
+    expect(probeProblems(good, "wide", true, 40_500)).toEqual([]);
+  });
+
+  it("fails a cut that is not the storyboard's length (a truncated square came out 20.8s)", () => {
+    const short = { ...good, format: { ...good.format, duration: "20.816667" } };
+    expect(probeProblems(short, "wide", true, 40_500)).toEqual(["20.816667s long, not the storyboard's 40.500s"]);
+    const oneFrameOff = { ...good, format: { ...good.format, duration: "40.516667" } };
+    expect(probeProblems(oneFrameOff, "wide", true, 40_500)).toEqual([]);
   });
 
   it("names everything that breaks it", () => {

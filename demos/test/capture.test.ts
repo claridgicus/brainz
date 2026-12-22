@@ -49,6 +49,8 @@ describe("the frame list", () => {
     const args = clipArgs("list.txt", 3000, 1080, 1080, "out.mp4");
     expect(args).toEqual(expect.arrayContaining(["-t", "3.000", "out.mp4"]));
     expect(args.join(" ")).toContain("fps=60,scale=1080:1080");
+    // A scene that stops painting still fills the clip: the last frame is held.
+    expect(args.join(" ")).toContain("tpad=stop_mode=clone:stop_duration=3.000");
   });
 });
 

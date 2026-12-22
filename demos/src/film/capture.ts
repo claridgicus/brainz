@@ -215,7 +215,8 @@ export const frameList = (frames: ReadonlyArray<Frame>, fromMs: number, endMs: n
 export const clipArgs = (list: string, lengthMs: number, width: number, height: number, output: string): string[] => [
   "-y", "-hide_banner", "-loglevel", "error",
   "-f", "concat", "-safe", "0", "-i", list,
-  "-vf", `fps=${FILM_FPS},scale=${width}:${height}:flags=lanczos:out_range=tv,format=yuv420p`,
+  // A scene that stops painting stops sending frames: hold the last one to the full length.
+  "-vf", `fps=${FILM_FPS},scale=${width}:${height}:flags=lanczos:out_range=tv,format=yuv420p,tpad=stop_mode=clone:stop_duration=${(lengthMs / 1000).toFixed(3)}`,
   "-color_range", "tv",
   "-t", (lengthMs / 1000).toFixed(3),
   "-c:v", "libx264", "-preset", "medium", "-crf", "12",

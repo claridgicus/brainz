@@ -46,7 +46,8 @@ export const cutArgs = (input: CutInput): string[] => {
   const graph: string[] = [];
   shots.forEach((shot, i) => {
     graph.push(
-      `[${i}:v]trim=duration=${s(clipLength(shot))},setpts=PTS-STARTPTS,fps=${FILM_FPS},` +
+      // Padded (last frame held) then trimmed: a clip a frame short would end the film at the next xfade.
+      `[${i}:v]tpad=stop_mode=clone:stop_duration=${s(clipLength(shot))},trim=duration=${s(clipLength(shot))},setpts=PTS-STARTPTS,fps=${FILM_FPS},` +
         `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,format=yuv420p,settb=1/${FILM_FPS}[c${i}]`,
     );
   });
@@ -136,7 +137,13 @@ const rate = (fraction: string | undefined): number => {
 };
 
 /** Why a cut would not go up as it is; empty when it meets the spec. */
-export const probeProblems = (probe: Probe, aspect: Aspect, faststart: boolean): ReadonlyArray<string> => {
+export const probeProblems = (
+  probe: Probe,
+  aspect: Aspect,
+  faststart: boolean,
+  /** The length the storyboard asks for, ms: a cut more than a frame off it is truncated or padded. */
+  expectedMs?: number,
+): ReadonlyArray<string> => {
   const problems: string[] = [];
   const video = probe.streams.filter((stream) => stream.codec_type === "video");
   if (video.length !== 1) return [`expected one video stream, found ${video.length}`];
@@ -150,6 +157,9 @@ export const probeProblems = (probe: Probe, aspect: Aspect, faststart: boolean):
   if (fps > TWITTER.maxFps + 0.01) problems.push(`${fps.toFixed(2)}fps, over ${TWITTER.maxFps}`);
   const seconds = Number(probe.format.duration ?? "0");
   if (!(seconds > 0) || seconds > TWITTER.maxSeconds) problems.push(`${seconds}s long, outside (0, ${TWITTER.maxSeconds}]`);
+  if (expectedMs !== undefined && Math.abs(seconds * 1000 - expectedMs) > 1000 / TWITTER.maxFps + 1) {
+    problems.push(`${seconds}s long, not the storyboard's ${(expectedMs / 1000).toFixed(3)}s`);
+  }
   const bytes = Number(probe.format.size ?? "0");
   if (bytes > TWITTER.maxBytes) problems.push(`${bytes} bytes, over 512MB`);
   if (probe.streams.some((stream) => stream.codec_type === "audio")) problems.push("has an audio track (the film is silent)");
