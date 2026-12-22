@@ -13,6 +13,8 @@ import { VaultDO } from "./vault-do";
 import { VAULT_ID_HEADER } from "./do-helpers";
 import { KILL_SWITCH_FLAG, recordDreamSpend, saveLlmKey, utcDay } from "./dream-budget";
 import { fakeD1, seedOwner } from "./fake-d1.testutil";
+import { vaultClient } from "./vault-client";
+import { namespaceOf } from "./vault-do-fixtures.testutil";
 import type { DreamPlan } from "@brainz/engine";
 
 /** Test seam: lets a test edit the plan planDeep returns (a dream write the planner can't produce yet, e.g. a retype). */
@@ -671,8 +673,8 @@ describe("a dream that moves a task to another status", () => {
 
   const CLAIM = { takenBy: "alice", takenAt: "2026-10-01T00:00:00.000Z", doneAt: "2026-10-02T00:00:00.000Z" };
 
-  /** Run a dream that edits `login-task` (stored as `from`) and, when `to` is given, moves it there. */
-  async function dreamMove(from: "open" | "taken" | "done", to?: "open" | "taken" | "done") {
+  /** A vault with `login-task` stored as `from`, whose next dream edits it and, when `to` is given, moves it there. */
+  async function moveVault(from: "open" | "taken" | "done", to?: "open" | "taken" | "done") {
     const { vault, db } = await seededVault(billed({ AI: fakeAi() }).env);
     vault.deleteConcept("login-flow");
     await vault.upsertConcept({
@@ -692,6 +694,12 @@ describe("a dream that moves a task to another status", () => {
       const op = plan.ops.find((o) => o.id === "login-task")!;
       if (to) op.after = { ...op.after!, taskStatus: to };
     };
+    return { vault, db, before };
+  }
+
+  /** Run that dream. */
+  async function dreamMove(from: "open" | "taken" | "done", to?: "open" | "taken" | "done") {
+    const { vault, db, before } = await moveVault(from, to);
     const run = await vault.dreamRun();
     expect(run.entry?.status).toBe("applied");
     const row = db.prepare("SELECT task_status, taken_by, taken_at, done_at, body FROM concept WHERE id = 'login-task'").get() as Record<string, unknown>;
@@ -715,6 +723,34 @@ describe("a dream that moves a task to another status", () => {
 
   it("an edit that keeps the status keeps all three", async () => {
     expect((await dreamMove("done")).claim).toEqual(["done", CLAIM.takenBy, CLAIM.takenAt, CLAIM.doneAt]);
+  });
+
+  /** login-task's transitions in the feed, as [from, to, actor]. */
+  const moves = (vault: VaultDO) =>
+    vault
+      .taskFeed()
+      .events.filter((e) => e.kind === "transition" && e.task === "login-task")
+      .map((e) => [e.from, e.to, e.actor]);
+
+  it("a sweep's own move has no `actor`; the revert records its caller", async () => {
+    const { vault, run } = await dreamMove("taken", "open");
+    expect(moves(vault)).toEqual([["taken", "open", undefined]]);
+    await vaultClient(namespaceOf(vault), "v1").dreamRevert(run.id!, { actor: "user:u1" });
+    expect(moves(vault)).toEqual([
+      ["taken", "open", undefined],
+      ["open", "taken", "user:u1"],
+    ]);
+  });
+
+  it("applying a proposed dream records its caller on the move", async () => {
+    const { vault } = await moveVault("taken", "open");
+    await vault.dreamConfigure({ mode: "propose" });
+    const run = await vault.dreamRun();
+    expect(run.entry?.status).toBe("proposed");
+    expect(moves(vault)).toEqual([]);
+    const res = await vaultClient(namespaceOf(vault), "v1").dreamApply(run.id!, undefined, { actor: "key:k1" });
+    expect(res.status).toBe("applied");
+    expect(moves(vault)).toEqual([["taken", "open", "key:k1"]]);
   });
 });
 

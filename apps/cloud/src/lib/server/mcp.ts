@@ -696,12 +696,12 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
         if (action === "run") return ok(await vault.dreamRun());
         if (action === "apply") {
           if (!id) return fail('dream {action: "apply"} requires the dream `id`');
-          return ok(await vault.dreamApply(id, proposals));
+          return ok(await vault.dreamApply(id, proposals, actor));
         }
         if (action === "diary") return ok(await vault.dreamDiary(limit ?? 10));
         if (action === "revert") {
           if (!id) return fail('dream {action: "revert"} requires the dream `id`');
-          return ok(await vault.dreamRevert(id));
+          return ok(await vault.dreamRevert(id, actor));
         }
         if (action === "configure") return ok(await vault.dreamConfigure(settings));
         return ok(await vault.dreamStatus());

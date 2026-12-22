@@ -202,9 +202,10 @@ export interface VaultClient {
   dreamStatus(): Promise<DreamStatusResult>;
   dreamRun(): Promise<DreamRunResult>;
   dreamDiary(limit?: number): Promise<{ count: number; entries: DreamDiaryEntry[] }>;
-  dreamRevert(id: string): Promise<DreamRevertResult>;
+  /** `actor` (here and on dreamApply): the authenticated caller, as on every task write above. */
+  dreamRevert(id: string, opts?: { actor?: string }): Promise<DreamRevertResult>;
   dreamConfigure(patch: DreamSettingsPatch): Promise<DreamStatusResult>;
-  dreamApply(id: string, proposals?: number[]): Promise<DreamApplyResult>;
+  dreamApply(id: string, proposals?: number[], opts?: { actor?: string }): Promise<DreamApplyResult>;
 }
 
 /** Get the typed client for a vault's DO. `vaultId` is the DO name. */
@@ -274,9 +275,14 @@ export function vaultClient(ns: DurableObjectNamespace, vaultId: string): VaultC
     dreamStatus: () => call("dreamStatus"),
     dreamRun: () => call("dreamRun"),
     dreamDiary: (limit) => call("dreamDiary", limit === undefined ? {} : { limit }),
-    dreamRevert: (id) => call("dreamRevert", { id }),
+    dreamRevert: (id, opts) => call("dreamRevert", { id, ...(opts?.actor ? { actor: opts.actor } : {}) }),
     dreamConfigure: (patch) => call("dreamConfigure", patch),
-    dreamApply: (id, proposals) => call("dreamApply", proposals === undefined ? { id } : { id, proposals }),
+    dreamApply: (id, proposals, opts) =>
+      call("dreamApply", {
+        id,
+        ...(proposals === undefined ? {} : { proposals }),
+        ...(opts?.actor ? { actor: opts.actor } : {}),
+      }),
   };
 }
 
