@@ -5,9 +5,10 @@
  * PATCH renaming a PERSONAL vault into an active service key's reserved
  * prefix is a 409 that names no vault, checked inside the UPDATE itself
  * (SPEC-CLOUD.md "Reserved prefixes"), so a service key's 409 can never
- * reveal a personal vault.
+ * reveal a personal vault. A vault deleted while the PATCH runs is a 404.
  * DELETE destroys the vault's DO storage and cascades api keys + members.
  */
+import type { D1Database } from "@cloudflare/workers-types";
 import { json } from "@sveltejs/kit";
 import { vaultUpdateRequestSchema } from "@brainz/contracts";
 import { slugify } from "@brainz/engine";
@@ -51,8 +52,15 @@ export const PATCH = guarded(async (event) => {
   const body = await parseBody(event, vaultUpdateRequestSchema);
   const db = createDb(requirePlatform(event).env.DB);
 
-  const name = body.name ?? vault.name;
-  let slug = vault.slug;
+  // Only the fields sent are written, so an edit never undoes a concurrent one
+  // (a stale slug could otherwise land back in a range reserved since).
+  const sets: string[] = [];
+  const values: unknown[] = [];
+  let slug: string | null = null;
+  if (body.name !== undefined) {
+    sets.push("name = ?");
+    values.push(body.name);
+  }
   if (body.slug !== undefined) {
     slug = slugify(body.slug);
     if (!slug) throw new HttpError(400, "could not derive a slug");
@@ -68,41 +76,72 @@ export const PATCH = guarded(async (event) => {
       )
       .limit(1);
     if (clash.length > 0) throw new HttpError(409, `a vault with slug "${slug}" already exists`);
+    sets.push("slug = ?");
+    values.push(slug);
   }
 
-  let website = vault.website ?? null;
   if (body.website !== undefined) {
     const w = normalizeWebsite(body.website);
     if ("error" in w) throw new HttpError(400, w.error);
-    website = w.website;
+    sets.push("website = ?");
+    values.push(w.website);
   }
 
-  // A personal vault moving to a new slug may not enter a reserved range; a
-  // service vault (the owner's own) and an unchanged slug are not checked.
-  const guardRange = slug !== vault.slug && vault.provisionedBy === null;
-  const d1 = requirePlatform(event).env.DB;
-  await d1
-    .prepare(
-      `UPDATE vault SET name = ?, slug = ?, website = ? WHERE id = ?${guardRange ? ` AND NOT ${SLUG_IN_ACTIVE_SERVICE_PREFIX}` : ""}`,
-    )
-    .bind(name, slug, website, vault.id, ...(guardRange ? [vault.ownerId, slug] : []))
-    .run();
-  if (guardRange) {
-    const [after] = await db.select({ slug: schema.vault.slug }).from(schema.vault).where(eq(schema.vault.id, vault.id));
-    if (after?.slug !== slug) {
-      throw reservedSlugError(slug);
-    }
-  }
+  const row = await updateVault(requirePlatform(event).env.DB, vault, { sets, values, slug });
   return json({
     id: vault.id,
-    slug,
-    name,
+    slug: row.slug,
+    name: row.name,
     createdAt: vault.createdAt.toISOString(),
     role,
     memberCount: await memberCountOf(db, vault.id),
-    website,
+    website: row.website,
   });
 });
+
+type SavedVault = { slug: string; name: string; website: string | null };
+
+/**
+ * Write a PATCH in one statement and return the saved row. A personal vault
+ * moving to a new slug may not enter a reserved range; a service vault (the
+ * owner's own) and an unchanged slug are not checked. When nothing was
+ * written, a follow-up read tells a vault deleted meanwhile (404) from a
+ * reserved slug (409): ids are never reused, so a vault still there now was
+ * there for the write, and only the range can have refused it.
+ */
+async function updateVault(
+  d1: D1Database,
+  vault: { id: string; ownerId: string; provisionedBy: string | null },
+  change: { sets: string[]; values: unknown[]; slug: string | null },
+): Promise<SavedVault> {
+  const { sets, values, slug } = change;
+  const current = () =>
+    d1.prepare(`SELECT slug, name, website FROM vault WHERE id = ?`).bind(vault.id).first<SavedVault>();
+  let row: SavedVault | null;
+  if (sets.length === 0) {
+    row = await current();
+  } else {
+    const guardRange = slug !== null && vault.provisionedBy === null;
+    try {
+      row = await d1
+        .prepare(
+          `UPDATE vault SET ${sets.join(", ")} WHERE id = ?${guardRange ? ` AND (slug = ? OR NOT ${SLUG_IN_ACTIVE_SERVICE_PREFIX})` : ""}
+           RETURNING slug, name, website`,
+        )
+        .bind(...values, vault.id, ...(guardRange ? [slug, vault.ownerId, slug] : []))
+        .first<SavedVault>();
+    } catch (err) {
+      // vault_owner_slug_unique: a concurrent create or rename took the slug first.
+      if (slug !== null && err instanceof Error && /UNIQUE/i.test(err.message)) {
+        throw new HttpError(409, `a vault with slug "${slug}" already exists`);
+      }
+      throw err;
+    }
+    if (!row && slug !== null && (await current())) throw reservedSlugError(slug);
+  }
+  if (!row) throw new HttpError(404, "vault not found");
+  return row;
+}
 
 export const DELETE = guarded(async (event) => {
   const { vault } = await requireVaultAccess(event, event.params.vaultId!, {

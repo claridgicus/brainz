@@ -30,6 +30,7 @@ import {
   conceptTypeEntrySchema,
   CONTRACTS_VERSION,
   serviceKeyCreateRequestSchema,
+  serviceKeyRevokeQuerySchema,
   serviceKeyVaultPrefixSchema,
   serviceVaultCreateRequestSchema,
   serviceVaultKeyCreateRequestSchema,
@@ -64,7 +65,7 @@ import {
 } from "../src/index.js";
 
 describe("CONTRACTS_VERSION", () => {
-  it('is "47"', () => {
+  it('is "48"', () => {
     // 47: `brainz transition --json` (cliTransitionJsonSchema) prints
     //     `{task: {…}, from, to}` like transition_task and REST, not
     //     `{task: <id>, from, to, taskStatus}`; cliWorkflowJsonSchema names the
@@ -208,7 +209,7 @@ describe("CONTRACTS_VERSION", () => {
     //     MCP tool (remove a concept + its edges; idempotent no-op on missing id).
     // 8: Wave M — vault membership & email invites (role on vault shapes,
     //    member/invite schemas + endpoints).
-    expect(CONTRACTS_VERSION).toBe("47");
+    expect(CONTRACTS_VERSION).toBe("48");
   });
 });
 
@@ -1140,6 +1141,12 @@ describe("service provisioning shapes (contracts 42, 46)", () => {
     expect(
       serviceKeyCreateRequestSchema.parse({ name: "nf", scopes: ["vaults:create", "keys:mint"], vaultPrefix: "nf-*" }),
     ).toEqual({ name: "nf", scopes: ["vaults:create", "keys:mint"], vaultPrefix: "nf-" });
+  });
+
+  it("a revoke keeps the minted vault keys unless asked", () => {
+    expect(serviceKeyRevokeQuerySchema.parse({})).toEqual({ mintedKeys: "keep" });
+    expect(serviceKeyRevokeQuerySchema.parse({ mintedKeys: "revoke" })).toEqual({ mintedKeys: "revoke" });
+    expect(serviceKeyRevokeQuerySchema.safeParse({ mintedKeys: "all" }).success).toBe(false);
   });
 
   it("a service key needs a vault prefix (contracts 46)", () => {

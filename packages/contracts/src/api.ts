@@ -455,6 +455,10 @@ export const serviceKeySchema = z.object({
   lastUsedAt: z.string().nullable(),
   /** Set once revoked; a revoked key authenticates nothing. */
   revokedAt: z.string().nullable(),
+  /** After a rotate: when the previous secret stops working. Null when there is none (or the key is revoked). */
+  previousKeyValidUntil: z.string().nullable(),
+  /** Vault keys it minted that still exist. They outlive a revoke unless the owner revokes them too. */
+  mintedKeyCount: z.number().int().nonnegative(),
 });
 export type ServiceKey = z.infer<typeof serviceKeySchema>;
 
@@ -471,7 +475,23 @@ export const serviceKeyCreateRequestSchema = z
   })
   .strict();
 
-/** The ONLY place a plaintext `bzs_` key appears: shown once at creation. */
+/**
+ * DELETE /api/account/service-keys/:keyId (session only). `mintedKeys=revoke`
+ * also revokes every vault key it minted; by default they keep working.
+ */
+export const serviceKeyRevokeQuerySchema = z.object({
+  mintedKeys: z.enum(["keep", "revoke"]).default("keep"),
+});
+
+/**
+ * POST /api/account/service-keys/:keyId/rotate (session only): give the key a
+ * new secret. `keyPrefix` is the display prefix of the secret being replaced,
+ * so a repeated or stale request is refused (409) instead of rotating twice.
+ * Answers with serviceKeyCreateResponseSchema.
+ */
+export const serviceKeyRotateRequestSchema = z.object({ keyPrefix: z.string().min(1) }).strict();
+
+/** The ONLY place a plaintext `bzs_` key appears: shown once at creation, and at each rotate. */
 export const serviceKeyCreateResponseSchema = serviceKeySchema.extend({ key: z.string() });
 export const serviceKeyListResponseSchema = z.object({ keys: z.array(serviceKeySchema) });
 

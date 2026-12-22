@@ -151,6 +151,10 @@ export interface ClaimDb {
    * approved, then DELETE the provisional user (which cascades away its
    * now-empty rows). api_key rows are vault_id-scoped, so they follow the
    * vault automatically — no key move needed. All in one D1 batch.
+   *
+   * Returns false, with nothing changed, when the target account changed after
+   * the renames were picked: a service key was minted over a moved vault's
+   * slug, or another vault took it. The caller picks again and retries.
    */
   reconcile(args: {
     provisionalUserId: string;
@@ -160,7 +164,7 @@ export interface ClaimDb {
     vaultIds: string[];
     vaultRenames: { vaultId: string; slug: string }[];
     at: Date;
-  }): Promise<void>;
+  }): Promise<boolean>;
   /** Delete a pending (unapproved) claim by token hash. */
   deletePendingClaimByHash(tokenHash: string): Promise<void>;
   // Rate-limit counters over magic_link_events (shared with the sign-in guard).
@@ -168,6 +172,17 @@ export interface ClaimDb {
   countRecentMagicLinkByIp(ip: string, since: Date): Promise<number>;
   recordMagicLinkEvent(event: { email: string; ip: string; at: Date }): Promise<void>;
 }
+
+/** Did a batch fail on `vault.slug`: NOT NULL (the reserved-range check) or the per-owner UNIQUE index? */
+function isSlugConstraintError(err: unknown): boolean {
+  for (let e = err; e instanceof Error; e = e.cause) {
+    if (/(NOT NULL|UNIQUE) constraint failed:.*vault\.slug/i.test(e.message)) return true;
+  }
+  return false;
+}
+
+/** Times approveClaim re-picks slugs when the target account changes under it. */
+const RECONCILE_ATTEMPTS = 5;
 
 /** Wire the claim domain to the D1 control plane. */
 export function claimDbFrom(db: Db): ClaimDb {
@@ -266,6 +281,11 @@ export function claimDbFrom(db: Db): ClaimDb {
       //  1. rename any colliding vault slugs FIRST (still owned by the
       //     provisional user, so the (owner_id, slug) unique index can't clash
       //     with the target account's existing slugs yet),
+      //  1b. re-check the reserved ranges now that nothing can interleave: a
+      //     vault still inside an active service key's prefix (minted after
+      //     the renames were picked) gets a NULL slug, which fails NOT NULL
+      //     and rolls the whole batch back. A mint checks for personal vaults
+      //     in its own insert, so whichever commits second sees the first,
       //  2. reassign ALL of the provisional user's vaults to the existing user,
       //  2b. grant the existing user an `owner` membership on every moved
       //     vault (Wave M: vault_member is the session-access source of
@@ -284,6 +304,19 @@ export function claimDbFrom(db: Db): ClaimDb {
         ...vaultRenames.map((r) =>
           db.update(schema.vault).set({ slug: r.slug }).where(eq(schema.vault.id, r.vaultId)),
         ),
+        db
+          .update(schema.vault)
+          .set({ slug: sql`NULL` })
+          .where(
+            and(
+              eq(schema.vault.ownerId, provisionalUserId),
+              sql`EXISTS (
+                SELECT 1 FROM service_key k
+                 WHERE k.user_id = ${existingUserId} AND k.revoked_at IS NULL
+                   AND k.vault_prefix IS NOT NULL AND k.vault_prefix <> ''
+                   AND substr(${schema.vault.slug}, 1, length(k.vault_prefix)) = k.vault_prefix)`,
+            ),
+          ),
         db
           .update(schema.vault)
           .set({ ownerId: existingUserId })
@@ -307,7 +340,13 @@ export function claimDbFrom(db: Db): ClaimDb {
         db.delete(schema.user).where(eq(schema.user.id, provisionalUserId)),
       ];
       // db.batch requires a non-empty tuple; the last two statements always run.
-      await db.batch(statements as [(typeof statements)[number], ...typeof statements]);
+      try {
+        await db.batch(statements as [(typeof statements)[number], ...typeof statements]);
+        return true;
+      } catch (err) {
+        if (isSlugConstraintError(err)) return false;
+        throw err;
+      }
     },
     deletePendingClaimByHash: async (tokenHash) => {
       await db
@@ -487,7 +526,7 @@ export async function validateClaimToken(
 
 export type ApproveClaimResult =
   | { ok: true; userId: string; email: string; reconciled: boolean }
-  | { ok: false; reason: "invalid"; message: string };
+  | { ok: false; reason: "invalid" | "busy"; message: string };
 
 /**
  * Deduplicate a slug against a set of already-taken slugs by appending `-2`,
@@ -579,24 +618,37 @@ export async function approveClaim(
     // owns, renaming any slug that would collide with the target's existing
     // vaults so the (owner_id, slug) unique index holds after the move, or
     // that falls inside one of its active service keys' reserved prefixes.
-    const vaults = await db.vaultsOwnedBy(owner.id);
-    const taken = await db.vaultSlugsOwnedBy(existing.id);
-    const prefixes = await db.activeServicePrefixesOf(existing.id);
-    const vaultRenames: { vaultId: string; slug: string }[] = [];
-    for (const v of vaults) {
-      const deduped = claimSlug(v.slug, taken, prefixes);
-      taken.add(deduped); // reserve so sibling vaults don't collide with each other
-      if (deduped !== v.slug) vaultRenames.push({ vaultId: v.id, slug: deduped });
+    // The batch re-checks both, so a mint or create racing this just means
+    // picking again.
+    for (let attempt = 0; attempt < RECONCILE_ATTEMPTS; attempt++) {
+      const vaults = await db.vaultsOwnedBy(owner.id);
+      const taken = await db.vaultSlugsOwnedBy(existing.id);
+      const prefixes = await db.activeServicePrefixesOf(existing.id);
+      const vaultRenames: { vaultId: string; slug: string }[] = [];
+      for (const v of vaults) {
+        // Siblings' current slugs count too: the renames run one by one under
+        // the provisional owner's own unique index.
+        const siblings = vaults.filter((o) => o.id !== v.id).map((o) => o.slug);
+        const deduped = claimSlug(v.slug, new Set([...taken, ...siblings]), prefixes);
+        taken.add(deduped); // reserve so sibling vaults don't collide with each other
+        if (deduped !== v.slug) vaultRenames.push({ vaultId: v.id, slug: deduped });
+      }
+      const moved = await db.reconcile({
+        provisionalUserId: owner.id,
+        existingUserId: existing.id,
+        claimId: claim.id,
+        vaultIds: vaults.map((v) => v.id),
+        vaultRenames,
+        at: now,
+      });
+      if (moved) return { ok: true, userId: existing.id, email: claim.email, reconciled: true };
     }
-    await db.reconcile({
-      provisionalUserId: owner.id,
-      existingUserId: existing.id,
-      claimId: claim.id,
-      vaultIds: vaults.map((v) => v.id),
-      vaultRenames,
-      at: now,
-    });
-    return { ok: true, userId: existing.id, email: claim.email, reconciled: true };
+    // Nothing moved and the link is still unused.
+    return {
+      ok: false,
+      reason: "busy",
+      message: "your account's vaults or service keys changed while approving — try again",
+    };
   }
 
   // PROMOTE the provisional user in place.

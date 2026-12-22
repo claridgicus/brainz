@@ -30,8 +30,11 @@
 	});
 	let creating = $state(false);
 	let error = $state<string | null>(null);
-	let fresh = $state<{ name: string; key: string } | null>(null);
+	let fresh = $state<{ name: string; key: string; previousUntil: string | null } | null>(null);
+	let rotateTarget = $state<ServiceKey | null>(null);
+	let rotating = $state(false);
 	let revokeTarget = $state<ServiceKey | null>(null);
+	let revokeMinted = $state(false);
 	let revoking = $state(false);
 	let auditFor = $state<ServiceKey | null>(null);
 	let audit = $state<ServiceKeyEvent[] | null>(null);
@@ -49,7 +52,7 @@
 				scopes: chosen,
 				vaultPrefix: prefix.trim(),
 			});
-			fresh = { name: created.name, key: created.key };
+			fresh = { name: created.name, key: created.key, previousUntil: null };
 			name = "";
 			prefix = "";
 			keys = await api.listServiceKeys();
@@ -60,18 +63,48 @@
 		}
 	}
 
+	const vaultKeys = (n: number) => `${n} vault key${n === 1 ? "" : "s"}`;
+
+	function askRevoke(k: ServiceKey) {
+		revokeMinted = false;
+		error = null;
+		revokeTarget = k;
+	}
+
 	async function revoke() {
 		if (!revokeTarget) return;
 		revoking = true;
 		error = null;
 		try {
-			await api.revokeServiceKey(revokeTarget.id);
+			await api.revokeServiceKey(revokeTarget.id, revokeMinted ? "revoke" : "keep");
 			keys = await api.listServiceKeys();
 			revokeTarget = null;
 		} catch (err) {
 			error = errMsg(err, "Failed to revoke the service key.");
 		} finally {
 			revoking = false;
+		}
+	}
+
+	function askRotate(k: ServiceKey) {
+		error = null;
+		rotateTarget = k;
+	}
+
+	async function rotate() {
+		if (!rotateTarget) return;
+		rotating = true;
+		error = null;
+		try {
+			const rotated = await api.rotateServiceKey(rotateTarget.id, rotateTarget.keyPrefix);
+			fresh = { name: rotated.name, key: rotated.key, previousUntil: rotated.previousKeyValidUntil };
+			rotateTarget = null;
+			// The new secret is on screen: a failed refresh must not look like a failed rotate.
+			keys = await api.listServiceKeys().catch(() => keys);
+		} catch (err) {
+			error = errMsg(err, "Failed to rotate the service key.");
+		} finally {
+			rotating = false;
 		}
 	}
 
@@ -154,12 +187,16 @@
 							<span>
 								{#if k.revokedAt}revoked {fmtDate(k.revokedAt)}{:else}last used {k.lastUsedAt ? fmtDate(k.lastUsedAt) : "never"}{/if}
 							</span>
+							{#if k.previousKeyValidUntil}
+								<span>previous secret valid until {fmtTime(k.previousKeyValidUntil)}</span>
+							{/if}
 						</div>
 					</div>
 					<span class="row-actions">
 						<button type="button" class="btn btn-sm" onclick={() => showAudit(k)}>Activity</button>
 						{#if !k.revokedAt}
-							<button type="button" class="btn btn-danger btn-sm" onclick={() => (revokeTarget = k)}>
+							<button type="button" class="btn btn-sm" onclick={() => askRotate(k)}>Rotate</button>
+							<button type="button" class="btn btn-danger btn-sm" onclick={() => askRevoke(k)}>
 								Revoke
 							</button>
 						{/if}
@@ -175,7 +212,7 @@
 </section>
 
 {#if fresh}
-	<Modal title="Service key created" onclose={() => (fresh = null)}>
+	<Modal title={fresh.previousUntil ? "Service key rotated" : "Service key created"} onclose={() => (fresh = null)}>
 		<p>
 			Key <strong>{fresh.name}</strong> — copy it now. <strong>You won't see this again.</strong>
 		</p>
@@ -183,16 +220,55 @@
 			<code class="key">{fresh.key}</code>
 			<CopyButton text={fresh.key} />
 		</div>
+		{#if fresh.previousUntil}
+			<p>The previous secret works until {fmtTime(fresh.previousUntil)}. Switch your backend before then.</p>
+		{/if}
 		<button type="button" class="btn" onclick={() => (fresh = null)}>Done — I copied it</button>
+	</Modal>
+{/if}
+
+{#if rotateTarget}
+	<Modal title="Rotate service key?" onclose={() => (rotateTarget = null)}>
+		<p>
+			<strong>{rotateTarget.name}</strong> gets a new secret, shown once. The current secret keeps
+			working for 24 hours so your backend can switch. Its vaults and vault keys don't change.
+		</p>
+		{#if rotateTarget.previousKeyValidUntil}
+			<p>
+				This key was rotated recently. The secret from before that rotation, valid until
+				{fmtTime(rotateTarget.previousKeyValidUntil)}, stops working at once.
+			</p>
+		{/if}
+		<p class="muted">If the current secret leaked, rotate twice to end it at once, or revoke the key.</p>
+		{#if error}<p class="error-text" role="alert">{error}</p>{/if}
+		<div class="row">
+			<button type="button" class="btn btn-primary" onclick={rotate} disabled={rotating}>
+				{#if rotating}<span class="spinner"></span>{/if}
+				Rotate
+			</button>
+			<button type="button" class="btn" onclick={() => (rotateTarget = null)} disabled={rotating}>Cancel</button>
+		</div>
 	</Modal>
 {/if}
 
 {#if revokeTarget}
 	<Modal title="Revoke service key?" onclose={() => (revokeTarget = null)}>
 		<p>
-			<strong>{revokeTarget.name}</strong> stops working at once. Vaults it made, and the vault keys
-			it minted, keep working; revoke those per vault.
+			<strong>{revokeTarget.name}</strong> stops working at once. The vaults it made stay.
+			{#if revokeTarget.mintedKeyCount > 0}
+				Its vault keys keep working unless you revoke them here.
+			{/if}
 		</p>
+		{#if revokeTarget.mintedKeyCount > 0}
+			<label class="check minted">
+				<input type="checkbox" bind:checked={revokeMinted} disabled={revoking} />
+				<span>
+					Also revoke the {vaultKeys(revokeTarget.mintedKeyCount)} it minted.
+					<span class="muted">Tenants and agents using {revokeTarget.mintedKeyCount === 1 ? "it" : "them"} lose access at once.</span>
+				</span>
+			</label>
+		{/if}
+		{#if error}<p class="error-text" role="alert">{error}</p>{/if}
 		<div class="row">
 			<button type="button" class="btn btn-danger" onclick={revoke} disabled={revoking}>
 				{#if revoking}<span class="spinner"></span>{/if}
@@ -275,6 +351,9 @@
 	}
 	.check input {
 		margin: 3px 0 0;
+	}
+	.minted {
+		margin: 0 0 16px;
 	}
 	.create {
 		margin-bottom: 4px;

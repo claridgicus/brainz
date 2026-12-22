@@ -173,6 +173,7 @@ function fakeDb(overrides: Partial<FakeState> = {}) {
       );
       state.users.delete(args.provisionalUserId);
       state.claims = state.claims.filter((c) => c.userId !== args.provisionalUserId);
+      return true;
     },
     deletePendingClaimByHash: async (tokenHash) => {
       state.claims = state.claims.filter(
