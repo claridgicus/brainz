@@ -77,6 +77,11 @@ export const SLUG_IN_ACTIVE_SERVICE_PREFIX = `EXISTS (
      AND vault_prefix IS NOT NULL AND vault_prefix <> ''
      AND substr(?, 1, length(vault_prefix)) = vault_prefix)`;
 
+/** The 409 for a personal slug inside a reserved range: generic on purpose, it names no vault and no key. */
+export function reservedSlugError(slug: string): HttpError {
+  return new HttpError(409, `the slug "${slug}" is reserved for service-provisioned vaults; pick another`);
+}
+
 /** A bound D1 statement, as `prepare().bind()` returns it (real D1 or the test fake). */
 export interface BoundStatement {
   first<T = Record<string, unknown>>(): Promise<T | null>;
@@ -200,8 +205,7 @@ export async function createVault(
     .first<{ clash: number; owned: number; recent: number; reserved: number }>();
   if (why && why.clash > 0) throw new HttpError(409, `a vault with slug "${slug}" already exists`);
   if (why && why.reserved) {
-    // Generic on purpose: names no vault and no key.
-    throw new HttpError(409, `the slug "${slug}" is reserved for service-provisioned vaults; pick another`);
+    throw reservedSlugError(slug);
   }
   if (why && why.owned >= maxVaultsPerUser) {
     throw new HttpError(

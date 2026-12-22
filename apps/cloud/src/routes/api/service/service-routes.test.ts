@@ -26,6 +26,7 @@ import {
 import { slugify } from "@brainz/engine";
 import { fakeD1, seedOwner } from "$lib/server/fake-d1.testutil";
 import * as personalVaults from "../vaults/+server";
+import * as personalVault from "../vaults/[vaultId]/+server";
 import * as accountKeys from "../account/service-keys/+server";
 import * as accountKey from "../account/service-keys/[keyId]/+server";
 import * as accountKeyEvents from "../account/service-keys/[keyId]/events/+server";
@@ -195,6 +196,37 @@ describe("reserved prefixes: a service key never learns a personal vault's slug"
     // Revoking the key frees the range.
     expect((await call(accountKey.DELETE, { user: "u1", method: "DELETE", params: { keyId: sk.id } })).status).toBe(204);
     expect((await call(personalVaults.POST, { user: "u1", method: "POST", body: { name: "Diary", slug: "nf-diary" } })).status).toBe(201);
+  });
+
+  it("renaming a personal vault into an active key's range is a 409 that names no vault", async () => {
+    const sk = await mintServiceKey("u1", { vaultPrefix: "nf-store-" });
+    const diary = await call(personalVaults.POST, { user: "u1", method: "POST", body: { name: "Diary", slug: "diary" } });
+    expect(diary.status).toBe(201);
+    const id = String(diary.body?.id);
+    const rename = (slug: string) => call(personalVault.PATCH, { user: "u1", method: "PATCH", params: { vaultId: id }, body: { slug } });
+
+    const refused = await rename("nf-store-hidden");
+    expect(refused.status).toBe(409);
+    expect(String(refused.body?.error)).toContain("reserved");
+    expect(rows(`SELECT slug FROM vault WHERE id = ?`, id)).toEqual([{ slug: "diary" }]);
+    // The tester's probe: the service key sees only its plain 201, never a 409 for a hidden vault.
+    expect((await createServiceVault(sk, { name: "x", slug: "nf-store-hidden" })).status).toBe(201);
+
+    // Name and website edits with the slug unchanged still work; outside the range renames work.
+    expect((await call(personalVault.PATCH, { user: "u1", method: "PATCH", params: { vaultId: id }, body: { name: "Journal" } })).status).toBe(200);
+    expect((await rename("journal")).status).toBe(200);
+    // A revoked key's range is free again.
+    expect((await call(accountKey.DELETE, { user: "u1", method: "DELETE", params: { keyId: sk.id } })).status).toBe(204);
+    expect((await rename("nf-store-journal")).status).toBe(200);
+    expect(rows(`SELECT slug FROM vault WHERE id = ?`, id)).toEqual([{ slug: "nf-store-journal" }]);
+  });
+
+  it("the owner may still rename a service vault within or into a key's range", async () => {
+    const sk = await mintServiceKey("u1", { vaultPrefix: "nf-" });
+    const v = serviceVaultSchema.parse((await createServiceVault(sk, { name: "Store" })).body);
+    const res = await call(personalVault.PATCH, { user: "u1", method: "PATCH", params: { vaultId: v.id }, body: { slug: "nf-shop" } });
+    expect(res.status).toBe(200);
+    expect(rows(`SELECT slug FROM vault WHERE id = ?`, v.id)).toEqual([{ slug: "nf-shop" }]);
   });
 
   it("a service key's slug clashes are only ever with service vaults it can list", async () => {
@@ -406,6 +438,20 @@ describe("vault-scoped keys minted by a service key", () => {
     const refused = rows(`SELECT outcome, status, api_key_id FROM service_key_event WHERE action = 'keys.revoke' AND status = 403`);
     expect(refused).toHaveLength(1);
     expect(refused.every((r) => r.outcome === "denied")).toBe(true);
+  });
+
+  it("after a rotation, the new key reaches the old key's vaults but can't revoke the keys it minted", async () => {
+    const a = await mintServiceKey("u1", { vaultPrefix: "nf-x" });
+    const v = serviceVaultSchema.parse((await createServiceVault(a, { name: "1" })).body);
+    const minted = await mintVaultKey(a.key, v.id, "editor");
+    expect((await call(accountKey.DELETE, { user: "u1", method: "DELETE", params: { keyId: a.id } })).status).toBe(204);
+    // A's range is free once it is revoked, so B may cover it.
+    const b = await mintServiceKey("u1", { vaultPrefix: "nf-" });
+    expect((await call(vault.GET, { bearer: b.key, params: { vaultId: v.id } })).status).toBe(200);
+    const res = await call(key.DELETE, { bearer: b.key, method: "DELETE", params: { vaultId: v.id, keyId: minted.id } });
+    expect(res.status).toBe(403);
+    expect(String(res.body?.error)).toContain("only revoke keys it minted");
+    expect((await call(keySelf.GET, { bearer: minted.key })).body).toMatchObject({ vaultId: v.id });
   });
 
   it("a vault-scoped key can't touch another vault, and a viewer key can't write", async () => {
