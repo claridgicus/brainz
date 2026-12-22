@@ -9,6 +9,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mergeConfig, parseConfigText } from "../src/config.js";
 import { Vault, migrateVault } from "../src/index.js";
@@ -242,6 +243,71 @@ describe("hand edits to brainz.config.json", () => {
   });
 });
 
+describe("a config edited under a brainz that never committed it", () => {
+  /** That state: the file differs, the synced commit is the head, no pin and no marker. */
+  function asLeftByOldBrainz(dir: string): void {
+    const meta = new Database(path.join(dir, ".brainz", "meta.db"));
+    meta.prepare("DELETE FROM worktree_pin").run();
+    meta.prepare("DELETE FROM store_state WHERE key = 'config_base_known'").run();
+    expect(meta.prepare("SELECT value FROM store_state WHERE key = 'worktree_commit'").pluck().get()).toBe(git(dir, "rev-parse", "HEAD"));
+    meta.close();
+  }
+
+  it("is merged onto the settings committed since, never over them", async () => {
+    const { dir, file, vault } = await gitVault();
+    await vault.configureTaskGuard({ similarity: false });
+    edit(file, (c) => (c.name = "renamed"));
+    await vault.configureDreaming({ cadenceHours: 48 });
+    await vault.setTypeSchema("feature", { fields: { type: "object", properties: {} } });
+    await vault.setLastSyncedAt("2026-12-22T00:00:00.000Z");
+    asLeftByOldBrainz(dir);
+    const before = committed(dir);
+    vault.close();
+    const upgraded = await open(dir);
+    expect(committed(dir)).toEqual({ ...before, name: "renamed" });
+    expect(before.typeSchemaVersions).toEqual({ feature: 1 });
+    expect(upgraded.dreamConfig().cadenceHours).toBe(48);
+    expect(git(dir, "status", "--porcelain")).toBe("");
+  });
+
+  it("that is only an old committed version is brought up to date, not committed", async () => {
+    const { dir, file, vault } = await gitVault();
+    const old = readFileSync(file, "utf8");
+    await vault.configureTaskGuard({ similarity: false });
+    writeFileSync(file, old);
+    asLeftByOldBrainz(dir);
+    const head = git(dir, "rev-parse", "HEAD");
+    await vault.reindex();
+    expect(git(dir, "rev-parse", "HEAD")).toBe(head);
+    expect(read(file).taskGuard.similarity).toBe(false);
+  });
+
+  it("after that, setting a value back to an earlier one is an ordinary edit", async () => {
+    const { dir, file, vault } = await gitVault();
+    const old = readFileSync(file, "utf8");
+    await vault.reindex();
+    await vault.configureTaskGuard({ similarity: false });
+    writeFileSync(file, old);
+    await vault.reindex();
+    expect(committed(dir).taskGuard).toBeUndefined();
+  });
+});
+
+describe("a commit without a readable config", () => {
+  it("leaves the last good settings in use", async () => {
+    const { dir, file, vault } = await gitVault();
+    await vault.configureTaskGuard({ similarity: false });
+    writeFileSync(file, "[]\n");
+    git(dir, "commit", "-q", "-am", "not a config");
+    await vault.refresh();
+    expect(vault.taskGuardSettings().similarity).toBe(false);
+    git(dir, "rm", "-q", "brainz.config.json");
+    git(dir, "commit", "-q", "-m", "no config");
+    await vault.refresh();
+    expect(vault.taskGuardSettings().similarity).toBe(false);
+  });
+});
+
 describe("mergeConfig", () => {
   it("merges setting by setting; the hand edit wins an overlap", () => {
     const base = { name: "a", gone: 1, dreaming: { cadenceHours: 24, caps: { x: 1, y: 1 } }, taskWorkflow: { states: [1], transitions: { a: [] } } };
@@ -259,6 +325,12 @@ describe("mergeConfig", () => {
     expect(
       mergeConfig({ typeSchemaVersions: { task: 1 } }, { typeSchemaVersions: { task: 3 } }, { typeSchemaVersions: { task: 2 } }),
     ).toEqual({ typeSchemaVersions: { task: 3 } });
+  });
+
+  it("keeps a schema version counter the hand edit dropped", () => {
+    expect(mergeConfig({ typeSchemaVersions: { task: 1 } }, { typeSchemaVersions: { task: 2 } }, {})).toEqual({
+      typeSchemaVersions: { task: 2 },
+    });
   });
 
   it("reads only a JSON object as a config", () => {

@@ -58,18 +58,34 @@ function mergeObjects(base: Json, ours: Json, theirs: Json, depthOf: (key: strin
   return Object.fromEntries(out);
 }
 
+const depthOfSetting = (key: string): number => (Object.hasOwn(MERGE_DEPTH, key) ? MERGE_DEPTH[key] : 0);
+
 /** Merge a hand edit (`theirs`) onto the committed config (`ours`); where both changed one setting the hand edit wins. */
 export function mergeConfig(base: Json, ours: Json, theirs: Json): Json {
-  const merged = mergeObjects(base, ours, theirs, (key) => (Object.hasOwn(MERGE_DEPTH, key) ? MERGE_DEPTH[key] : 0));
-  // A schema version is never reused, so the highest one seen is kept.
-  const [a, b] = [own(ours, "typeSchemaVersions"), own(theirs, "typeSchemaVersions")];
-  if (isObject(a) && isObject(b) && isObject(merged.typeSchemaVersions)) {
-    merged.typeSchemaVersions = Object.fromEntries(
-      Object.entries(merged.typeSchemaVersions).map(([type, v]) => {
-        const seen = [own(a, type), own(b, type)].filter((n): n is number => Number.isInteger(n));
-        return [type, seen.length > 0 ? Math.max(...seen) : v];
-      }),
-    );
+  const merged = mergeObjects(base, ours, theirs, depthOfSetting);
+  // A schema version is never reused: every counter is kept, at the highest value seen.
+  const versions = new Map<string, number>();
+  for (const side of [own(ours, "typeSchemaVersions"), own(theirs, "typeSchemaVersions")]) {
+    if (!isObject(side)) continue;
+    for (const [type, v] of Object.entries(side)) {
+      if (Number.isInteger(v)) versions.set(type, Math.max(versions.get(type) ?? 0, v as number));
+    }
   }
+  if (versions.size > 0) merged.typeSchemaVersions = Object.fromEntries(versions);
   return merged;
+}
+
+/** How many settings (at the granularity mergeConfig merges) differ between two configs. */
+export function configDistance(a: Json, b: Json): number {
+  const count = (x: Json, y: Json, depthOf: (key: string) => number): number => {
+    let n = 0;
+    for (const key of new Set([...Object.keys(x), ...Object.keys(y)])) {
+      const [u, v] = [own(x, key), own(y, key)];
+      if (same(u, v)) continue;
+      const depth = depthOf(key);
+      n += depth > 0 && isObject(u) && isObject(v) ? count(u, v, () => depth - 1) : 1;
+    }
+    return n;
+  };
+  return count(a, b, depthOfSetting);
 }

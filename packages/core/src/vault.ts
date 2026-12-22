@@ -191,7 +191,7 @@ import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { mergeConfig, parseConfigText } from "./config.js";
+import { configDistance, mergeConfig, parseConfigText } from "./config.js";
 import { openDb } from "./db.js";
 import { blobSha } from "./git/fs-objects.js";
 import { acquireLock } from "./git/fs-refs.js";
@@ -2814,6 +2814,13 @@ export class Vault {
     return null;
   }
 
+  /** The config file in a root tree (a plain file only), or null. */
+  #configIn(tree: string): { sha: string; text: string } | null {
+    const root = this.#git!.repo.objects.getSync(tree);
+    const entry = root && decodeTree(root.data).find((e) => e.name === CONFIG_FILE);
+    return entry && isRegularFile(entry.mode) ? { sha: entry.sha, text: this.#blobText(entry.sha) } : null;
+  }
+
   /**
    * Use the config committed at `head`: the one every process on the vault
    * uses, whatever the working tree holds. A commit without a readable config
@@ -2822,12 +2829,9 @@ export class Vault {
    */
   #loadCommittedConfig(head: string): void {
     if (head === this.#configCommit) return;
-    const objects = this.#git!.repo.objects;
-    const commit = objects.getSync(head);
+    const commit = this.#git!.repo.objects.getSync(head);
     if (!commit) throw new Error(`git: commit ${head} not found`);
-    const root = objects.getSync(decodeCommit(commit.data).tree);
-    const entry = root && decodeTree(root.data).find((e) => e.name === CONFIG_FILE);
-    const raw = entry && isRegularFile(entry.mode) ? parseConfigText(this.#blobText(entry.sha)) : null;
+    const raw = parseConfigText(this.#configIn(decodeCommit(commit.data).tree)?.text ?? null);
     this.#configCommit = head;
     if (!raw) return;
     const next: VaultConfig = {
@@ -3423,6 +3427,7 @@ export class Vault {
         /* vanished mid-scan */
       }
     }
+    await this.#adoptConfigDrift(recorded, worktree.get(CONFIG_FILE) ?? null);
     // A pinned file's base is the blob it was edited from, not the synced commit's.
     const pins = new Map(
       (g.meta.prepare("SELECT path, base_sha FROM worktree_pin").all() as { path: string; base_sha: string | null }[]).map(
@@ -3526,10 +3531,41 @@ export class Vault {
   }
 
   /**
+   * Once per vault: find the base of a config edited by hand under a brainz
+   * that never committed such edits. That one moved the synced commit past
+   * the file without pinning what the edit was based on, so taking the synced
+   * config as the base would commit the old file over every settings change
+   * made since. The base is the committed version the file differs least from
+   * (the newest of equals), and is pinned like any other hand edit's.
+   */
+  async #adoptConfigDrift(synced: string, content: string | null): Promise<void> {
+    const g = this.#git!;
+    if (stateGet(g.meta, "store_state", "config_base_known") !== null) return;
+    const file = parseConfigText(content);
+    if (content === null || file?.store !== "git") return; // not committable yet: decide when it is
+    let best: { sha: string; distance: number } | null = null;
+    const seen = new Set<string>();
+    for await (const { commit } of walkFirstParent(g.repo.objects, synced)) {
+      const version = this.#configIn(commit.tree);
+      if (!version || seen.has(version.sha)) continue;
+      const first = seen.size === 0;
+      seen.add(version.sha);
+      if (first && version.sha === blobSha(content)) break; // as synced: nothing drifted
+      const parsed = parseConfigText(version.text);
+      if (!parsed) continue;
+      const distance = configDistance(parsed, file);
+      if (best === null || distance < best.distance) best = { sha: version.sha, distance };
+      if (distance === 0) break;
+    }
+    if (best) g.meta.prepare("INSERT OR REPLACE INTO worktree_pin (path, base_sha) VALUES (?, ?)").run(CONFIG_FILE, best.sha);
+    stateSet(g.meta, "store_state", "config_base_known", "1");
+  }
+
+  /**
    * Whether a hand-edited config can be committed: a JSON object that still
    * says `"store": "git"`. A deleted, half-typed or replaced file is left as
-   * it is (committing it would leave every clone without a git vault), and the
-   * committed settings stay in force until it is fixed.
+   * it is (committing it would leave every clone without a git vault), and
+   * running processes keep the committed settings.
    */
   #committableConfig(content: string | null): boolean {
     if (parseConfigText(content)?.store === "git") return true;
@@ -3537,7 +3573,7 @@ export class Vault {
     if (this.#configWarned !== seen) {
       this.#configWarned = seen;
       process.stderr.write(
-        `brainz: ${CONFIG_FILE} was edited by hand but not committed (it must be a JSON object with "store": "git"); the committed settings stay in use\n`,
+        `brainz: ${CONFIG_FILE} was edited by hand but not committed (it must be a JSON object with "store": "git"); running processes keep the committed settings, but a new one reads this file to find the git store, so fix it before starting one\n`,
       );
     }
     return false;
