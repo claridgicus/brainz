@@ -78,6 +78,8 @@ interface FakeVault extends VaultClient {
     acks: { id: string; by?: string }[];
     /** transitionTask calls the fake saw. */
     transitions: { id: string; to: string; by?: string; actor?: string }[];
+    /** The `actor` each task-moving write carried, in call order. */
+    actors: [method: string, actor: string | undefined][];
   };
 }
 
@@ -89,6 +91,7 @@ function fakeVault(): FakeVault {
     upserts: [],
     acks: [],
     transitions: [],
+    actors: [],
     concepts: new Set(["lead-scoring", "junk-node"]),
     deletes: [],
     tasks: [
@@ -139,7 +142,8 @@ function fakeVault(): FakeVault {
   };
   const vault: FakeVault = {
     state,
-    upsertConcept: async (input) => {
+    upsertConcept: async (input, opts) => {
+      state.actors.push(["upsertConcept", opts?.actor]);
       state.upserts.push(input);
       return {
         concept: {
@@ -156,7 +160,8 @@ function fakeVault(): FakeVault {
       };
     },
     // The real engine guard over the fake's task pile (VaultDO.createTask runs the same code).
-    createTask: (req) => {
+    createTask: (req, opts) => {
+      state.actors.push(["createTask", opts?.actor]);
       const record = (t: FakeTask) => ({
         id: t.id,
         title: t.title,
@@ -309,6 +314,7 @@ function fakeVault(): FakeVault {
       return { count: tasks.length, tasks };
     },
     takeTask: async (args = {}) => {
+      state.actors.push(["takeTask", args.actor]);
       const open = state.tasks
         .filter((t) => t.taskStatus === "open")
         .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
@@ -334,6 +340,7 @@ function fakeVault(): FakeVault {
       };
     },
     completeTask: async (args) => {
+      state.actors.push(["completeTask", args.actor]);
       const target = state.tasks.find((t) => t.id === args.id);
       if (!target) throw new VaultDoError(`no task with id "${args.id}"`, 404);
       target.taskStatus = "done";
@@ -689,6 +696,28 @@ describe("task tools", () => {
     ]);
     // `actor` is not a tool argument: a caller can't set it.
     expect(Object.keys(getMcpTool("transition_task").inputSchema.shape)).not.toContain("actor");
+  });
+
+  it("every other write that can move a task sends the connection's caller as `actor`", async () => {
+    const vault = fakeVault();
+    const keyed = await connect(vault, { accessor: async () => "orch-key", actor: "key:k1" });
+    const calls: [string, Record<string, unknown>][] = [
+      ["take_task", { id: "task-a", takenBy: "lane-x" }],
+      ["complete_task", { id: "task-a", outcome: "shipped" }],
+      ["upsert_concept", { title: "Task B", body: "b", type: "task", taskStatus: "taken" }],
+      ["create_task", { title: "Again", body: "b", duplicateOf: "task-a", reopen: true }],
+    ];
+    for (const [name, args] of calls) {
+      await keyed.callTool({ name, arguments: args });
+      expect(Object.keys(getMcpTool(name as McpToolName).inputSchema.shape)).not.toContain("actor");
+    }
+    // The fake's create_task merge goes on to call its own upsertConcept: only the tool calls count.
+    expect(vault.state.actors.slice(0, 4)).toEqual([
+      ["takeTask", "key:k1"],
+      ["completeTask", "key:k1"],
+      ["upsertConcept", "key:k1"],
+      ["createTask", "key:k1"],
+    ]);
   });
 
   it("list_tasks returns tasks oldest-first, parsing with the contract schema", async () => {

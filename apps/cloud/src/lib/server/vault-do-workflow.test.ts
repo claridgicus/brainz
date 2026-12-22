@@ -5,7 +5,6 @@
  * keeping the state in its bucket, list filters and the v15 → v16 migration.
  * Results parse against the contracts.
  */
-import Database from "better-sqlite3";
 import {
   listTasksOutputSchema,
   taskFeedResultSchema,
@@ -15,69 +14,7 @@ import {
 import { TaskFieldsError, TransitionError, WorkflowConfigError } from "@brainz/engine";
 import { describe, expect, it } from "vitest";
 import { VaultDO } from "./vault-do";
-
-function fakeState() {
-  const db = new Database(":memory:");
-  let ready: Promise<unknown> = Promise.resolve();
-  const sql = {
-    exec(query: string, ...raw: unknown[]) {
-      // DO SQLite binds ArrayBuffer blobs; better-sqlite3 wants Buffers.
-      const binds = raw.map((b) => (b instanceof ArrayBuffer ? Buffer.from(b) : b));
-      const stmt = db.prepare(query);
-      const rows = stmt.reader ? (stmt.all(...binds) as Record<string, unknown>[]) : (stmt.run(...binds), []);
-      return {
-        toArray: () => rows,
-        one: () => {
-          if (rows.length !== 1) throw new Error(`expected one row, got ${rows.length}`);
-          return rows[0];
-        },
-      };
-    },
-  };
-  const state = {
-    storage: {
-      sql,
-      // DO transactionSync: everything inside commits or rolls back together.
-      transactionSync<T>(fn: () => T): T {
-        return db.transaction(fn)();
-      },
-      getAlarm: async () => null,
-      setAlarm: async () => {},
-      deleteAlarm: async () => {},
-      deleteAll: async () => {},
-    },
-    blockConcurrencyWhile(fn: () => Promise<unknown>) {
-      ready = fn();
-      return ready;
-    },
-  };
-  return { state, ready: () => ready, db };
-}
-
-async function freshVault() {
-  const fake = fakeState();
-  const vault = new VaultDO(fake.state as never, {});
-  await fake.ready();
-  return { vault, fake };
-}
-
-const TICKETS = {
-  states: [
-    { id: "new", bucket: "open" },
-    { id: "triaged", bucket: "open" },
-    { id: "in_progress", label: "In progress", bucket: "taken" },
-    { id: "needs_merchant", bucket: "taken" },
-    { id: "done", bucket: "done" },
-    { id: "rejected", bucket: "done" },
-  ],
-  transitions: {
-    new: ["triaged", "rejected"],
-    triaged: ["in_progress", "rejected"],
-    in_progress: ["needs_merchant", "done"],
-    needs_merchant: ["in_progress", "done", "rejected"],
-    rejected: ["triaged"],
-  },
-};
+import { fakeState, freshVault, TICKETS } from "./vault-do-fixtures.testutil";
 
 const taskOnly = (r: { task: object; from: string; to: string }) => {
   const { body: _b, ...task } = r.task as { body?: string };
@@ -146,6 +83,35 @@ describe("VaultDO task workflows", () => {
     expect(moves[0]).toMatchObject({ by: "lane-x", actor: "key:k1" });
     expect(moves[1]!.by).toBe("ops");
     expect(moves[1]!.actor).toBeUndefined();
+  });
+
+  it("records `actor` on the transitions take, complete, reopen, an upsert and a merged report make", async () => {
+    const { vault } = await freshVault();
+    vault.configureTaskWorkflow(TICKETS);
+    await vault.upsertConcept({ id: "t", title: "T", body: "b", type: "task" });
+    const head = vault.taskFeed({ since: "now" }).cursor;
+    await vault.takeTask({ id: "t", takenBy: "lane-x", actor: "key:k1" });
+    await vault.completeTask({ id: "t", outcome: "fixed", actor: "key:k2" });
+    vault.reopenTask({ id: "t", actor: "user:u1" });
+    await vault.upsertConcept({ id: "t", title: "T", body: "b", state: "rejected" }, { actor: "user:u2" });
+    const merged = await vault.createTask(
+      { title: "T again", body: "still broken", duplicateOf: "t", reopen: true },
+      { actor: "key:k3" },
+    );
+    expect(merged.ok && merged.resolution).toBe("merged");
+    // No authenticated caller (a server-side write): no actor.
+    await vault.takeTask({ id: "t" });
+    const feed = vault.taskFeed({ since: head });
+    expect(taskFeedResultSchema.safeParse(feed).success).toBe(true);
+    const moves = feed.events.filter((e) => e.kind === "transition").map((e) => [e.from, e.to, e.actor]);
+    expect(moves).toEqual([
+      ["new", "in_progress", "key:k1"],
+      ["in_progress", "done", "key:k2"],
+      ["done", "new", "user:u1"],
+      ["new", "rejected", "user:u2"],
+      ["rejected", "new", "key:k3"],
+      ["new", "in_progress", undefined],
+    ]);
   });
 
   it("caches the parsed workflow until the next configure", async () => {

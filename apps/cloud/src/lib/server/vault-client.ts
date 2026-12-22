@@ -99,8 +99,12 @@ export interface CompleteTaskResult extends DecisionNudge {
 
 export interface VaultClient {
   /** Refused (VaultDoError 409, conflict JSON in the message) when it would raise the orphan count. */
-  /** `lifecycle`: an internal state write that keeps typed fields and skips the type's schema. */
-  upsertConcept(input: UpsertInput, opts?: { lifecycle?: boolean }): Promise<{ concept: WireConcept; autoLinked?: { id: string; relation: string } } & DecisionNudge>;
+  /**
+   * `lifecycle`: an internal state write that keeps typed fields and skips the type's schema.
+   * `actor`: the authenticated caller (`user:<id>` / `key:<id>`), as on every task write below:
+   * set by the route or MCP server, never from a request, recorded on the `transition` event.
+   */
+  upsertConcept(input: UpsertInput, opts?: { lifecycle?: boolean; actor?: string }): Promise<{ concept: WireConcept; autoLinked?: { id: string; relation: string } } & DecisionNudge>;
   /** Refused (VaultDoError 409) when it would orphan a neighbour, unless `reparentTo`. */
   deleteConcept(id: string, opts?: { reparentTo?: string }): Promise<{ ok: true; deleted: boolean; reparented?: string[] }>;
   /** With `accessedBy` the read is recorded as an access (SPEC.md "Last accessed"). */
@@ -124,13 +128,13 @@ export interface VaultClient {
       newDecisionCount?: number;
     })[];
   }>;
-  takeTask(args?: { id?: string; takenBy?: string }): Promise<TakeTaskWithDecisions>;
-  completeTask(args: { id: string; outcome: string }): Promise<CompleteTaskResult>;
-  reopenTask(args: { id: string }): Promise<{
+  takeTask(args?: { id?: string; takenBy?: string; actor?: string }): Promise<TakeTaskWithDecisions>;
+  completeTask(args: { id: string; outcome: string; actor?: string }): Promise<CompleteTaskResult>;
+  reopenTask(args: { id: string; actor?: string }): Promise<{
     task: ToolConceptMeta & { createdAt?: string; updatedAt?: string };
   }>;
   /** create_task through the guard; a refusal resolves (ok: false), it does not throw. */
-  createTask(req: CreateTaskRequest): Promise<CreateTaskOutcome<WireConcept>>;
+  createTask(req: CreateTaskRequest, opts?: { actor?: string }): Promise<CreateTaskOutcome<WireConcept>>;
   taskGuard(): Promise<TaskGuardSettings>;
   /** Task workflows (SPEC.md "Task workflows"). A refused move ⇒ 409 with details {from, to, allowed}. */
   transitionTask(args: { id: string; to: string; note?: string; by?: string; actor?: string }): Promise<{
@@ -223,7 +227,12 @@ export function vaultClient(ns: DurableObjectNamespace, vaultId: string): VaultC
   }
 
   return {
-    upsertConcept: (input, opts) => call("upsertConcept", opts?.lifecycle ? { ...input, lifecycle: true } : input),
+    upsertConcept: (input, opts) =>
+      call("upsertConcept", {
+        ...input,
+        ...(opts?.lifecycle ? { lifecycle: true } : {}),
+        ...(opts?.actor ? { actor: opts.actor } : {}),
+      }),
     deleteConcept: (id, opts = {}) => call("deleteConcept", { id, ...opts }),
     getConcept: (id, opts = {}) => call("getConcept", { id, ...opts }),
     list: (filter = {}) => call("list", filter),
@@ -231,7 +240,7 @@ export function vaultClient(ns: DurableObjectNamespace, vaultId: string): VaultC
     takeTask: (args = {}) => call("takeTask", args),
     completeTask: (args) => call("completeTask", args),
     reopenTask: (args) => call("reopenTask", args),
-    createTask: (req) => call("createTask", req),
+    createTask: (req, opts) => call("createTask", { ...req, ...(opts?.actor ? { actor: opts.actor } : {}) }),
     taskGuard: () => call("taskGuard"),
     transitionTask: (args) => call("transitionTask", args),
     taskWorkflow: () => call("taskWorkflow"),

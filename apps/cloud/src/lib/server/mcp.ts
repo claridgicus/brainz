@@ -191,6 +191,9 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
   const isOnboarded = async (): Promise<boolean> =>
     (await vault.onboarding()).onboardedAt !== null;
 
+  /** The connection's authenticated caller, sent with every write that can move a task. */
+  const actor = hooks.actor ? { actor: hooks.actor } : {};
+
   /**
    * The one-line nudge to prefix on search/context results, or null for none.
    * Onboarding takes precedence (you can't be stale before onboarding); an
@@ -370,7 +373,7 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
           endDate,
           estimate,
           relations,
-        });
+        }, actor);
         return ok({
           id: concept.id,
           title: concept.title,
@@ -720,7 +723,7 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
           to,
           ...(note !== undefined ? { note } : {}),
           ...(label ? { by: label } : {}),
-          ...(hooks.actor ? { actor: hooks.actor } : {}),
+          ...actor,
         });
         return ok({ task: laneTaskMeta(task), from, to: entered });
       }),
@@ -771,7 +774,7 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
     take_task: async ({ id, takenBy }) =>
       guarded(async () => {
         try {
-          const result = await vault.takeTask({ id, takenBy });
+          const result = await vault.takeTask({ id, takenBy, ...actor });
           return ok(result);
         } catch (err) {
           if (err instanceof VaultDoError) return fail(err.message);
@@ -793,7 +796,7 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
     complete_task: async ({ id, outcome }) =>
       guarded(async () => {
         try {
-          const result = await vault.completeTask({ id, outcome });
+          const result = await vault.completeTask({ id, outcome, ...actor });
           // The VaultDO's reminder is the directive one; directory surfaces
           // get the neutral wording (hooks.notices).
           return ok(neutral ? { ...result, reminder: TASK_COMPLETE_NOTICE } : result);
@@ -805,7 +808,7 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
 
     create_task: async (args) =>
       guarded(async () => {
-        const outcome = await vault.createTask(args);
+        const outcome = await vault.createTask(args, actor);
         if (!outcome.ok) {
           // A refusal names the conflict, then carries it as JSON (SPEC.md "create_task guard").
           if ("conflict" in outcome) {
