@@ -239,7 +239,7 @@
 				{fmtTime(rotateTarget.previousKeyValidUntil)}, stops working at once.
 			</p>
 		{/if}
-		<p class="muted">If a secret leaked, rotate twice to end it at once, or revoke the key.</p>
+		<p class="muted">If the current secret leaked, rotate twice to end it at once, or revoke the key.</p>
 		{#if error}<p class="error-text" role="alert">{error}</p>{/if}
 		<div class="row">
 			<button type="button" class="btn btn-primary" onclick={rotate} disabled={rotating}>
@@ -256,7 +256,7 @@
 		<p>
 			<strong>{revokeTarget.name}</strong> stops working at once. The vaults it made stay.
 			{#if revokeTarget.mintedKeyCount > 0}
-				So do the {vaultKeys(revokeTarget.mintedKeyCount)} it minted, unless you revoke them too.
+				Its vault keys keep working unless you revoke them here.
 			{/if}
 		</p>
 		{#if revokeTarget.mintedKeyCount > 0}
@@ -264,7 +264,7 @@
 				<input type="checkbox" bind:checked={revokeMinted} disabled={revoking} />
 				<span>
 					Also revoke the {vaultKeys(revokeTarget.mintedKeyCount)} it minted.
-					<span class="muted">Every tenant or agent using one loses access at once.</span>
+					<span class="muted">Tenants and agents using {revokeTarget.mintedKeyCount === 1 ? "it" : "them"} lose access at once.</span>
 				</span>
 			</label>
 		{/if}
