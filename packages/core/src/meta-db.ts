@@ -7,13 +7,12 @@
  * and the worktree base falls back to the branch head.
  */
 
-import Database from "better-sqlite3";
+import type Database from "better-sqlite3";
 import { ACCESS_TABLE_SQL, DECISION_ACK_TABLE_SQL } from "@brainz/engine";
+import { openShared } from "./db.js";
 
 export function openMetaDb(file: string): Database.Database {
-  const db = new Database(file);
-  db.pragma("journal_mode = WAL");
-  db.pragma("busy_timeout = 5000");
+  const db = openShared(file);
   db.exec(ACCESS_TABLE_SQL);
   db.exec(DECISION_ACK_TABLE_SQL);
   db.exec(`

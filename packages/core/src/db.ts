@@ -1,12 +1,37 @@
 import Database from "better-sqlite3";
 import { ACCESS_TABLE_SQL, DECISION_ACK_TABLE_SQL } from "@brainz/engine";
 
-export function openDb(path: string): Database.Database {
+const BUSY_TIMEOUT_MS = 5000;
+
+/**
+ * Open a SQLite file several processes (MCP stdio, CLI, web) share: WAL, and
+ * a busy timeout that waits out a writer. Switching a new file to WAL can
+ * fail with SQLITE_BUSY at once, without the busy timeout applying, when
+ * another process is switching it too, so that step is retried here.
+ */
+export function openShared(path: string): Database.Database {
   const db = new Database(path);
-  db.pragma("journal_mode = WAL");
-  // Several processes (MCP stdio, CLI, web) share the index: wait out a
-  // writer instead of failing with SQLITE_BUSY.
-  db.pragma("busy_timeout = 5000");
+  try {
+    db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    const deadline = Date.now() + BUSY_TIMEOUT_MS;
+    for (;;) {
+      try {
+        db.pragma("journal_mode = WAL");
+        return db;
+      } catch (err) {
+        const code = String((err as { code?: unknown }).code);
+        if (!code.startsWith("SQLITE_BUSY") || Date.now() >= deadline) throw err;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1 + Math.random() * 10);
+      }
+    }
+  } catch (err) {
+    db.close();
+    throw err;
+  }
+}
+
+export function openDb(path: string): Database.Database {
+  const db = openShared(path);
   db.exec(`
     CREATE TABLE IF NOT EXISTS concepts (
       id         TEXT PRIMARY KEY,

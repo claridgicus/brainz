@@ -19,7 +19,7 @@ vault.close();
 my-vault/
   brainz.config.json   # { "name": "...", "embedding": { "provider": "cloudflare" | "local" | "none" } }
   concepts/            # *.md notes (may be nested)
-  .brainz/index.db     # derived SQLite index (gitignore this)
+  .brainz/index.db     # derived SQLite index (gitignore this); a git vault adds index-*.db per extra branch
 ```
 
 `Vault.open()` creates missing dirs/config and reindexes. Markdown files are the
