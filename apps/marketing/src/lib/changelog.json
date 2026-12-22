@@ -1,6 +1,6 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "27ad59887831c5f9188f90327795b35f9e0afa60",
+  "mchangelog": "ed0c6edfb8ce1df4711bfda427c9ad0d4b19f68d",
   "days": [
     {
       "date": "2026-12-22",
@@ -19,6 +19,12 @@
         }
       ],
       "fixed": [
+        {
+          "text": "Clear stale claims when an upsert moves a task back to open",
+          "pr": 65,
+          "breaking": false,
+          "sha": "ed0c6edfb8ce1df4711bfda427c9ad0d4b19f68d"
+        },
         {
           "text": "Share committed settings and commit config hand edits",
           "pr": 63,
