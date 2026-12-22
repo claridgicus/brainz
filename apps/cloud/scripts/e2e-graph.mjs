@@ -748,11 +748,16 @@ try {
 
 	console.log("search jump into a far cluster not laid out yet (2000 concepts)");
 	await open("n=2000&layout=force");
-	const farId = await page.evaluate(`(() => { const ds = window.__bench.discs(); const g = window.__bench.graph();
+	const FAR_ID = `(() => { const ds = window.__bench.discs(); const g = window.__bench.graph();
 		const d = [...ds].sort((a, b) => Math.hypot(b.x, b.y) - Math.hypot(a.x, a.y))[0];
 		const dom = d.id.replace('@c:', ''); const m = g.nodes.find((n) => n.id !== dom && g.edges.some((e) => e.from === n.id && e.to === dom));
-		return m?.id ?? dom; })()`);
+		return m?.id ?? dom; })()`;
+	const farId = await page.evaluate(FAR_ID);
 	const layoutsBefore = Number((await stats()).workerLayouts ?? 0);
+	// The fewest edges with a route in any frame of the jump (the old ones stay until the new are routed).
+	await page.evaluate(`(() => { const s = ${SVG}; const drawn = () => { const v = s.__edges?.(); return v ? v.filter((e) => e.d).length : s.querySelectorAll('g.edges > path:not(.probe)[d]').length; };
+		const w = (window.__drawn = { before: drawn(), fewest: Infinity, frames: 0 }); const t0 = performance.now();
+		const tick = () => { w.fewest = Math.min(w.fewest, drawn()); w.frames++; if (performance.now() - t0 < 1500) requestAnimationFrame(tick); }; requestAnimationFrame(tick); })()`);
 	await page.evaluate(`window.__bench.select(${JSON.stringify(farId)})`);
 	const farShown = await until(() => page.evaluate(`!!document.querySelector('g.node[data-id="${farId}"]')`), (v) => v === true, 60);
 	await sleep(1200);
@@ -760,6 +765,86 @@ try {
 		return { layouts: Number(svg.dataset.workerLayouts ?? 0), off: r ? Math.round(Math.hypot(r.x + r.width / 2 - (b.x + b.width / 2), r.y + r.height / 2 - (b.y + b.height / 2))) : null }; })()`);
 	// Its layout comes from the worker (ahead of the queue, or already there): never laid out inline.
 	step("a jump into a far cluster opens it, laid out by the worker, and centres the concept", farShown === true && farJump.layouts > 0 && farJump.layouts >= layoutsBefore && farJump.off !== null && farJump.off < 60, JSON.stringify({ far: farId, before: layoutsBefore, ...farJump }));
+	// Bundling waits out the glide and the mount (one bundle at the end): once settled, every edge is routed.
+	const farRouted = await until(
+		() => page.evaluate(`(() => { const s = ${SVG}; if (s.dataset.settled !== '1') return null; const v = s.__edges?.(); const ds = v ? v.map((e) => e.d) : [...s.querySelectorAll('g.edges > path:not(.probe)')].map((p) => p.getAttribute('d'));
+			return { edges: ds.length, unrouted: ds.filter((d) => !d).length }; })()`),
+		(v) => v !== null && v.unrouted === 0,
+		60,
+	);
+	step("after the far jump settles, every edge it shows has a route", farRouted !== null && farRouted.edges > 0 && farRouted.unrouted === 0, JSON.stringify(farRouted));
+
+	const drawn = await page.evaluate(`window.__drawn`);
+	step("the far jump never blanks the edges on its way", drawn.before > 0 && drawn.frames > 5 && drawn.fewest > 0, JSON.stringify(drawn));
+
+	// Where a jump draws the opened cluster's edges: during the glide on a machine that can, else at
+	// its end. Each path forced, on a slow glide, so neither hangs on how loaded this box is.
+	// (5000 concepts: there the jump opens its cluster at once; at 2000 only as it arrives.)
+	for (const early of [true, false]) {
+		await open("n=5000&layout=force&mode=all");
+		const target = await page.evaluate(FAR_ID);
+		await page.evaluate(`(() => { const s = ${SVG}; s.__glideEdges(${early}, 2500);
+			const routed = () => (s.__edges?.() ?? [...s.querySelectorAll('g.edges > path:not(.probe)')].map((p) => ({ key: p.dataset.key ?? '', d: p.getAttribute('d') }))).filter((e) => e.d).map((e) => e.key);
+			const at = () => s.querySelector('g').getAttribute('transform'); let was = at(); const t0 = performance.now();
+			const w = (window.__glide = { firstNew: null, lastMove: 0, fewest: Infinity, done: false });
+			const tick = () => { const t = Math.round(performance.now() - t0); const now = at(); if (now !== was) { w.lastMove = t; was = now; }
+				const keys = routed(); w.fewest = Math.min(w.fewest, keys.length);
+				// (The target's own edges to other concepts: the overview draws none.)
+				if (w.firstNew === null && keys.some((k) => { const p = k.split('|'); return p.length === 3 && (p[0] === ${JSON.stringify(target)} || p[2] === ${JSON.stringify(target)}); })) w.firstNew = t;
+				if (t < 2500 || (s.dataset.settled !== '1' && t < 15000)) requestAnimationFrame(tick); else w.done = true; };
+			requestAnimationFrame(tick); window.__bench.select(${JSON.stringify(target)}); })()`);
+		const g = await until(() => page.evaluate(`({ ...window.__glide, path: ${SVG}.dataset.glideEdges })`), (v) => v.done, 200);
+		const ok = g !== null && g.firstNew !== null && g.fewest > 0 && g.path === (early ? "early" : "late") && (early ? g.firstNew < g.lastMove : g.firstNew >= g.lastMove);
+		step(early ? "a jump that can afford it shows the opened cluster's edges while the view still moves, never blank" : "a jump that can't shows them once the view stops, never blank", ok, JSON.stringify(g));
+	}
+
+	// A glide back to where a whole bundle is still cached (collapsed, the render set is the same
+	// wherever the view is): it ends on the cached routes, with no new bundle, and must show the
+	// map exactly as it was, cable-ties and trunk counts included, whatever early routes did.
+	console.log("a jump back onto cached routes (2000 concepts, collapsed)");
+	const { identifier: earlyScript } = await page.send("Page.addScriptToEvaluateOnNewDocument", {
+		source: `{ const Real = window.Worker; const b = (window.__bundles = { hold: false, held: [], final: 0, early: 0 });
+			window.Worker = class extends Real { #fn = null;
+				postMessage(m, t) { if (m && 'bundle' in m) b[String(m.bundle).startsWith('early#') ? 'early' : 'final']++; super.postMessage(m, t); }
+				get onmessage() { return this.#fn; }
+				set onmessage(fn) { this.#fn = fn; super.onmessage = (ev) => { if (b.hold && 'bundle' in ev.data && String(ev.data.bundle).startsWith('early#')) b.held.push(() => fn.call(this, ev)); else fn.call(this, ev); }; } }; }`,
+	});
+	for (const late of [true, false]) {
+		await open("n=2000&mode=all&layout=force");
+		await clickCtl("Collapse all");
+		const target = await page.evaluate(FAR_ID);
+		const still = () => until(() => page.evaluate(`${SVG}.dataset.settled === '1'`), (v) => v === true, 100);
+		await page.evaluate(`window.__bench.select(${JSON.stringify(target)})`);
+		await sleep(1500);
+		await still();
+		const shown = () => page.evaluate(`(() => { const s = ${SVG}; const edges = s.__edges?.() ?? [...s.querySelectorAll('g.edges > path:not(.probe)')].map((p) => ({ key: p.dataset.key ?? '', d: p.getAttribute('d') }));
+			return { routes: edges.map((e) => e.key + ' ' + e.d).sort(), ties: [...s.querySelectorAll('g.ties path')].map((p) => p.getAttribute('d')), trunks: [...s.querySelectorAll('text.weight.trunk')].map((t) => [t.textContent, t.getAttribute('x'), t.getAttribute('y')].join(' ')) }; })()`);
+		const before = await shown();
+		// Drag the map well away, so its edges leave the view: each time from the empty spot nearest the bottom right.
+		for (let i = 0; i < 12 && (await shown()).routes.length > 0; i++) {
+			const from = await page.evaluate(`(() => { const s = ${SVG}; for (let y = innerHeight - 20; y > 200; y -= 20) for (let x = innerWidth - 20; x > 300; x -= 20) if (document.elementFromPoint(x, y) === s) return { x, y }; return null; })()`);
+			if (!from) break;
+			await page.mouse("mousePressed", from.x, from.y);
+			await page.mouse("mouseMoved", from.x / 2, from.y / 2);
+			await page.mouse("mouseMoved", 20, 20);
+			await page.mouse("mouseReleased", 20, 20);
+			await sleep(400);
+		}
+		await still();
+		const away = (await shown()).routes.length;
+		await page.evaluate(`(() => { window.__bundles.hold = ${late}; window.__bundles.final = window.__bundles.early = 0; ${SVG}.dataset.earlyRoutes = '0'; ${SVG}.__glideEdges(true, 1200); window.__bench.select(${JSON.stringify(target)}); })()`);
+		await sleep(1600);
+		await still();
+		await page.evaluate("(() => { window.__bundles.hold = false; for (const go of window.__bundles.held.splice(0)) go(); })()");
+		await sleep(400);
+		const after = await shown();
+		const got = await page.evaluate(`({ early: window.__bundles.early, final: window.__bundles.final, applied: Number(${SVG}.dataset.earlyRoutes) })`);
+		const same = ["routes", "ties", "trunks"].filter((k) => JSON.stringify(before[k]) === JSON.stringify(after[k]));
+		const setup = before.ties.length > 0 && before.trunks.length > 0 && away < before.routes.length && got.early > 0 && got.final === 0;
+		step(late ? "early routes that arrive after the glide are dropped: the cached map stands" : "a glide that drew early routes ends on the cached map, ties and trunk counts included", setup && same.length === 3 && (late || got.applied > 0),
+			JSON.stringify({ ...got, same, routes: [before.routes.length, away, after.routes.length], ties: [before.ties.length, after.ties.length], trunks: [before.trunks.length, after.trunks.length] }));
+	}
+	await page.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: earlyScript });
 
 	console.log("a pan right after a save waits for the new map (2000 concepts)");
 	await open("n=2000&layout=force");
@@ -770,6 +855,90 @@ try {
 	const saved = await page.evaluate(`(() => { const svg = ${SVG}; const r = svg.querySelector('g.node[data-id="grown-1"] circle.mark')?.getBoundingClientRect(); const b = svg.getBoundingClientRect();
 		return r ? Math.round(Math.hypot(r.x + r.width / 2 - (b.x + b.width / 2), r.y + r.height / 2 - (b.y + b.height / 2))) : null; })()`);
 	step("the saved concept is centred on the new map", saved !== null && saved < 60, `off-centre ${saved}px`);
+
+	console.log("clusters whose layout is still queued in the worker (2000 concepts)");
+	// Keep the member-layout queue's replies back (the first worker the Graph starts): its
+	// clusters stay not laid out until __release(). Jumps' own layouts and bundles get through.
+	const { identifier: holdScript } = await page.send("Page.addScriptToEvaluateOnNewDocument", {
+		source: `{ const Real = window.Worker; let first = true; let hold = true; const held = []; window.__held = held;
+			window.Worker = class extends Real { #fn = null; #queue = first; constructor(...a) { super(...a); first = false; }
+				get onmessage() { return this.#fn; }
+				set onmessage(fn) { this.#fn = fn; super.onmessage = (ev) => { if (hold && this.#queue && 'cid' in ev.data) held.push(() => fn.call(this, ev), ev.data); else fn.call(this, ev); }; } };
+			// Let the replies through: all of them (and any later one), or only these clusters'.
+			window.__release = (only) => { if (!only) hold = false; for (let i = 0; i < held.length; i += 2) if (held[i] && (!only || only.includes(held[i + 1].cid))) { const go = held[i]; held[i] = null; go(); } };
+			// Where the held layouts put each concept, relative to its cluster's centre.
+			window.__heldPos = () => { const m = new Map(); for (const h of held) if (h && typeof h !== 'function') h.ids.forEach((id, i) => m.set(id, { cid: h.cid, x: h.xy[2 * i], y: h.xy[2 * i + 1] })); return m; }; }`,
+	});
+	const heldCount = () => page.evaluate("window.__held.length / 2");
+	/** Wait until no more layouts come in (the queue has run dry). */
+	const allHeld = async () => {
+		let n = -1;
+		for (let i = 0; i < 100; i++) {
+			const next = await heldCount();
+			if (next > 0 && next === n) return next;
+			n = next;
+			await sleep(500);
+		}
+		return n;
+	};
+
+	// A cluster zoomed into view stays a bubble while its layout is queued; the reply opens it.
+	await open("n=2000&mode=all&layout=force");
+	await zoomTo(1);
+	const heldShut = await allHeld();
+	await sleep(700);
+	const shut = await stats();
+	await page.evaluate("window.__release()"); // no input after this: only the replies can open it
+	const opened = await until(stats, (v) => v.expanded !== "" && Number(v.rendered) > 5, 40);
+	step("a cluster held shut for its queued layout opens when the reply lands", heldShut > 0 && shut.expanded === "" && Number(shut.bubbles) > 0 && opened !== null, JSON.stringify({ held: heldShut, before: shut.expanded, bubbles: shut.bubbles, after: opened?.expanded ?? null, rendered: opened?.rendered ?? null }));
+
+	// A selected concept's neighbours are always mounted, at their cluster's centre while its layout
+	// is queued. Pick the concept with the most neighbours in other clusters, well off their centres.
+	const calm = () => page.evaluate(`${SVG}.dataset.settled === '1'`);
+	const selectAcross = async () => {
+		await open("n=2000&mode=all&layout=force");
+		await allHeld();
+		const id = await page.evaluate(`(() => { const pos = window.__heldPos(); const n = new Map();
+			for (const e of window.__bench.graph().edges) { const a = pos.get(e.from), b = pos.get(e.to); if (!a || !b || a.cid === b.cid) continue;
+				for (const [x, y] of [[e.from, b], [e.to, a]]) if (Math.hypot(y.x, y.y) > 80) n.set(x, (n.get(x) ?? 0) + 1); }
+			return [...n].sort((x, y) => y[1] - x[1])[0][0]; })()`);
+		await page.evaluate(`window.__bench.select(${JSON.stringify(id)})`);
+		await sleep(1000);
+		await until(calm, (v) => v === true);
+		return id;
+	};
+	// Every concept end of an edge: at its cluster's centre, or at the concept's own place?
+	const edgeEnds = () => page.evaluate(`(() => { const s = ${SVG}; const pos = window.__heldPos(); const discs = new Map(window.__bench.discs().map((d) => [d.id, d])); const out = [];
+		const v = s.__edges?.() ?? [...s.querySelectorAll('g.edges > path:not(.probe)')].map((p) => ({ key: p.dataset.key ?? '', d: p.getAttribute('d') }));
+		for (const { key, d } of v) { const parts = key.split('|'); if (!d || parts.length !== 3 || key.startsWith('~')) continue;
+			const n = d.split('M').filter(Boolean)[0].match(/-?\\d*\\.?\\d+(?:e[-+]?\\d+)?/g).map(Number);
+			for (const [id, x, y] of [[parts[0], n[0], n[1]], [parts[2], n[n.length - 2], n[n.length - 1]]]) {
+				const p = pos.get(id); const c = p && discs.get(p.cid); if (!c || Math.hypot(p.x, p.y) <= 80) continue;
+				out.push({ end: key + '>' + id, cid: p.cid, centre: Math.hypot(x - c.x, y - c.y) < 40, own: Math.hypot(x - c.x - p.x, y - c.y - p.y) < 40 }); } }
+		return out; })()`);
+	await selectAcross();
+	const atCentre = (await edgeEnds()).filter((e) => e.centre && !e.own);
+	const viewBefore = (await stats()).expanded;
+	// Only those clusters' replies: any other could open a cluster on screen and re-route everything.
+	await page.evaluate(`window.__release(${JSON.stringify([...new Set(atCentre.map((e) => e.cid))])})`);
+	await sleep(1000);
+	await until(calm, (v) => v === true);
+	const endsNow = new Map((await edgeEnds()).map((e) => [e.end, e]));
+	const atOwn = atCentre.filter((e) => endsNow.get(e.end)?.own);
+	step("edges to off-screen neighbours move from their cluster's centre to the concepts once its layout lands", atCentre.length > 0 && atOwn.length === atCentre.length, JSON.stringify({ atCentre: atCentre.length, thenAtConcept: atOwn.length, sameClustersOpen: (await stats()).expanded === viewBefore }));
+
+	// Close the selection: the neighbours are gone when their layouts land. One late re-route (the map reads as
+	// unsettled until it has run), after which no edge ends at a centre in place of its concept.
+	await selectAcross();
+	const theirs = [...new Set((await edgeEnds()).filter((e) => e.centre && !e.own).map((e) => e.cid))];
+	await page.evaluate("window.__bench.close()");
+	await sleep(1000);
+	await until(calm, (v) => v === true);
+	const armed = await page.evaluate(`(() => { window.__release(${JSON.stringify(theirs)}); return ${SVG}.dataset.settled === '0'; })()`);
+	const rested = await until(calm, (v) => v === true, 50);
+	const late = await edgeEnds();
+	step("layouts landing for clusters no longer on show re-route once, late, and leave every edge end in place", theirs.length > 0 && armed && rested === true && late.length > 0 && late.every((e) => e.own), JSON.stringify({ clusters: theirs.length, armed, rested, ends: late.length, atConcept: late.filter((e) => e.own).length }));
+	await page.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: holdScript });
 
 	step("no uncaught page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
 } finally {

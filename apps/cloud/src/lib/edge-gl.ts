@@ -223,17 +223,22 @@ export class SlotBuffer {
 	/**
 	 * Bring the buffer to these edges. New path data past `budgetMs` of tessellation
 	 * waits (that edge keeps its old geometry, or stays undrawn): returns false then.
+	 * With `keepGone`, removed edges stay drawn until that call returns true, so a swap of
+	 * the whole set never shows neither.
 	 */
-	sync(items: readonly SlotItem[], budgetMs = Infinity, now: () => number = () => performance.now()): boolean {
+	sync(items: readonly SlotItem[], budgetMs = Infinity, now: () => number = () => performance.now(), keepGone = false): boolean {
 		const t0 = now();
 		const live = new Set<object>();
 		for (const it of items) live.add(it.id);
-		for (const [id, s] of this.slots) {
-			if (!live.has(id)) {
-				this.clear(s);
-				this.slots.delete(id);
+		const dropGone = (): void => {
+			for (const [id, s] of this.slots) {
+				if (!live.has(id)) {
+					this.clear(s);
+					this.slots.delete(id);
+				}
 			}
-		}
+		};
+		if (!keepGone) dropGone();
 		let complete = true;
 		for (const it of items) {
 			const s = this.slots.get(it.id);
@@ -266,7 +271,9 @@ export class SlotBuffer {
 			this.mark(off, off + len);
 			this.slots.set(it.id, { off, len, d: it.d, key: it.key, seq: it.seq });
 		}
-		if (this.hw > 2048 && this.holes * 2 > this.hw) this.compact(items);
+		if (keepGone && complete) dropGone();
+		// (Compacting keeps only these items: not while removed edges are still on show.)
+		if ((complete || !keepGone) && this.hw > 2048 && this.holes * 2 > this.hw) this.compact(items);
 		return complete;
 	}
 
@@ -637,10 +644,10 @@ export class EdgeLayer {
 	 * Bring the layer to these edges by slot: only what changed is written and uploaded
 	 * (new path data past `budgetMs` waits: returns false, call again next frame).
 	 */
-	syncSlots(items: readonly SlotItem[], budgetMs = Infinity): boolean {
+	syncSlots(items: readonly SlotItem[], budgetMs = Infinity, keepGone = false): boolean {
 		if (!this.ok) return true;
 		const b = this.slotBuf;
-		const done = b.sync(items, budgetMs);
+		const done = b.sync(items, budgetMs, undefined, keepGone);
 		const gl = this.gl!;
 		gl.bindBuffer(gl.ARRAY_BUFFER, this.inst);
 		if (b.grown) {
