@@ -10,7 +10,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import Database from "better-sqlite3";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, realpathSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -297,4 +297,58 @@ vault.close();
     expect(withIndexes((db) => db.prepare("SELECT 1 FROM git_commit WHERE sha = 'canary'").get() !== undefined)).toEqual([true, true]);
     expect(git("status", "--porcelain")).toBe("");
   }, 60_000);
+
+  it("several processes first-opening a fresh vault at once all succeed", async () => {
+    const dir = realpathSync(await setup());
+    rmSync(path.join(dir, ".brainz"), { recursive: true, force: true });
+    const root = path.dirname(dir);
+    const rounds = 15;
+    for (let i = 0; i < rounds; i++) cpSync(dir, path.join(root, `fresh-${i}`), { recursive: true });
+    const script = path.join(root, "child-first-open.mjs");
+    writeFileSync(
+      script,
+      `import fs from "node:fs";
+const [coreUrl, root, who, procs, rounds] = process.argv.slice(2);
+const { Vault } = await import(coreUrl);
+const failed = [];
+for (let i = 0; i < Number(rounds); i++) {
+  // Every process reaches round i before any opens its vault.
+  fs.writeFileSync(root + "/at-" + i + "-" + who, "");
+  while (!Array.from({ length: Number(procs) }, (_, p) => root + "/at-" + i + "-" + p).every((f) => fs.existsSync(f)));
+  try {
+    (await Vault.open(root + "/fresh-" + i)).close();
+  } catch (err) {
+    failed.push(String(err));
+  }
+}
+process.stdout.write(JSON.stringify(failed));
+`,
+    );
+    const args = (who: number) => [pathToFileURL(CORE_DIST).href, root, String(who), "4", String(rounds)];
+    const results = await Promise.all([0, 1, 2, 3].map((who) => runChild(script, args(who))));
+    for (const r of results) {
+      expect(r.code, r.err).toBe(0);
+      expect(JSON.parse(r.out)).toEqual([]);
+    }
+  }, 60_000);
+
+  it("an index.db from before indexes were per branch is claimed as it is, not rebuilt", async () => {
+    const dir = await setup();
+    const file = path.join(dir, ".brainz", "index.db");
+    const old = new Database(file);
+    old.prepare("DELETE FROM git_state WHERE key = 'branch'").run();
+    old.prepare("INSERT INTO git_commit (pos, sha, at) VALUES (-1, 'canary', '')").run();
+    old.close();
+    const vault = await Vault.open(dir);
+    const branch = vault.branch;
+    vault.close();
+    const db = new Database(file);
+    try {
+      expect(db.prepare("SELECT value FROM git_state WHERE key = 'branch'").get()).toEqual({ value: branch });
+      expect(db.prepare("SELECT 1 FROM git_commit WHERE sha = 'canary'").get()).toBeDefined();
+    } finally {
+      db.close();
+    }
+    expect(readdirSync(path.join(dir, ".brainz")).filter((f) => /^index-.*\.db$/.test(f))).toEqual([]);
+  });
 });
