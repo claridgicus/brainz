@@ -36,16 +36,21 @@ export const SPHERE_DIM = -0.03;
  * where the click view holds the hub: the sphere fills its half instead of
  * floating small in the dark.
  */
-export const SPHERE_ZOOM = 1.3;
+export const SPHERE_ZOOM: Readonly<Record<Aspect, number>> = {
+  // The wide half is narrow and the take's orbit carries the hub right of centre: a gentler zoom keeps it in.
+  wide: 1.12,
+  square: 1.3,
+};
 
-/** The part of the full-frame sphere clip shown: its half's shape, zoomed, centred across and leaning to the top (the hub). */
+/** The part of the full-frame sphere clip shown: its half's shape, zoomed toward the hub (upper right on the wide take, upper middle on the square). */
 export const sphereCrop = (aspect: Aspect): string => {
   const { width: fw, height: fh } = FILM_CANVAS[aspect];
   const { width, height } = splitLayout(aspect).sphere;
-  const scale = Math.min(fw / width, fh / height) / SPHERE_ZOOM;
+  const scale = Math.min(fw / width, fh / height) / SPHERE_ZOOM[aspect];
   const cw = even(width * scale);
   const ch = even(height * scale);
-  const x = even((fw - cw) / 2);
+  // Wide: the take's orbit leaves the hub right of centre, so the crop hugs the right edge (the vault stays in).
+  const x = aspect === "wide" ? fw - cw : even((fw - cw) / 2);
   const y = even(Math.max(0, (fh - ch) * 0.25));
   return `crop=${cw}:${ch}:${x}:${y}`;
 };
