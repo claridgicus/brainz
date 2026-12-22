@@ -25,6 +25,7 @@ import { extname, join, resolve as resolvePath } from "node:path";
 import * as stack from "../stack.js";
 import { root } from "../stack.js";
 import { boardShot, briefingShot, contextTranscript, seedCopy } from "./app-shots.js";
+import { loadFilmFonts } from "./captions.js";
 import { splitLayout, splitArgs } from "./split.js";
 import { terminalClip, type Transcript } from "./terminal.js";
 import { Capture, clipArgs, frameList, type Frame } from "./capture.js";
@@ -233,6 +234,8 @@ const mcpSplits = async (out: string): Promise<void> => {
   const transcriptFile = join(out, "transcript.json");
   if (!existsSync(transcriptFile)) return;
   const transcript = JSON.parse(readFileSync(transcriptFile, "utf8")) as Transcript;
+  // Martian Mono for the terminal (without it the canvas falls back to a serif).
+  loadFilmFonts(root);
   for (const aspectName of ["wide", "square"] as const) {
     const sphere = join(out, `mcp-sphere.${aspectName}.mp4`);
     if (!existsSync(sphere)) continue;
