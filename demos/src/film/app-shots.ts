@@ -98,18 +98,39 @@ const openBoard = async (capture: Capture, origin: string, plan: AppPlan): Promi
   await capture.page.waitForLoadState("networkidle").catch(() => undefined);
 };
 
-/** A slow push toward a point of the page (a CSS transform on the body: film only). */
-const push = async (capture: Capture, x: number, y: number, lengthMs: number, scale: number): Promise<void> => {
-  await capture.page.addStyleTag({
-    content: `@keyframes film-push { from { transform: scale(1); } to { transform: scale(${scale}); } }
-      body { transform-origin: ${x}px ${y}px; animation: film-push ${lengthMs + 400}ms cubic-bezier(.33,0,.2,1) both; }`,
-  });
+/**
+ * A slow push toward a point of the page (a transform on the body: film
+ * only), driven from the page's frame clock so it moves on every frame
+ * the capture steps, from its first to its last.
+ */
+const push = async (capture: Capture, px: number, py: number, lengthMs: number, scale: number): Promise<void> => {
+  // The origin stays on screen, so the push can only move toward what is in frame.
+  const size = capture.page.viewportSize()!;
+  const x = Math.round(Math.min(size.width * 0.9, Math.max(size.width * 0.1, px)));
+  const y = Math.round(Math.min(size.height * 0.9, Math.max(size.height * 0.1, py)));
+  // A string, not a function: the runner's transpiler would wrap a function in helpers the page lacks.
+  await capture.page.evaluate(`(() => {
+    const body = document.body, ms = ${lengthMs + 400}, to = ${scale};
+    body.style.transformOrigin = "${x}px ${y}px";
+    const t0 = performance.now();
+    const tick = () => {
+      const u = Math.min(1, (performance.now() - t0) / ms);
+      body.style.transform = "scale(" + (1 + (to - 1) * u) + ")";
+      if (u < 1) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  })()`);
 };
 
 /** 5a · The board by epic, pushing toward the first live lane badge. */
 export const boardShot = async (capture: Capture, origin: string, plan: AppPlan, lengthMs: number): Promise<number> => {
   await openBoard(capture, origin, plan);
-  const badge = await capture.page.locator(".lane-badge").first().boundingBox().catch(() => null);
+  // Bring a live lane into the middle of the view first: pushing toward a
+  // badge below the fold slides the whole board out of frame.
+  const live = capture.page.locator(".lane-badge").first();
+  await live.evaluate((el) => el.scrollIntoView({ block: "center", inline: "center" })).catch(() => undefined);
+  await capture.hold(300);
+  const badge = await live.boundingBox().catch(() => null);
   const size = capture.page.viewportSize()!;
   await capture.start();
   await capture.hold(150);

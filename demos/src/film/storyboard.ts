@@ -54,7 +54,7 @@ export const STORYBOARD: ReadonlyArray<Shot> = [
     length: 3000,
     camera: "Locked, slight push-in",
     screen: "Black; the vault core blooms, the shells assemble core → middle → outer",
-    captions: [{ at: 1200, text: "One project. 538 agent lanes." }],
+    captions: [{ at: 1200, text: "One project. 62 agent lanes." }],
     out: { kind: "cut" },
   },
   {
@@ -105,7 +105,7 @@ export const STORYBOARD: ReadonlyArray<Shot> = [
     length: 2600,
     camera: "Slow pan along the line",
     screen: "The iteration's burndown",
-    captions: [{ at: 150, text: "Progress you can trust" }],
+    captions: [{ at: 150, text: "155 of 265 tasks done" }],
     out: { kind: "dissolve", ms: 300 },
   },
   {

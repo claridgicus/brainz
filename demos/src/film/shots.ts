@@ -137,7 +137,7 @@ const burndown: ShotScript = async (capture, plan, lengthMs) => {
   // Added once the clock is the film's, so the drift starts on frame 0.
   await capture.page.addStyleTag({
     content: `@keyframes film-drift { from { transform: ${a}; } to { transform: ${b}; } }
-      [data-testid="bench-burndown"] section { animation: film-drift ${lengthMs + 600}ms cubic-bezier(.4,0,.2,1) both; }`,
+      [data-testid="bench-burndown"] section { animation: film-drift ${lengthMs + 600}ms linear both; }`,
   });
   const from = capture.now();
   await capture.hold(lengthMs + 300);
