@@ -141,8 +141,10 @@ const MAX_PING_BODY = 512;
 
 /**
  * The request's body as text, or null when it is over `maxBytes`. A declared
- * size over the limit is refused without reading; it can be absent or wrong,
- * so the read itself also stops at the limit.
+ * size over the limit is refused without reading; it can be absent, malformed
+ * or wrong, so the read itself also stops at the limit. brainz-cloud has the
+ * same rules in `apps/cloud/src/lib/server/read-capped.ts`, which this Worker
+ * can't import. Change the two together.
  * @param {Request} request @param {number} maxBytes
  */
 async function readCapped(request, maxBytes) {

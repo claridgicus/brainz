@@ -11,6 +11,7 @@
 import { eq } from "drizzle-orm";
 import type { createDb } from "./db";
 import { schema } from "./db";
+import { readCappedBytes } from "./read-capped";
 
 /** Largest icon accepted (bytes). */
 export const MAX_ICON_BYTES = 100_000;
@@ -161,30 +162,6 @@ export function sanitizeSvg(text: string): string | null {
   return s;
 }
 
-/** Read a response body, at most `cap` bytes (null when it is larger). */
-async function readCapped(res: Response, cap: number): Promise<Uint8Array<ArrayBuffer> | null> {
-  const declared = Number(res.headers.get("content-length") ?? "");
-  if (Number.isFinite(declared) && declared > cap) return null;
-  if (!res.body) return new Uint8Array(await res.arrayBuffer()).subarray(0, cap + 1);
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > cap) {
-      await reader.cancel().catch(() => {});
-      return null;
-    }
-    chunks.push(value);
-  }
-  const out = new Uint8Array(size);
-  let at = 0;
-  for (const c of chunks) (out.set(c, at), (at += c.byteLength));
-  return out;
-}
-
 /** Redirects followed per fetch. */
 export const MAX_REDIRECTS = 3;
 
@@ -211,7 +188,7 @@ async function get(fetchFn: FetchFn, url: string, accept: string): Promise<{ res
 async function fetchOne(fetchFn: FetchFn, url: string): Promise<Icon | null> {
   const { res } = await get(fetchFn, url, "image/svg+xml,image/png,image/*;q=0.8,*/*;q=0.1");
   if (!res.ok) return null;
-  const bytes = await readCapped(res, MAX_ICON_BYTES);
+  const bytes = await readCappedBytes(res, MAX_ICON_BYTES);
   if (!bytes || bytes.length === 0) return null;
   const type = sniffIcon(bytes);
   if (!type) return null;
@@ -228,7 +205,7 @@ export async function fetchProjectIcon(website: string, fetchFn: FetchFn = fetch
     const { res, url: final } = await get(fetchFn, website, "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1");
     base = final;
     if (res.ok && /html|xml/i.test(res.headers.get("content-type") ?? "")) {
-      const page = await readCapped(res, MAX_HTML_BYTES);
+      const page = await readCappedBytes(res, MAX_HTML_BYTES);
       html = page ? new TextDecoder().decode(page) : "";
     }
   } catch {

@@ -36,6 +36,7 @@ import {
 import { hashApiKey as sha256Hex } from "./api-keys";
 import { OPENAI_EGRESS_IPV4, OPENAI_EGRESS_IPV6 } from "./openai-egress";
 import { expandIpv6, rateLimitBucket } from "./rate-limit";
+import { readCapped } from "./read-capped";
 import { isOwnerExpired } from "./vault-access";
 
 // ------------------------------------------------------------------ ports
@@ -553,8 +554,6 @@ export async function fetchClientMetadataDocument(
     });
     if (res.status !== 200) return null;
     if (!/^application\/([\w.+-]*\+)?json\b/i.test(res.headers.get("content-type") ?? "")) return null;
-    const declared = Number(res.headers.get("content-length") ?? "0");
-    if (declared > CIMD_MAX_BYTES) return null;
     const text = await readCapped(res, CIMD_MAX_BYTES);
     if (text === null) return null;
     const doc = JSON.parse(text) as Record<string, unknown>;
@@ -581,35 +580,6 @@ export async function fetchClientMetadataDocument(
   } finally {
     clearTimeout(timer);
   }
-}
-
-/**
- * Read a response body with a running byte count, cancelling the stream as
- * soon as it passes `maxBytes` (content-length can be absent or lie, and a
- * buffered `res.text()` would let a hostile URL exhaust isolate memory).
- */
-export async function readCapped(res: Response, maxBytes: number): Promise<string | null> {
-  if (!res.body) return "";
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => {});
-      return null;
-    }
-    chunks.push(value);
-  }
-  const buf = new Uint8Array(total);
-  let off = 0;
-  for (const c of chunks) {
-    buf.set(c, off);
-    off += c.byteLength;
-  }
-  return new TextDecoder().decode(buf);
 }
 
 /** Stamp a DCR client's last authorize-page use (keeps it out of the purge). */

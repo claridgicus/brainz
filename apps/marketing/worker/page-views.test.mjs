@@ -244,12 +244,18 @@ describe("navPingPoint", () => {
 		assert.equal(seen.pulled, 0);
 	});
 
-	it("stops reading past 512 bytes when the size is undeclared or understated", async () => {
-		for (const headers of [{}, { "content-length": "20" }]) {
+	it("stops reading past 512 bytes when the size is undeclared, understated or not a number", async () => {
+		for (const headers of [{}, { "content-length": "20" }, { "content-length": "abc" }]) {
 			const { seen, request } = endlessPing(headers);
 			assert.equal(await navPingPoint({ request, assets }), null);
 			assert.deepEqual(seen, { pulled: 3, cancelled: true });
 		}
+	});
+
+	it("counts a ping whose declared size is not a number", async () => {
+		const request = ping({ path: "/docs" }, { origin: ORIGIN, "content-length": "abc" });
+		assert.equal(request.headers.get("content-length"), "abc");
+		assert.notEqual(await navPingPoint({ request, assets }), null);
 	});
 
 	it("limits bytes, not characters: 512 bytes pass, 513 do not", async () => {

@@ -226,12 +226,18 @@ describe("navPingPoint", () => {
     expect(seen.pulled).toBe(0);
   });
 
-  it("stops reading past 512 bytes when the size is undeclared or understated", async () => {
-    for (const headers of [{}, { "content-length": "20" }] as Record<string, string>[]) {
+  it("stops reading past 512 bytes when the size is undeclared, understated or not a number", async () => {
+    for (const headers of [{}, { "content-length": "20" }, { "content-length": "abc" }] as Record<string, string>[]) {
       const { seen, request } = endlessPing(headers);
       expect(await navPingPoint({ request })).toBeNull();
       expect(seen).toEqual({ pulled: 3, cancelled: true });
     }
+  });
+
+  it("counts a ping whose declared size is not a number", async () => {
+    const request = ping({ route: "/login" }, { origin: ORIGIN, "content-length": "abc" });
+    expect(request.headers.get("content-length")).toBe("abc");
+    expect(await navPingPoint({ request })).not.toBeNull();
   });
 
   it("limits bytes, not characters: 512 bytes pass, 513 do not", async () => {

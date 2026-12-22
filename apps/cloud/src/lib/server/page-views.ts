@@ -22,7 +22,7 @@
  * and any error is swallowed.
  */
 import type { AnalyticsEngineDataPoint, AnalyticsEngineDataset } from "@cloudflare/workers-types";
-import { readCapped } from "./oauth";
+import { readCapped } from "./read-capped";
 
 /** Paths that are never pages: REST, MCP, OAuth endpoints and discovery docs. */
 const NOT_PAGES = ["/api/", "/mcp", "/oauth/", "/.well-known/"];
@@ -142,9 +142,7 @@ export async function navPingPoint(input: NavPingInput): Promise<AnalyticsEngine
   if (request.method !== "POST") return null;
   const url = new URL(request.url);
   if (url.pathname !== NAV_PING_PATH || request.headers.get("origin") !== url.origin) return null;
-  // The declared size refuses without reading; it can be absent or wrong, so the read is capped too.
-  if (Number(request.headers.get("content-length")) > MAX_PING_BODY) return null;
-  const text = await readCapped(new Response(request.body), MAX_PING_BODY);
+  const text = await readCapped(request, MAX_PING_BODY);
   if (text === null) return null;
   let body: unknown;
   try {
