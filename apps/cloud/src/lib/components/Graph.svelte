@@ -543,7 +543,7 @@
 	let backbone: Backbone | null = null;
 	let backboneVersion = -1;
 	/** routes for the whole render set (overview-sized sets; see draw) */
-	let bundleCache: { key: string; paths: Map<string, string>; mids: Map<string, P> } | null = null;
+	let bundleCache: { key: string; res: BundleResult } | null = null;
 	let dragging = false;
 
 	// -------------------------------------------------------- semantic zoom LOD
@@ -1205,6 +1205,7 @@
 		routeQueue = new Map();
 		bundlePending = null;
 		earlyPending = null;
+		earlyDrawn = false;
 		for (const g of [backG, hullsG, edgesG, tiesG, nodesG, labelsG]) g.innerHTML = "";
 		vaultEl = null;
 		pathGapEl = null;
@@ -1826,11 +1827,11 @@
 				memberWorker.onmessage = (ev: MessageEvent<MemberLayoutReply | StructureReply | BundleReply>) => {
 					if ("bundle" in ev.data) {
 						const { bundle, wire } = ev.data;
-						// A glide's early routes: for this glide, and nothing has moved since.
+						// A glide's early routes: for this glide, still under way, and nothing has moved since.
 						if (earlyPending?.token === bundle) {
 							const e = earlyPending;
 							earlyPending = null;
-							if (e.run === animation && e.posVersion === posVersion && mode === "tree" && !radial) {
+							if (animating && e.run === animation && e.posVersion === posVersion && mode === "tree" && !radial) {
 								const earlyT0 = performance.now();
 								applyEarly(unpackResult(wire));
 								edgeCost.apply = performance.now() - earlyT0;
@@ -2299,9 +2300,12 @@
 	let edgeHalfRaf = 0;
 	/** A pass's nodes are in, its edges not yet: nothing to route. */
 	let edgeHalfDue = false;
+	/** Whether the mount was still going on when that half was put off. */
+	let edgeHalfIncomplete = false;
 	function cancelEdgeHalf(): void {
 		if (edgeHalfRaf) cancelAnimationFrame(edgeHalfRaf);
 		edgeHalfRaf = 0;
+		if (edgeHalfDue) mountIncomplete = edgeHalfIncomplete;
 		edgeHalfDue = false;
 	}
 	function lodPassBody(): void {
@@ -2635,7 +2639,7 @@
 		// (A sticky focus dims by both halves: whole passes there.)
 		if (animating && nodesChanged && mode === "tree" && !radial && !freshMount && focused === null && virtualEdges()) {
 			// Place what was just mounted; its edges next frame. Until then the mount isn't done.
-			const incomplete = mountIncomplete;
+			edgeHalfIncomplete = mountIncomplete;
 			mountIncomplete = true;
 			edgeHalfDue = true;
 			draw();
@@ -2646,7 +2650,7 @@
 				edgeHalfDue = false;
 				// The graph or its filter moved on: a whole pass.
 				if (index !== forIndex || eligible !== forEligible) return scheduleLod();
-				mountIncomplete = incomplete;
+				mountIncomplete = edgeHalfIncomplete;
 				lodPass(edgeHalf);
 			});
 		} else edgeHalf();
@@ -3098,7 +3102,9 @@
 		const whole = !hot && bundling && edgeCache.list.length <= EDGE_BUDGET && rNodes.size <= WHOLE_BUNDLE_NODES;
 		const cacheKey = `${edgeCache.sig}#${posVersion}#${mode}`;
 		if (whole && bundleCache?.key === cacheKey && Math.abs(Math.log(view.k / bundleK)) <= Math.log(1.4)) {
-			for (const [key, entry] of edgeEls) applyRoute(entry, bundleCache.paths.get(key), bundleCache.mids.get(key));
+			for (const [key, entry] of edgeEls) applyRoute(entry, bundleCache.res.paths.get(key), bundleCache.res.mids.get(key));
+			earlyPending = null;
+			if (earlyDrawn) drawMarks(bundleCache.res);
 			if (!routeQueue.size) dropRetired();
 			bundleDirty = false;
 			return;
@@ -3202,6 +3208,8 @@
 	let earlyRaf = 0;
 	let earlySeq = 0;
 	let earlyPending: { token: string; run: number; posVersion: number } | null = null;
+	/** The ties on show are early routes' (no trunk counts), not the last whole bundle's. */
+	let earlyDrawn = false;
 	/**
 	 * Edges during a glide. The bundle at its end is the one that counts (see draw); on top
 	 * of it, a glide may route the edges a pass just added once, in the worker and for the
@@ -3242,6 +3250,7 @@
 	}
 	function applyEarly(res: BundleResult): void {
 		clearTies();
+		earlyDrawn = true;
 		let missing = false;
 		for (const [key, { el }] of edgeEls) {
 			const d = res.paths.get(key);
@@ -3308,14 +3317,9 @@
 		}
 	}
 
-	/** Apply a bundle's routes, cable-ties and trunk counts (drawn here or by the worker). */
-	function applyBundle(res: BundleResult, whole: boolean, cacheKey: string, t0: number): void {
-		earlyPending = null;
+	/** A whole bundle's cable-ties and trunk counts, in place of those on show. */
+	function drawMarks(res: BundleResult): void {
 		clearTies();
-		for (const [key, entry] of edgeEls) applyRoute(entry, res.paths.get(key), res.mids.get(key));
-		// Routes over this frame's budget are still queued: drainRoutes drops them after the last.
-		if (!routeQueue.size) dropRetired();
-		if (whole) bundleCache = { key: cacheKey, paths: res.paths, mids: res.mids };
 		drawTies(res);
 		for (const t of res.trunks) {
 			const label = document.createElementNS(SVG_NS, "text");
@@ -3326,6 +3330,17 @@
 			labelsG.append(label);
 			trunkLabels.push(label);
 		}
+		earlyDrawn = false;
+	}
+
+	/** Apply a bundle's routes, cable-ties and trunk counts (drawn here or by the worker). */
+	function applyBundle(res: BundleResult, whole: boolean, cacheKey: string, t0: number): void {
+		earlyPending = null;
+		for (const [key, entry] of edgeEls) applyRoute(entry, res.paths.get(key), res.mids.get(key));
+		// Routes over this frame's budget are still queued: drainRoutes drops them after the last.
+		if (!routeQueue.size) dropRetired();
+		if (whole) bundleCache = { key: cacheKey, res };
+		drawMarks(res);
 		svg.dataset["bundles"] = String(res.bundles);
 		svg.dataset["bundleMs"] = (performance.now() - t0).toFixed(1);
 		bundleDirty = false;

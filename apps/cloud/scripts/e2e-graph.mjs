@@ -798,6 +798,52 @@ try {
 		step(early ? "a jump that can afford it shows the opened cluster's edges while the view still moves, never blank" : "a jump that can't shows them once the view stops, never blank", ok, JSON.stringify(g));
 	}
 
+	// A glide back to where a whole bundle is still cached (collapsed, the render set is the same
+	// wherever the view is): it ends on the cached routes, with no new bundle, and must show the
+	// map exactly as it was, cable-ties and trunk counts included, whatever early routes did.
+	console.log("a jump back onto cached routes (2000 concepts, collapsed)");
+	const { identifier: earlyScript } = await page.send("Page.addScriptToEvaluateOnNewDocument", {
+		source: `{ const Real = window.Worker; const b = (window.__bundles = { hold: false, held: [], final: 0, early: 0 });
+			window.Worker = class extends Real { #fn = null;
+				postMessage(m, t) { if (m && 'bundle' in m) b[String(m.bundle).startsWith('early#') ? 'early' : 'final']++; super.postMessage(m, t); }
+				get onmessage() { return this.#fn; }
+				set onmessage(fn) { this.#fn = fn; super.onmessage = (ev) => { if (b.hold && 'bundle' in ev.data && String(ev.data.bundle).startsWith('early#')) b.held.push(() => fn.call(this, ev)); else fn.call(this, ev); }; } }; }`,
+	});
+	for (const late of [true, false]) {
+		await open("n=2000&mode=all&layout=force");
+		await clickCtl("Collapse all");
+		const target = await page.evaluate(FAR_ID);
+		const still = () => until(() => page.evaluate(`${SVG}.dataset.settled === '1'`), (v) => v === true, 100);
+		await page.evaluate(`window.__bench.select(${JSON.stringify(target)})`);
+		await sleep(1500);
+		await still();
+		const shown = () => page.evaluate(`(() => { const s = ${SVG}; const edges = s.__edges?.() ?? [...s.querySelectorAll('g.edges > path:not(.probe)')].map((p) => ({ key: p.dataset.key ?? '', d: p.getAttribute('d') }));
+			return { routes: edges.map((e) => e.key + ' ' + e.d).sort(), ties: [...s.querySelectorAll('g.ties path')].map((p) => p.getAttribute('d')), trunks: [...s.querySelectorAll('text.weight.trunk')].map((t) => [t.textContent, t.getAttribute('x'), t.getAttribute('y')].join(' ')) }; })()`);
+		const before = await shown();
+		// Drag the map well away, so its edges leave the view.
+		for (let i = 0; i < 4; i++) {
+			await page.mouse("mousePressed", 1200, 800);
+			await page.mouse("mouseMoved", 700, 450);
+			await page.mouse("mouseMoved", 200, 100);
+			await page.mouse("mouseReleased", 200, 100);
+			await sleep(300);
+		}
+		await still();
+		const away = (await shown()).routes.length;
+		await page.evaluate(`(() => { window.__bundles.hold = ${late}; window.__bundles.final = window.__bundles.early = 0; ${SVG}.dataset.earlyRoutes = '0'; ${SVG}.__glideEdges(true, 1200); window.__bench.select(${JSON.stringify(target)}); })()`);
+		await sleep(1600);
+		await still();
+		await page.evaluate("(() => { window.__bundles.hold = false; for (const go of window.__bundles.held.splice(0)) go(); })()");
+		await sleep(400);
+		const after = await shown();
+		const got = await page.evaluate(`({ early: window.__bundles.early, final: window.__bundles.final, applied: Number(${SVG}.dataset.earlyRoutes) })`);
+		const same = ["routes", "ties", "trunks"].filter((k) => JSON.stringify(before[k]) === JSON.stringify(after[k]));
+		const setup = before.ties.length > 0 && before.trunks.length > 0 && away < before.routes.length && got.early > 0 && got.final === 0;
+		step(late ? "early routes that arrive after the glide are dropped: the cached map stands" : "a glide that drew early routes ends on the cached map, ties and trunk counts included", setup && same.length === 3 && (late || got.applied > 0),
+			JSON.stringify({ ...got, same, routes: [before.routes.length, away, after.routes.length], ties: [before.ties.length, after.ties.length], trunks: [before.trunks.length, after.trunks.length] }));
+	}
+	await page.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: earlyScript });
+
 	console.log("a pan right after a save waits for the new map (2000 concepts)");
 	await open("n=2000&layout=force");
 	const dom2 = await page.evaluate(`window.__bench.graph().nodes.find((n) => n.type === 'domain').id`);
