@@ -154,7 +154,7 @@ A backend (new-funneled's vault-per-tenant store, [[epic-platform-store]]) must 
   - **new-funneled** (and any other provisioning backend) must mint its keys with a prefix, e.g. `nf-store-`, and create vaults with slugs inside it.
 - **Reach**: a service key acts only on vaults its account created through ANY of its service keys (`vault.provisioned_by` set) inside its prefix. The account's personal vaults (dashboard, OAuth, `/mcp/agent`) and every other account's vaults are 404s.
 - **Never content**: `bzs_` is not a `bz_` key, so every `/api/vaults/**` route, `/api/keys/self` and `/mcp` refuse it (401). The service routes return metadata only.
-- **REST** (bearer `bzs_`, shapes in `@brainz/contracts`, contracts 44; 46 made `vaultPrefix` required):
+- **REST** (bearer `bzs_`, shapes in `@brainz/contracts`, contracts 44; 46 made `vaultPrefix` required; 48 added rotation, `mintedKeyCount` and `mintedKeys=revoke`):
   - `GET /api/service/self` → `serviceSelfResponseSchema` (any scope).
   - `GET /api/service/vaults` (`vaults:read-meta`) → `serviceVaultListResponseSchema`; `GET /api/service/vaults/:vaultId` → `serviceVaultSchema`.
   - `POST /api/service/vaults` (`vaults:create`) `{name, slug?, metadata?}` → 201 `serviceVaultSchema`. Owned by the key's account (with its `owner` member row), `provisioned_by` = the key, `metadata` (≤ 32 string keys) stored as `metadata_json`. Same slug rules as `POST /api/vaults` (409 on a taken slug). The slug (given, or derived from the name) must start with the key's prefix (403 otherwise); the range is reserved (above), so a 409 is always with one of the key's own listable vaults.

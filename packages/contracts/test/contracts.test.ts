@@ -65,7 +65,7 @@ import {
 } from "../src/index.js";
 
 describe("CONTRACTS_VERSION", () => {
-  it('is "47"', () => {
+  it('is "48"', () => {
     // 47: `brainz transition --json` (cliTransitionJsonSchema) prints
     //     `{task: {…}, from, to}` like transition_task and REST, not
     //     `{task: <id>, from, to, taskStatus}`; cliWorkflowJsonSchema names the
@@ -209,7 +209,7 @@ describe("CONTRACTS_VERSION", () => {
     //     MCP tool (remove a concept + its edges; idempotent no-op on missing id).
     // 8: Wave M — vault membership & email invites (role on vault shapes,
     //    member/invite schemas + endpoints).
-    expect(CONTRACTS_VERSION).toBe("47");
+    expect(CONTRACTS_VERSION).toBe("48");
   });
 });
 
