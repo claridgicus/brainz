@@ -144,7 +144,7 @@ A backend (new-funneled's vault-per-tenant store, [[epic-platform-store]]) must 
 - **Scopes**: `vaults:create` (create, archive, unarchive), `keys:mint` (mint and revoke vault keys), `vaults:read-meta` (list vaults and keys). A missing scope is a 403. Optional **vault prefix** (`nf-store-*`, stored as `nf-store-`): every vault the key creates must have a slug starting with it (403 otherwise), and vaults outside it are invisible to it.
 - **Reach**: a service key acts only on vaults its account created through ANY of its service keys (`vault.provisioned_by` set) inside its prefix. The account's personal vaults (dashboard, OAuth, `/mcp/agent`) and every other account's vaults are 404s.
 - **Never content**: `bzs_` is not a `bz_` key, so every `/api/vaults/**` route, `/api/keys/self` and `/mcp` refuse it (401). The service routes return metadata only.
-- **REST** (bearer `bzs_`, shapes in `@brainz/contracts`, contracts 42):
+- **REST** (bearer `bzs_`, shapes in `@brainz/contracts`, contracts 44):
   - `GET /api/service/self` → `serviceSelfResponseSchema` (any scope).
   - `GET /api/service/vaults` (`vaults:read-meta`) → `serviceVaultListResponseSchema`; `GET /api/service/vaults/:vaultId` → `serviceVaultSchema`.
   - `POST /api/service/vaults` (`vaults:create`) `{name, slug?, metadata?}` → 201 `serviceVaultSchema`. Owned by the key's account (with its `owner` member row), `provisioned_by` = the key, `metadata` (≤ 32 string keys) stored as `metadata_json`. Same slug rules as `POST /api/vaults` (409 on a taken slug; the slug namespace is shared with personal vaults).

@@ -18,7 +18,13 @@
  * asks whether there is a match, so laziness does not change the answer).
  * Refused: backreferences (`\1`, `\k<name>`) and lookarounds (`(?= (?! (?<=
  * (?<!`), which no linear-time matcher can run, and programs over
- * `MAX_PATTERN_PROGRAM` states (counted repetition such as `(\d{100}){100}`).
+ * `MAX_PATTERN_PROGRAM` states, the final match state included (counted
+ * repetition such as `(\d{100}){100}`).
+ *
+ * Linear is not cheap: a 1000-state program over a 32 KB value is ~65M steps
+ * (well over half a second of CPU). So a caller can pass a step budget to
+ * `measure`; a run that spends it stops and reports `exhausted`, and the
+ * schema check fails closed (`MAX_PATTERN_STEPS` per concept write).
  *
  * Single-character atoms (a class, a class escape, `\p{…}`) are tested with a
  * tiny anchored `RegExp` of that atom alone, one code point at a time; such a
@@ -27,8 +33,17 @@
  * Pure and dependency-free so it runs unchanged in Cloudflare Workers.
  */
 
-/** Cap on compiled program states (bounds per-character matching work). */
+/** Cap on compiled program states, the match state included (bounds per-character matching work). */
 export const MAX_PATTERN_PROGRAM = 1_000;
+/**
+ * Matcher steps one concept write may spend on all its `pattern` checks
+ * together (type-schema `validateConceptFields`). About 50 ms of CPU; a
+ * simple pattern such as `^[a-z0-9-]+$` spends ~5 steps per character, so
+ * only a large program over a long value reaches it.
+ */
+export const MAX_PATTERN_STEPS = 5_000_000;
+/** How a cap refusal points at the keyword that bounds length without states. */
+const LENGTH_HINT = "to limit a value's length, use maxLength instead of a counted quantifier";
 /** Cap on a counted quantifier's bounds (`{n,m}`). */
 const MAX_REPEAT = 1_000;
 /**
@@ -64,14 +79,25 @@ type Inst =
 /** A compiled pattern: `test(s)` answers like `new RegExp(p, "u").test(s)`. */
 export interface SafePattern {
   readonly source: string;
-  /** Compiled program size (at most `MAX_PATTERN_PROGRAM`). */
+  /** Compiled program size, the match state included (at most `MAX_PATTERN_PROGRAM`). */
   readonly states: number;
+  /** Unbudgeted: only for trusted callers (the schema check uses `measure`). */
   test(input: string): boolean;
   /**
    * `test`, also counting the matcher's work: one step per state visited and
    * per character test. Never more than `2 × states × (code points + 1)`.
+   * With a `budget`, a run that goes over it stops within one input position
+   * (at most `2 × states` steps past the budget) and returns `exhausted: true`
+   * with `matched: false`: the answer is unknown, so callers fail closed.
    */
-  measure(input: string): { matched: boolean; steps: number };
+  measure(input: string, budget?: number): PatternRun;
+}
+
+/** One `measure` run: the answer, the work spent, and whether the budget ran out first. */
+export interface PatternRun {
+  matched: boolean;
+  steps: number;
+  exhausted: boolean;
 }
 
 const LINE_TERMINATORS = new Set([0x0a, 0x0d, 0x2028, 0x2029]);
@@ -159,7 +185,7 @@ class Parser {
       max = m[2] === undefined ? min : m[3] === "" ? Infinity : Number(m[3]);
       if (min > max) throw new SafePatternError("quantifier range out of order");
       if (min > MAX_REPEAT || (max !== Infinity && max > MAX_REPEAT)) {
-        throw new SafePatternError(`a counted quantifier is capped at ${MAX_REPEAT}`);
+        throw new SafePatternError(`a counted quantifier is capped at ${MAX_REPEAT}; ${LENGTH_HINT}`);
       }
       this.#i += m[0].length;
     } else {
@@ -294,8 +320,10 @@ class Compiler {
   #steps = 0;
 
   #emit(inst: Inst): number {
-    if (this.prog.length >= MAX_PATTERN_PROGRAM) {
-      throw new SafePatternError(`pattern is too complex (over ${MAX_PATTERN_PROGRAM} states)`);
+    // One slot stays free for the final match state, so a compiled program
+    // never exceeds MAX_PATTERN_PROGRAM states in all.
+    if (this.prog.length >= MAX_PATTERN_PROGRAM - 1) {
+      throw new SafePatternError(`pattern is too complex (over ${MAX_PATTERN_PROGRAM} states); ${LENGTH_HINT}`);
     }
     this.prog.push(inst);
     return this.prog.length - 1;
@@ -360,7 +388,7 @@ function isWordChar(cp: number | undefined): boolean {
   return (cp >= 0x30 && cp <= 0x39) || (cp >= 0x41 && cp <= 0x5a) || (cp >= 0x61 && cp <= 0x7a) || cp === 0x5f;
 }
 
-function run(prog: readonly Inst[], input: string): { matched: boolean; steps: number } {
+function run(prog: readonly Inst[], input: string, budget: number): PatternRun {
   let steps = 0;
   const cps = Array.from(input, (ch) => ch.codePointAt(0)!);
   const n = cps.length;
@@ -419,9 +447,11 @@ function run(prog: readonly Inst[], input: string): { matched: boolean; steps: n
   };
 
   for (let i = 0; i <= n; i++) {
+    // Checked once per position: a position costs at most 2 × size steps.
+    if (steps > budget) return { matched: false, steps, exhausted: true };
     // Unanchored search: a fresh thread starts at every position.
     ccount = add(clist, ccount, 0, i);
-    if (matched) return { matched, steps };
+    if (matched) return { matched, steps, exhausted: false };
     if (i === n) break;
     gen++;
     ncount = 0;
@@ -445,13 +475,13 @@ function run(prog: readonly Inst[], input: string): { matched: boolean; steps: n
       }
       if (ok) {
         ncount = add(nlist, ncount, pc + 1, i + 1);
-        if (matched) return { matched, steps };
+        if (matched) return { matched, steps, exhausted: false };
       }
     }
     [clist, nlist] = [nlist, clist];
     ccount = ncount;
   }
-  return { matched: false, steps };
+  return { matched: false, steps, exhausted: false };
 }
 
 /**
@@ -474,8 +504,8 @@ export function compileSafePattern(source: string): SafePattern {
   return {
     source,
     states: prog.length,
-    test: (input) => run(prog, input).matched,
-    measure: (input) => run(prog, input),
+    test: (input) => run(prog, input, Infinity).matched,
+    measure: (input, budget = Infinity) => run(prog, input, budget),
   };
 }
 

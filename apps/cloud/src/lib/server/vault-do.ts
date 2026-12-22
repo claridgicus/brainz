@@ -834,7 +834,8 @@ export class VaultDO {
   #parseTypeSchema(row: TypeRow): TypeSchema | null {
     if (!row.schema_json) return null;
     try {
-      return normalizeTypeSchema(JSON.parse(row.schema_json), Number(row.schema_version ?? 1) || 1);
+      // Stored: a pattern the matcher now refuses stays (and fails closed on a write) instead of dropping the schema.
+      return normalizeTypeSchema(JSON.parse(row.schema_json), Number(row.schema_version ?? 1) || 1, { stored: true });
     } catch {
       return null;
     }
@@ -885,12 +886,12 @@ export class VaultDO {
         key,
       )
       .toArray();
-    const { count, violations } = findSchemaViolations(
+    const { count, violations, schemaErrors } = findSchemaViolations(
       schema,
       rows.map((r) => ({ id: r.id, title: r.title, body: r.body, fields: parseFieldsJson(r.fields_json) })),
       this.#fieldValidationContext(),
     );
-    return { type: key, schemaVersion: schema?.version ?? null, count, violations };
+    return { type: key, schemaVersion: schema?.version ?? null, count, violations, ...(schemaErrors ? { schemaErrors } : {}) };
   }
 
   /** All registry entries, ordered by sort_order then key. */

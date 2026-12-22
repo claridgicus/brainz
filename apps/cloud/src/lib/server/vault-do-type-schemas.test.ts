@@ -251,6 +251,23 @@ describe("typed concept schemas", () => {
     expect(vault.getConcept("fix-login").concept!.fields).toEqual({ priority: 2 });
   });
 
+  it("reports a stored pattern the matcher now refuses under schemaErrors", async () => {
+    const { vault, fake } = await freshVault();
+    vault.createType({ key: "ticket", label: "Ticket", color: "#f00", schema: { fields: { type: "object" } } });
+    // Stored before the state cap existed: a length limit as a counted quantifier.
+    fake.db
+      .prepare("UPDATE concept_type SET schema_json = ? WHERE key = 'ticket'")
+      .run(JSON.stringify({ fields: { type: "object", properties: { summary: { type: "string", pattern: "^.{1,600}$" } } } }));
+    const report = typeSchemaViolationsSchema.parse((await call(vault, "typeViolations", { key: "ticket" })).body);
+    expect(report.count).toBe(0);
+    expect(report.schemaErrors).toEqual([
+      expect.objectContaining({ path: "fields.properties.summary.pattern", keyword: "pattern", message: expect.stringMatching(/maxLength/) }),
+    ]);
+    // A clean schema leaves the key out.
+    vault.updateType("ticket", { schema: { fields: { type: "object" } } });
+    expect(vault.typeViolations("ticket")).not.toHaveProperty("schemaErrors");
+  });
+
   it("GET violations for an unknown type is a 404", async () => {
     const { vault } = await freshVault();
     expect((await call(vault, "typeViolations", { key: "nope" })).status).toBe(404);

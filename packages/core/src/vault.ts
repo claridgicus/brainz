@@ -55,6 +55,7 @@ import {
   normalizeTypeSchema,
   resolveFieldsInput,
   workflowEnums,
+  type FieldError,
   type FieldValidationContext,
   type SchemaViolation,
   type TypeSchema,
@@ -1850,7 +1851,8 @@ export class Vault {
     const stored = this.#config.typeSchemas?.[type];
     if (!stored) return null;
     try {
-      return normalizeTypeSchema(stored, Number.isInteger(stored.version) ? stored.version : 1);
+      // Stored: a pattern the matcher now refuses stays (and fails closed on a write) instead of dropping the schema.
+      return normalizeTypeSchema(stored, Number.isInteger(stored.version) ? stored.version : 1, { stored: true });
     } catch {
       // A hand-edited schema that no longer parses is ignored (schemaless), never a crash.
       return null;
@@ -1884,7 +1886,13 @@ export class Vault {
   async setTypeSchema(
     type: string,
     input: unknown,
-  ): Promise<{ type: string; schema: TypeSchema | null; count: number; violations: SchemaViolation[] }> {
+  ): Promise<{
+    type: string;
+    schema: TypeSchema | null;
+    count: number;
+    violations: SchemaViolation[];
+    schemaErrors?: FieldError[];
+  }> {
     if (!(ENGINE_CONCEPT_TYPES as readonly string[]).includes(type)) {
       throw new Error(
         `unknown type "${type}": local vaults carry the built-in types only (${ENGINE_CONCEPT_TYPES.join(", ")})`,
@@ -1916,7 +1924,7 @@ export class Vault {
   }
 
   /** The concepts of `type` that fail its current schema (none when schemaless). */
-  schemaViolations(type: string): { count: number; violations: SchemaViolation[] } {
+  schemaViolations(type: string): { count: number; violations: SchemaViolation[]; schemaErrors?: FieldError[] } {
     const rows = this.#db
       .prepare("SELECT id, title, body, fields FROM concepts WHERE type = ? ORDER BY id")
       .all(type) as { id: string; title: string; body: string; fields: string | null }[];

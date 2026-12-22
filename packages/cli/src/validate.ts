@@ -93,7 +93,10 @@ export async function validateVault(dir: string): Promise<ValidationResult> {
     }
     for (const type of Object.keys(vault.typeSchemas())) {
       const schema = vault.typeSchema(type)!;
-      const { count, violations } = vault.schemaViolations(type);
+      const { count, violations, schemaErrors } = vault.schemaViolations(type);
+      for (const e of schemaErrors ?? []) {
+        warnings.push({ message: `the "${type}" schema v${schema.version}: ${e.path}: ${e.message}` });
+      }
       for (const v of violations) {
         const concept = vault.getConcept(v.id);
         warnings.push({
