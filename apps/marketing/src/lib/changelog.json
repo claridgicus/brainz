@@ -1,7 +1,21 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "659d032f74e7100b12e8516578e91b1a227b71a2",
+  "mchangelog": "8f982ddfc9be219d19359a7af71c48444b415afe",
   "days": [
+    {
+      "date": "2026-12-22",
+      "added": [],
+      "fixed": [
+        {
+          "text": "Count a 304 revalidation as a view of its page",
+          "pr": 43,
+          "breaking": false,
+          "sha": "8f982ddfc9be219d19359a7af71c48444b415afe"
+        }
+      ],
+      "improved": [],
+      "changed": []
+    },
     {
       "date": "2026-12-20",
       "added": [],
