@@ -418,7 +418,8 @@ lives in `src/lib/server/oauth.ts`, `src/routes/oauth/**` and
 - **Housekeeping.** A daily cron (04:23 UTC) deletes expired codes and
   tokens, revoked grants after 30 days, grants whose last refresh token
   expired, and idle grantless DCR clients (SPEC-CLOUD.md "Housekeeping
-  cron"). Fire it locally with `npx wrangler dev --test-scheduled`, then
+  cron"), plus service-key audit rows older than 90 days. Fire it locally
+  with `npx wrangler dev --test-scheduled`, then
   `curl "http://127.0.0.1:8787/__scheduled?cron=23+4+*+*+*"`.
 - **Support inbox R2 (optional).** Binding `SUPPORT_MAIL` moves support
   mail's raw MIME and attachments from D1 to R2 (SPEC-CLOUD.md "Support

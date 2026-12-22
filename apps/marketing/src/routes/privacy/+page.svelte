@@ -3,7 +3,7 @@
 	import LegalPage from "#lib/components/LegalPage.svelte";
 	import { APP_URL, SUPPORT_EMAIL } from "#lib/links.ts";
 
-	// Approved by James 2026-10-28; "Last access" approved 2026-12-14; Connected apps approved 2026-12-17; Service keys approved 2026-12-17; First-party page counts approved 2026-12-18; Page-change counts approved 2026-12-22; Changes log entries approved 2026-12-22. Every statement here is drawn from what
+	// Approved by James 2026-10-28; "Last access" approved 2026-12-14; Connected apps approved 2026-12-17; Service keys approved 2026-12-17; First-party page counts approved 2026-12-18; Page-change counts approved 2026-12-22; Changes log entries approved 2026-12-22; Service-key retention approved 2026-12-22. Every statement here is drawn from what
 	// apps/cloud actually stores and sends — change the code, change this page.
 	const title = "Privacy Policy — Brainz";
 	const description =
@@ -178,7 +178,8 @@
 		</li>
 		<li>Page-view counts: three months, then deleted automatically.</li>
 		<li>
-			Service-key activity records: not yet deleted automatically; deleted with your account.
+			Service-key activity records: 90 days. Once a day we delete older ones; all of them are
+			deleted with your account.
 		</li>
 		<li>
 			Connected apps: authorization codes expire after 5 minutes, access tokens after 1 hour
@@ -232,6 +233,10 @@
 		<li>
 			<strong>22 December 2026:</strong> page counts now also include changes of page inside the
 			site, not only full page loads.
+		</li>
+		<li>
+			<strong>22 December 2026:</strong> Service-key activity records, including the caller's IP
+			address, are now deleted automatically after 90 days.
 		</li>
 		<li>
 			<strong>18 December 2026:</strong> we now count page views ourselves with Cloudflare Workers
