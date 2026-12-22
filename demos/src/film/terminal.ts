@@ -81,6 +81,13 @@ export const fitLine = (measure: (text: string) => number, text: string, width: 
   return `${text.slice(0, lo).trimEnd()}...`;
 };
 
+/** The largest size from `start` down to `min` at which `measure(size)` fits `width` (`min` if none does). */
+export const fitFontSize = (measure: (size: number) => number, start: number, min: number, width: number): number => {
+  let size = start;
+  while (size > min && measure(size) > width) size -= 1;
+  return size;
+};
+
 /** A terminal frame's size: the whole cut, or the part of a split it fills. */
 export interface TerminalSize {
   readonly width: number;
@@ -112,19 +119,31 @@ export const renderTerminal = (aspect: Aspect, transcript: Transcript, frame: Te
     context.arc(panel.x + 28 + i * 24, panel.y + 26, 7, 0, Math.PI * 2);
     context.fill();
   });
-  const type = Math.max(16, Math.min(26, Math.round(panel.width / 44)));
+  const left = panel.x + 32;
+  const inner = panel.x + panel.width - 24 - left;
+  // The type shrinks until the whole command fits beside the prompt (the command is the shot's point).
+  const type = fitFontSize(
+    (size) => {
+      context.font = `500 ${size}px "Martian Mono"`;
+      return context.measureText(transcript.command).width + size * 1.2 + size * 0.8;
+    },
+    Math.max(16, Math.min(26, Math.round(panel.width / 44))),
+    12,
+    inner,
+  );
   context.font = `500 ${type}px "Martian Mono"`;
   context.textBaseline = "top";
   context.fillStyle = DIM;
   context.fillText(fitLine((t) => context.measureText(t).width, transcript.agent, panel.width - 134), panel.x + 110, panel.y + 12);
   const lineHeight = Math.round(type * 1.5);
-  const left = panel.x + 32;
   let y = panel.y + 70;
   context.fillStyle = GREEN;
   context.fillText("›", left, y);
   context.fillStyle = BONE;
-  const typedWidth = context.measureText(frame.typed).width;
-  context.fillText(frame.typed, left + type * 1.2, y);
+  // Fitted as well, should even the smallest type not hold it: nothing crosses the panel's edge.
+  const typed = fitLine((t) => context.measureText(t).width, frame.typed, inner - type * 1.2 - type * 0.8);
+  const typedWidth = context.measureText(typed).width;
+  context.fillText(typed, left + type * 1.2, y);
   if (frame.cursor && frame.lines.length === 0) {
     context.fillStyle = PINK;
     context.fillRect(left + type * 1.2 + typedWidth + 4, y + 2, type * 0.6, type * 1.1);
@@ -133,7 +152,6 @@ export const renderTerminal = (aspect: Aspect, transcript: Transcript, frame: Te
   const room = panel.y + panel.height - 24;
   const visible = Math.max(0, Math.floor((room - y) / lineHeight));
   // Every line stays inside the panel: ellipsized to its inner width, and clipped to it besides.
-  const inner = panel.x + panel.width - 24 - left;
   context.save();
   context.beginPath();
   context.rect(panel.x, panel.y, panel.width, panel.height);

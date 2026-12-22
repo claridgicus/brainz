@@ -103,3 +103,14 @@ describe("terminal lines", () => {
     expect(measure(cut)).toBeLessThanOrEqual(150);
   });
 });
+
+describe("the terminal's command line", () => {
+  it("picks the largest type at which the whole command fits, down to a floor", async () => {
+    const { fitFontSize } = await import("../src/film/terminal.js");
+    // A command 40 characters long at 0.6em a character, plus the prompt and cursor (2em).
+    const measure = (size: number) => 40 * 0.6 * size + 2 * size;
+    expect(fitFontSize(measure, 26, 12, 700)).toBe(26);
+    expect(fitFontSize(measure, 26, 12, 600)).toBe(23);
+    expect(fitFontSize(measure, 26, 12, 100)).toBe(12);
+  });
+});

@@ -52,7 +52,8 @@ const coldOpen: ShotScript = async (capture, plan, lengthMs) => {
   // waits for the frame steps and plays at 60fps however long the data takes.
   await capture.freezeNextLoad();
   await capture.page.goto(`${plan.scene}`);
-  await capture.page.addStyleTag({ content: FILM_CSS });
+  // Today's live counters ("4 live lanes") would argue with the caption's all-time lane count.
+  await capture.page.addStyleTag({ content: `${FILM_CSS} .counters { visibility: hidden !important; }` });
   await capture.start();
   await capture.until(loaded);
   // A beat of black, then the intro from its first frame.
@@ -132,6 +133,13 @@ const burndown: ShotScript = async (capture, plan, lengthMs) => {
   // The square has no width to spare: a gentler drift keeps the chart's edges in frame.
   const square = capture.page.viewportSize()!.width <= capture.page.viewportSize()!.height;
   const [a, b] = square ? ["scale(0.96)", "scale(1.01)"] : ["scale(1.04) translateX(1.5%)", "scale(1.12) translateX(-2.5%)"];
+  // Wide: the chart sits high and drifts from its top, so its date axis stays clear of the caption.
+  if (!square) {
+    await capture.page.addStyleTag({
+      content: `.burndown-bench { place-items: start center !important; padding-top: 28px !important; }
+        [data-testid="bench-burndown"] section { transform-origin: 50% 0; }`,
+    });
+  }
   await capture.hold(400);
   await capture.start();
   // Added once the clock is the film's, so the drift starts on frame 0.

@@ -202,6 +202,8 @@ describe("the end card", () => {
   it("says the line in full in both cuts", () => {
     for (const aspect of ["wide", "square"] as const) {
       expect(endLines(aspect).join(" ").toLowerCase()).toBe("give your agent fleet a shared brain");
+      // No dangling "a": it starts the second line.
+      expect(endLines(aspect)[1]!.toLowerCase().startsWith("a ")).toBe(true);
     }
   });
 });

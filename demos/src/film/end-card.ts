@@ -20,9 +20,8 @@ const MARK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" 
 <circle fill="#A4C93F" cx="92" cy="48" r="3.4"/><circle fill="#A4C93F" cx="96" cy="59" r="2.4"/>
 </svg>`;
 
-/** The line broken for the aspect: two lines on the wide cut, three on the square. */
-export const endLines = (aspect: Aspect): ReadonlyArray<string> =>
-  aspect === "wide" ? ["Give your agent fleet", "a shared brain"] : ["Give your", "agent fleet a", "shared brain"];
+/** The line, broken where it reads: "a" starts the second line (the square sizes the type down to fit). */
+export const endLines = (_aspect: Aspect): ReadonlyArray<string> => ["Give your agent fleet", "a shared brain"];
 
 /** The plate grid's pitch on the pink field, px (DESIGN.md's 32px plate grid). */
 const GRID = 32;
@@ -60,8 +59,15 @@ const drawEndCard = (context: SKRSContext2D, aspect: Aspect, mark: Image, t: num
 
   const left = aspect === "wide" ? 200 : 110;
   const tile = aspect === "wide" ? 150 : 140;
-  const size = aspect === "wide" ? 150 : 128;
   const lines = endLines(aspect);
+  // The largest heading size at which the longest line fits the card's width.
+  let size = aspect === "wide" ? 150 : 128;
+  context.font = captionFont(size);
+  const widest = () => Math.max(...lines.map((line) => context.measureText(line.toUpperCase()).width));
+  while (size > 60 && widest() > width - left * 2) {
+    size -= 2;
+    context.font = captionFont(size);
+  }
   const lineHeight = Math.round(size * 0.86);
   const block = tile + 56 + lines.length * lineHeight + 40 + 44;
   let y = Math.round((height - block) / 2);
