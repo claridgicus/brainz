@@ -20,7 +20,9 @@
     "test:scripts": "node --test scripts/*.test.mjs",
     "demos:record": "npm run record -w @brainz/demos --",
     "demos:check": "npm run check -w @brainz/demos --",
-    "demos:stack": "npm run stack -w @brainz/demos --"
+    "demos:stack": "npm run stack -w @brainz/demos --",
+    "demos:film": "npm run film -w @brainz/demos --",
+    "demos:film-record": "npm run film-record -w @brainz/demos --"
   },
   "devDependencies": {
     "vite": "^8.4.5"
