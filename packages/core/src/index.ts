@@ -18,7 +18,8 @@ export { Vault, MergeConflictError, gitStoreRequired, isNodePath } from "./vault
 export type { DecisionNudge, NodeAt, TaskDecisionFields } from "./vault.js";
 export { migrateVault } from "./migrate.js";
 export type { MigrateOptions, MigrateResult } from "./migrate.js";
-export { GitRepo, enclosingRepo, findGitDirs, initRepo } from "./git/repo.js";
+export { GitRepo, enclosingRepo, findGitDirs, initRepo, inspectGitDir } from "./git/repo.js";
+export type { GitDirState } from "./git/repo.js";
 export { FsObjectStore, blobSha } from "./git/fs-objects.js";
 export { FsRefStore, acquireLock, lockTimeoutMessage } from "./git/fs-refs.js";
 export { parseIndex, serializeIndex } from "./git/index-file.js";

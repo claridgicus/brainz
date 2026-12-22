@@ -192,7 +192,7 @@ import { openDb } from "./db.js";
 import { blobSha } from "./git/fs-objects.js";
 import { acquireLock } from "./git/fs-refs.js";
 import { parseIndex } from "./git/index-file.js";
-import { GitRepo, findGitDirs, ignoredPaths } from "./git/repo.js";
+import { GitRepo, damagedGitError, ignoredPaths, inspectGitDir } from "./git/repo.js";
 import { openMetaDb, readLaneMeta, stateGet, stateSet, writeLaneMeta, type LaneMeta } from "./meta-db.js";
 import { serializeDreamConcept, type LocalDreamOp, type LocalDreamRecord } from "./dream.js";
 import { createEmbedder, type Embedder, type EmbeddingConfig } from "./embeddings.js";
@@ -457,7 +457,12 @@ export class Vault {
     const db = openDb(path.join(abs, ".brainz", "index.db"));
     const vault = new Vault(abs, db, config);
     if (config.store === "git") {
-      const dirs = findGitDirs(abs);
+      const own = inspectGitDir(abs);
+      if (own.state === "damaged") {
+        db.close();
+        throw damagedGitError(own);
+      }
+      const dirs = own.state === "repo" ? own.dirs : null;
       if (!dirs) {
         db.close();
         throw new Error(
