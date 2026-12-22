@@ -2,10 +2,10 @@ import matter from "gray-matter";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { readFrontmatter, type DreamConcept } from "@brainz/engine";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { readFrontmatter, type DreamConcept, type DreamPlan, type TaskStatus } from "@brainz/engine";
 import { serializeDreamConcept } from "../src/dream.js";
-import { Vault, type DreamLlm } from "../src/index.js";
+import { Vault, migrateVault, type DreamLlm } from "../src/index.js";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -304,5 +304,72 @@ describe("serializeDreamConcept: workflow state and refs", () => {
     expect(fm.type).toBe("feature");
     expect(fm).not.toHaveProperty("state");
     expect(fm).not.toHaveProperty("refs");
+  });
+});
+
+/** Test seam: edits the plan planDeep returns (no dream phase moves a task to another status). */
+const planHook = vi.hoisted(() => ({ edit: null as ((plan: DreamPlan) => void) | null }));
+vi.mock("@brainz/engine", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@brainz/engine")>();
+  return {
+    ...actual,
+    planDeep: (...args: Parameters<typeof actual.planDeep>) => {
+      const plan = actual.planDeep(...args);
+      planHook.edit?.(plan);
+      return plan;
+    },
+  };
+});
+
+describe.each(["folder", "git"])("a dream that moves a task to another status (%s vault)", (kind) => {
+  afterEach(() => {
+    planHook.edit = null;
+  });
+
+  const CLAIM = { taken_by: "alice", taken_at: "2026-10-01T00:00:00.000Z", done_at: "2026-10-02T00:00:00.000Z" };
+
+  /** Run a dream that edits `login-task` (stored as `from`) and, when `to` is given, moves it there. */
+  async function dreamMove(from: string, to?: TaskStatus) {
+    const dir = await mkdtemp(path.join(tmpdir(), "brainz-dream-move-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    await writeFile(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "test", embedding: { provider: "none" } }));
+    await mkdir(path.join(dir, "concepts"));
+    const { "login-flow.md": _, ...files } = FILES;
+    const task = note(
+      { id: "login-task", title: "Login task", type: "task", task_status: from, ...CLAIM, relations: { depends_on: ["session-refreshing"] } },
+      "Uses [[session-refreshing]].\n",
+    );
+    for (const [name, content] of Object.entries({ ...files, "login-task.md": task })) {
+      await writeFile(path.join(dir, "concepts", name), content);
+    }
+    if (kind === "git") await migrateVault(dir);
+    const vault = await Vault.open(dir);
+    cleanups.push(async () => vault.close());
+    const read = () => readFile(vault.getConcept("login-task")!.filePath, "utf8");
+    const before = await read();
+    planHook.edit = (plan) => {
+      const op = plan.ops.find((o) => o.id === "login-task")!;
+      if (to) op.after = { ...op.after!, taskStatus: to };
+    };
+    const run = await vault.dream({ llm });
+    expect(run.entry?.status).toBe("applied");
+    expect(vault.getConcept("login-task")!.body).toContain("[[session-refresh]]");
+    const fm = readFrontmatter(await read()).frontmatter;
+    return { vault, run, before, read, claim: [fm.task_status, fm.taken_by, fm.taken_at, fm.done_at] };
+  }
+
+  it("into open clears the claim and done_at; the revert restores them", async () => {
+    const { vault, run, before, read, claim } = await dreamMove("taken", "open");
+    expect(claim).toEqual(["open", undefined, undefined, undefined]);
+    expect(await vault.revertDream(run.id!)).toMatchObject({ reverted: true, conflicts: [] });
+    expect(await read()).toBe(before);
+  });
+
+  it("into taken clears done_at only", async () => {
+    expect((await dreamMove("done", "taken")).claim).toEqual(["taken", CLAIM.taken_by, CLAIM.taken_at, undefined]);
+  });
+
+  it("an edit that keeps the status keeps all three", async () => {
+    expect((await dreamMove("done")).claim).toEqual(["done", CLAIM.taken_by, CLAIM.taken_at, CLAIM.done_at]);
   });
 });
