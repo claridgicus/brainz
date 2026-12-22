@@ -255,11 +255,12 @@ Account-specific steps, in order:
      exists (the app moved to `brainz.brownmatter.ai`; `brain.*` currently 530s).
 7. **MCP Registry (one-time)**: install `mcp-publisher` and run the
    `login http --domain=brownmatter.ai` domain verification (exact steps in
-   "MCP discovery & registry publication" below) so deploys can publish
-   `server.json` to registry.modelcontextprotocol.io. Skippable — deploys
-   just warn until it's done.
-8. `npm run deploy` — builds, deploys the Worker, then auto-publishes
-   `server.json` to the MCP Registry when its version is new.
+   "MCP discovery & registry publication" below) on the machine you publish
+   from, so you can publish `server.json` to registry.modelcontextprotocol.io
+   by hand after a deploy. Skippable — deploys only warn without it.
+8. `npm run deploy` — builds, deploys the Worker, then runs the registry
+   publish script, which publishes a new `server.json` version only if this
+   machine has the CLI and a current login, and otherwise warns.
 9. Verify: sign in at https://brainz.brownmatter.ai (enter your email, open the
    magic link), create a vault + API key,
    then:
@@ -332,12 +333,15 @@ sync (`src/lib/server/discovery.test.ts` enforces it):
 - `server.json` (this directory) — the MCP Registry publish artifact
   (same document minus `_meta`; the registry caps `description` at 100 chars).
 
-**Registry publication is part of `npm run deploy`**: after `wrangler deploy`,
+**Publishing a new version is a manual step after the deploy**
+(`npm run registry:publish`, exact command at the end of this section).
 `scripts/publish-registry.mjs` compares `server.json`'s version against the
-live registry and publishes only when it's new — already-published versions
-skip instantly, and a missing CLI/login warns loudly without failing the
-deploy (set `MCP_PUBLISH_STRICT=1` in CI to hard-fail instead). Manual run:
-`npm run registry:publish`.
+live registry and publishes only when it's new; already-published versions
+skip instantly. The automatic deploy and `npm run deploy` both run it after
+`wrangler deploy`, but the automatic deploy has no registry login, so there it
+only warns. A missing CLI or login never fails a deploy. Don't set
+`MCP_PUBLISH_STRICT=1` in CI: it turns that warning into a failed deploy step.
+It is for the manual run, where a failed publish should exit non-zero.
 
 One-time setup before the first publish can succeed (the registry is in
 preview — see
@@ -367,7 +371,7 @@ https://modelcontextprotocol.io/registry/remote-servers):
    PUB=$(openssl pkey -in key.pem -pubout -outform DER | tail -c 32 | base64)
    printf 'v=MCPv1; k=ed25519; p=%s' "$PUB"          # the record, no newline
    ```
-3. Verify after the next deploy:
+3. Verify after publishing:
    `curl https://registry.modelcontextprotocol.io/v0/servers?search=brainz`
 
 Bump `version` in `server.json` and the two well-known files alongside
