@@ -1,6 +1,6 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "3d2164387dfefb0420448e72fc3dc1b0fac5ecb8",
+  "mchangelog": "8d3d3d20a512b7d030bb5cc30bd71267103b2f73",
   "days": [
     {
       "date": "2026-12-22",
@@ -25,6 +25,12 @@
         }
       ],
       "fixed": [
+        {
+          "text": "Record who reverted or applied a dream on its task moves",
+          "pr": 73,
+          "breaking": false,
+          "sha": "8d3d3d20a512b7d030bb5cc30bd71267103b2f73"
+        },
         {
           "text": "Keep brainz writes when a plain git commit follows a hand edit",
           "pr": 68,
