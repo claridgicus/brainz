@@ -24,6 +24,9 @@ import {
   serviceVaultSchema,
 } from "@brainz/contracts";
 import { slugify } from "@brainz/engine";
+import type { D1Database } from "@cloudflare/workers-types";
+import { approveClaim, claimDbFrom, hashClaimToken, mintClaimToken } from "#lib/server/claim.ts";
+import { createDb } from "#lib/server/db.ts";
 import { fakeD1, seedOwner } from "#lib/server/fake-d1.testutil.ts";
 import * as personalVaults from "../vaults/+server";
 import * as personalVault from "../vaults/[vaultId]/+server";
@@ -254,6 +257,125 @@ describe("reserved prefixes: a service key never learns a personal vault's slug"
     expect((await call(vault.GET, { bearer: sk.key, params: { vaultId: v.id } })).status).toBe(404);
     const listed = serviceKeyListResponseSchema.parse((await call(accountKeys.GET, { user: "u1" })).body);
     expect(listed.keys[0].vaultPrefix).toBeNull();
+  });
+});
+
+describe("races", () => {
+  /** Run `fn` once, just before the first statement matching `sql` is prepared. */
+  function beforeStatement(sql: RegExp, fn: () => void) {
+    const prepare = d1.prepare.bind(d1);
+    let done = false;
+    d1.prepare = (query: string) => {
+      if (!done && sql.test(query)) {
+        done = true;
+        fn();
+      }
+      return prepare(query);
+    };
+  }
+
+  /** u1's account has a pending claim on a provisional workspace owning `slugs`. */
+  async function pendingClaim(slugs: string[]) {
+    seedOwner(d1, "agent", slugs[0]);
+    for (const slug of slugs.slice(1)) {
+      d1.db.prepare(`INSERT INTO vault (id, owner_id, slug, name, created_at) VALUES (?, 'agent', ?, ?, 1)`).run(slug, slug, slug);
+    }
+    const token = mintClaimToken();
+    const db = claimDbFrom(createDb(d1 as unknown as D1Database));
+    const now = new Date();
+    await db.insertClaim({
+      id: "claim",
+      userId: "agent",
+      email: "u1@example.com",
+      tokenHash: await hashClaimToken(token),
+      createdAt: now,
+      expiresAt: new Date(now.getTime() + 60_000),
+      approvedAt: null,
+    });
+    return { db, token, now };
+  }
+
+  /** Run `fn` before each D1 batch, i.e. after approveClaim picked its slugs. */
+  function beforeBatches(fn: (n: number) => Promise<void>) {
+    const batch = d1.batch.bind(d1);
+    let n = 0;
+    d1.batch = async (statements) => {
+      await fn(++n);
+      return batch(statements);
+    };
+    return () => n;
+  }
+
+  it("a claim racing a mint over its slug is moved out of the new key's range", async () => {
+    const { db, token, now } = await pendingClaim(["nf-notes", "claimed-nf-notes"]);
+    const batches = beforeBatches(async (n) => {
+      if (n === 1) await mintServiceKey("u1", { vaultPrefix: "nf-" });
+    });
+    expect(await approveClaim(db, token, now)).toMatchObject({ ok: true, userId: "u1", reconciled: true });
+    expect(batches()).toBe(2);
+    expect(rows(`SELECT id, slug, owner_id FROM vault WHERE id LIKE '%nf-notes' ORDER BY id`)).toEqual([
+      { id: "claimed-nf-notes", slug: "claimed-nf-notes", owner_id: "u1" },
+      { id: "nf-notes", slug: "claimed-nf-notes-2", owner_id: "u1" },
+    ]);
+    expect(rows(`SELECT id FROM user WHERE id = 'agent'`)).toEqual([]);
+  });
+
+  it("a claim that keeps losing the race changes nothing and can be approved again", async () => {
+    const { db, token, now } = await pendingClaim(["notes"]);
+    // Something takes whatever slug was picked, every time.
+    beforeBatches(async (n) => {
+      const slug = n === 1 ? "notes" : `notes-${n}`;
+      d1.db.prepare(`INSERT INTO vault (id, owner_id, slug, name, created_at) VALUES (?, 'u1', ?, 'x', 1)`).run(`t${n}`, slug);
+    });
+    expect(await approveClaim(db, token, now)).toMatchObject({ ok: false, reason: "busy" });
+    expect(rows(`SELECT slug, owner_id FROM vault WHERE id = 'notes'`)).toEqual([{ slug: "notes", owner_id: "agent" }]);
+    expect(rows(`SELECT approved_at FROM account_claims`)).toEqual([{ approved_at: null }]);
+  });
+
+  /** PATCH u1's own vault "notes", running `race` just before the UPDATE is prepared. */
+  async function patchRacing(body: Record<string, unknown>, race: (id: string) => void) {
+    const made = await call(personalVaults.POST, { user: "u1", method: "POST", body: { name: "Notes", slug: "notes" } });
+    expect(made.status).toBe(201);
+    const id = String(made.body?.id);
+    const raced = vi.fn(() => race(id));
+    beforeStatement(/UPDATE vault SET/, raced);
+    const res = await call(personalVault.PATCH, { user: "u1", method: "PATCH", params: { vaultId: id }, body });
+    expect(raced).toHaveBeenCalledOnce();
+    return res;
+  }
+
+  it("a rename or an edit racing a delete is a 404, not a reserved-slug 409", async () => {
+    for (const body of [{ slug: "diary" }, { name: "Mine" }]) {
+      const res = await patchRacing(body, (id) => d1.db.prepare(`DELETE FROM vault WHERE id = ?`).run(id));
+      expect(res.status).toBe(404);
+      expect(res.body?.error).toBe("vault not found");
+    }
+  });
+
+  it("a name edit never restores a slug that was renamed meanwhile", async () => {
+    const res = await patchRacing({ name: "Mine" }, (id) =>
+      d1.db.prepare(`UPDATE vault SET slug = 'diary' WHERE id = ?`).run(id),
+    );
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ name: "Mine", slug: "diary" });
+  });
+
+  it("a rename losing its slug to a concurrent create is a 409 that says it exists", async () => {
+    const res = await patchRacing({ slug: "diary" }, () =>
+      d1.db.prepare(`INSERT INTO vault (id, owner_id, slug, name, created_at) VALUES ('v2', 'u1', 'diary', 'x', 1)`).run(),
+    );
+    expect(res.status).toBe(409);
+    expect(String(res.body?.error)).toContain("already exists");
+  });
+
+  it("concurrent mints can't exceed the 20-active-key cap", async () => {
+    for (let i = 0; i < 19; i++) await mintServiceKey("u1");
+    const mint = (vaultPrefix: string) =>
+      call(accountKeys.POST, { user: "u1", method: "POST", body: { name: "x", scopes: ALL, vaultPrefix } });
+    const results = await Promise.all([mint("aa-"), mint("bb-"), mint("cc-")]);
+    expect(results.map((r) => r.status).sort()).toEqual([201, 403, 403]);
+    expect(String(results.find((r) => r.status === 403)?.body?.error)).toContain("at most 20 active");
+    expect(rows(`SELECT COUNT(*) AS n FROM service_key WHERE revoked_at IS NULL`)).toEqual([{ n: 20 }]);
   });
 });
 
