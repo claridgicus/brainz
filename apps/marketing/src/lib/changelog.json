@@ -1,11 +1,17 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "a67c359cf3dbb710b7d297e8f88b57c469769810",
+  "mchangelog": "a9838d76992a403d4ea435da74d3bffb04fc30d4",
   "days": [
     {
       "date": "2026-12-22",
       "added": [],
       "fixed": [
+        {
+          "text": "Hide pre-migration repo commits from the task feed",
+          "pr": 53,
+          "breaking": false,
+          "sha": "a9838d76992a403d4ea435da74d3bffb04fc30d4"
+        },
         {
           "text": "Skip a stray .git and refuse a damaged one when finding the repository",
           "pr": 52,
