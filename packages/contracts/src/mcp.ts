@@ -1495,8 +1495,8 @@ export const MCP_TOOLS = [
     description:
       "Move a task to another state of the vault's workflow (list_tasks returns it), e.g. triaged → " +
       "in_progress → needs_merchant. Records a `transition` event with who moved it, when, and `note`. A " +
-      "move into another bucket also updates taskStatus (taken records takenBy/takenAt, done records " +
-      "doneAt). A move the workflow doesn't allow is refused with the allowed states. Returns the task.",
+      "move into another bucket also updates taskStatus (taken records takenBy/takenAt and clears " +
+      "doneAt, done records doneAt, open clears all three). A move the workflow doesn't allow is refused with the allowed states. Returns the task.",
     inputSchema: transitionTaskInputSchema,
     outputSchema: transitionTaskOutputSchema,
     annotations: ADDITIVE_WRITE_TOOL,

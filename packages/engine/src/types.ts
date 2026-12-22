@@ -216,12 +216,12 @@ export interface UpsertInput {
   codeAreas?: string[];
   /** Task lifecycle for `task`-type concepts (frontmatter `task_status`). */
   taskStatus?: TaskStatus;
-  /** Free-form label of the claimer (frontmatter `taken_by`). */
-  takenBy?: string;
-  /** ISO claim timestamp (frontmatter `taken_at`). */
-  takenAt?: string;
-  /** ISO completion timestamp (frontmatter `done_at`). */
-  doneAt?: string;
+  /** Free-form label of the claimer (frontmatter `taken_by`); null clears it. */
+  takenBy?: string | null;
+  /** ISO claim timestamp (frontmatter `taken_at`); null clears it. */
+  takenAt?: string | null;
+  /** ISO completion timestamp (frontmatter `done_at`); null clears it. */
+  doneAt?: string | null;
   /** Start day `YYYY-MM-DD` (frontmatter `start_date`); null clears it. */
   startDate?: string | null;
   /** End / target day `YYYY-MM-DD` (frontmatter `end_date`); null clears it. */

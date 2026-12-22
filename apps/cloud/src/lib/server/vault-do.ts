@@ -2391,7 +2391,8 @@ export class VaultDO {
    * transition_task (SPEC.md "Task workflows"): move a task to another state
    * of the vault's workflow. The move is checked (TransitionError ⇒ 409 with
    * the allowed list), the state's bucket becomes taskStatus (entering taken
-   * records takenBy/takenAt, entering done doneAt), and the `transition`
+   * records takenBy/takenAt and clears doneAt, entering done records doneAt,
+   * entering open clears all three), and the `transition`
    * event carries `by` (advisory), `note` and `actor` (the authenticated
    * caller, set by the route, never from a body). One synchronous section: the row read is
    * the row written. Body unchanged, so no re-embed.

@@ -150,6 +150,44 @@ describe("local task workflows", () => {
     expect(vault.taskEvents().some((e) => e.kind === "taken")).toBe(true);
   });
 
+  it("clears stale claim and done fields on a move back to open or taken, keeping the history", async () => {
+    const { vault, dir } = await makeVault({
+      taskWorkflow: { ...TICKETS, transitions: { ...TICKETS.transitions, rejected: ["triaged", "in_progress"] } },
+    });
+    await vault.upsertConcept({ id: "w", title: "W", body: "w", type: "domain" });
+    await vault.upsertConcept({ id: "t", title: "T", body: "t", type: "task", state: "triaged", relations: { part_of: ["w"] } });
+    await vault.transitionTask({ id: "t", to: "in_progress", by: "ops" });
+    await vault.transitionTask({ id: "t", to: "needs_merchant", by: "ops" });
+    const rejected = await vault.transitionTask({ id: "t", to: "rejected", by: "ops" });
+    expect(rejected.task).toMatchObject({ taskStatus: "done", takenBy: "ops" });
+    expect(rejected.task.takenAt).toBeTruthy();
+    expect(rejected.task.doneAt).toBeTruthy();
+
+    const triaged = await vault.transitionTask({ id: "t", to: "triaged", by: "ops" });
+    expect(triaged.task).toMatchObject({ taskStatus: "open", state: "triaged" });
+    for (const key of ["takenBy", "takenAt", "doneAt"]) expect(triaged.task).not.toHaveProperty(key);
+    // The keys are gone from the note itself, not written as null.
+    const reopened = await frontmatter(dir, "t");
+    for (const key of ["taken_by", "taken_at", "done_at"]) expect(reopened).not.toHaveProperty(key);
+
+    await vault.transitionTask({ id: "t", to: "rejected", by: "ops" });
+    const taken = await vault.transitionTask({ id: "t", to: "in_progress", by: "lane-y" });
+    expect(taken.task).toMatchObject({ taskStatus: "taken", takenBy: "lane-y" });
+    expect(taken.task.takenAt).toBeTruthy();
+    expect(taken.task).not.toHaveProperty("doneAt");
+    expect(await frontmatter(dir, "t")).not.toHaveProperty("done_at");
+
+    const moves = (await historyLines(vault)).filter((e) => e.kind === "transition");
+    expect(moves.map((e) => `${e.from}>${e.to}:${e.by}`)).toEqual([
+      "triaged>in_progress:ops",
+      "in_progress>needs_merchant:ops",
+      "needs_merchant>rejected:ops",
+      "rejected>triaged:ops",
+      "triaged>rejected:ops",
+      "rejected>in_progress:lane-y",
+    ]);
+  });
+
   it("refuses an unknown state or bad refs on upsert, and a non-open initial state on create", async () => {
     const { vault } = await makeVault({ taskWorkflow: TICKETS });
     await expect(vault.upsertConcept({ id: "t", title: "T", body: "b", type: "task", state: "ghost" })).rejects.toThrow(

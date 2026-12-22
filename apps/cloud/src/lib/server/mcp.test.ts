@@ -153,9 +153,9 @@ function fakeVault(): FakeVault {
           ...(input.type !== undefined ? { type: input.type } : {}),
           ...(input.codeAreas !== undefined ? { codeAreas: input.codeAreas } : {}),
           ...(input.taskStatus !== undefined ? { taskStatus: input.taskStatus } : {}),
-          ...(input.takenBy !== undefined ? { takenBy: input.takenBy } : {}),
-          ...(input.takenAt !== undefined ? { takenAt: input.takenAt } : {}),
-          ...(input.doneAt !== undefined ? { doneAt: input.doneAt } : {}),
+          ...(input.takenBy != null ? { takenBy: input.takenBy } : {}),
+          ...(input.takenAt != null ? { takenAt: input.takenAt } : {}),
+          ...(input.doneAt != null ? { doneAt: input.doneAt } : {}),
         },
       };
     },

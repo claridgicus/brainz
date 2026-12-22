@@ -333,18 +333,20 @@ export function checkTransition(wf: TaskWorkflow, from: string, to: string): Wor
  * The lifecycle fields a write must set when a task enters `target` at
  * `now` from `fromBucket`: the bucket as `taskStatus`, plus `takenBy`/`takenAt`
  * on entering `taken` from another bucket and `doneAt` on entering `done`.
- * Moves inside one bucket change only the state.
+ * `null` clears a field that no longer holds: entering `open` drops the claim
+ * and `doneAt` (like a reopen), entering `taken` drops `doneAt`. Moves inside
+ * one bucket change only the state.
  */
 export function transitionLifecycle(
   target: WorkflowState,
   fromBucket: TaskStatus,
   by: string,
   now: string,
-): { taskStatus: TaskStatus; takenBy?: string; takenAt?: string; doneAt?: string } {
+): { taskStatus: TaskStatus; takenBy?: string | null; takenAt?: string | null; doneAt?: string | null } {
   if (target.bucket === fromBucket) return { taskStatus: target.bucket };
-  if (target.bucket === "taken") return { taskStatus: "taken", takenBy: by, takenAt: now };
+  if (target.bucket === "taken") return { taskStatus: "taken", takenBy: by, takenAt: now, doneAt: null };
   if (target.bucket === "done") return { taskStatus: "done", doneAt: now };
-  return { taskStatus: "open" };
+  return { taskStatus: "open", takenBy: null, takenAt: null, doneAt: null };
 }
 
 /**

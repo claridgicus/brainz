@@ -10,6 +10,7 @@ import { hostname, tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
+import matter from "gray-matter";
 import { afterEach, describe, expect, it } from "vitest";
 import { MergeConflictError, Vault, enclosingRepo, findGitDirs, inspectGitDir, migrateVault } from "../src/index.js";
 
@@ -904,6 +905,52 @@ describe("review regressions", () => {
     const events = (await vault.taskFeed({ since: start })).events.filter((e) => e.kind === "transition");
     expect(events).toEqual([expect.objectContaining({ task: "t", from: "new", to: "triaged", by: "lead", note: "looked at it" })]);
     if (hasGit) expect(git(dir, "log", "-1", "--format=%B")).toContain("Brainz-Note: looked at it");
+  });
+
+  it("git transitions clear stale claim and done fields on a move back to open or taken, keeping the history", async () => {
+    const { vault } = await gitVault();
+    await vault.configureTaskWorkflow({
+      states: [
+        { id: "triaged", bucket: "open" },
+        { id: "in_progress", bucket: "taken" },
+        { id: "needs_merchant", bucket: "taken" },
+        { id: "rejected", bucket: "done" },
+      ],
+    });
+    const start = (await vault.taskFeed({ since: "now" })).cursor;
+    const note = () => matter(readFileSync(vault.getConcept("t")!.filePath, "utf8")).data;
+    await vault.upsertConcept({ id: "w", title: "W", body: "w", type: "domain" });
+    await vault.upsertConcept({ id: "t", title: "T", body: "t", type: "task", state: "triaged", relations: { part_of: ["w"] } });
+    await vault.transitionTask({ id: "t", to: "in_progress", by: "ops" });
+    await vault.transitionTask({ id: "t", to: "needs_merchant", by: "ops" });
+    const rejected = await vault.transitionTask({ id: "t", to: "rejected", by: "ops" });
+    expect(rejected.task).toMatchObject({ taskStatus: "done", takenBy: "ops" });
+    expect(rejected.task.takenAt).toBeTruthy();
+    expect(rejected.task.doneAt).toBeTruthy();
+
+    const triaged = await vault.transitionTask({ id: "t", to: "triaged", by: "ops" });
+    expect(triaged.task).toMatchObject({ taskStatus: "open", state: "triaged" });
+    for (const key of ["takenBy", "takenAt", "doneAt"]) expect(triaged.task).not.toHaveProperty(key);
+    // The keys are gone from the note itself, not written as null.
+    const reopened = note();
+    for (const key of ["taken_by", "taken_at", "done_at"]) expect(reopened).not.toHaveProperty(key);
+
+    await vault.transitionTask({ id: "t", to: "rejected", by: "ops" });
+    const taken = await vault.transitionTask({ id: "t", to: "in_progress", by: "lane-y" });
+    expect(taken.task).toMatchObject({ taskStatus: "taken", takenBy: "lane-y" });
+    expect(taken.task.takenAt).toBeTruthy();
+    expect(taken.task).not.toHaveProperty("doneAt");
+    expect(note()).not.toHaveProperty("done_at");
+
+    const moves = (await vault.taskFeed({ since: start })).events.filter((e) => e.kind === "transition");
+    expect(moves.map((e) => `${e.from}>${e.to}:${e.by}`)).toEqual([
+      "triaged>in_progress:ops",
+      "in_progress>needs_merchant:ops",
+      "needs_merchant>rejected:ops",
+      "rejected>triaged:ops",
+      "triaged>rejected:ops",
+      "rejected>in_progress:lane-y",
+    ]);
   });
 
   it("while a git merge is in progress: writes refused, nothing committed, reads work; after --abort all resumes", async () => {
