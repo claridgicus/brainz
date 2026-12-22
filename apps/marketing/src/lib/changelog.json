@@ -1,11 +1,17 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "8f982ddfc9be219d19359a7af71c48444b415afe",
+  "mchangelog": "88b1fb4480ab4862e97203adbc3e8ff7cfeb1e18",
   "days": [
     {
       "date": "2026-12-22",
       "added": [],
       "fixed": [
+        {
+          "text": "Override nested cookie and esbuild to patched versions",
+          "pr": 44,
+          "breaking": false,
+          "sha": "88b1fb4480ab4862e97203adbc3e8ff7cfeb1e18"
+        },
         {
           "text": "Count a 304 revalidation as a view of its page",
           "pr": 43,
