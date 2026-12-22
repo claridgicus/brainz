@@ -639,14 +639,14 @@ try {
 	console.log("radial: a 1000-deep path to the vault stays inside the budget");
 	await open("n=1000&shape=chain&mode=all&layout=radial");
 	await page.evaluate(`window.__bench.select("chain-999")`);
-	const chainSel = await until(
-		() => page.evaluate(`(() => { const svg = ${SVG}; const gap = svg.querySelector('g.path-gap text');
+	const chainState = () =>
+		page.evaluate(`(() => { const svg = ${SVG}; const gap = svg.querySelector('g.path-gap text');
 			return { rendered: Number(svg.dataset.rendered), path: (svg.dataset.path || '').split(',').length, gap: gap?.textContent ?? '', pinkEdges: svg.querySelectorAll('path.edge.path').length,
-				leaf: !!svg.querySelector('g.node.selected[data-id="chain-999"]') }; })()`),
-		(v) => v.leaf && v.gap !== "",
-		80,
-	);
-	step("selecting the leaf mounts it inside the node budget, the middle collapsed to '… N hops'", chainSel !== null && chainSel.rendered <= 400 && chainSel.path === 1000 && /^… \d+ hops$/.test(chainSel.gap) && chainSel.pinkEdges >= 1, JSON.stringify(chainSel));
+				leaf: !!svg.querySelector('g.node.selected[data-id="chain-999"]') }; })()`);
+	// The glide's first pass mounts the selected leaf even off screen, but a path edge only once an
+	// end is on screen: on a busy box the edges come a pass later (~150ms), so wait for one too.
+	const chainSel = await until(chainState, (v) => v.leaf && v.gap !== "" && v.pinkEdges >= 1, 80);
+	step("selecting the leaf mounts it inside the node budget, the middle collapsed to '… N hops'", chainSel !== null && chainSel.rendered <= 400 && chainSel.path === 1000 && /^… \d+ hops$/.test(chainSel.gap) && chainSel.pinkEdges >= 1, JSON.stringify(chainSel ?? (await chainState())));
 
 	console.log("radial: ?focus= centres beside the panel (2000 concepts)");
 	await open(`n=2000&mode=all&layout=radial&focus=${focusId}&panel=1`);
