@@ -1177,7 +1177,7 @@ export class VaultDO {
         case "dreamDiary":
           return json(this.dreamDiary(Number(args.limit ?? 10)));
         case "dreamRevert":
-          return json(await this.dreamRevert(String(args.id ?? "")));
+          return json(await this.dreamRevert(String(args.id ?? ""), actorOpt(args.actor)));
         case "dreamConfigure":
           return json(await this.dreamConfigure(args as DreamSettingsPatch));
         case "dreamApply":
@@ -1185,6 +1185,7 @@ export class VaultDO {
             await this.dreamApply(
               String(args.id ?? ""),
               Array.isArray(args.proposals) ? (args.proposals as number[]) : undefined,
+              actorOpt(args.actor),
             ),
           );
         case "destroy":
@@ -3309,8 +3310,11 @@ export class VaultDO {
     return { status: "done", id: state.id, entry: await this.#finishDream(state, settings) };
   }
 
-  /** Apply a plan's ops, returning the preimage of each touched concept. */
-  async #applyDreamPlan(plan: DreamPlan): Promise<{ preimages: DreamPreimage[]; skipped: string[] }> {
+  /**
+   * Apply a plan's ops, returning the preimage of each touched concept. `ctx`
+   * names the caller who approved it; a sweep's own plan has none.
+   */
+  async #applyDreamPlan(plan: DreamPlan, ctx: TransitionContext = {}): Promise<{ preimages: DreamPreimage[]; skipped: string[] }> {
     const preimages: DreamPreimage[] = [];
     const skipped: string[] = [];
     // Writes first (a merge's survivor and its redirected referrers), then the
@@ -3321,7 +3325,7 @@ export class VaultDO {
     const ordered = [...plan.ops.filter((op) => op.after), ...plan.ops.filter((op) => !op.after)];
     for (const op of ordered) {
       let before: ConceptRow | null;
-      if (op.after) before = await this.#writeDreamConcept(op.before, op.after);
+      if (op.after) before = await this.#writeDreamConcept(op.before, op.after, ctx);
       else {
         before = this.#getRow(op.id);
         const deleted = this.#atomic(() => {
@@ -3406,7 +3410,7 @@ export class VaultDO {
    * merge is redone. Returns the row as it was right before the write (the
    * revert preimage).
    */
-  async #writeDreamConcept(before: DreamConcept | null, after: DreamConcept): Promise<ConceptRow | null> {
+  async #writeDreamConcept(before: DreamConcept | null, after: DreamConcept, ctx: TransitionContext): Promise<ConceptRow | null> {
     for (let attempt = 0; ; attempt++) {
       const cur = this.#getRow(after.id);
       const merged = mergeDreamConcept(before, after, cur ? this.#rowToDreamConcept(cur) : null);
@@ -3445,18 +3449,18 @@ export class VaultDO {
         hash,
         created_at: merged.createdAt ?? null,
         updated_at: merged.updatedAt ?? null,
-      });
+      }, ctx);
       await this.#reembedIfStale(merged.id);
       return cur;
     }
   }
 
   /** Upsert a full concept row verbatim and rebuild its derived state (edges, FTS). */
-  #putRow(row: ConceptRow): void {
-    this.#atomic(() => this.#putRowNow(row));
+  #putRow(row: ConceptRow, ctx: TransitionContext): void {
+    this.#atomic(() => this.#putRowNow(row, ctx));
   }
 
-  #putRowNow(input: ConceptRow): void {
+  #putRowNow(input: ConceptRow, ctx: TransitionContext): void {
     // A lane belongs to a task: a row that isn't one (now) carries none.
     const prior = this.#getRow(input.id);
     const retypedAway = prior?.type === "task" && input.type !== "task";
@@ -3521,7 +3525,7 @@ export class VaultDO {
     );
     this.#updateFts(row.id, row.title, row.body, JSON.parse(row.tags_json) as string[]);
     const at = new Date().toISOString();
-    this.#recordTaskDiff(before, this.#taskState(row.id), at);
+    this.#recordTaskDiff(before, this.#taskState(row.id), at, ctx);
     if (retypedAway) {
       if (prior?.lane_json) this.#insertTaskEvent({ at, task: row.id, kind: "lane", lane: null });
       this.#scrubLaneHistory(row.id);
@@ -3597,8 +3601,9 @@ export class VaultDO {
   /**
    * Undo one dream from its preimages. Refuses (listing conflicts) when a
    * concept it wrote changed since, so later agent work is never clobbered.
+   * `actor` is the authenticated caller, recorded on the task moves it makes.
    */
-  async dreamRevert(id: string): Promise<DreamRevertResult> {
+  async dreamRevert(id: string, opts: { actor?: string } = {}): Promise<DreamRevertResult> {
     const rows = this.#sql.exec<DreamRow>(`SELECT * FROM dream WHERE id = ?`, id).toArray();
     if (rows.length === 0) throw new NotFoundError(`no dream with id "${id}"`);
     const row = rows[0];
@@ -3624,7 +3629,10 @@ export class VaultDO {
         // The preimage has no lane: a task the dream kept keeps the lane it
         // has now; one the dream deleted or retyped comes back without one.
         const current = this.#getRow(p.id);
-        this.#putRow({ ...p.before, lane_json: current?.type === "task" ? (current.lane_json ?? null) : null });
+        this.#putRow(
+          { ...p.before, lane_json: current?.type === "task" ? (current.lane_json ?? null) : null },
+          actorOpt(opts.actor),
+        );
         await this.#reembedIfStale(p.id);
       }
     }
@@ -3644,8 +3652,9 @@ export class VaultDO {
    * Decide a `proposed` dream: approve `proposals` (positions; omitted ⇒ all),
    * reject the rest. Approved ones are re-gated against the vault as it is
    * NOW and applied with preimages, so the dream stays revertible.
+   * `actor` is the authenticated caller, recorded on the task moves it makes.
    */
-  async dreamApply(id: string, proposals?: number[]): Promise<DreamApplyResult> {
+  async dreamApply(id: string, proposals?: number[], opts: { actor?: string } = {}): Promise<DreamApplyResult> {
     const rows = this.#sql.exec<DreamRow>(`SELECT * FROM dream WHERE id = ?`, id).toArray();
     if (rows.length === 0) throw new NotFoundError(`no dream with id "${id}"`);
     const row = rows[0];
@@ -3663,7 +3672,7 @@ export class VaultDO {
       const state = { ...pending, rem: { ...pending.rem, proposals: selectProposals(pending.rem.proposals, selected) } };
       plan = planDeep(state, this.#dreamSnapshot(), { now, options: this.#dreamEngineOptions() });
       if (plan.status === "apply") {
-        const result = await this.#applyDreamPlan(plan);
+        const result = await this.#applyDreamPlan(plan, actorOpt(opts.actor));
         preimages = result.preimages;
         plan = markSkippedDeletes(plan, result.skipped);
       }

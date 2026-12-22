@@ -372,7 +372,8 @@ function fakeVault(): FakeVault {
     dreamStatus: async () => ({ ...DREAM_STATUS, ...state.dream }),
     dreamRun: async () => ({ status: "done", id: DREAM_ENTRY.id, entry: DREAM_ENTRY }),
     dreamDiary: async (limit) => ({ count: 1, entries: [DREAM_ENTRY].slice(0, limit ?? 10) }),
-    dreamRevert: async (id) => {
+    dreamRevert: async (id, opts) => {
+      state.actors.push(["dreamRevert", opts?.actor]);
       if (id !== DREAM_ENTRY.id) throw new VaultDoError(`no dream with id "${id}"`, 404);
       return { id, reverted: true, restored: 3, conflicts: [] };
     },
@@ -380,7 +381,8 @@ function fakeVault(): FakeVault {
       state.dream = { ...state.dream, ...args };
       return { ...DREAM_STATUS, ...state.dream };
     },
-    dreamApply: async (id) => {
+    dreamApply: async (id, _proposals, opts) => {
+      state.actors.push(["dreamApply", opts?.actor]);
       throw new VaultDoError(`dream "${id}" has no pending proposals (status applied)`, 400);
     },
     setMembership: async (args) => {
@@ -718,6 +720,18 @@ describe("task tools", () => {
       ["upsertConcept", "key:k1"],
       ["createTask", "key:k1"],
     ]);
+  });
+
+  it("dream revert and apply send the connection's caller as `actor`", async () => {
+    const vault = fakeVault();
+    const keyed = await connect(vault, { accessor: async () => "orch-key", actor: "key:k1" });
+    await keyed.callTool({ name: "dream", arguments: { action: "revert", id: DREAM_ENTRY.id } });
+    await keyed.callTool({ name: "dream", arguments: { action: "apply", id: DREAM_ENTRY.id } });
+    expect(vault.state.actors).toEqual([
+      ["dreamRevert", "key:k1"],
+      ["dreamApply", "key:k1"],
+    ]);
+    expect(Object.keys(getMcpTool("dream").inputSchema.shape)).not.toContain("actor");
   });
 
   it("list_tasks returns tasks oldest-first, parsing with the contract schema", async () => {
