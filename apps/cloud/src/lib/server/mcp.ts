@@ -45,7 +45,7 @@ import { VaultDoError, type VaultClient } from "./vault-client";
 import type { WireConcept } from "./vault-do";
 
 export const SERVER_NAME = "brainz-cloud";
-export const SERVER_VERSION = "0.1.0";
+export const SERVER_VERSION = "0.2.0";
 
 /**
  * Coverage gate for `onboard {action:"complete"}`: reject completion when more

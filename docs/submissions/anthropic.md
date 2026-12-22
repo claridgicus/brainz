@@ -63,7 +63,8 @@ Screenshots (kept out of the repo): `~/.cache/orchestrate/anthropic-submission/r
   [anthropic-contact-change-email.md](anthropic-contact-change-email.md) (draft, not sent). The
   public support contact is support@brownmatter.ai.
 - **Authentication:** Always required, OAuth with **Client ID Metadata Document**. The portal
-  detected "no sign-in" because anonymous `initialize` returns 200, so this was set by hand.
+  detected "no sign-in" because anonymous `initialize` returned 200 at the time, so this was set by
+  hand. (Since 2026-12-22 it returns the 401 OAuth challenge.)
 - **Data handling:** we own the API; health data No; sponsored content No.
 - **Test & launch:** the Step 8 text with the credentials, plus "Have a reviewer password?" for the
   sign-in link, "Allow access" for the consent button, and an instruction to tick ONE vault and
@@ -106,8 +107,9 @@ result and is deliberately kept off directory surfaces (SPEC-CLOUD "Directory po
 
 ## Step 2 — Tools
 
-The portal syncs these from the server. Without a token, `tools/list` on `/mcp` returns the 16
-directory tools with full annotations (verified 2026-10-28). Every tool has a `title` and
+The portal syncs these from the server. Since 2026-12-22 `/mcp` lists tools only after sign-in: without
+a token, `tools/list` gets the 401 OAuth challenge. The 16 directory tools below were read with full
+annotations on 2026-10-28, when listing was still anonymous. Every tool has a `title` and
 explicit `readOnlyHint`, `destructiveHint` and `openWorldHint` values. Nothing should be flagged.
 Prompts and resources: none.
 

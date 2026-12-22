@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "ai.brownmatter/brainz",
   "title": "Brainz",
-  "description": "Shared product-knowledge graph for AI agent fleets — vault tools + agent self-signup over MCP.",
-  "version": "0.1.0",
+  "description": "Shared product-knowledge graph for AI agent fleets. Sign in with OAuth, or use a bz_ vault API key.",
+  "version": "0.2.0",
   "websiteUrl": "https://brainz.brownmatter.ai",
   "remotes": [
     {
@@ -12,7 +12,7 @@
       "headers": [
         {
           "name": "Authorization",
-          "description": "Bearer bz_... vault API key (optional: clients that support MCP OAuth sign in instead). Without it, every request answers with an OAuth 401 challenge.",
+          "description": "OAuth sign-in when you connect; no header needed. Or send Bearer bz_... (a vault API key). A request with neither, tools/list included, gets a 401 OAuth challenge.",
           "isRequired": false,
           "isSecret": true
         }

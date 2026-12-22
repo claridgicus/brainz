@@ -371,7 +371,11 @@ https://modelcontextprotocol.io/registry/remote-servers):
    `curl https://registry.modelcontextprotocol.io/v0/servers?search=brainz`
 
 Bump `version` in `server.json` and the two well-known files alongside
-`SERVER_VERSION` when the surface changes — the next deploy re-publishes.
+`SERVER_VERSION` when the surface or this metadata changes (a published version
+is immutable). The automatic deploy (`deploy.yml`) has no `mcp-publisher` or
+registry login, so it only warns: once its run is green, publish from a clean
+worktree at that sha, on a machine with the CLI logged in, with
+`MCP_PUBLISH_STRICT=1 npm run registry:publish` in `apps/cloud`.
 
 ## OAuth 2.1 for MCP clients (operator)
 
