@@ -15,6 +15,7 @@ import {
   parseNote,
   parseWorkflow,
   resolveTaskWrite,
+  staleClaimFields,
   storedStateAfterWrite,
   transitionLifecycle,
   validateTaskFields,
@@ -182,6 +183,18 @@ describe("states and transitions", () => {
   it("allows any move without transitions (the default workflow)", () => {
     expect(allowedTransitions(DEFAULT_TASK_WORKFLOW, "open")).toEqual(["taken", "done"]);
     expect(checkTransition(DEFAULT_TASK_WORKFLOW, "done", "open").id).toBe("open");
+  });
+
+  it("names the claim fields a raw move to another bucket makes stale", () => {
+    const all = ["takenBy", "takenAt", "doneAt"];
+    expect(staleClaimFields("taken", "open")).toEqual(all);
+    expect(staleClaimFields("done", "open")).toEqual(all);
+    expect(staleClaimFields("done", null)).toEqual(all);
+    expect(staleClaimFields("done", "taken")).toEqual(["doneAt"]);
+    expect(staleClaimFields(null, "taken")).toEqual(["doneAt"]);
+    expect(staleClaimFields("taken", "done")).toEqual([]);
+    for (const b of ["open", "taken", "done"] as const) expect(staleClaimFields(b, b)).toEqual([]);
+    expect(staleClaimFields(undefined, "open")).toEqual([]);
   });
 
   it("sets lifecycle fields only on a bucket change", () => {

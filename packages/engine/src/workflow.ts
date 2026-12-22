@@ -350,6 +350,25 @@ export function transitionLifecycle(
 }
 
 /**
+ * The claim fields that stop holding when a write moves an existing task from
+ * bucket `from` to `to` (absent = open): entering `open` drops the claim and
+ * `doneAt`, entering `taken` drops `doneAt`, the same rule as
+ * {@link transitionLifecycle}. The bucket decides, so these are dropped even
+ * when the same write passes a value for them (a caller sending back the
+ * fields it read must not restore the old claim). A write inside one bucket
+ * drops nothing.
+ */
+export function staleClaimFields(
+  from: TaskStatus | undefined | null,
+  to: TaskStatus | undefined | null,
+): readonly ("takenBy" | "takenAt" | "doneAt")[] {
+  const target = to ?? "open";
+  if (target === (from ?? "open")) return [];
+  if (target === "open") return ["takenBy", "takenAt", "doneAt"];
+  return target === "taken" ? ["doneAt"] : [];
+}
+
+/**
  * The state a write stores, given what the input asked for. An explicit
  * `inputState` wins (it was validated). Otherwise the stored state is kept
  * only while its bucket still matches the task's new `taskStatus`; a bucket

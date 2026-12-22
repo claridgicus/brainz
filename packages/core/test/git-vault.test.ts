@@ -953,6 +953,77 @@ describe("review regressions", () => {
     ]);
   });
 
+  it("a git upsert back to open or taken clears the stale claim fields, keeping the history", async () => {
+    const { vault } = await gitVault();
+    await vault.configureTaskWorkflow({
+      states: [
+        { id: "new", bucket: "open" },
+        { id: "triaged", bucket: "open" },
+        { id: "in_progress", bucket: "taken" },
+        { id: "done", bucket: "done" },
+      ],
+    });
+    const note = () => matter(readFileSync(vault.getConcept("t")!.filePath, "utf8")).data;
+    await vault.upsertConcept({ id: "w", title: "W", body: "w", type: "domain" });
+    const claim = { takenBy: "ops", takenAt: "2026-12-20T00:00:00.000Z" };
+    const doneAt = "2026-12-21T00:00:00.000Z";
+    const write = (fields: object) => vault.upsertConcept({ id: "t", title: "T", body: "t", ...fields });
+    await write({ type: "task", state: "triaged", relations: { part_of: ["w"] } });
+    const start = (await vault.taskFeed({ since: "now" })).cursor;
+    // Released by bucket, by state, and by a caller that sends back the claim it read.
+    for (const release of [{ taskStatus: "open" }, { state: "triaged" }, { taskStatus: "open", ...claim, doneAt }]) {
+      await write({ taskStatus: "taken", ...claim });
+      expect(vault.getConcept("t")).toMatchObject({ taskStatus: "taken", ...claim });
+      await write(release);
+      expect(vault.getConcept("t")!.taskStatus).toBe("open");
+      for (const key of ["takenBy", "takenAt", "doneAt"]) expect(vault.getConcept("t")).not.toHaveProperty(key);
+      // The keys are gone from the note itself, not written as null.
+      for (const key of ["taken_by", "taken_at", "done_at"]) expect(note()).not.toHaveProperty(key);
+    }
+
+    // Taken → done keeps the claim; done → taken is no longer done, even when the call passes doneAt.
+    for (const retake of [{ taskStatus: "taken" }, { state: "in_progress", doneAt }]) {
+      await write({ taskStatus: "taken", ...claim });
+      await write({ taskStatus: "done", doneAt });
+      expect(vault.getConcept("t")).toMatchObject({ taskStatus: "done", ...claim, doneAt });
+      await write(retake);
+      expect(vault.getConcept("t")).toMatchObject({ taskStatus: "taken", ...claim });
+      expect(vault.getConcept("t")).not.toHaveProperty("doneAt");
+      expect(note()).not.toHaveProperty("done_at");
+    }
+
+    // Done → open clears all three; an edit inside one bucket keeps them.
+    await write({ taskStatus: "done", doneAt });
+    await write({ tags: ["x"] });
+    expect(vault.getConcept("t")).toMatchObject({ taskStatus: "done", ...claim, doneAt });
+    await write({ taskStatus: "open" });
+    for (const key of ["takenBy", "takenAt", "doneAt"]) expect(vault.getConcept("t")).not.toHaveProperty(key);
+
+    const feed = (await vault.taskFeed({ since: start })).events.map((e) => e.kind as string);
+    expect(feed.filter((k) => ["taken", "released", "done", "reopened"].includes(k))).toEqual(["taken", "released", "taken", "released", "taken", "released", "taken", "done", "reopened", "taken", "done", "reopened", "taken", "done", "reopened"]);
+  });
+
+  it("take_task drops a done stamp an open task still carries (git)", async () => {
+    const { vault } = await gitVault();
+    await vault.upsertConcept({ id: "w", title: "W", body: "w", type: "domain" });
+    await vault.upsertConcept({ id: "t", title: "T", body: "t", type: "task", doneAt: "2026-12-21T00:00:00.000Z", relations: { part_of: ["w"] } });
+    const { task } = await vault.takeTask({ id: "t", takenBy: "ops" });
+    expect(task).toMatchObject({ taskStatus: "taken", takenBy: "ops" });
+    expect(task).not.toHaveProperty("doneAt");
+  });
+
+  it("a release merged from a stale baseCommit leaves no done stamp from the head", async () => {
+    const { vault } = await gitVault();
+    await vault.upsertConcept({ id: "w", title: "W", body: "w", type: "domain" });
+    await vault.upsertConcept({ id: "t", title: "T", body: "t", type: "task", relations: { part_of: ["w"] } });
+    const base = (await vault.upsertConcept({ id: "t", title: "T", body: "t", taskStatus: "taken", takenBy: "ops" })).rev!;
+    // Someone completes it after the caller read it as taken.
+    await vault.upsertConcept({ id: "t", title: "T", body: "t", taskStatus: "done", doneAt: "2026-12-21T00:00:00.000Z" });
+    const released = await vault.upsertConcept({ id: "t", title: "T", body: "t", taskStatus: "open", baseCommit: base });
+    expect(released.taskStatus).toBe("open");
+    for (const key of ["takenBy", "takenAt", "doneAt"]) expect(released).not.toHaveProperty(key);
+  });
+
   it("while a git merge is in progress: writes refused, nothing committed, reads work; after --abort all resumes", async () => {
     if (!hasGit) return;
     const { dir, vault } = await gitVault();

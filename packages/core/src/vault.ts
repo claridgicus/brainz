@@ -89,6 +89,7 @@ import {
   normalizeRefs,
   parseWorkflow,
   resolveTaskWrite,
+  staleClaimFields,
   transitionLifecycle,
   workflowOrDefault,
   // git-native store (SPEC.md "Vault format")
@@ -1353,6 +1354,7 @@ export class Vault {
   #applyUpsertFields(data: Record<string, unknown>, input: UpsertInput, id: string, title: string): void {
     // Read before the type is overwritten: a new note, or one retyped to task, creates the task.
     const wasTask = data.type === "task";
+    const before = { type: data.type, task_status: data.task_status };
     data.id = id;
     data.title = title;
     if (input.type !== undefined) data.type = input.type;
@@ -1389,9 +1391,22 @@ export class Vault {
       if (value === null) delete data[key];
       else if (value !== undefined) data[key] = value;
     }
+    this.#dropStaleClaim(data, before);
     if (input.relations !== undefined) data.relations = input.relations;
     if (input.fields === null || (input.fields && Object.keys(input.fields).length === 0)) delete data.fields;
     else if (input.fields !== undefined) data.fields = input.fields;
+  }
+
+  /**
+   * Drop the claim fields a task's move out of `before`'s bucket made stale
+   * (engine staleClaimFields). Only an existing task moves: a new one, or a
+   * concept retyped to or from `task`, keeps what it was given.
+   */
+  #dropStaleClaim(data: Record<string, unknown>, before: Record<string, unknown>): void {
+    if (before.type !== "task" || data.type !== "task") return;
+    const bucket = (v: unknown) => (TASK_BUCKETS.includes(v as TaskStatus) ? (v as TaskStatus) : null);
+    const keys = { takenBy: "taken_by", takenAt: "taken_at", doneAt: "done_at" } as const;
+    for (const field of staleClaimFields(bucket(before.task_status), bucket(data.task_status))) delete data[keys[field]];
   }
 
   /**
@@ -3698,6 +3713,9 @@ export class Vault {
           const merged = mergeNode(base?.doc ?? null, cur?.doc ?? null, theirs, { id, theirsTime: now });
           if (merged.status === "conflict") throw new MergeConflictError({ conflict: "merge", nodes: [merged.conflict] });
           next = merged.node ?? theirs;
+          // Per-field merging can pair this edit's bucket with a stamp the
+          // head gained since the base (released here, completed there).
+          if (cur) this.#dropStaleClaim(next.frontmatter, cur.doc.frontmatter);
         }
       }
       // Typed fields (SPEC.md "Typed concept schemas"): the node this commit

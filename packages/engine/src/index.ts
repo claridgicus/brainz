@@ -246,6 +246,7 @@ export {
   normalizeRefs,
   parseWorkflow,
   resolveTaskWrite,
+  staleClaimFields,
   storedStateAfterWrite,
   transitionLifecycle,
   validateTaskFields,
