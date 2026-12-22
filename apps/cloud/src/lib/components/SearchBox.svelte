@@ -1,7 +1,7 @@
 <script lang="ts">
 	// Debounced search box with a results dropdown (keyboard navigable).
-	import type { SearchHit } from "$lib/api";
-	import { TYPE_PAINT, colorForType } from "$lib/graph-data";
+	import type { SearchHit } from "#lib/api.ts";
+	import { TYPE_PAINT, colorForType } from "#lib/graph-data.ts";
 
 	let {
 		search,

@@ -12,7 +12,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 /** Rows the mocked `db.select()...` chain resolves to: the caller's membership. */
 let vaultRows: unknown[] = [];
 
-vi.mock("$lib/server/db", () => {
+vi.mock("#lib/server/db.ts", () => {
   const chain: Record<string, unknown> = {};
   for (const m of ["select", "from", "where", "limit", "innerJoin", "update", "set"]) chain[m] = () => chain;
   (chain as { then: unknown }).then = (resolve: (rows: unknown[]) => unknown) => resolve(vaultRows);
@@ -25,8 +25,8 @@ vi.mock("$lib/server/db", () => {
 let settings: TaskGuardSettings;
 const configure = vi.fn();
 
-vi.mock("$lib/server/vault-client", async () => {
-  const actual = await vi.importActual<typeof import("$lib/server/vault-client")>("$lib/server/vault-client");
+vi.mock("#lib/server/vault-client.ts", async () => {
+  const actual = await vi.importActual<typeof import("#lib/server/vault-client.ts")>("#lib/server/vault-client.ts");
   return {
     ...actual,
     vaultClient: () => ({

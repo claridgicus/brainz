@@ -4,9 +4,9 @@
  * so the Worker never sees those views. After such a page change the root
  * layout calls `pingPageView`, which sends the new page's route id (never
  * its path, so no vault slug or token) and status to the same-origin
- * `POST /_pv` (`$lib/server/page-views` `recordNavPing`).
+ * `POST /_pv` (`#lib/server/page-views.ts` `recordNavPing`).
  */
-import type { AfterNavigate } from "@sveltejs/kit";
+import type { AfterNavigate } from "$app/navigation";
 
 /** Path of the ping endpoint (server side: `NAV_PING_PATH`). */
 export const NAV_PING_URL = "/_pv";

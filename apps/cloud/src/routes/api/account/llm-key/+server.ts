@@ -5,10 +5,10 @@
  */
 import { json } from "@sveltejs/kit";
 import { llmKeyPutRequestSchema } from "@brainz/contracts";
-import { accountDreaming, controlPlane } from "$lib/server/account-dreaming";
-import { guarded, HttpError, parseBody, requirePlatform } from "$lib/server/api-util";
-import { deleteLlmKey, saveLlmKey } from "$lib/server/dream-budget";
-import { requireUser } from "$lib/server/vault-access";
+import { accountDreaming, controlPlane } from "#lib/server/account-dreaming.ts";
+import { guarded, HttpError, parseBody, requirePlatform } from "#lib/server/api-util.ts";
+import { deleteLlmKey, saveLlmKey } from "#lib/server/dream-budget.ts";
+import { requireUser } from "#lib/server/vault-access.ts";
 
 export const PUT = guarded(async (event) => {
   const user = requireUser(event);

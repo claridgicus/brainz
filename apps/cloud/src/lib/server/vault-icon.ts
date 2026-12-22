@@ -27,7 +27,7 @@ export type IconType = "image/png" | "image/jpeg" | "image/gif" | "image/webp" |
 
 export interface Icon {
   contentType: IconType;
-  bytes: Uint8Array;
+  bytes: Uint8Array<ArrayBuffer>;
 }
 
 type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
@@ -162,7 +162,7 @@ export function sanitizeSvg(text: string): string | null {
 }
 
 /** Read a response body, at most `cap` bytes (null when it is larger). */
-async function readCapped(res: Response, cap: number): Promise<Uint8Array | null> {
+async function readCapped(res: Response, cap: number): Promise<Uint8Array<ArrayBuffer> | null> {
   const declared = Number(res.headers.get("content-length") ?? "");
   if (Number.isFinite(declared) && declared > cap) return null;
   if (!res.body) return new Uint8Array(await res.arrayBuffer()).subarray(0, cap + 1);
@@ -253,7 +253,7 @@ const toB64 = (b: Uint8Array): string => {
   for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
   return btoa(s);
 };
-const fromB64 = (s: string): Uint8Array => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const fromB64 = (s: string): Uint8Array<ArrayBuffer> => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 /**
  * The vault's cached icon, fetched (and cached) when missing, stale or for a

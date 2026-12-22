@@ -1,7 +1,7 @@
 /** RFC 7009 token revocation (Wave OA): revokes the token's whole grant. */
 import type { RequestHandler } from "@sveltejs/kit";
-import { requirePlatform } from "$lib/server/api-util";
-import { handleRevokeRequest, oauthJson, oauthPreflight, readOAuthForm } from "$lib/server/oauth";
+import { requirePlatform } from "#lib/server/api-util.ts";
+import { handleRevokeRequest, oauthJson, oauthPreflight, readOAuthForm } from "#lib/server/oauth.ts";
 
 export const POST: RequestHandler = async (event) => {
   const platform = requirePlatform(event);

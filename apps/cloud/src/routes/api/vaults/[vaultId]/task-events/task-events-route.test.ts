@@ -15,7 +15,7 @@ let lastLane: Record<string, unknown> | null = null;
 /** Every vault-client call, so a test can assert none happened. */
 let clientCalls = 0;
 
-vi.mock("$lib/server/db", () => {
+vi.mock("#lib/server/db.ts", () => {
   const chain: Record<string, unknown> = {};
   for (const m of ["select", "from", "where", "limit", "innerJoin", "update", "set"]) {
     chain[m] = () => chain;
@@ -44,9 +44,9 @@ const TASK = {
   body: "Body.\n",
 };
 
-vi.mock("$lib/server/vault-client", async () => {
-  const actual = await vi.importActual<typeof import("$lib/server/vault-client")>(
-    "$lib/server/vault-client",
+vi.mock("#lib/server/vault-client.ts", async () => {
+  const actual = await vi.importActual<typeof import("#lib/server/vault-client.ts")>(
+    "#lib/server/vault-client.ts",
   );
   return {
     ...actual,

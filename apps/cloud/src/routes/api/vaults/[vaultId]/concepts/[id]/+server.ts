@@ -4,10 +4,10 @@
  */
 import { json } from "@sveltejs/kit";
 import { conceptUpsertRequestSchema } from "@brainz/contracts";
-import { guarded, HttpError, parseBody, requirePlatform } from "$lib/server/api-util";
-import { requireVaultAccess } from "$lib/server/vault-access";
-import { guardNotes, vaultClient } from "$lib/server/vault-client";
-import { CLOUD_BASE_COMMIT_UNSUPPORTED } from "$lib/server/mcp";
+import { guarded, HttpError, parseBody, requirePlatform } from "#lib/server/api-util.ts";
+import { requireVaultAccess } from "#lib/server/vault-access.ts";
+import { guardNotes, vaultClient } from "#lib/server/vault-client.ts";
+import { CLOUD_BASE_COMMIT_UNSUPPORTED } from "#lib/server/mcp.ts";
 
 export const GET = guarded(async (event) => {
   const { vault, accessor } = await requireVaultAccess(event, event.params.vaultId!);

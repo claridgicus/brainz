@@ -13,7 +13,7 @@ let vaultRows: unknown[] = [];
 let lastAck: Record<string, unknown> | null = null;
 let clientCalls = 0;
 
-vi.mock("$lib/server/db", () => {
+vi.mock("#lib/server/db.ts", () => {
   const chain: Record<string, unknown> = {};
   for (const m of ["select", "from", "where", "limit", "innerJoin", "update", "set"]) {
     chain[m] = () => chain;
@@ -43,9 +43,9 @@ const DECISION = {
   new: true,
 };
 
-vi.mock("$lib/server/vault-client", async () => {
-  const actual = await vi.importActual<typeof import("$lib/server/vault-client")>(
-    "$lib/server/vault-client",
+vi.mock("#lib/server/vault-client.ts", async () => {
+  const actual = await vi.importActual<typeof import("#lib/server/vault-client.ts")>(
+    "#lib/server/vault-client.ts",
   );
   const check = (id: string) => {
     if (id === "ghost") throw new actual.VaultDoError('no task with id "ghost"', 404);

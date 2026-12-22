@@ -103,7 +103,7 @@ export const vault = sqliteTable(
      * `publicEnabled` gates it; `publicTokenHash` is the SHA-256 of the 32-byte
      * token (only the hash is stored — plaintext shown once at enable/rotate);
      * `publicCreatedAt` stamps when the current token was minted. Disable clears
-     * the hash; rotate swaps it (old link dies). See $lib/server/public-vault.
+     * the hash; rotate swaps it (old link dies). See #lib/server/public-vault.
      */
     publicEnabled: integer("public_enabled", { mode: "boolean" }).notNull().default(false),
     publicTokenHash: text("public_token_hash"),
@@ -141,7 +141,7 @@ export const vault = sqliteTable(
  * name), fetched by the server and cached here, apart from `vault` so a vault
  * list never loads the bytes. `data` null = the last fetch failed (the centre
  * shows the vault name); `source` is the website it was fetched for, so a
- * changed website refetches. See $lib/server/vault-icon.
+ * changed website refetches. See #lib/server/vault-icon.
  */
 export const vaultIcon = sqliteTable("vault_icon", {
   vaultId: text("vault_id")
@@ -384,7 +384,7 @@ export const serviceKeyEvent = sqliteTable(
  * Per-account daily ledger of operator-paid (Workers AI) dream spend. One row
  * per (vault owner, UTC day); `usd_micros` is integer micro-dollars so repeated
  * adds never drift. Written by the VaultDO after each REM step; BYOK calls are
- * never recorded. See $lib/server/dream-budget.
+ * never recorded. See #lib/server/dream-budget.
  */
 export const dreamSpend = sqliteTable(
   "dream_spend",
@@ -437,7 +437,7 @@ export const controlFlag = sqliteTable("control_flag", {
  * Dynamically registered OAuth clients (RFC 7591). Client-ID-metadata-document
  * clients (an https URL as client_id) are NOT stored; they are fetched at
  * authorize time. `client_secret_hash` is null for public (PKCE-only) clients.
- * `redirect_uris` is a JSON array. See $lib/server/oauth.
+ * `redirect_uris` is a JSON array. See #lib/server/oauth.
  */
 export const oauthClient = sqliteTable("oauth_client", {
   clientId: text("client_id").primaryKey(),
@@ -657,7 +657,7 @@ export const userPrefs = sqliteTable(
 
 /**
  * Fixed-window write counter for /api/prefs (one row per user): `count` writes
- * since `window_start`. See $lib/server/prefs.
+ * since `window_start`. See #lib/server/prefs.
  */
 export const userPrefsRate = sqliteTable("user_prefs_rate", {
   userId: text("user_id")

@@ -6,9 +6,9 @@
  * dashboard, with the owner's session).
  */
 import { and, eq } from "drizzle-orm";
-import { HttpError } from "$lib/server/api-util";
-import { schema } from "$lib/server/db";
-import { requireServiceVault, serviceRoute } from "$lib/server/service-keys";
+import { HttpError } from "#lib/server/api-util.ts";
+import { schema } from "#lib/server/db.ts";
+import { requireServiceVault, serviceRoute } from "#lib/server/service-keys.ts";
 
 export const DELETE = serviceRoute("keys.revoke", "keys:mint", async (call, event) => {
   const vault = await requireServiceVault(call, event.params.vaultId!);

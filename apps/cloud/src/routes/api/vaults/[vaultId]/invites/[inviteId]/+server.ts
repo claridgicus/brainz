@@ -1,8 +1,8 @@
 /** DELETE /api/vaults/:vaultId/invites/:inviteId — revoke (owner only). */
-import { guarded, HttpError, requirePlatform } from "$lib/server/api-util";
-import { createDb } from "$lib/server/db";
-import { inviteDbFrom, revokeInvite } from "$lib/server/invites";
-import { requireVaultAccess } from "$lib/server/vault-access";
+import { guarded, HttpError, requirePlatform } from "#lib/server/api-util.ts";
+import { createDb } from "#lib/server/db.ts";
+import { inviteDbFrom, revokeInvite } from "#lib/server/invites.ts";
+import { requireVaultAccess } from "#lib/server/vault-access.ts";
 
 export const DELETE = guarded(async (event) => {
   const { vault } = await requireVaultAccess(event, event.params.vaultId!, {

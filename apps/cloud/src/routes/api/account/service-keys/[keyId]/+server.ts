@@ -5,9 +5,9 @@
  * (revoke those per vault). Another account's key is a 404. Idempotent.
  */
 import { and, eq } from "drizzle-orm";
-import { guarded, HttpError, requirePlatform } from "$lib/server/api-util";
-import { createDb, schema } from "$lib/server/db";
-import { requireUser } from "$lib/server/vault-access";
+import { guarded, HttpError, requirePlatform } from "#lib/server/api-util.ts";
+import { createDb, schema } from "#lib/server/db.ts";
+import { requireUser } from "#lib/server/vault-access.ts";
 
 export const DELETE = guarded(async (event) => {
   const user = requireUser(event);

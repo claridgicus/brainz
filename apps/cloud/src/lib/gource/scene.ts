@@ -5,7 +5,7 @@
 
 import type { Edge, GraphNode } from "@brainz/contracts";
 import { scopeClosure } from "@brainz/engine";
-import { VAULT_ID, type RadialLayout } from "$lib/graph-radial";
+import { VAULT_ID, type RadialLayout } from "#lib/graph-radial.ts";
 
 /** What an actor did, for its caption ("herdr:x took · Gource mode"). */
 export const VERB: Record<string, string> = {

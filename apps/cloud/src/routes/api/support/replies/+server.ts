@@ -7,10 +7,10 @@
  */
 import { json } from "@sveltejs/kit";
 import { supportReplyRequestSchema } from "@brainz/contracts";
-import { HttpError, guarded, parseBody, requirePlatform } from "$lib/server/api-util";
-import { requireVaultAccess } from "$lib/server/vault-access";
-import { vaultClient } from "$lib/server/vault-client";
-import { supportReply } from "$lib/server/support-reply";
+import { HttpError, guarded, parseBody, requirePlatform } from "#lib/server/api-util.ts";
+import { requireVaultAccess } from "#lib/server/vault-access.ts";
+import { vaultClient } from "#lib/server/vault-client.ts";
+import { supportReply } from "#lib/server/support-reply.ts";
 
 export const POST = guarded(async (event) => {
   const { env } = requirePlatform(event);

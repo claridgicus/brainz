@@ -22,18 +22,18 @@
  *   to THIS page; returns { linkSent: true }; rate-limited through the
  *   durable magic-link guard → fail(429, { error }) when throttled.
  *
- * Acceptance itself is single-use + atomic (see $lib/server/invites).
+ * Acceptance itself is single-use + atomic (see #lib/server/invites).
  */
 import { fail, redirect } from "@sveltejs/kit";
 import type { Actions, PageServerLoad } from "./$types";
-import { requirePlatform } from "$lib/server/api-util";
-import { createDb } from "$lib/server/db";
-import { normalizeEmail } from "$lib/server/email";
-import { acceptInvite, inviteDbFrom, validateInviteToken } from "$lib/server/invites";
-import { guardMagicLinkRequest } from "$lib/server/magic-link-guard";
-import { magicLinkSender } from "$lib/server/magic-link";
-import { isProductionEnv } from "$lib/server/auth";
-import { resolveRateLimitIp } from "$lib/server/rate-limit";
+import { requirePlatform } from "#lib/server/api-util.ts";
+import { createDb } from "#lib/server/db.ts";
+import { normalizeEmail } from "#lib/server/email.ts";
+import { acceptInvite, inviteDbFrom, validateInviteToken } from "#lib/server/invites.ts";
+import { guardMagicLinkRequest } from "#lib/server/magic-link-guard.ts";
+import { magicLinkSender } from "#lib/server/magic-link.ts";
+import { isProductionEnv } from "#lib/server/auth.ts";
+import { resolveRateLimitIp } from "#lib/server/rate-limit.ts";
 
 export const load: PageServerLoad = async (event) => {
   const platform = requirePlatform(event);

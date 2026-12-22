@@ -10,15 +10,15 @@
  *   DELETE → DISABLE: clear the hash so the old link 404s (revocation), → 204.
  */
 import { json } from "@sveltejs/kit";
-import { guarded, requirePlatform } from "$lib/server/api-util";
-import { createDb } from "$lib/server/db";
+import { guarded, requirePlatform } from "#lib/server/api-util.ts";
+import { createDb } from "#lib/server/db.ts";
 import {
   disablePublicAccess,
   enablePublicAccess,
   publicStatusOf,
   publicUrl,
-} from "$lib/server/public-vault";
-import { requireVaultAccess } from "$lib/server/vault-access";
+} from "#lib/server/public-vault.ts";
+import { requireVaultAccess } from "#lib/server/vault-access.ts";
 
 export const GET = guarded(async (event) => {
   const { vault } = await requireVaultAccess(event, event.params.vaultId!, {

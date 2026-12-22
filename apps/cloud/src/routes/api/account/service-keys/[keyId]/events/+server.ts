@@ -5,9 +5,9 @@
  */
 import { json } from "@sveltejs/kit";
 import { and, desc, eq } from "drizzle-orm";
-import { guarded, HttpError, requirePlatform } from "$lib/server/api-util";
-import { createDb, schema } from "$lib/server/db";
-import { requireUser } from "$lib/server/vault-access";
+import { guarded, HttpError, requirePlatform } from "#lib/server/api-util.ts";
+import { createDb, schema } from "#lib/server/db.ts";
+import { requireUser } from "#lib/server/vault-access.ts";
 
 const SERVICE_KEY_EVENT_PAGE = 100;
 

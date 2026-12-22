@@ -4,8 +4,8 @@
  * `/api/vaults/:vaultId/...` URLs from this). Bearer only; an unknown key ⇒ 401.
  */
 import { json } from "@sveltejs/kit";
-import { guarded, HttpError } from "$lib/server/api-util";
-import { resolveApiKey } from "$lib/server/vault-access";
+import { guarded, HttpError } from "#lib/server/api-util.ts";
+import { resolveApiKey } from "#lib/server/vault-access.ts";
 
 export const GET = guarded(async (event) => {
   const resolved = await resolveApiKey(event);

@@ -7,9 +7,9 @@
  */
 import { json } from "@sveltejs/kit";
 import { taskMoveRequestSchema } from "@brainz/contracts";
-import { guarded, parseBody, requirePlatform } from "$lib/server/api-util";
-import { requireVaultAccess } from "$lib/server/vault-access";
-import { vaultClient } from "$lib/server/vault-client";
+import { guarded, parseBody, requirePlatform } from "#lib/server/api-util.ts";
+import { requireVaultAccess } from "#lib/server/vault-access.ts";
+import { vaultClient } from "#lib/server/vault-client.ts";
 
 export const PATCH = guarded(async (event) => {
   // Wave M: card moves are writes — editor+ (viewers are read-only).

@@ -4,9 +4,9 @@
  * kill switch. See SPEC-CLOUD "Dreaming → Spend controls".
  */
 import { json } from "@sveltejs/kit";
-import { accountDreaming } from "$lib/server/account-dreaming";
-import { guarded, requirePlatform } from "$lib/server/api-util";
-import { requireUser } from "$lib/server/vault-access";
+import { accountDreaming } from "#lib/server/account-dreaming.ts";
+import { guarded, requirePlatform } from "#lib/server/api-util.ts";
+import { requireUser } from "#lib/server/vault-access.ts";
 
 export const GET = guarded(async (event) => {
   const user = requireUser(event);

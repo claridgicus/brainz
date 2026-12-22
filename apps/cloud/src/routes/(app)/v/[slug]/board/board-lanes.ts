@@ -320,7 +320,7 @@ export function hasTaskMiss(tasks: readonly TaskMeta[], graph: GraphPayload): bo
 }
 
 // Collapsed epic lanes are remembered per vault: today as the account view
-// preference `board.epicCollapsed` ($lib/prefs). These helpers read the older
+// preference `board.epicCollapsed` (#lib/prefs). These helpers read the older
 // per-browser localStorage form (a JSON array of lane ids).
 
 export const collapsedStorageKey = (vaultId: string): string =>

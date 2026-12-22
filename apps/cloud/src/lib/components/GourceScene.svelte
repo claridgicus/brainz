@@ -10,18 +10,18 @@
 	// git commit log later).
 	import type { ConceptTypeEntry, GraphNode, GraphPayload } from "@brainz/contracts";
 	import { onMount } from "svelte";
-	import { radialLayout } from "$lib/graph-radial";
-	import { conceptEvents, LivePoller, type GourceEvent, type HistorySource } from "$lib/gource/history";
-	import { gourcePalette } from "$lib/gource/palette";
+	import { radialLayout } from "#lib/graph-radial.ts";
+	import { conceptEvents, LivePoller, type GourceEvent, type HistorySource } from "#lib/gource/history.ts";
+	import { gourcePalette } from "#lib/gource/palette.ts";
 	import * as THREE from "three";
-	import { actorAlpha, actorHome3, clockLines, filterToEpic, isBeaming, isPerson, parentMap, VERB, windows } from "$lib/gource/scene";
-	import { neighboursOf, SHELL_NAMES, sphereLayout, type Shell } from "$lib/gource/sphere-layout";
-	import { SphereRenderer, type SphereActor } from "$lib/gource/sphere-render";
-	import { SPEEDS, rateLabel, replayRate, shareQuery, windowOf, type GourceMode, type GourceShare, type Speed } from "$lib/gource/share";
-	import { buildTimeline, density, initialTaskStates, Playhead, standingClaims } from "$lib/gource/timeline";
-	import { axisLabels } from "$lib/gource/scene";
-	import { inDegrees } from "$lib/gource/glimmer";
-	import { quietGaps, quietLabel, skipTarget, trackAxis } from "$lib/gource/quiet";
+	import { actorAlpha, actorHome3, clockLines, filterToEpic, isBeaming, isPerson, parentMap, VERB, windows } from "#lib/gource/scene.ts";
+	import { neighboursOf, SHELL_NAMES, sphereLayout, type Shell } from "#lib/gource/sphere-layout.ts";
+	import { SphereRenderer, type SphereActor } from "#lib/gource/sphere-render.ts";
+	import { SPEEDS, rateLabel, replayRate, shareQuery, windowOf, type GourceMode, type GourceShare, type Speed } from "#lib/gource/share.ts";
+	import { buildTimeline, density, initialTaskStates, Playhead, standingClaims } from "#lib/gource/timeline.ts";
+	import { axisLabels } from "#lib/gource/scene.ts";
+	import { inDegrees } from "#lib/gource/glimmer.ts";
+	import { quietGaps, quietLabel, skipTarget, trackAxis } from "#lib/gource/quiet.ts";
 
 	let {
 		graph,

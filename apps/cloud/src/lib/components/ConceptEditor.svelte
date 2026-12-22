@@ -3,8 +3,8 @@
 	// body with a live preview toggle. The parent performs the actual save.
 	import type { ApiConcept, ConceptTypeEntry } from "@brainz/contracts";
 	import { CONCEPT_TYPES } from "@brainz/contracts";
-	import type { UpsertConceptBody } from "$lib/api";
-	import { renderMarkdown } from "$lib/markdown";
+	import type { UpsertConceptBody } from "#lib/api.ts";
+	import { renderMarkdown } from "#lib/markdown.ts";
 
 	let {
 		initial = null,

@@ -1,7 +1,7 @@
 <script lang="ts">
-	import Seo from "$lib/components/Seo.svelte";
-	import LegalPage from "$lib/components/LegalPage.svelte";
-	import { GITHUB_URL, SUPPORT_EMAIL } from "$lib/links";
+	import Seo from "#lib/components/Seo.svelte";
+	import LegalPage from "#lib/components/LegalPage.svelte";
+	import { GITHUB_URL, SUPPORT_EMAIL } from "#lib/links.ts";
 
 	const title = "Support — Brainz";
 	const description =

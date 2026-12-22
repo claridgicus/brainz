@@ -11,11 +11,11 @@
 		VaultMember,
 		VaultRole,
 	} from "@brainz/contracts";
-	import { ApiError, createApi, roleOf } from "$lib/api";
-	import ConnectedAppList from "$lib/components/ConnectedAppList.svelte";
-	import CopyButton from "$lib/components/CopyButton.svelte";
-	import Modal from "$lib/components/Modal.svelte";
-	import { paintColor } from "$lib/graph-data";
+	import { ApiError, createApi, roleOf } from "#lib/api.ts";
+	import ConnectedAppList from "#lib/components/ConnectedAppList.svelte";
+	import CopyButton from "#lib/components/CopyButton.svelte";
+	import Modal from "#lib/components/Modal.svelte";
+	import { paintColor } from "#lib/graph-data.ts";
 	import { onMount } from "svelte";
 
 	let { data } = $props();

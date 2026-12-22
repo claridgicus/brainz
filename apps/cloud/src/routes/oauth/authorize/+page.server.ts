@@ -3,7 +3,7 @@
  * 2.1 for remote MCP").
  *
  * load:
- * - validates the authorization request ($lib/server/oauth). ANY invalid
+ * - validates the authorization request (#lib/server/oauth). ANY invalid
  *   request renders `{status: "error"}` and NEVER redirects: anyone can
  *   register a client with their own redirect URI, so bouncing errors from a
  *   GET would be an open redirector (RFC 9700 §4.11.2). Errors only go back to
@@ -22,7 +22,7 @@
  *   `redirect_uri?code&state&iss`. Idempotent per authorize request: a
  *   duplicate approve gets the same code back (409 once it was exchanged).
  * - createVault ("+ New vault"): create a vault owned by the user (shared
- *   $lib/server/vaults code path, same slug rules as POST /api/vaults), then
+ *   #lib/server/vaults code path, same slug rules as POST /api/vaults), then
  *   303 back here with `tick=<new id>` (plus the earlier ticks) so it is
  *   pre-ticked. Mints no code.
  * - deny: 303 to `redirect_uri?error=access_denied&state&iss`.
@@ -31,9 +31,9 @@ import { fail, redirect } from "@sveltejs/kit";
 import { vaultCreateRequestSchema, type VaultRole } from "@brainz/contracts";
 import { asc, eq } from "drizzle-orm";
 import type { Actions, PageServerLoad, RequestEvent } from "./$types";
-import { HttpError, requirePlatform } from "$lib/server/api-util";
-import { createDb, schema } from "$lib/server/db";
-import { resolveSecret } from "$lib/server/auth";
+import { HttpError, requirePlatform } from "#lib/server/api-util.ts";
+import { createDb, schema } from "#lib/server/db.ts";
+import { resolveSecret } from "#lib/server/auth.ts";
 import {
   AuthorizationAlreadyExchangedError,
   buildRedirect,
@@ -43,8 +43,8 @@ import {
   touchClient,
   validateAuthorizeRequest,
   type AuthorizeValidation,
-} from "$lib/server/oauth";
-import { createVault, vaultLimitsFromEnv } from "$lib/server/vaults";
+} from "#lib/server/oauth.ts";
+import { createVault, vaultLimitsFromEnv } from "#lib/server/vaults.ts";
 
 /** Vault ids to pre-tick on the consent page (set by the "+ New vault" redirect). */
 const TICK_PARAM = "tick";
@@ -148,12 +148,19 @@ function paramsFrom(form: FormData): URLSearchParams {
   return params;
 }
 
+/**
+ * SvelteKit refuses external redirects unless told otherwise. Every use goes to
+ * the client's redirect_uri, which was checked against its registration, and
+ * may be another origin or an app scheme (`cursor://…`), so no fixed allowlist.
+ */
+const TO_CLIENT = { external: true };
+
 export const actions: Actions = {
   approve: async (event) => {
     const form = await event.request.formData();
     const result = await validate(event, paramsFrom(form));
     if (!result.ok && result.fatal) return fail(400, { error: result.message });
-    if (!result.ok) redirect(303, result.redirectTo);
+    if (!result.ok) redirect(303, result.redirectTo, TO_CLIENT);
     const user = event.locals.user;
     if (!user) return fail(401, { error: "Your session ended. Sign in again and retry." });
 
@@ -194,6 +201,7 @@ export const actions: Actions = {
         state: request.state,
         iss: issuerFor(platform.env.BETTER_AUTH_URL, event.url.origin),
       }),
+      TO_CLIENT,
     );
   },
   // "+ New vault" (SPEC-CLOUD.md "Multi-vault grants"): create a vault the
@@ -206,7 +214,7 @@ export const actions: Actions = {
     const params = paramsFrom(form);
     const result = await validate(event, params);
     if (!result.ok && result.fatal) return fail(400, { error: result.message });
-    if (!result.ok) redirect(303, result.redirectTo);
+    if (!result.ok) redirect(303, result.redirectTo, TO_CLIENT);
     const user = event.locals.user;
     if (!user) return fail(401, { error: "Your session ended. Sign in again and retry." });
     const parsed = vaultCreateRequestSchema.safeParse({ name: String(form.get("name") ?? "").trim() });
@@ -229,7 +237,7 @@ export const actions: Actions = {
     const form = await event.request.formData();
     const result = await validate(event, paramsFrom(form));
     if (!result.ok && result.fatal) return fail(400, { error: result.message });
-    if (!result.ok) redirect(303, result.redirectTo);
+    if (!result.ok) redirect(303, result.redirectTo, TO_CLIENT);
     const platform = requirePlatform(event);
     redirect(
       303,
@@ -239,6 +247,7 @@ export const actions: Actions = {
         state: result.request.state,
         iss: issuerFor(platform.env.BETTER_AUTH_URL, event.url.origin),
       }),
+      TO_CLIENT,
     );
   },
 };

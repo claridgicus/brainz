@@ -49,7 +49,7 @@ const time = (raw: string | null): number | null => {
 };
 
 /** Read the scene state from a query string (anything unknown falls back to the defaults). */
-export function parseShare(params: URLSearchParams): GourceShare {
+export function parseShare(params: Pick<URLSearchParams, "get">): GourceShare {
 	const mode: GourceMode = params.get("mode") === "replay" ? "replay" : "live";
 	let from = time(params.get("from"));
 	let to = time(params.get("to"));
@@ -64,7 +64,7 @@ export function parseShare(params: URLSearchParams): GourceShare {
 }
 
 /** Is this query string asking for the Gource view? */
-export function wantsGource(params: URLSearchParams): boolean {
+export function wantsGource(params: Pick<URLSearchParams, "get">): boolean {
 	return params.get("view") === "gource";
 }
 

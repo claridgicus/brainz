@@ -1,17 +1,17 @@
 <script lang="ts">
-	import Icon from "$lib/components/Icon.svelte";
+	import Icon from "#lib/components/Icon.svelte";
 	// Real-time Kanban board over the vault's task-type concepts.
 	// Columns Open · Taken · Done (or swimlanes when grouped by concept /
 	// priority / owner; grouped by epic, each epic swimlane keeps the three
 	// status columns). Polls GET /tasks every 4s and diff-animates; card
 	// moves issue take/complete/reopen mutations with an optimistic update.
 	import type { ApiConcept, GraphNode, GraphPayload, TaskDecisionsResponse, TaskMeta } from "@brainz/contracts";
-	import { ApiError, createApi, roleOf } from "$lib/api";
-	import { TYPE_PAINT, typeColorsFromRegistry } from "$lib/graph-data";
-	import ConceptPanel from "$lib/components/ConceptPanel.svelte";
-	import Mark from "$lib/components/Mark.svelte";
-	import { usePrefs } from "$lib/prefs";
-	import { NOT_ACCESSED_DAY_OPTIONS, notAccessedFilter } from "$lib/last-accessed";
+	import { ApiError, createApi, roleOf } from "#lib/api.ts";
+	import { TYPE_PAINT, typeColorsFromRegistry } from "#lib/graph-data.ts";
+	import ConceptPanel from "#lib/components/ConceptPanel.svelte";
+	import Mark from "#lib/components/Mark.svelte";
+	import { usePrefs } from "#lib/prefs.ts";
+	import { NOT_ACCESSED_DAY_OPTIONS, notAccessedFilter } from "#lib/last-accessed.ts";
 	import { onMount } from "svelte";
 	import {
 		type EpicLane,
@@ -78,7 +78,7 @@
 		["takenBy", "Owner"],
 	];
 	// `?group=epic` (etc.) opens the board pre-grouped, so other views can link
-	// here; otherwise the account's last choice (a view preference, $lib/prefs).
+	// here; otherwise the account's last choice (a view preference, #lib/prefs).
 	const prefs = usePrefs();
 	// svelte-ignore state_referenced_locally
 	let groupBy = $state<GroupBy>(

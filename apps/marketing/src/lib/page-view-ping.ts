@@ -6,7 +6,7 @@
  * path to the same-origin `POST /_pv` (worker/page-views.js `recordNavPing`;
  * the Worker writes it only if the path is a page the site serves).
  */
-import type { AfterNavigate } from "@sveltejs/kit";
+import type { AfterNavigate } from "$app/navigation";
 
 /** Path of the ping endpoint (Worker side: `NAV_PING_PATH`). */
 export const NAV_PING_URL = "/_pv";

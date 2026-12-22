@@ -1,12 +1,12 @@
 <script lang="ts">
 	import { onMount } from "svelte";
-	import { usePrefs } from "$lib/prefs";
+	import { usePrefs } from "#lib/prefs.ts";
 
 	type Pref = "system" | "light" | "dark";
 	const ORDER: Pref[] = ["system", "light", "dark"];
 	const LABEL: Record<Pref, string> = { system: "Auto", light: "Light", dark: "Dark" };
 
-	// The theme is an account view preference (see $lib/prefs); the (app) layout
+	// The theme is an account view preference (see #lib/prefs); the (app) layout
 	// applies it to <html data-theme>, and the store mirrors it to localStorage
 	// for app.html's pre-paint script.
 	const prefs = usePrefs();

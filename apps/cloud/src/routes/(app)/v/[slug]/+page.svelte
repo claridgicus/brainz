@@ -1,44 +1,44 @@
 <script lang="ts">
-	import Icon from "$lib/components/Icon.svelte";
+	import Icon from "#lib/components/Icon.svelte";
 	// The vault workspace: force-directed graph + concept panel + editor +
 	// search + type filters + stats bar.
 	import type { ApiConcept, ConceptTypeEntry, GraphNode, GraphPayload, TaskDecisionsResponse } from "@brainz/contracts";
-	import { ApiError, createApi, roleOf, type UpsertConceptBody, type VaultStats } from "$lib/api";
-	import { colorForType, typeColorsFromRegistry } from "$lib/graph-data";
+	import { ApiError, createApi, roleOf, type UpsertConceptBody, type VaultStats } from "#lib/api.ts";
+	import { colorForType, typeColorsFromRegistry } from "#lib/graph-data.ts";
 	import {
 		defaultVisibleTypes,
 		parseFilterMode,
 		type FilterMode,
-	} from "$lib/graph-view";
+	} from "#lib/graph-view.ts";
 	import {
 		parseViewKind,
 		placedRingCount,
 		vaultPathRows,
 		type RadialLayout,
 		type ViewKind,
-	} from "$lib/graph-radial";
-	import ConceptEditor from "$lib/components/ConceptEditor.svelte";
-	import ConceptPanel from "$lib/components/ConceptPanel.svelte";
-	import EgoView from "$lib/components/EgoView.svelte";
-	import GourceScene from "$lib/components/GourceScene.svelte";
-	import Graph from "$lib/components/Graph.svelte";
-	import { egoIndex, nextTrail, type Hops } from "$lib/ego";
-	import { taskFeedSource } from "$lib/gource/history";
-	import { forCurrent } from "$lib/for-current";
-	import { hasWebGL } from "$lib/gource/sphere-render";
-	import { parseShare, shareQuery, wantsGource, type GourceShare } from "$lib/gource/share";
+	} from "#lib/graph-radial.ts";
+	import ConceptEditor from "#lib/components/ConceptEditor.svelte";
+	import ConceptPanel from "#lib/components/ConceptPanel.svelte";
+	import EgoView from "#lib/components/EgoView.svelte";
+	import GourceScene from "#lib/components/GourceScene.svelte";
+	import Graph from "#lib/components/Graph.svelte";
+	import { egoIndex, nextTrail, type Hops } from "#lib/ego.ts";
+	import { taskFeedSource } from "#lib/gource/history.ts";
+	import { forCurrent } from "#lib/for-current.ts";
+	import { hasWebGL } from "#lib/gource/sphere-render.ts";
+	import { parseShare, shareQuery, wantsGource, type GourceShare } from "#lib/gource/share.ts";
 	import { replaceState } from "$app/navigation";
 	import { page } from "$app/state";
-	import Mark from "$lib/components/Mark.svelte";
-	import Modal from "$lib/components/Modal.svelte";
-	import SearchBox from "$lib/components/SearchBox.svelte";
-	import { usePrefs } from "$lib/prefs";
+	import Mark from "#lib/components/Mark.svelte";
+	import Modal from "#lib/components/Modal.svelte";
+	import SearchBox from "#lib/components/SearchBox.svelte";
+	import { usePrefs } from "#lib/prefs.ts";
 	import {
 		NOT_ACCESSED_DAY_OPTIONS,
 		filterGraphNotAccessed,
 		parseNotAccessedDays,
-	} from "$lib/last-accessed";
-	import { filterGraphOrphans, orphanTypesOf } from "$lib/orphan-filter";
+	} from "#lib/last-accessed.ts";
+	import { filterGraphOrphans, orphanTypesOf } from "#lib/orphan-filter.ts";
 	import { onMount } from "svelte";
 
 	let { data } = $props();
@@ -159,7 +159,7 @@
 	// spec/story/task) so the initial graph is small and paints fast; the rest
 	// are toggled on demand. Off types are NOT rendered into the DOM at all
 	// (the Graph sim only includes enabled-type nodes) — this is a perf win, not
-	// a CSS hide. State is an account view preference, per vault (see $lib/prefs).
+	// a CSS hide. State is an account view preference, per vault (see #lib/prefs).
 	function loadEnabledTypes(vaultId: string): string[] {
 		const fallback = defaultVisibleTypes(registry);
 		const stored = prefs.get("graph.typeFilters", vaultId);

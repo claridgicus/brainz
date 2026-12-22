@@ -1,5 +1,5 @@
 import { redirect } from "@sveltejs/kit";
-import { safeNextPath } from "$lib/nav";
+import { safeNextPath } from "#lib/nav.ts";
 import type { PageServerLoad } from "./$types";
 
 export const load: PageServerLoad = async ({ locals, url, platform }) => {

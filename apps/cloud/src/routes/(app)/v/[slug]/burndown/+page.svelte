@@ -5,9 +5,9 @@
 	// are ordinary concepts saved through the concept REST endpoints.
 	import type { ToolConceptMeta } from "@brainz/contracts";
 	import { goto } from "$app/navigation";
-	import { ApiError, createApi, roleOf, type Burndown } from "$lib/api";
-	import { fmtHours, shortDay, velocityKey } from "$lib/burndown-chart";
-	import BurndownChart from "$lib/components/BurndownChart.svelte";
+	import { ApiError, createApi, roleOf, type Burndown } from "#lib/api.ts";
+	import { fmtHours, shortDay, velocityKey } from "#lib/burndown-chart.ts";
+	import BurndownChart from "#lib/components/BurndownChart.svelte";
 	import { onMount } from "svelte";
 
 	let { data } = $props();
@@ -53,7 +53,7 @@
 		return qs ? `?${qs}` : "?";
 	}
 	function setQuery(next: { scope?: string; unit?: string }) {
-		void goto(queryHref(next), { keepFocus: true, noScroll: true });
+		void goto(queryHref(next), { reset: false });
 	}
 
 	// Controls that only work with JS (the chart hover, the iteration editor)
@@ -218,7 +218,7 @@
 		<div class="controls">
 			<!-- A GET form: before hydration the "Show" button submits it natively;
 			     once hydrated, changing the select navigates straight away. -->
-			<form class="scope-pick" method="get" data-sveltekit-keepfocus data-sveltekit-noscroll>
+			<form class="scope-pick" method="get" data-sveltekit-reset="false">
 				<label for="bd-scope" class="glabel">Scope</label>
 				{#if unit === "points"}<input type="hidden" name="unit" value="points" />{/if}
 				<select
@@ -252,8 +252,7 @@
 					data-unit="tasks"
 					aria-current={unit === "tasks" ? "true" : undefined}
 					href={queryHref({ unit: "tasks" })}
-					data-sveltekit-keepfocus
-					data-sveltekit-noscroll>Tasks</a
+					data-sveltekit-reset="false">Tasks</a
 				>
 				<a
 					class="chip"
@@ -261,8 +260,7 @@
 					data-unit="points"
 					aria-current={unit === "points" ? "true" : undefined}
 					href={queryHref({ unit: "points" })}
-					data-sveltekit-keepfocus
-					data-sveltekit-noscroll>Points</a
+					data-sveltekit-reset="false">Points</a
 				>
 			</div>
 		</div>
@@ -456,7 +454,7 @@
 				{#each containers as c (c.id)}
 					<li>
 						<span class="kind kind-{c.type}">{c.type}</span>
-						<a class="linkish" href={queryHref({ scope: c.id })} data-sveltekit-keepfocus data-sveltekit-noscroll>{c.title}</a>
+						<a class="linkish" href={queryHref({ scope: c.id })} data-sveltekit-reset="false">{c.title}</a>
 						<span class="muted dates">{c.startDate ?? "…"} → {c.endDate ?? "…"}</span>
 						{#if canEdit}
 							<button type="button" class="btn btn-ghost btn-sm" disabled={!hydrated} onclick={() => edit(c)}>Edit</button>

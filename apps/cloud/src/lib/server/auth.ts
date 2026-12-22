@@ -155,7 +155,7 @@ export function resolveSecret(env: CloudEnv): string {
  * @param mailerOverride When set, the magic-link callback delivers through this
  *   mailer instead of the env-selected one. The claim-approve minter passes a
  *   capturing mailer so it can redirect the approving browser to the verify
- *   URL rather than emailing it (see $lib/server/magic-link).
+ *   URL rather than emailing it (see #lib/server/magic-link).
  * @param opts.magicLinkTtlSeconds Overrides the magic-link `expiresIn`. The
  *   claim-approve minter passes APPROVE_REDIRECT_TTL_SECONDS (far shorter than
  *   the emailed default — the URL is consumed by an immediate redirect).

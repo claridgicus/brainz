@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { SITE_URL } from "$lib/links";
+	import { SITE_URL } from "#lib/links.ts";
 
 	/**
 	 * Per-page head tags, rendered exactly once by every prerendered page:

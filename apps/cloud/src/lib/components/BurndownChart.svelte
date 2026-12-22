@@ -1,12 +1,12 @@
 <script lang="ts">
 	// Burndown chart: remaining (open) line, scope step line, done area, the
 	// ideal guide when the scope has dates, a "now" rule and scope-change ticks.
-	// Geometry is pure ($lib/burndown-chart). Colours are local tokens with a
+	// Geometry is pure (#lib/burndown-chart). Colours are local tokens with a
 	// selected dark set (the app's theme) and a light set, validated with the
 	// dataviz palette check; identity never rides on colour alone (legend +
 	// direct end labels + dash pattern), and a data table mirrors the chart.
 	import type { BurndownResultWire } from "@brainz/contracts";
-	import { chartModel, endLabelX, endLabelY, nearestPoint, shortDay, type ChartModel } from "$lib/burndown-chart";
+	import { chartModel, endLabelX, endLabelY, nearestPoint, shortDay, type ChartModel } from "#lib/burndown-chart.ts";
 
 	let { result }: { result: BurndownResultWire } = $props();
 	const uid = $props.id();

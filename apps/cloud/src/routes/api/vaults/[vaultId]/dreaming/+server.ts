@@ -7,9 +7,9 @@
  */
 import { json } from "@sveltejs/kit";
 import { dreamSettingsPatchSchema, type VaultDreaming } from "@brainz/contracts";
-import { guarded, parseBody, requirePlatform } from "$lib/server/api-util";
-import { requireVaultAccess } from "$lib/server/vault-access";
-import { vaultClient, type VaultClient } from "$lib/server/vault-client";
+import { guarded, parseBody, requirePlatform } from "#lib/server/api-util.ts";
+import { requireVaultAccess } from "#lib/server/vault-access.ts";
+import { vaultClient, type VaultClient } from "#lib/server/vault-client.ts";
 
 async function snapshot(client: VaultClient): Promise<VaultDreaming> {
   const [status, diary] = await Promise.all([client.dreamStatus(), client.dreamDiary(10)]);

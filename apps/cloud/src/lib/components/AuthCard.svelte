@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from "svelte";
-	import Wordmark from "$lib/components/Wordmark.svelte";
-	import LegalLinks from "$lib/components/LegalLinks.svelte";
+	import Wordmark from "#lib/components/Wordmark.svelte";
+	import LegalLinks from "#lib/components/LegalLinks.svelte";
 
 	let { heading, children }: { heading: string; children: Snippet } = $props();
 </script>

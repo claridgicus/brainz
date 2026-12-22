@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { GITHUB_URL, LOGIN_URL, SIGNUP_URL } from "$lib/links";
+	import { GITHUB_URL, LOGIN_URL, SIGNUP_URL } from "#lib/links.ts";
 	import Wordmark from "./Wordmark.svelte";
 </script>
 

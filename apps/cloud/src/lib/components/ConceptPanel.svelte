@@ -1,13 +1,13 @@
 <script lang="ts">
-	import Icon from "$lib/components/Icon.svelte";
+	import Icon from "#lib/components/Icon.svelte";
 	// Right-hand concept panel: rendered markdown body (sanitized — see
-	// $lib/markdown), meta badges, incoming/outgoing edges, edit/delete.
+	// #lib/markdown), meta badges, incoming/outgoing edges, edit/delete.
 	import type { ApiConcept, Edge, GraphNode, TaskDecisionsResponse } from "@brainz/contracts";
-	import { TYPE_PAINT, colorForType } from "$lib/graph-data";
+	import { TYPE_PAINT, colorForType } from "#lib/graph-data.ts";
 	import { TASK_CLAIM_TTL_MS, claimHeartbeat, isClaimFresh } from "@brainz/engine";
-	import type { PathEntry } from "$lib/graph-radial";
-	import { renderMarkdown } from "$lib/markdown";
-	import { lastAccessedLine } from "$lib/last-accessed";
+	import type { PathEntry } from "#lib/graph-radial.ts";
+	import { renderMarkdown } from "#lib/markdown.ts";
+	import { lastAccessedLine } from "#lib/last-accessed.ts";
 
 	let {
 		node,

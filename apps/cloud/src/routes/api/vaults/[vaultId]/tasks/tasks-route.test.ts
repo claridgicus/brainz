@@ -5,8 +5,8 @@
  *
  * The real tenancy gate (`requireVaultAccess`), the `guarded` error wrapper,
  * and body parsing all run for real; only the two Cloudflare seams are stubbed:
- *   - `$lib/server/db` → a tiny chainable drizzle stub (session vault lookup),
- *   - `$lib/server/vault-client` → an in-memory fake VaultClient (the DO).
+ *   - `#lib/server/db.ts` → a tiny chainable drizzle stub (session vault lookup),
+ *   - `#lib/server/vault-client.ts` → an in-memory fake VaultClient (the DO).
  * So bearer-vs-session tenancy, foreign-vault 404, action dispatch, and the
  * already-taken conflict are asserted against the actual HTTP surface.
  */
@@ -19,7 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 /** Rows the mocked `db.select()...` chain resolves to (set per test). */
 let vaultRows: unknown[] = [];
 
-vi.mock("$lib/server/db", () => {
+vi.mock("#lib/server/db.ts", () => {
   // drizzle query builder is a thenable chain: select().from().where().limit()
   const chain: Record<string, unknown> = {};
   for (const m of ["select", "from", "where", "limit", "innerJoin", "update", "set"]) {
@@ -55,9 +55,9 @@ let fakeTasks: Record<string, FakeTask>;
 /** What the transition route passed to the vault client's transitionTask. */
 let transitionCalls: Record<string, unknown>[] = [];
 
-vi.mock("$lib/server/vault-client", async () => {
-  const actual = await vi.importActual<typeof import("$lib/server/vault-client")>(
-    "$lib/server/vault-client",
+vi.mock("#lib/server/vault-client.ts", async () => {
+  const actual = await vi.importActual<typeof import("#lib/server/vault-client.ts")>(
+    "#lib/server/vault-client.ts",
   );
   const meta = (t: FakeTask) => ({
     id: t.id,

@@ -4,8 +4,8 @@
 	// second hop faint on ring 2. Click a neighbour to re-centre on it and walk
 	// the graph; the breadcrumb (or Esc) leads back to the full view.
 	import type { GraphNode } from "@brainz/contracts";
-	import { colorForRelation, colorForType } from "$lib/graph-data";
-	import { egoLayout, relationLabel, type EgoIndex, type EgoNode, type Hops } from "$lib/ego";
+	import { colorForRelation, colorForType } from "#lib/graph-data.ts";
+	import { egoLayout, relationLabel, type EgoIndex, type EgoNode, type Hops } from "#lib/ego.ts";
 
 	let {
 		index,

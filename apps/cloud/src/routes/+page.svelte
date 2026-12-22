@@ -1,8 +1,8 @@
 <script lang="ts">
 	// Minimal splash for signed-out visitors (signed-in users are redirected
 	// to /dashboard by +page.server.ts). The full pitch lives at brownmatter.ai.
-	import Mark from "$lib/components/Mark.svelte";
-	import LegalLinks from "$lib/components/LegalLinks.svelte";
+	import Mark from "#lib/components/Mark.svelte";
+	import LegalLinks from "#lib/components/LegalLinks.svelte";
 </script>
 
 <svelte:head>

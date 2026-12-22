@@ -1,9 +1,9 @@
 /** POST /api/vaults/:vaultId/context {query?, ids?, depth?, tokenBudget?} → ContextBundle. */
 import { json } from "@sveltejs/kit";
 import { contextRequestSchema } from "@brainz/contracts";
-import { guarded, HttpError, parseBody, requirePlatform } from "$lib/server/api-util";
-import { requireVaultAccess } from "$lib/server/vault-access";
-import { vaultClient } from "$lib/server/vault-client";
+import { guarded, HttpError, parseBody, requirePlatform } from "#lib/server/api-util.ts";
+import { requireVaultAccess } from "#lib/server/vault-access.ts";
+import { vaultClient } from "#lib/server/vault-client.ts";
 
 export const POST = guarded(async (event) => {
   const { vault, accessor } = await requireVaultAccess(event, event.params.vaultId!);

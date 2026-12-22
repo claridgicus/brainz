@@ -1,5 +1,5 @@
 import { error } from "@sveltejs/kit";
-import { createApi, vaultBySlug } from "$lib/api";
+import { createApi, vaultBySlug } from "#lib/api.ts";
 import type { LayoutServerLoad } from "./$types";
 
 /** Map the URL slug to the vault (REST routes take the vault *id*). */

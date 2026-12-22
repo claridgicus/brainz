@@ -1,7 +1,7 @@
 <script lang="ts">
-	import RadialMotif from "$lib/components/RadialMotif.svelte";
-	import Seo from "$lib/components/Seo.svelte";
-	import { AGENT_MCP_URL, APP_URL, GITHUB_URL, MCP_URL, SIGNUP_URL } from "$lib/links";
+	import RadialMotif from "#lib/components/RadialMotif.svelte";
+	import Seo from "#lib/components/Seo.svelte";
+	import { AGENT_MCP_URL, APP_URL, GITHUB_URL, MCP_URL, SIGNUP_URL } from "#lib/links.ts";
 
 	const title = "Brownmatter — Brainz gives your agent fleet a shared brain";
 	const description =

@@ -22,7 +22,7 @@
  * Role gates (enforced via `requireVaultAccess({ role })` at every route):
  * - owner  — everything: rename/delete vault, API keys, members, invites,
  *            plus all editor abilities. The LAST owner can never leave or be
- *            demoted/removed (see $lib/server/members).
+ *            demoted/removed (see #lib/server/members).
  * - editor — concept/task reads + writes; NO keys/members/invites, no
  *            vault rename/delete.
  * - viewer — read-only (browse, search, context, related, lists); NO

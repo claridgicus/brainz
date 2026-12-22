@@ -16,13 +16,13 @@ import {
   transitionTaskOutputSchema,
 } from "@brainz/contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { VaultDO } from "$lib/server/vault-do";
-import { freshVault, namespaceOf, TICKETS } from "$lib/server/vault-do-fixtures.testutil";
+import type { VaultDO } from "#lib/server/vault-do.ts";
+import { freshVault, namespaceOf, TICKETS } from "#lib/server/vault-do-fixtures.testutil.ts";
 
 /** Rows the mocked `db.select()...` chain resolves to: a membership, or an api_key join. */
 let vaultRows: unknown[] = [];
 
-vi.mock("$lib/server/db", () => {
+vi.mock("#lib/server/db.ts", () => {
   const chain: Record<string, unknown> = {};
   for (const m of ["select", "from", "where", "limit", "innerJoin", "update", "set"]) chain[m] = () => chain;
   (chain as { then: unknown }).then = (resolve: (rows: unknown[]) => unknown) => resolve(vaultRows);

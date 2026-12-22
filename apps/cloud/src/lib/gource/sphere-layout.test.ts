@@ -1,6 +1,6 @@
 import type { Edge, GraphNode } from "@brainz/contracts";
 import { describe, expect, it } from "vitest";
-import { radialLayout } from "$lib/graph-radial";
+import { radialLayout } from "#lib/graph-radial.ts";
 import { fibonacciDirections, neighboursOf, SHELL_RADII, shellOf, sphereLayout } from "./sphere-layout";
 
 const n = (id: string, type: string): GraphNode => ({ id, title: id, type, tags: [], degree: 1 });

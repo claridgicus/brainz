@@ -6,8 +6,8 @@
 import type { RequestEvent } from "@sveltejs/kit";
 import { beforeEach, describe, expect, it } from "vitest";
 import { PREF_MAX_KEYS, PREF_VALUE_MAX_BYTES, prefResponseSchema, prefsResponseSchema } from "@brainz/contracts";
-import { fakeD1 } from "$lib/server/fake-d1.testutil";
-import { countPrefWrite, deleteUserVaultPrefs, deleteVaultPrefs, PREF_WRITE_LIMIT, PREF_WRITE_WINDOW_MS } from "$lib/server/prefs";
+import { fakeD1 } from "#lib/server/fake-d1.testutil.ts";
+import { countPrefWrite, deleteUserVaultPrefs, deleteVaultPrefs, PREF_WRITE_LIMIT, PREF_WRITE_WINDOW_MS } from "#lib/server/prefs.ts";
 import { GET } from "./+server";
 import { DELETE, PUT } from "./[key]/+server";
 

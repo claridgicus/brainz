@@ -1,11 +1,11 @@
 <script lang="ts">
 	import type { GraphPayload } from "@brainz/contracts";
-	import EgoView from "$lib/components/EgoView.svelte";
-	import Graph from "$lib/components/Graph.svelte";
-	import { egoIndex, nextTrail, type Hops } from "$lib/ego";
-	import { TYPE_PAINT } from "$lib/graph-data";
-	import type { LayoutKind } from "$lib/graph-radial";
-	import { ALL_TYPES } from "$lib/graph-data";
+	import EgoView from "#lib/components/EgoView.svelte";
+	import Graph from "#lib/components/Graph.svelte";
+	import { egoIndex, nextTrail, type Hops } from "#lib/ego.ts";
+	import { TYPE_PAINT } from "#lib/graph-data.ts";
+	import type { LayoutKind } from "#lib/graph-radial.ts";
+	import { ALL_TYPES } from "#lib/graph-data.ts";
 	import { onMount } from "svelte";
 
 	let {

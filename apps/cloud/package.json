@@ -4,6 +4,10 @@
   "private": true,
   "description": "Brainz Cloud: SvelteKit app deployed as one Cloudflare Worker — dashboard, REST API, and remote MCP over per-vault Durable Objects.",
   "type": "module",
+  "imports": {
+    "#lib": "./src/lib",
+    "#lib/*": "./src/lib/*"
+  },
   "engines": {
     "node": ">=26"
   },
@@ -50,9 +54,9 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20250620.0",
-    "@sveltejs/adapter-cloudflare": "^7.2.10",
-    "@sveltejs/kit": "^2.70.4",
-    "@sveltejs/vite-plugin-svelte": "^6.2.4",
+    "@sveltejs/adapter-cloudflare": "^8.0.4",
+    "@sveltejs/kit": "^3.6.0",
+    "@sveltejs/vite-plugin-svelte": "^7.4.0",
     "@types/better-sqlite3": "^7.6.13",
     "@types/d3-force": "^3.0.10",
     "@types/node": "^20.17.0",
@@ -63,10 +67,10 @@
     "better-sqlite3": "^12.11.1",
     "drizzle-kit": "^0.31.0",
     "react-email": "^6.11.17",
-    "svelte": "^5.30.0",
-    "svelte-check": "^4.2.0",
-    "typescript": "~5.5.4",
-    "vite": "^7.3.8",
+    "svelte": "^5.63.0",
+    "svelte-check": "^4.8.2",
+    "typescript": "~6.0.3",
+    "vite": "^8.4.5",
     "vitest": "^4.1.12",
     "wrangler": "^4.175.0"
   }

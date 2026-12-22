@@ -24,7 +24,7 @@ import {
   serviceVaultSchema,
 } from "@brainz/contracts";
 import { slugify } from "@brainz/engine";
-import { fakeD1, seedOwner } from "$lib/server/fake-d1.testutil";
+import { fakeD1, seedOwner } from "#lib/server/fake-d1.testutil.ts";
 import * as personalVaults from "../vaults/+server";
 import * as personalVault from "../vaults/[vaultId]/+server";
 import * as accountKeys from "../account/service-keys/+server";

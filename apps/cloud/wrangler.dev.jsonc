@@ -1,4 +1,4 @@
-// Dev-only config for `vite dev`'s platformProxy (see svelte.config.js).
+// Dev-only config for `vite dev`'s platformProxy (see vite.config.ts).
 // Identical to wrangler.jsonc MINUS the Workers AI binding: AI is a
 // remote-only binding, and getPlatformProxy would demand a Cloudflare login
 // just to boot vite. Without env.AI the vault degrades to keyword-only

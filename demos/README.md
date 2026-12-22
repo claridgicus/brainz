@@ -48,7 +48,7 @@ Each demo produces four files: `<id>.mp4` (the marketing cut: the app as a
 rounded window on the brand's flat pink field), `<id>-bleed.mp4` (the edge-to-edge
 cut), `<id>.webp` (the marketing cut's poster, once the first zoom is over)
 and `<id>-bleed.webp` (the bleed cut's poster: its first frame). The site
-embeds them with `$lib/components/Demo.svelte`:
+embeds them with `#lib/components/Demo.svelte`:
 
 ```svelte
 <Demo id="dashboard-graph" title="A vault's knowledge graph" />

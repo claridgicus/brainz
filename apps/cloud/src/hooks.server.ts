@@ -1,23 +1,24 @@
-import { building } from "$app/environment";
-import type { Handle } from "@sveltejs/kit";
+import { building } from "$app/env";
+import type { Handle } from "@sveltejs/kit/hooks";
 import { svelteKitHandler } from "better-auth/svelte-kit";
-import { createAuth, isProductionEnv } from "$lib/server/auth";
-import { createDb } from "$lib/server/db";
+import { createAuth, isProductionEnv } from "#lib/server/auth.ts";
+import { createDb } from "#lib/server/db.ts";
 import {
   guardDepsFromDb,
   guardMagicLinkRequest,
   MAGIC_LINK_REQUEST_PATH,
   throttleResponse,
-} from "$lib/server/magic-link-guard";
-import { isCrossSiteFormPost } from "$lib/server/oauth";
+} from "#lib/server/magic-link-guard.ts";
+import { isCrossSiteFormPost } from "#lib/server/oauth.ts";
 import {
   gatePasswordSignIn,
   PASSWORD_SIGN_IN_PATH,
   recordPasswordFailure,
-} from "$lib/server/reviewer-login";
-import { NAV_PING_PATH, recordNavPing, recordPageView } from "$lib/server/page-views";
-import { resolveRateLimitIp } from "$lib/server/rate-limit";
-import { withVersionHeader } from "$lib/server/version-header";
+} from "#lib/server/reviewer-login.ts";
+import { NAV_PING_PATH, recordNavPing, recordPageView } from "#lib/server/page-views.ts";
+import { workerPlatform } from "#lib/server/platform.ts";
+import { resolveRateLimitIp } from "#lib/server/rate-limit.ts";
+import { withVersionHeader } from "#lib/server/version-header.ts";
 
 /**
  * Anti-clickjacking (Wave OA): no page of the app is meant to be framed, and
@@ -52,7 +53,7 @@ async function readMagicLinkEmail(request: Request): Promise<string | null> {
 
 const appHandle: Handle = async ({ event, resolve }) => {
   // CSRF: SvelteKit's built-in cross-site form-POST check is switched off in
-  // svelte.config.js (it can't exempt the OAuth token/revoke endpoints), so
+  // vite.config.ts (it can't exempt the OAuth token/revoke endpoints), so
   // the same rule is enforced here for every other path.
   if (isCrossSiteFormPost(event.request, event.url)) {
     return new Response(`Cross-site ${event.request.method} form submissions are forbidden`, {
@@ -95,7 +96,7 @@ const appHandle: Handle = async ({ event, resolve }) => {
   // durable failure limit and the credential allow-list run BEFORE Better
   // Auth, so random attempts never reach its scrypt; a rejection by Better
   // Auth (wrong password) is recorded after it answers. Successes are never
-  // counted (see $lib/server/reviewer-login).
+  // counted (see #lib/server/reviewer-login).
   let passwordAttempt: { email: string; ip: string } | null = null;
   if (event.request.method === "POST" && event.url.pathname === PASSWORD_SIGN_IN_PATH) {
     const email = await readMagicLinkEmail(event.request);
@@ -140,6 +141,9 @@ const appHandle: Handle = async ({ event, resolve }) => {
  */
 export const handle: Handle = async (input) => {
   const { event } = input;
+  // Prerender/build has no bindings (reading them throws there).
+  // SvelteKit types `platform` read-only, but it is a plain property.
+  if (!building) (event as { platform?: App.Platform }).platform = workerPlatform(event.request);
   if (event.request.method === "POST" && event.url.pathname === NAV_PING_PATH) {
     return recordNavPing(event.platform?.env?.PAGE_VIEWS, { request: event.request, cf: event.platform?.cf });
   }

@@ -5,10 +5,10 @@
  * are clear 4xx errors. Success → `{vaultId, slug, role, alreadyMember}`.
  */
 import { json } from "@sveltejs/kit";
-import { guarded, HttpError, requirePlatform } from "$lib/server/api-util";
-import { createDb } from "$lib/server/db";
-import { acceptInvite, inviteDbFrom } from "$lib/server/invites";
-import { requireUser } from "$lib/server/vault-access";
+import { guarded, HttpError, requirePlatform } from "#lib/server/api-util.ts";
+import { createDb } from "#lib/server/db.ts";
+import { acceptInvite, inviteDbFrom } from "#lib/server/invites.ts";
+import { requireUser } from "#lib/server/vault-access.ts";
 
 export const POST = guarded(async (event) => {
   const user = requireUser(event);

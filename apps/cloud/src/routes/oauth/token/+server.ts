@@ -5,14 +5,14 @@
  * server-to-server and authenticates the client itself.
  */
 import type { RequestHandler } from "@sveltejs/kit";
-import { requirePlatform } from "$lib/server/api-util";
+import { requirePlatform } from "#lib/server/api-util.ts";
 import {
   handleTokenRequest,
   oauthJson,
   oauthPreflight,
   readOAuthForm,
   refreshGraceFromEnv,
-} from "$lib/server/oauth";
+} from "#lib/server/oauth.ts";
 
 export const POST: RequestHandler = async (event) => {
   const platform = requirePlatform(event);

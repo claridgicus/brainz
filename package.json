@@ -22,12 +22,12 @@
     "demos:check": "npm run check -w @brainz/demos --",
     "demos:stack": "npm run stack -w @brainz/demos --"
   },
+  "devDependencies": {
+    "vite": "^8.4.5"
+  },
   "overrides": {
     "@react-email/components": {
       "@react-email/render": "2.3.1"
-    },
-    "@sveltejs/kit": {
-      "cookie": "^0.7.2"
     },
     "@esbuild-kit/core-utils": {
       "esbuild": "^0.25.12"

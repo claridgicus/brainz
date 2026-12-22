@@ -10,10 +10,10 @@
  */
 import { json } from "@sveltejs/kit";
 import { inviteCreateRequestSchema } from "@brainz/contracts";
-import { guarded, HttpError, parseBody, requirePlatform } from "$lib/server/api-util";
-import { createDb } from "$lib/server/db";
-import { createInvite, inviteDbFrom, inviteDepsFrom, listInvites } from "$lib/server/invites";
-import { requireUser, requireVaultAccess } from "$lib/server/vault-access";
+import { guarded, HttpError, parseBody, requirePlatform } from "#lib/server/api-util.ts";
+import { createDb } from "#lib/server/db.ts";
+import { createInvite, inviteDbFrom, inviteDepsFrom, listInvites } from "#lib/server/invites.ts";
+import { requireUser, requireVaultAccess } from "#lib/server/vault-access.ts";
 
 export const GET = guarded(async (event) => {
   const { vault } = await requireVaultAccess(event, event.params.vaultId!, {
