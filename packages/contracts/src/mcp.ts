@@ -184,7 +184,7 @@ export const upsertConceptInputSchema = z.object({
   taskStatus: taskStatusSchema
     .optional()
     .describe(
-      "For type=\"task\" concepts: lifecycle \"open\" | \"taken\" | \"done\" (default \"open\"). Prefer the task tools (create_task / take_task / complete_task) over setting this directly.",
+      "For type=\"task\" concepts: lifecycle \"open\" | \"taken\" | \"done\" (default \"open\"). Prefer the task tools (create_task / take_task / complete_task) over setting this directly. Moving a task back to open clears takenBy, takenAt and doneAt; moving it to taken clears doneAt.",
     ),
   takenBy: z.string().optional().describe("For tasks: label of the agent/orchestrator that claimed it."),
   takenAt: z.string().optional().describe("For tasks: ISO timestamp when claimed."),

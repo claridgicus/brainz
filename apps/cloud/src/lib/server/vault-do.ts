@@ -55,6 +55,7 @@ import {
   isDefaultWorkflow,
   parseWorkflow,
   resolveTaskWrite,
+  staleClaimFields,
   storedStateAfterWrite,
   transitionLifecycle,
   workflowOrDefault,
@@ -1371,9 +1372,20 @@ export class VaultDO {
               return refs ? JSON.stringify(refs) : null;
             })()
           : (existing?.refs_json ?? null);
-    const takenBy = input.takenBy !== undefined ? input.takenBy : (existing?.taken_by ?? null);
-    const takenAt = input.takenAt !== undefined ? input.takenAt : (existing?.taken_at ?? null);
-    const doneAt = input.doneAt !== undefined ? input.doneAt : (existing?.done_at ?? null);
+    // A task moved to another bucket drops the claim fields that no longer
+    // hold, even ones this input passes (engine staleClaimFields).
+    const stale =
+      existing?.type === "task" && type === "task"
+        ? staleClaimFields(existing.task_status as TaskStatus | null, taskStatus)
+        : [];
+    const claimField = (key: "takenBy" | "takenAt" | "doneAt", stored: string | null | undefined): string | null => {
+      if (stale.includes(key)) return null;
+      const given = input[key];
+      return given !== undefined ? given : (stored ?? null);
+    };
+    const takenBy = claimField("takenBy", existing?.taken_by);
+    const takenAt = claimField("takenAt", existing?.taken_at);
+    const doneAt = claimField("doneAt", existing?.done_at);
     const startDate =
       input.startDate === null
         ? null
@@ -1937,7 +1949,7 @@ export class VaultDO {
       const before = this.#taskState(target.id);
       this.#sql.exec(
         // A take puts the task in its bucket's first state (the stored state is cleared).
-        `UPDATE concept SET task_status = 'taken', workflow_state = NULL, taken_by = ?, taken_at = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE concept SET task_status = 'taken', workflow_state = NULL, taken_by = ?, taken_at = ?, done_at = NULL, updated_at = ? WHERE id = ?`,
         takenBy,
         takenAt,
         takenAt,

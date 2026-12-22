@@ -107,6 +107,53 @@ describe("VaultDO task workflows", () => {
     ]);
   });
 
+  it("an upsert back to open or taken clears the stale claim fields, keeping the history", async () => {
+    const { vault } = await freshVault();
+    vault.configureTaskWorkflow(TICKETS);
+    const task = () => vault.listTasks({ includeDone: true }).tasks[0]!;
+    const claim = { takenBy: "ops", takenAt: "2026-12-20T00:00:00.000Z" };
+    const doneAt = "2026-12-21T00:00:00.000Z";
+    const write = (fields: object) => vault.upsertConcept({ id: "t", title: "T", body: "t", ...fields });
+    await write({ type: "task", state: "triaged" });
+    const head = vault.taskFeed({ since: "now" }).cursor;
+    // Released by bucket, by state, and by a caller that sends back the claim it read.
+    for (const release of [{ taskStatus: "open" }, { state: "triaged" }, { taskStatus: "open", ...claim, doneAt }]) {
+      await write({ taskStatus: "taken", ...claim });
+      expect(task()).toMatchObject({ taskStatus: "taken", ...claim });
+      await write(release);
+      expect(task()!.taskStatus).toBe("open");
+      for (const key of ["takenBy", "takenAt", "doneAt"]) expect(task()).not.toHaveProperty(key);
+    }
+
+    // Taken → done keeps the claim; done → taken is no longer done, even when the call passes doneAt.
+    for (const retake of [{ taskStatus: "taken" }, { state: "in_progress", doneAt }]) {
+      await write({ taskStatus: "taken", ...claim });
+      await write({ taskStatus: "done", doneAt });
+      expect(task()).toMatchObject({ taskStatus: "done", ...claim, doneAt });
+      await write(retake);
+      expect(task()).toMatchObject({ taskStatus: "taken", ...claim });
+      expect(task()).not.toHaveProperty("doneAt");
+    }
+
+    // Done → open clears all three; an edit inside one bucket keeps them.
+    await write({ taskStatus: "done", doneAt });
+    await write({ tags: ["x"] });
+    expect(task()).toMatchObject({ taskStatus: "done", ...claim, doneAt });
+    await write({ taskStatus: "open" });
+    for (const key of ["takenBy", "takenAt", "doneAt"]) expect(task()).not.toHaveProperty(key);
+
+    const feed = vault.taskFeed({ since: head }).events.map((e) => e.kind as string);
+    expect(feed.filter((k) => ["taken", "released", "done", "reopened"].includes(k))).toEqual(["taken", "released", "taken", "released", "taken", "released", "taken", "done", "reopened", "taken", "done", "reopened", "taken", "done", "reopened"]);
+  });
+
+  it("take_task drops a done stamp an open task still carries", async () => {
+    const { vault } = await freshVault();
+    await vault.upsertConcept({ id: "t", title: "T", body: "b", type: "task", doneAt: "2026-12-21T00:00:00.000Z" });
+    const { task } = await vault.takeTask({ id: "t", takenBy: "ops" });
+    expect(task).toMatchObject({ taskStatus: "taken", takenBy: "ops" });
+    expect(task).not.toHaveProperty("doneAt");
+  });
+
   it("records the authenticated caller as `actor` next to the advisory `by`", async () => {
     const { vault } = await freshVault();
     vault.configureTaskWorkflow(TICKETS);

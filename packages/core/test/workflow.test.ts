@@ -188,6 +188,47 @@ describe("local task workflows", () => {
     ]);
   });
 
+  it("an upsert back to open or taken clears the stale claim fields, keeping the history", async () => {
+    const { vault, dir } = await makeVault({ taskWorkflow: TICKETS });
+    await vault.upsertConcept({ id: "w", title: "W", body: "w", type: "domain" });
+    const claim = { takenBy: "ops", takenAt: "2026-12-20T00:00:00.000Z" };
+    const doneAt = "2026-12-21T00:00:00.000Z";
+    const write = (fields: object) => vault.upsertConcept({ id: "t", title: "T", body: "t", ...fields });
+    await write({ type: "task", state: "triaged", relations: { part_of: ["w"] } });
+    const lifecycle = async () =>
+      (await historyLines(vault)).filter((e) => ["taken", "released", "done", "reopened"].includes(String(e.kind))).map((e) => e.kind);
+    // Released by bucket, by state, and by a caller that sends back the claim it read.
+    for (const release of [{ taskStatus: "open" }, { state: "triaged" }, { taskStatus: "open", ...claim, doneAt }]) {
+      await write({ taskStatus: "taken", ...claim });
+      expect(vault.getConcept("t")).toMatchObject({ taskStatus: "taken", ...claim });
+      await write(release);
+      expect(vault.getConcept("t")!.taskStatus).toBe("open");
+      for (const key of ["takenBy", "takenAt", "doneAt"]) expect(vault.getConcept("t")).not.toHaveProperty(key);
+      // The keys are gone from the note itself, not written as null.
+      for (const key of ["taken_by", "taken_at", "done_at"]) expect(await frontmatter(dir, "t")).not.toHaveProperty(key);
+    }
+
+    // Taken → done keeps the claim; done → taken is no longer done, even when the call passes doneAt.
+    for (const retake of [{ taskStatus: "taken" }, { state: "in_progress", doneAt }]) {
+      await write({ taskStatus: "taken", ...claim });
+      await write({ taskStatus: "done", doneAt });
+      expect(vault.getConcept("t")).toMatchObject({ taskStatus: "done", ...claim, doneAt });
+      await write(retake);
+      expect(vault.getConcept("t")).toMatchObject({ taskStatus: "taken", ...claim });
+      expect(vault.getConcept("t")).not.toHaveProperty("doneAt");
+      expect(await frontmatter(dir, "t")).not.toHaveProperty("done_at");
+    }
+
+    // Done → open clears all three; an edit inside one bucket keeps them.
+    await write({ taskStatus: "done", doneAt });
+    await write({ tags: ["x"] });
+    expect(vault.getConcept("t")).toMatchObject({ taskStatus: "done", ...claim, doneAt });
+    await write({ taskStatus: "open" });
+    for (const key of ["takenBy", "takenAt", "doneAt"]) expect(vault.getConcept("t")).not.toHaveProperty(key);
+
+    expect(await lifecycle()).toEqual(["taken", "released", "taken", "released", "taken", "released", "taken", "done", "reopened", "taken", "done", "reopened", "taken", "done", "reopened"]);
+  });
+
   it("refuses an unknown state or bad refs on upsert, and a non-open initial state on create", async () => {
     const { vault } = await makeVault({ taskWorkflow: TICKETS });
     await expect(vault.upsertConcept({ id: "t", title: "T", body: "b", type: "task", state: "ghost" })).rejects.toThrow(
