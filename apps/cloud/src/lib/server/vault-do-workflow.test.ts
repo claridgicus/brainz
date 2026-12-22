@@ -70,6 +70,43 @@ describe("VaultDO task workflows", () => {
     expect(vault.taskFeed({ since: feed.cursor }).events).toEqual([]);
   });
 
+  it("clears stale claim and done fields on a move back to open or taken, keeping the history", async () => {
+    const { vault } = await freshVault();
+    vault.configureTaskWorkflow({
+      ...TICKETS,
+      transitions: { ...TICKETS.transitions, rejected: ["triaged", "in_progress"] },
+    });
+    await vault.upsertConcept({ id: "t", title: "T", body: "b", type: "task", state: "triaged" });
+    const head = vault.taskFeed({ since: "now" }).cursor;
+    vault.transitionTask({ id: "t", to: "in_progress", by: "ops" });
+    vault.transitionTask({ id: "t", to: "needs_merchant", by: "ops" });
+    const rejected = vault.transitionTask({ id: "t", to: "rejected", by: "ops" });
+    expect(rejected.task).toMatchObject({ taskStatus: "done", takenBy: "ops" });
+    expect(rejected.task.takenAt).toBeTruthy();
+    expect(rejected.task.doneAt).toBeTruthy();
+
+    vault.transitionTask({ id: "t", to: "triaged", by: "ops" });
+    const open = vault.listTasks().tasks[0]!;
+    expect(open).toMatchObject({ taskStatus: "open", state: "triaged" });
+    for (const key of ["takenBy", "takenAt", "doneAt"]) expect(open).not.toHaveProperty(key);
+
+    vault.transitionTask({ id: "t", to: "rejected", by: "ops" });
+    const taken = vault.transitionTask({ id: "t", to: "in_progress", by: "lane-y" });
+    expect(taken.task).toMatchObject({ taskStatus: "taken", takenBy: "lane-y" });
+    expect(taken.task.takenAt).toBeTruthy();
+    expect(taken.task).not.toHaveProperty("doneAt");
+
+    const moves = vault.taskFeed({ since: head }).events.filter((e) => e.kind === "transition");
+    expect(moves.map((e) => `${e.from}>${e.to}:${e.by}`)).toEqual([
+      "triaged>in_progress:ops",
+      "in_progress>needs_merchant:ops",
+      "needs_merchant>rejected:ops",
+      "rejected>triaged:ops",
+      "triaged>rejected:ops",
+      "rejected>in_progress:lane-y",
+    ]);
+  });
+
   it("records the authenticated caller as `actor` next to the advisory `by`", async () => {
     const { vault } = await freshVault();
     vault.configureTaskWorkflow(TICKETS);

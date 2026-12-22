@@ -191,6 +191,7 @@ describe("states and transitions", () => {
       taskStatus: "taken",
       takenBy: "merchant-bot",
       takenAt: now,
+      doneAt: null,
     });
     const waiting = checkTransition(wf, "in_progress", "needs_merchant");
     expect(transitionLifecycle(waiting, "taken", "x", now)).toEqual({ taskStatus: "taken" });
@@ -200,6 +201,16 @@ describe("states and transitions", () => {
     });
     expect(transitionLifecycle(checkTransition(wf, "rejected", "triaged"), "done", "x", now)).toEqual({
       taskStatus: "open",
+      takenBy: null,
+      takenAt: null,
+      doneAt: null,
+    });
+    // done → taken: a new claim, no longer done
+    expect(transitionLifecycle(checkTransition(DEFAULT_TASK_WORKFLOW, "done", "taken"), "done", "x", now)).toEqual({
+      taskStatus: "taken",
+      takenBy: "x",
+      takenAt: now,
+      doneAt: null,
     });
   });
 

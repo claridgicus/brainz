@@ -1267,7 +1267,8 @@ export class Vault {
    * Move a task to another workflow state (SPEC.md "Task workflows"): checks
    * the move against the vault's workflow (throws TransitionError with the
    * allowed list), sets the state's bucket as taskStatus (entering taken
-   * records takenBy/takenAt, entering done doneAt) and records a `transition`
+   * records takenBy/takenAt and clears doneAt, entering done records doneAt,
+   * entering open clears all three) and records a `transition`
    * line in the task history with `by`, the time and `note`.
    */
   async transitionTask(args: { id: string; to: string; note?: string; by?: string }): Promise<{
@@ -1320,7 +1321,7 @@ export class Vault {
     });
   }
 
-  /** Write an upsert's fields into frontmatter `data` (undefined keeps, null clears dates/estimate). */
+  /** Write an upsert's fields into frontmatter `data` (undefined keeps, null clears claim/dates/estimate). */
   #applyUpsertFields(data: Record<string, unknown>, input: UpsertInput, id: string, title: string): void {
     // Read before the type is overwritten: a new note, or one retyped to task, creates the task.
     const wasTask = data.type === "task";
@@ -1349,10 +1350,10 @@ export class Vault {
     if (input.refs === null || data.type !== "task") delete data.refs;
     else if (input.refs !== undefined) data.refs = normalizeRefs(input.refs);
     if (data.refs === undefined) delete data.refs;
-    if (input.takenBy !== undefined) data.taken_by = input.takenBy;
-    if (input.takenAt !== undefined) data.taken_at = input.takenAt;
-    if (input.doneAt !== undefined) data.done_at = input.doneAt;
     for (const [key, value] of [
+      ["taken_by", input.takenBy],
+      ["taken_at", input.takenAt],
+      ["done_at", input.doneAt],
       ["start_date", input.startDate],
       ["end_date", input.endDate],
       ["estimate", input.estimate],
