@@ -3,7 +3,7 @@
 	// film's read-only snapshot: main.ts `view=burndown&snapshot=…&scope=…`), so
 	// the film shows the vault's real history rather than a fresh local copy's.
 	import type { BurndownResultWire } from "@brainz/contracts";
-	import BurndownChart from "$lib/components/BurndownChart.svelte";
+	import BurndownChart from "#lib/components/BurndownChart.svelte";
 
 	let { result }: { result: BurndownResultWire } = $props();
 </script>
