@@ -1,6 +1,6 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "c5e15c8ea4872f43e070a7362fa31dff8e818cc9",
+  "mchangelog": "141995e21aef2cad48dff691a9553e2591c99a0e",
   "days": [
     {
       "date": "2026-12-22",
@@ -13,6 +13,12 @@
         }
       ],
       "fixed": [
+        {
+          "text": "Keep one index per branch in git-backed vaults",
+          "pr": 54,
+          "breaking": false,
+          "sha": "141995e21aef2cad48dff691a9553e2591c99a0e"
+        },
         {
           "text": "Require a reserved vault prefix on every service key",
           "pr": 49,
