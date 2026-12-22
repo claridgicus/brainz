@@ -1,6 +1,6 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "5883e83e8db3e470991cad3ffad7d0a36cd05fdb",
+  "mchangelog": "83ffb348444d72b49124b02145429dd3406f7153",
   "days": [
     {
       "date": "2026-12-22",
@@ -19,6 +19,12 @@
         }
       ],
       "fixed": [
+        {
+          "text": "Name the app version on page-change ping answers",
+          "pr": 67,
+          "breaking": false,
+          "sha": "83ffb348444d72b49124b02145429dd3406f7153"
+        },
         {
           "text": "Ask clients to sign in when they connect",
           "pr": 59,
