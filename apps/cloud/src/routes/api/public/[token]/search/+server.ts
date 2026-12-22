@@ -1,9 +1,9 @@
 /** GET /api/public/:token/search?q=&mode=&type=&product=&limit= — anonymous read. */
 import { json } from "@sveltejs/kit";
 import { searchQuerySchema } from "@brainz/contracts";
-import { guarded, parseQuery, requirePlatform } from "$lib/server/api-util";
-import { requirePublicVault } from "$lib/server/public-read";
-import { vaultClient } from "$lib/server/vault-client";
+import { guarded, parseQuery, requirePlatform } from "#lib/server/api-util.ts";
+import { requirePublicVault } from "#lib/server/public-read.ts";
+import { vaultClient } from "#lib/server/vault-client.ts";
 
 export const GET = guarded(async (event) => {
   const vault = await requirePublicVault(event);

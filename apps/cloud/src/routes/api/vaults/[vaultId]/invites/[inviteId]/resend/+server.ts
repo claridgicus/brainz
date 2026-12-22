@@ -4,9 +4,9 @@
  * the email, and returns `{invite, url}` with the fresh one-time URL.
  */
 import { json } from "@sveltejs/kit";
-import { guarded, HttpError } from "$lib/server/api-util";
-import { inviteDepsFrom, resendInvite } from "$lib/server/invites";
-import { requireVaultAccess } from "$lib/server/vault-access";
+import { guarded, HttpError } from "#lib/server/api-util.ts";
+import { inviteDepsFrom, resendInvite } from "#lib/server/invites.ts";
+import { requireVaultAccess } from "#lib/server/vault-access.ts";
 
 export const POST = guarded(async (event) => {
   const { vault } = await requireVaultAccess(event, event.params.vaultId!, {

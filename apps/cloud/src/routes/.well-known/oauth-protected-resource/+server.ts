@@ -4,7 +4,7 @@
  * try first and which the /mcp 401 challenge points at.
  */
 import type { RequestHandler } from "@sveltejs/kit";
-import { issuerFor, oauthJson, oauthPreflight, protectedResourceMetadata } from "$lib/server/oauth";
+import { issuerFor, oauthJson, oauthPreflight, protectedResourceMetadata } from "#lib/server/oauth.ts";
 
 export const GET: RequestHandler = ({ platform, url }) =>
   oauthJson(protectedResourceMetadata(issuerFor(platform?.env.BETTER_AUTH_URL, url.origin)));

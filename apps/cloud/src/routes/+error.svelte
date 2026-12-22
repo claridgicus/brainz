@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { page } from "$app/state";
-	import Wordmark from "$lib/components/Wordmark.svelte";
+	import Wordmark from "#lib/components/Wordmark.svelte";
 </script>
 
 <svelte:head><title>{page.status} — Brainz</title></svelte:head>

@@ -10,7 +10,7 @@
  *   directory vault tools (DIRECTORY_MCP_TOOL_NAMES) so Claude / ChatGPT know
  *   they exist, and the route answers every `tools/call` without a token with
  *   an HTTP 401 OAuth challenge before the SDK runs (callsGatedTool in
- *   $lib/server/oauth). The handlers registered there are a fallback only.
+ *   #lib/server/oauth). The handlers registered there are a fallback only.
  *   Directory policy: OpenAI forbids plugins that "collect, solicit, or
  *   process" API keys, so signup/sign_in are not on /mcp.
  *
@@ -20,7 +20,7 @@
  * "Unclaimed workspace", emailVerified false, expires_at = now + 7 days), a
  * first vault, and a working API key. NO login or claim URL is ever returned
  * (a URL in an agent's tool result sits in orchestrator logs and proves
- * nothing about a human). Persistence requires the claim flow ($lib/server/
+ * nothing about a human). Persistence requires the claim flow (#lib/server/
  * claim): the human approves an EMAILED link. Supplying `email` here merely
  * fires that same claim request; `claimEmailSent: true` is reported regardless
  * of the address's eligibility (no account-existence oracle — and no

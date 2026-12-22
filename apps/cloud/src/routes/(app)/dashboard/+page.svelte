@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { goto } from "$app/navigation";
-	import { createApi, autoSlug, roleOf, ApiError } from "$lib/api";
-	import Mark from "$lib/components/Mark.svelte";
-	import { colorForType, typeColorsFromRegistry } from "$lib/graph-data";
+	import { createApi, autoSlug, roleOf, ApiError } from "#lib/api.ts";
+	import Mark from "#lib/components/Mark.svelte";
+	import { colorForType, typeColorsFromRegistry } from "#lib/graph-data.ts";
 
 	let { data } = $props();
 	const api = createApi(fetch);

@@ -3,15 +3,15 @@
  * PATCH — change a member's role: OWNER only.
  * DELETE — remove a member: OWNER only, EXCEPT self-leave (any member may
  * DELETE their own userId). Both refuse to strip the LAST owner (409) —
- * a vault must always have at least one owner ($lib/server/members).
+ * a vault must always have at least one owner (#lib/server/members).
  */
 import { json } from "@sveltejs/kit";
 import { memberUpdateRequestSchema } from "@brainz/contracts";
-import { guarded, HttpError, parseBody, requirePlatform } from "$lib/server/api-util";
-import { createDb } from "$lib/server/db";
-import { changeMemberRole, membersDbFrom, removeMember } from "$lib/server/members";
-import { deleteUserVaultPrefs, type PrefsDb } from "$lib/server/prefs";
-import { requireUser, requireVaultAccess } from "$lib/server/vault-access";
+import { guarded, HttpError, parseBody, requirePlatform } from "#lib/server/api-util.ts";
+import { createDb } from "#lib/server/db.ts";
+import { changeMemberRole, membersDbFrom, removeMember } from "#lib/server/members.ts";
+import { deleteUserVaultPrefs, type PrefsDb } from "#lib/server/prefs.ts";
+import { requireUser, requireVaultAccess } from "#lib/server/vault-access.ts";
 
 export const PATCH = guarded(async (event) => {
   const { vault } = await requireVaultAccess(event, event.params.vaultId!, {

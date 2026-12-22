@@ -6,10 +6,10 @@
 import { json } from "@sveltejs/kit";
 import { apiKeyCreateRequestSchema } from "@brainz/contracts";
 import { eq } from "drizzle-orm";
-import { generateApiKey, hashApiKey, keyPrefixOf } from "$lib/server/api-keys";
-import { guarded, parseBody, requirePlatform } from "$lib/server/api-util";
-import { createDb, schema } from "$lib/server/db";
-import { requireVaultAccess } from "$lib/server/vault-access";
+import { generateApiKey, hashApiKey, keyPrefixOf } from "#lib/server/api-keys.ts";
+import { guarded, parseBody, requirePlatform } from "#lib/server/api-util.ts";
+import { createDb, schema } from "#lib/server/db.ts";
+import { requireVaultAccess } from "#lib/server/vault-access.ts";
 
 function toWire(k: typeof schema.apiKey.$inferSelect) {
   return {

@@ -1,5 +1,5 @@
 import type { ConceptTypeEntry } from "@brainz/contracts";
-import { createApi } from "$lib/api";
+import { createApi } from "#lib/api.ts";
 import type { PageServerLoad } from "./$types";
 
 /** What a dashboard vault card shows beyond the vault itself. */

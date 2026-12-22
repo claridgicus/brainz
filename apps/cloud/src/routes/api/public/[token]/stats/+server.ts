@@ -1,8 +1,8 @@
 /** GET /api/public/:token/stats — anonymous, read-only (public vaults). */
 import { json } from "@sveltejs/kit";
-import { guarded, requirePlatform } from "$lib/server/api-util";
-import { requirePublicVault } from "$lib/server/public-read";
-import { vaultClient } from "$lib/server/vault-client";
+import { guarded, requirePlatform } from "#lib/server/api-util.ts";
+import { requirePublicVault } from "#lib/server/public-read.ts";
+import { vaultClient } from "#lib/server/vault-client.ts";
 
 export const GET = guarded(async (event) => {
   const vault = await requirePublicVault(event);

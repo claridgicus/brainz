@@ -5,9 +5,9 @@
  */
 import { json } from "@sveltejs/kit";
 import { burndownQuerySchema } from "@brainz/contracts";
-import { guarded, parseQuery, requirePlatform } from "$lib/server/api-util";
-import { requireVaultAccess } from "$lib/server/vault-access";
-import { vaultClient } from "$lib/server/vault-client";
+import { guarded, parseQuery, requirePlatform } from "#lib/server/api-util.ts";
+import { requireVaultAccess } from "#lib/server/vault-access.ts";
+import { vaultClient } from "#lib/server/vault-client.ts";
 
 export const GET = guarded(async (event) => {
   const { vault } = await requireVaultAccess(event, event.params.vaultId!);

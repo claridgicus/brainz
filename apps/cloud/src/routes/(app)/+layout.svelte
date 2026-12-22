@@ -1,19 +1,19 @@
 <script lang="ts">
 	import { onMount } from "svelte";
-	import { browser } from "$app/environment";
+	import { browser } from "$app/env";
 	import { page } from "$app/state";
-	import { createApi } from "$lib/api";
-	import { authClient } from "$lib/auth-client";
-	import { VAULT_TABS, vaultTabOf } from "$lib/nav";
-	import { PrefsStore, safeLocalStorage, setPrefsContext } from "$lib/prefs";
-	import ThemeToggle from "$lib/components/ThemeToggle.svelte";
-	import Wordmark from "$lib/components/Wordmark.svelte";
+	import { createApi } from "#lib/api.ts";
+	import { authClient } from "#lib/auth-client.ts";
+	import { VAULT_TABS, vaultTabOf } from "#lib/nav.ts";
+	import { PrefsStore, safeLocalStorage, setPrefsContext } from "#lib/prefs.ts";
+	import ThemeToggle from "#lib/components/ThemeToggle.svelte";
+	import Wordmark from "#lib/components/Wordmark.svelte";
 
 	let { data, children } = $props();
 	let signingOut = $state(false);
 
 	// The account's view preferences (theme, graph filters, board grouping, …),
-	// shared with every page below through context. See $lib/prefs.
+	// shared with every page below through context. See #lib/prefs.
 	const api = createApi(fetch);
 	// svelte-ignore state_referenced_locally
 	const prefs = setPrefsContext(

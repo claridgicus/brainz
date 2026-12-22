@@ -1,10 +1,10 @@
 <script lang="ts">
 	import "../app.css";
-	import Nav from "$lib/components/Nav.svelte";
-	import Footer from "$lib/components/Footer.svelte";
+	import Nav from "#lib/components/Nav.svelte";
+	import Footer from "#lib/components/Footer.svelte";
 	import { afterNavigate } from "$app/navigation";
 	import { page } from "$app/state";
-	import { pingPageView } from "$lib/page-view-ping";
+	import { pingPageView } from "#lib/page-view-ping.ts";
 
 	let { children } = $props();
 

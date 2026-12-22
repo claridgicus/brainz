@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount, untrack } from "svelte";
-	import AuthCard from "$lib/components/AuthCard.svelte";
+	import AuthCard from "#lib/components/AuthCard.svelte";
 
 	/**
 	 * OAuth consent (Wave OA). Contract with +page.server.ts:

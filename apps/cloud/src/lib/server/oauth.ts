@@ -416,7 +416,7 @@ export async function purgeUnusedClients(db: OAuthDb, now: Date): Promise<void> 
 }
 
 /**
- * The daily OAuth purge (Worker cron, see $lib/server/scheduled). In order:
+ * The daily OAuth purge (Worker cron, see #lib/server/scheduled). In order:
  * codes a day past expiry; expired tokens and every token of a revoked grant;
  * grants revoked over REVOKED_GRANT_RETENTION_MS ago and live grants with no
  * token left; then purgeUnusedClients, which now sees those grants gone.
@@ -1590,7 +1590,7 @@ export function memberRemovalStatements<S>(
 /**
  * The statements that add a vault the user just created over MCP
  * (`create_vault`) to the grant of the connection that created it, for the
- * SAME D1 batch as the vault insert ($lib/server/vaults createVault `also`).
+ * SAME D1 batch as the vault insert (#lib/server/vaults createVault `also`).
  * Each is guarded on the new vault existing, so a create refused by the
  * limits changes no grant.
  * - "single" becomes "selected", and its current vault gets an explicit join
@@ -1642,7 +1642,7 @@ const FORM_TYPES = ["application/x-www-form-urlencoded", "multipart/form-data", 
 
 /**
  * SvelteKit's built-in cross-site form-POST check, re-applied in hooks because
- * svelte.config.js trusts all origins (the built-in check runs before hooks and
+ * vite.config.ts trusts all origins (the built-in check runs before hooks and
  * cannot exempt a path). Identical rule, minus CSRF_EXEMPT_PATHS.
  */
 export function isCrossSiteFormPost(request: Request, url: URL): boolean {

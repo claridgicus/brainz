@@ -1,6 +1,6 @@
 <script lang="ts">
-	import Seo from "$lib/components/Seo.svelte";
-	import { AGENT_MCP_URL, APP_URL, MCP_URL, SIGNUP_URL, SITE_URL, SKILL_URL } from "$lib/links";
+	import Seo from "#lib/components/Seo.svelte";
+	import { AGENT_MCP_URL, APP_URL, MCP_URL, SIGNUP_URL, SITE_URL, SKILL_URL } from "#lib/links.ts";
 
 	const title = "Docs — Get started with Brainz";
 	const description =

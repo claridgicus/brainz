@@ -1,9 +1,9 @@
 <script lang="ts">
 	// The Gource scene over a synthetic vault and history (bench + e2e + perf).
 	import type { GraphPayload } from "@brainz/contracts";
-	import GourceScene from "$lib/components/GourceScene.svelte";
-	import { taskFeedSource } from "$lib/gource/history";
-	import { DEFAULT_SHARE, type GourceShare } from "$lib/gource/share";
+	import GourceScene from "#lib/components/GourceScene.svelte";
+	import { taskFeedSource } from "#lib/gource/history.ts";
+	import { DEFAULT_SHARE, type GourceShare } from "#lib/gource/share.ts";
 	import type { SyntheticFeedEvent } from "./synthetic";
 
 	let { graph, events, initial = DEFAULT_SHARE, iconUrl = null }: { graph: GraphPayload; events: SyntheticFeedEvent[]; initial?: GourceShare; iconUrl?: string | null } = $props();

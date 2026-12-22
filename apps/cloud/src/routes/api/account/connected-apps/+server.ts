@@ -5,9 +5,9 @@
  */
 import { json } from "@sveltejs/kit";
 import type { ConnectedAppsResponse } from "@brainz/contracts";
-import { guarded, requirePlatform } from "$lib/server/api-util";
-import { listConnectedApps } from "$lib/server/oauth";
-import { requireUser } from "$lib/server/vault-access";
+import { guarded, requirePlatform } from "#lib/server/api-util.ts";
+import { listConnectedApps } from "#lib/server/oauth.ts";
+import { requireUser } from "#lib/server/vault-access.ts";
 
 export const GET = guarded(async (event) => {
   const user = requireUser(event);

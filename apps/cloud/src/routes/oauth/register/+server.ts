@@ -7,8 +7,8 @@
  * alongside each registration.
  */
 import type { RequestHandler } from "@sveltejs/kit";
-import { requirePlatform } from "$lib/server/api-util";
-import { isProductionEnv } from "$lib/server/auth";
+import { requirePlatform } from "#lib/server/api-util.ts";
+import { isProductionEnv } from "#lib/server/auth.ts";
 import {
   OAuthError,
   oauthJson,
@@ -16,8 +16,8 @@ import {
   purgeUnusedClients,
   registerClient,
   registrationThrottled,
-} from "$lib/server/oauth";
-import { resolveRateLimitIp } from "$lib/server/rate-limit";
+} from "#lib/server/oauth.ts";
+import { resolveRateLimitIp } from "#lib/server/rate-limit.ts";
 
 export const POST: RequestHandler = async (event) => {
   const platform = requirePlatform(event);

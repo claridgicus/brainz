@@ -7,7 +7,7 @@
  */
 import { CONCEPT_TYPES } from "@brainz/contracts";
 import { describe, expect, it } from "vitest";
-import { listQuerySchema } from "$lib/server/concept-list-query";
+import { listQuerySchema } from "#lib/server/concept-list-query.ts";
 
 describe("concepts list query filter", () => {
   it("accepts the original 6 ontology types", () => {

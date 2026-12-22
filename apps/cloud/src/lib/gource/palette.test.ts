@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { TYPE_COLORS } from "$lib/graph-data";
+import { TYPE_COLORS } from "#lib/graph-data.ts";
 import { DARK, DARK_NODE, gourcePalette, sceneColor, withAlpha } from "./palette";
 
 /** The `:root[data-theme="dark"]` block of app.css, as token → value. */

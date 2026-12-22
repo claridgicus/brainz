@@ -5,17 +5,17 @@
 	// delete, NO settings/board/members/keys, NO write affordances. Data comes
 	// from the /api/public/<token>/* endpoints (no session, no bearer).
 	import type { ApiConcept, GraphNode, GraphPayload } from "@brainz/contracts";
-	import { ApiError, createPublicApi, type VaultStats } from "$lib/api";
-	import { ALL_TYPES, colorForType, typeColorsFromRegistry } from "$lib/graph-data";
+	import { ApiError, createPublicApi, type VaultStats } from "#lib/api.ts";
+	import { ALL_TYPES, colorForType, typeColorsFromRegistry } from "#lib/graph-data.ts";
 	import {
 		defaultVisibleTypes,
 		type FilterMode,
-	} from "$lib/graph-view";
-	import ConceptPanel from "$lib/components/ConceptPanel.svelte";
-	import Graph from "$lib/components/Graph.svelte";
-	import Mark from "$lib/components/Mark.svelte";
-	import SearchBox from "$lib/components/SearchBox.svelte";
-	import Wordmark from "$lib/components/Wordmark.svelte";
+	} from "#lib/graph-view.ts";
+	import ConceptPanel from "#lib/components/ConceptPanel.svelte";
+	import Graph from "#lib/components/Graph.svelte";
+	import Mark from "#lib/components/Mark.svelte";
+	import SearchBox from "#lib/components/SearchBox.svelte";
+	import Wordmark from "#lib/components/Wordmark.svelte";
 
 	let { data } = $props();
 	// `data.token` is fixed for a page instance (the route param); the graph

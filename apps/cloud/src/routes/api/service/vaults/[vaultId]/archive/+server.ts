@@ -7,8 +7,8 @@
  */
 import { json } from "@sveltejs/kit";
 import { eq } from "drizzle-orm";
-import { schema } from "$lib/server/db";
-import { requireServiceVault, serviceRoute, serviceVaultToWire } from "$lib/server/service-keys";
+import { schema } from "#lib/server/db.ts";
+import { requireServiceVault, serviceRoute, serviceVaultToWire } from "#lib/server/service-keys.ts";
 
 function setArchived(archived: boolean) {
   return serviceRoute(archived ? "vaults.archive" : "vaults.unarchive", "vaults:create", async (call, event) => {

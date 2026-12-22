@@ -38,7 +38,7 @@ writeFileSync(
  * (documented at https://developers.openai.com/api/docs/guides/ip-addresses).
  * Snapshot creationTime: ${doc.creationTime}. The ranges change over time;
  * re-run the script to refresh. Used only to exempt ChatGPT's dynamic client
- * registrations from the per-bucket DCR limit (see $lib/server/oauth).
+ * registrations from the per-bucket DCR limit (see #lib/server/oauth).
  */
 export const OPENAI_EGRESS_CREATION_TIME = ${JSON.stringify(doc.creationTime)};
 

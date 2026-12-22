@@ -15,15 +15,15 @@
 import { json } from "@sveltejs/kit";
 import { serviceVaultCreateRequestSchema } from "@brainz/contracts";
 import { slugify } from "@brainz/engine";
-import { HttpError, parseBody, requirePlatform } from "$lib/server/api-util";
+import { HttpError, parseBody, requirePlatform } from "#lib/server/api-util.ts";
 import {
   listServiceVaults,
   serviceRoute,
   serviceVaultLimitsFromEnv,
   serviceVaultToWire,
   slugMatchesPrefix,
-} from "$lib/server/service-keys";
-import { createVault } from "$lib/server/vaults";
+} from "#lib/server/service-keys.ts";
+import { createVault } from "#lib/server/vaults.ts";
 
 export const GET = serviceRoute("vaults.list", "vaults:read-meta", async (call) =>
   json({ vaults: (await listServiceVaults(call)).map(serviceVaultToWire) }),

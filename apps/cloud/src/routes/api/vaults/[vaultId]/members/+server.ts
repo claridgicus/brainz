@@ -5,10 +5,10 @@
  * via invite accept (POST /api/invites/:token/accept).
  */
 import { json } from "@sveltejs/kit";
-import { guarded, requirePlatform } from "$lib/server/api-util";
-import { createDb } from "$lib/server/db";
-import { membersDbFrom } from "$lib/server/members";
-import { requireVaultAccess } from "$lib/server/vault-access";
+import { guarded, requirePlatform } from "#lib/server/api-util.ts";
+import { createDb } from "#lib/server/db.ts";
+import { membersDbFrom } from "#lib/server/members.ts";
+import { requireVaultAccess } from "#lib/server/vault-access.ts";
 
 export const GET = guarded(async (event) => {
   const { vault } = await requireVaultAccess(event, event.params.vaultId!, { sessionOnly: true });

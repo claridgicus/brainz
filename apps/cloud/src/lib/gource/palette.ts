@@ -5,7 +5,7 @@
 // `:root[data-theme="dark"]` block of src/app.css.
 
 import type { ConceptTypeEntry } from "@brainz/contracts";
-import { TYPE_COLORS } from "$lib/graph-data";
+import { TYPE_COLORS } from "#lib/graph-data.ts";
 
 /** `--node-<type>` in the dark theme. */
 export const DARK_NODE: Readonly<Record<string, string>> = {

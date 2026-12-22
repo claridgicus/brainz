@@ -14,17 +14,17 @@
 import { json } from "@sveltejs/kit";
 import { serviceKeyCreateRequestSchema } from "@brainz/contracts";
 import { and, count, desc, eq, isNull } from "drizzle-orm";
-import { hashApiKey } from "$lib/server/api-keys";
-import { guarded, HttpError, parseBody, requirePlatform } from "$lib/server/api-util";
-import { createDb, schema } from "$lib/server/db";
+import { hashApiKey } from "#lib/server/api-keys.ts";
+import { guarded, HttpError, parseBody, requirePlatform } from "#lib/server/api-util.ts";
+import { createDb, schema } from "#lib/server/db.ts";
 import {
   generateServiceKey,
   MAX_SERVICE_KEYS_PER_USER,
   prefixesOverlap,
   serviceKeyPrefixOf,
   serviceKeyToWire,
-} from "$lib/server/service-keys";
-import { requireUser } from "$lib/server/vault-access";
+} from "#lib/server/service-keys.ts";
+import { requireUser } from "#lib/server/vault-access.ts";
 
 export const GET = guarded(async (event) => {
   const user = requireUser(event);

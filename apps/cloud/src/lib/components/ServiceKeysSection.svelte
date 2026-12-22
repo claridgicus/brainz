@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { SERVICE_KEY_SCOPES, type ServiceKey, type ServiceKeyEvent, type ServiceKeyScope } from "@brainz/contracts";
-	import { ApiError, createApi } from "$lib/api";
-	import CopyButton from "$lib/components/CopyButton.svelte";
-	import Modal from "$lib/components/Modal.svelte";
+	import { ApiError, createApi } from "#lib/api.ts";
+	import CopyButton from "#lib/components/CopyButton.svelte";
+	import Modal from "#lib/components/Modal.svelte";
 
 	/** The account's service keys from the page load; null = the load failed. */
 	let { initialKeys }: { initialKeys: ServiceKey[] | null } = $props();

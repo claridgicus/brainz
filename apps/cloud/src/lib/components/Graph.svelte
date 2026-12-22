@@ -27,11 +27,11 @@
 		type SimulationNodeDatum,
 	} from "d3-force";
 	import type { ConceptTypeEntry, Edge, GraphNode, GraphPayload } from "@brainz/contracts";
-	import { packInputs, transferables, unpackResult } from "$lib/bundle-wire";
-	import { EdgeLayer, type EdgeStroke, type SlotItem } from "$lib/edge-gl";
-	import { VGroup, VPath } from "$lib/virtual-edge";
-	import { memberLayout, type MemberLayoutInput, type MemberLayoutJob, type MemberLayoutReply, type StructureJob, type StructureReply, type BundleJob, type BundleReply } from "$lib/member-layout";
-	import { usePrefs } from "$lib/prefs";
+	import { packInputs, transferables, unpackResult } from "#lib/bundle-wire.ts";
+	import { EdgeLayer, type EdgeStroke, type SlotItem } from "#lib/edge-gl.ts";
+	import { VGroup, VPath } from "#lib/virtual-edge.ts";
+	import { memberLayout, type MemberLayoutInput, type MemberLayoutJob, type MemberLayoutReply, type StructureJob, type StructureReply, type BundleJob, type BundleReply } from "#lib/member-layout.ts";
+	import { usePrefs } from "#lib/prefs.ts";
 	import { untrack } from "svelte";
 	import {
 		ALL_TYPES,
@@ -42,7 +42,7 @@
 		filterGraph,
 		neighborhood,
 		typeColorsFromRegistry,
-	} from "$lib/graph-data";
+	} from "#lib/graph-data.ts";
 	import {
 		anchorStorageKey,
 		applyAnchors,
@@ -60,7 +60,7 @@
 		type AnchorMap,
 		type FilterMode,
 		type TypeRegistryView,
-	} from "$lib/graph-view";
+	} from "#lib/graph-view.ts";
 	import {
 		DEFAULT_NODE_BUDGET,
 		FLAT_MAX_NODES,
@@ -84,8 +84,8 @@
 		type ClusterGeom,
 		type ClusterIndex,
 		type ExpandPolicy,
-	} from "$lib/graph-lod";
-	import { buildBackbone, bundleEdges, straightPath, type Backbone, type BundleEnd, type BundleInput, type BundleResult } from "$lib/graph-bundle";
+	} from "#lib/graph-lod.ts";
+	import { buildBackbone, bundleEdges, straightPath, type Backbone, type BundleEnd, type BundleInput, type BundleResult } from "#lib/graph-bundle.ts";
 	import {
 		crossControl,
 		curvePath,
@@ -107,7 +107,7 @@
 		VAULT_ID,
 		type LayoutKind,
 		type RadialLayout,
-	} from "$lib/graph-radial";
+	} from "#lib/graph-radial.ts";
 
 	interface SimNode extends SimulationNodeDatum {
 		id: string;
@@ -576,7 +576,7 @@
 
 	// ------------------------------------------------------------ drag anchors
 	// User-dropped nodes are pinned (fx/fy kept) and their position persisted per
-	// vault as an account view preference (see $lib/prefs), restored on mount so
+	// vault as an account view preference (see #lib/prefs), restored on mount so
 	// the layout survives reloads. A map too big for a preference stays in this
 	// browser's localStorage instead. Cluster discs anchor under their `@c:` unit
 	// id (never a concept slug).

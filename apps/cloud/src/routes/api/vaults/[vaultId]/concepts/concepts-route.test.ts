@@ -12,7 +12,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 /** Rows the mocked `db.select()...` chain resolves to: the caller's membership. */
 let vaultRows: unknown[] = [];
 
-vi.mock("$lib/server/db", () => {
+vi.mock("#lib/server/db.ts", () => {
   const chain: Record<string, unknown> = {};
   for (const m of ["select", "from", "where", "limit", "innerJoin", "update", "set"]) chain[m] = () => chain;
   (chain as { then: unknown }).then = (resolve: (rows: unknown[]) => unknown) => resolve(vaultRows);
@@ -26,8 +26,8 @@ const upserts: unknown[] = [];
 /** The options each upsert carried (the authenticated caller). */
 const upsertOpts: unknown[] = [];
 
-vi.mock("$lib/server/vault-client", async () => {
-  const actual = await vi.importActual<typeof import("$lib/server/vault-client")>("$lib/server/vault-client");
+vi.mock("#lib/server/vault-client.ts", async () => {
+  const actual = await vi.importActual<typeof import("#lib/server/vault-client.ts")>("#lib/server/vault-client.ts");
   return {
     ...actual,
     vaultClient: () => ({
@@ -54,7 +54,7 @@ vi.mock("$lib/server/vault-client", async () => {
 
 const { POST } = await import("./+server");
 const { PUT } = await import("./[id]/+server");
-const { CLOUD_BASE_COMMIT_UNSUPPORTED } = await import("$lib/server/mcp");
+const { CLOUD_BASE_COMMIT_UNSUPPORTED } = await import("#lib/server/mcp.ts");
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 

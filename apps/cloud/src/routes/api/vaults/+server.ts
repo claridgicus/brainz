@@ -2,15 +2,15 @@
  * GET/POST /api/vaults (session only).
  * GET lists vaults by MEMBERSHIP (Wave M) with the caller's role + a cheap
  * memberCount; POST creates a vault AND its creator's `owner` member row
- * ($lib/server/vaults, shared with the OAuth consent page's "+ New vault").
+ * (#lib/server/vaults, shared with the OAuth consent page's "+ New vault").
  */
 import { json } from "@sveltejs/kit";
 import { vaultCreateRequestSchema, type VaultRole } from "@brainz/contracts";
 import { count, eq, inArray } from "drizzle-orm";
-import { guarded, parseBody, requirePlatform } from "$lib/server/api-util";
-import { createDb, schema } from "$lib/server/db";
-import { requireUser } from "$lib/server/vault-access";
-import { createVault, vaultLimitsFromEnv } from "$lib/server/vaults";
+import { guarded, parseBody, requirePlatform } from "#lib/server/api-util.ts";
+import { createDb, schema } from "#lib/server/db.ts";
+import { requireUser } from "#lib/server/vault-access.ts";
+import { createVault, vaultLimitsFromEnv } from "#lib/server/vaults.ts";
 
 function toWire(
   v: typeof schema.vault.$inferSelect,

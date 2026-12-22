@@ -1,4 +1,4 @@
-import { ApiError, createApi } from "$lib/api";
+import { ApiError, createApi } from "#lib/api.ts";
 import type { PageServerLoad } from "./$types";
 
 /**

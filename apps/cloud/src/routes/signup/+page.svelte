@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { page } from "$app/state";
-	import { authClient } from "$lib/auth-client";
-	import { authCallbackURL } from "$lib/nav";
-	import AuthCard from "$lib/components/AuthCard.svelte";
+	import { authClient } from "#lib/auth-client.ts";
+	import { authCallbackURL } from "#lib/nav.ts";
+	import AuthCard from "#lib/components/AuthCard.svelte";
 
 	let { data } = $props();
 	let email = $state("");

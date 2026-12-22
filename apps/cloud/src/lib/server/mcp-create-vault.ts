@@ -1,7 +1,7 @@
 /**
  * The MCP `create_vault` tool (SPEC-CLOUD.md "Multi-vault grants" → "Creating
  * a vault over MCP"). Both variants create through the shared createVault
- * path ($lib/server/vaults), so the per-account cap and hourly limit apply,
+ * path (#lib/server/vaults), so the per-account cap and hourly limit apply,
  * and both add their extra rows in the SAME D1 batch as the vault:
  *
  * - OAuth (`/mcp`, OAUTH_MCP_TOOLS): the vault is owned by the signed-in user

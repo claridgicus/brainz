@@ -5,10 +5,10 @@
  * Unauthenticated callers get the public `signup` / `sign_in` tools (agent
  * self-signup, Wave G); `bz_` keys and public-vault tokens work exactly as on
  * `/mcp`. OAuth access tokens are for `/mcp` only. See
- * $lib/server/mcp-endpoint.
+ * #lib/server/mcp-endpoint.
  */
 import type { RequestHandler } from "@sveltejs/kit";
-import { handleMcpRequest } from "$lib/server/mcp-endpoint";
+import { handleMcpRequest } from "#lib/server/mcp-endpoint.ts";
 
 const handleMcp: RequestHandler = (event) => handleMcpRequest(event, "agent");
 

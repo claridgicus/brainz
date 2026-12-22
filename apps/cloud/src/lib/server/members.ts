@@ -3,7 +3,7 @@
  * the LAST-OWNER invariant enforced in one place: a vault must always have at
  * least one owner, so the last owner can never be demoted, removed, or leave.
  *
- * Ports-and-fakes like $lib/server/claim: the decision logic runs against the
+ * Ports-and-fakes like #lib/server/claim: the decision logic runs against the
  * small `MembersDb` port so it is unit-testable without a Workers/D1 runtime;
  * `membersDbFrom` wires it to drizzle/D1.
  *

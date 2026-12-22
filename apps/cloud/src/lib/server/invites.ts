@@ -20,7 +20,7 @@
  *
  * Everything runs against the small `InviteDb` port so the flows are
  * unit-testable without a Workers/D1 runtime; `inviteDbFrom` wires it to
- * drizzle/D1 (ports-and-fakes, same style as $lib/server/claim).
+ * drizzle/D1 (ports-and-fakes, same style as #lib/server/claim).
  */
 import type { RequestEvent } from "@sveltejs/kit";
 import type { VaultInvite, VaultRole } from "@brainz/contracts";

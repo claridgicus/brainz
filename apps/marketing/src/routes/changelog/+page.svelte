@@ -1,7 +1,7 @@
 <script lang="ts">
-	import Seo from "$lib/components/Seo.svelte";
-	import { changelogDays, formatDate, textParts } from "$lib/changelog";
-	import { GITHUB_URL } from "$lib/links";
+	import Seo from "#lib/components/Seo.svelte";
+	import { changelogDays, formatDate, textParts } from "#lib/changelog.ts";
+	import { GITHUB_URL } from "#lib/links.ts";
 
 	const title = "Changelog — Brainz";
 	const description =

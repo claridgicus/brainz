@@ -2,7 +2,7 @@
 // The workerd-only `cloudflare:email` module is declared in
 // src/cloudflare-email.d.ts (a script-scope ambient file so the module
 // declaration is global).
-import type { createAuth } from "$lib/server/auth";
+import type { createAuth } from "#lib/server/auth.ts";
 
 /** Cloudflare bindings + secrets available on `event.platform.env`. */
 export interface CloudEnv {
@@ -21,7 +21,7 @@ export interface CloudEnv {
   CF_VERSION_METADATA?: { id: string; tag?: string; timestamp?: string };
   /**
    * Workers Analytics Engine dataset for first-party page-view counts
-   * (wrangler.jsonc `analytics_engine_datasets`; see $lib/server/page-views).
+   * (wrangler.jsonc `analytics_engine_datasets`; see #lib/server/page-views).
    * Absent in local dev/tests: nothing is counted.
    */
   PAGE_VIEWS?: import("@cloudflare/workers-types").AnalyticsEngineDataset;
@@ -43,11 +43,11 @@ export interface CloudEnv {
   BYOK_ENCRYPTION_KEY?: string;
   /** OAuth refresh-reuse grace window in seconds (default 60; the E2E shortens it). */
   OAUTH_REFRESH_GRACE_SECONDS?: string;
-  /** Most vaults one account may own (default 20; see $lib/server/vaults). */
+  /** Most vaults one account may own (default 20; see #lib/server/vaults). */
   MAX_VAULTS_PER_USER?: string;
   /** Most vaults one account may create per rolling hour (default 10). */
   VAULT_CREATE_RATE_LIMIT?: string;
-  /** Most SERVICE vaults one account may own, counted apart from personal vaults (default 500; $lib/server/service-keys). */
+  /** Most SERVICE vaults one account may own, counted apart from personal vaults (default 500; #lib/server/service-keys). */
   SERVICE_MAX_VAULTS_PER_USER?: string;
   /** Most service vaults one account may create per rolling hour (default 60). */
   SERVICE_VAULT_CREATE_RATE_LIMIT?: string;
@@ -79,7 +79,6 @@ declare global {
     interface Platform {
       env: CloudEnv;
       context: { waitUntil(promise: Promise<unknown>): void };
-      caches: unknown;
       cf?: unknown;
     }
     // interface Error {}

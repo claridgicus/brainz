@@ -4,7 +4,7 @@
  * provisioning").
  */
 import { json } from "@sveltejs/kit";
-import { serviceRoute } from "$lib/server/service-keys";
+import { serviceRoute } from "#lib/server/service-keys.ts";
 
 export const GET = serviceRoute("self", null, async (call) =>
   json({

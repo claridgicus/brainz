@@ -23,7 +23,7 @@ BYOK_ENCRYPTION_KEY=dev-insecure-byok-key-change-me
 # DREAMING_AI_DISABLED=workers-ai
 # MAX_VAULTS_PER_USER=20
 # VAULT_CREATE_RATE_LIMIT=10
-# Service provisioning caps (defaults in $lib/server/service-keys):
+# Service provisioning caps (defaults in #lib/server/service-keys):
 # SERVICE_MAX_VAULTS_PER_USER=500
 # SERVICE_VAULT_CREATE_RATE_LIMIT=60
 # SERVICE_KEY_RATE_LIMIT=600

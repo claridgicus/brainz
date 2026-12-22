@@ -15,16 +15,16 @@
  * - action `decline` → { declined: true } (idempotent; deletes the pending
  *   claim — the workspace then simply expires on schedule).
  *
- * Approval is atomic + single-use (see $lib/server/claim.approveClaim): it
+ * Approval is atomic + single-use (see #lib/server/claim.approveClaim): it
  * binds the email, flips emailVerified, clears the owner's expiry, fixes the
  * placeholder name, stamps approved_at, and deletes other pending claims.
  */
 import { fail, redirect } from "@sveltejs/kit";
 import type { Actions, PageServerLoad } from "./$types";
-import { requirePlatform } from "$lib/server/api-util";
-import { approveClaim, claimDbFrom, declineClaim, validateClaimToken } from "$lib/server/claim";
-import { createDb } from "$lib/server/db";
-import { magicLinkMinter } from "$lib/server/magic-link";
+import { requirePlatform } from "#lib/server/api-util.ts";
+import { approveClaim, claimDbFrom, declineClaim, validateClaimToken } from "#lib/server/claim.ts";
+import { createDb } from "#lib/server/db.ts";
+import { magicLinkMinter } from "#lib/server/magic-link.ts";
 
 export const load: PageServerLoad = async (event) => {
   const platform = requirePlatform(event);
@@ -54,7 +54,8 @@ export const actions: Actions = {
     // redirect Location.
     const mint = magicLinkMinter(platform.env, event.url.origin);
     const verifyUrl = await mint(result.email);
-    redirect(303, verifyUrl);
+    // Absolute (BETTER_AUTH_URL), which SvelteKit counts as external.
+    redirect(303, verifyUrl, { external: true });
   },
   decline: async (event) => {
     const platform = requirePlatform(event);

@@ -5,9 +5,9 @@
  */
 import { json } from "@sveltejs/kit";
 import { prefPutRequestSchema, type PrefResponse } from "@brainz/contracts";
-import { guarded, parseBody, requirePlatform } from "$lib/server/api-util";
-import { countPrefWrite, deletePref, putPref, type PrefsDb } from "$lib/server/prefs";
-import { requireUser } from "$lib/server/vault-access";
+import { guarded, parseBody, requirePlatform } from "#lib/server/api-util.ts";
+import { countPrefWrite, deletePref, putPref, type PrefsDb } from "#lib/server/prefs.ts";
+import { requireUser } from "#lib/server/vault-access.ts";
 
 export const PUT = guarded(async (event) => {
   const user = requireUser(event);

@@ -1,9 +1,9 @@
-import { createApi } from "$lib/api";
+import { createApi } from "#lib/api.ts";
 import type { PageServerLoad } from "./$types";
 
 /**
  * First paint gets the board's two payloads, the task pile and the concept
- * graph; the tree is derived from them client-side ($lib/feature-tree) and
+ * graph; the tree is derived from them client-side (#lib/feature-tree) and
  * kept live by polling, like the board.
  */
 export const load: PageServerLoad = async ({ fetch, parent }) => {

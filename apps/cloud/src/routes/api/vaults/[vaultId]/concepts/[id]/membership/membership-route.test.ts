@@ -10,7 +10,7 @@ import { describe, expect, it, vi } from "vitest";
 let vaultRows: unknown[] = [];
 let lastArgs: Record<string, unknown> | null = null;
 
-vi.mock("$lib/server/db", () => {
+vi.mock("#lib/server/db.ts", () => {
   const chain: Record<string, unknown> = {};
   for (const m of ["select", "from", "where", "limit", "innerJoin", "update", "set"]) chain[m] = () => chain;
   (chain as { then: unknown }).then = (resolve: (rows: unknown[]) => unknown) => resolve(vaultRows);
@@ -20,8 +20,8 @@ vi.mock("$lib/server/db", () => {
   };
 });
 
-vi.mock("$lib/server/vault-client", async () => {
-  const actual = await vi.importActual<typeof import("$lib/server/vault-client")>("$lib/server/vault-client");
+vi.mock("#lib/server/vault-client.ts", async () => {
+  const actual = await vi.importActual<typeof import("#lib/server/vault-client.ts")>("#lib/server/vault-client.ts");
   return {
     ...actual,
     vaultClient: () => ({

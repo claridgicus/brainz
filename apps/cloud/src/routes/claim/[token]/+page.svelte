@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { enhance } from "$app/forms";
-	import AuthCard from "$lib/components/AuthCard.svelte";
+	import AuthCard from "#lib/components/AuthCard.svelte";
 
 	/**
 	 * Claim approval page (Wave G). A human lands here from the claim email —

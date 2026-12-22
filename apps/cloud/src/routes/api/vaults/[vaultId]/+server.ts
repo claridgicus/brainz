@@ -12,14 +12,14 @@ import { json } from "@sveltejs/kit";
 import { vaultUpdateRequestSchema } from "@brainz/contracts";
 import { slugify } from "@brainz/engine";
 import { and, count, eq, ne } from "drizzle-orm";
-import { guarded, HttpError, parseBody, requirePlatform } from "$lib/server/api-util";
-import { createDb, schema } from "$lib/server/db";
-import { prepareGrantsForVaultDelete } from "$lib/server/oauth";
-import { deleteVaultPrefs, type PrefsDb } from "$lib/server/prefs";
-import { requireVaultAccess } from "$lib/server/vault-access";
-import { reservedSlugError, SLUG_IN_ACTIVE_SERVICE_PREFIX } from "$lib/server/vaults";
-import { normalizeWebsite } from "$lib/server/vault-icon";
-import { vaultClient } from "$lib/server/vault-client";
+import { guarded, HttpError, parseBody, requirePlatform } from "#lib/server/api-util.ts";
+import { createDb, schema } from "#lib/server/db.ts";
+import { prepareGrantsForVaultDelete } from "#lib/server/oauth.ts";
+import { deleteVaultPrefs, type PrefsDb } from "#lib/server/prefs.ts";
+import { requireVaultAccess } from "#lib/server/vault-access.ts";
+import { reservedSlugError, SLUG_IN_ACTIVE_SERVICE_PREFIX } from "#lib/server/vaults.ts";
+import { normalizeWebsite } from "#lib/server/vault-icon.ts";
+import { vaultClient } from "#lib/server/vault-client.ts";
 
 async function memberCountOf(db: ReturnType<typeof createDb>, vaultId: string): Promise<number> {
   const rows = await db

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { enhance } from "$app/forms";
-	import { authClient } from "$lib/auth-client";
-	import AuthCard from "$lib/components/AuthCard.svelte";
+	import { authClient } from "#lib/auth-client.ts";
+	import AuthCard from "#lib/components/AuthCard.svelte";
 
 	/**
 	 * Vault-invite acceptance page (Wave M). The recipient lands here from the

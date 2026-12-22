@@ -5,7 +5,7 @@
 // drawn by EgoView.svelte.
 
 import type { Edge, GraphNode } from "@brainz/contracts";
-import { relationRank } from "$lib/graph-radial";
+import { relationRank } from "#lib/graph-radial.ts";
 
 export type Hops = 1 | 2;
 

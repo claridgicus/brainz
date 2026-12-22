@@ -6,11 +6,11 @@
  */
 import { error, fail } from "@sveltejs/kit";
 import type { Actions, PageServerLoad, RequestEvent } from "./$types";
-import { createDb } from "$lib/server/db";
-import { HttpError } from "$lib/server/api-util";
-import { memberRole, roleSatisfies } from "$lib/server/vault-access";
-import { vaultClient } from "$lib/server/vault-client";
-import { supportReply, threadInfo } from "$lib/server/support-reply";
+import { createDb } from "#lib/server/db.ts";
+import { HttpError } from "#lib/server/api-util.ts";
+import { memberRole, roleSatisfies } from "#lib/server/vault-access.ts";
+import { vaultClient } from "#lib/server/vault-client.ts";
+import { supportReply, threadInfo } from "#lib/server/support-reply.ts";
 
 async function requireSupportEditor(event: RequestEvent) {
   const env = event.platform?.env;

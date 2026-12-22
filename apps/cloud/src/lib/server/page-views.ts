@@ -5,7 +5,7 @@
  * this Worker serves the HTML (`recordPageView`); a page change inside the
  * app (SvelteKit's client router fetches no HTML) is counted from the
  * same-origin ping `POST /_pv` the page sends after it navigates
- * (`recordNavPing`, client side in `$lib/page-view-ping`).
+ * (`recordNavPing`, client side in `#lib/page-view-ping.ts`).
  *
  * A data point holds only:
  *   blobs   [page, country, colo, referrer host, kind]
@@ -94,7 +94,7 @@ export function pageViewPoint(input: PageViewInput): AnalyticsEngineDataPoint | 
   return dataPoint(input.routeId ?? "404", input.response.status, "load", input.request, input.cf);
 }
 
-/** Path of the page-change ping (client side: `$lib/page-view-ping`). */
+/** Path of the page-change ping (client side: `#lib/page-view-ping.ts`). */
 export const NAV_PING_PATH = "/_pv";
 
 /** Longest ping body read; anything longer is not a ping. */

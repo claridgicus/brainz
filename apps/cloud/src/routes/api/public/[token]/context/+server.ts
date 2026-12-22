@@ -1,10 +1,10 @@
 /** POST /api/public/:token/context {query?, ids?, depth?, tokenBudget?} — anonymous read. */
 import { json } from "@sveltejs/kit";
 import { contextRequestSchema } from "@brainz/contracts";
-import { guarded, HttpError, parseBody, requirePlatform } from "$lib/server/api-util";
-import { requirePublicVault } from "$lib/server/public-read";
-import { vaultClient } from "$lib/server/vault-client";
-import { redactAccess } from "$lib/server/do-helpers";
+import { guarded, HttpError, parseBody, requirePlatform } from "#lib/server/api-util.ts";
+import { requirePublicVault } from "#lib/server/public-read.ts";
+import { vaultClient } from "#lib/server/vault-client.ts";
+import { redactAccess } from "#lib/server/do-helpers.ts";
 
 export const POST = guarded(async (event) => {
   const vault = await requirePublicVault(event);

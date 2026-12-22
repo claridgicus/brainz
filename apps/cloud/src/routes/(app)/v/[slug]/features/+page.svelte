@@ -2,11 +2,11 @@
 	// Feature tree: the project's state as one top-down node tree, domain →
 	// epic → feature (→ sub-feature) → task, each node coloured by the roll-up
 	// of the tasks under it (SPEC-CLOUD.md "Feature tree"). The model, layout
-	// and culling are pure ($lib/feature-tree); this component renders the
+	// and culling are pure (#lib/feature-tree); this component renders the
 	// on-screen part as SVG, pans/zooms it and polls like the board.
 	import type { ApiConcept, GraphNode, GraphPayload, TaskMeta } from "@brainz/contracts";
-	import { ApiError, createApi } from "$lib/api";
-	import { paintForType } from "$lib/graph-data";
+	import { ApiError, createApi } from "#lib/api.ts";
+	import { paintForType } from "#lib/graph-data.ts";
 	import {
 		DEFAULT_LAYOUT,
 		type Orientation,
@@ -22,10 +22,10 @@
 		hideDoneTasks,
 		layoutTree,
 		linkPath,
-	} from "$lib/feature-tree";
-	import ConceptPanel from "$lib/components/ConceptPanel.svelte";
-	import Mark from "$lib/components/Mark.svelte";
-	import { usePrefs } from "$lib/prefs";
+	} from "#lib/feature-tree.ts";
+	import ConceptPanel from "#lib/components/ConceptPanel.svelte";
+	import Mark from "#lib/components/Mark.svelte";
+	import { usePrefs } from "#lib/prefs.ts";
 	import { onMount } from "svelte";
 	import { hasTaskMiss, titleForIn } from "../board/board-lanes";
 

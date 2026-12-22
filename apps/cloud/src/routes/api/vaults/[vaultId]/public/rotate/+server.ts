@@ -5,10 +5,10 @@
  * Enabling is idempotent here: rotate leaves the vault public with a new token.
  */
 import { json } from "@sveltejs/kit";
-import { guarded, requirePlatform } from "$lib/server/api-util";
-import { createDb } from "$lib/server/db";
-import { enablePublicAccess, publicUrl } from "$lib/server/public-vault";
-import { requireVaultAccess } from "$lib/server/vault-access";
+import { guarded, requirePlatform } from "#lib/server/api-util.ts";
+import { createDb } from "#lib/server/db.ts";
+import { enablePublicAccess, publicUrl } from "#lib/server/public-vault.ts";
+import { requireVaultAccess } from "#lib/server/vault-access.ts";
 
 export const POST = guarded(async (event) => {
   const { vault } = await requireVaultAccess(event, event.params.vaultId!, {

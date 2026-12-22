@@ -10,10 +10,10 @@
 import { json } from "@sveltejs/kit";
 import { serviceVaultKeyCreateRequestSchema } from "@brainz/contracts";
 import { eq } from "drizzle-orm";
-import { generateApiKey, hashApiKey, keyPrefixOf } from "$lib/server/api-keys";
-import { HttpError, parseBody } from "$lib/server/api-util";
-import { schema } from "$lib/server/db";
-import { requireServiceVault, serviceRoute, serviceVaultKeyToWire } from "$lib/server/service-keys";
+import { generateApiKey, hashApiKey, keyPrefixOf } from "#lib/server/api-keys.ts";
+import { HttpError, parseBody } from "#lib/server/api-util.ts";
+import { schema } from "#lib/server/db.ts";
+import { requireServiceVault, serviceRoute, serviceVaultKeyToWire } from "#lib/server/service-keys.ts";
 
 export const GET = serviceRoute("keys.list", "vaults:read-meta", async (call, event) => {
   const vault = await requireServiceVault(call, event.params.vaultId!);

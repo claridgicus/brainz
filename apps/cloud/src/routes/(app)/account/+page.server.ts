@@ -8,8 +8,8 @@
  */
 import { error, fail } from "@sveltejs/kit";
 import type { ConnectedApp, ServiceKey } from "@brainz/contracts";
-import { createApi } from "$lib/api";
-import { listConnectedApps, revokeConnectedApp } from "$lib/server/oauth";
+import { createApi } from "#lib/api.ts";
+import { listConnectedApps, revokeConnectedApp } from "#lib/server/oauth.ts";
 import type { Actions, PageServerLoad } from "./$types";
 
 export const load: PageServerLoad = async ({ locals, platform, fetch }) => {

@@ -5,9 +5,9 @@
  * so distinguishing "exists but not yours" would leak tenancy.
  */
 import { eq } from "drizzle-orm";
-import { guarded, HttpError, requirePlatform } from "$lib/server/api-util";
-import { createDb, schema } from "$lib/server/db";
-import { memberRole, requireUser } from "$lib/server/vault-access";
+import { guarded, HttpError, requirePlatform } from "#lib/server/api-util.ts";
+import { createDb, schema } from "#lib/server/db.ts";
+import { memberRole, requireUser } from "#lib/server/vault-access.ts";
 
 export const DELETE = guarded(async (event) => {
   const user = requireUser(event);

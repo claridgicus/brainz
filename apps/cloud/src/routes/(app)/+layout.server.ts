@@ -1,5 +1,5 @@
 import { redirect } from "@sveltejs/kit";
-import { loadPrefs, type PrefsDb } from "$lib/server/prefs";
+import { loadPrefs, type PrefsDb } from "#lib/server/prefs.ts";
 import type { LayoutServerLoad } from "./$types";
 
 /** Session guard for the whole (app) group: anonymous visitors go to /login

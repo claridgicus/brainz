@@ -1,7 +1,7 @@
 <script lang="ts">
-	import Seo from "$lib/components/Seo.svelte";
-	import LegalPage from "$lib/components/LegalPage.svelte";
-	import { SUPPORT_EMAIL } from "$lib/links";
+	import Seo from "#lib/components/Seo.svelte";
+	import LegalPage from "#lib/components/LegalPage.svelte";
+	import { SUPPORT_EMAIL } from "#lib/links.ts";
 
 	// Approved by James 2026-10-28.
 	const title = "Terms of Service — Brainz";

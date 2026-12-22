@@ -4,9 +4,9 @@
  */
 import { json } from "@sveltejs/kit";
 import type { PrefsResponse } from "@brainz/contracts";
-import { guarded, requirePlatform } from "$lib/server/api-util";
-import { loadPrefs, type PrefsDb } from "$lib/server/prefs";
-import { requireUser } from "$lib/server/vault-access";
+import { guarded, requirePlatform } from "#lib/server/api-util.ts";
+import { loadPrefs, type PrefsDb } from "#lib/server/prefs.ts";
+import { requireUser } from "#lib/server/vault-access.ts";
 
 export const GET = guarded(async (event) => {
   const user = requireUser(event);

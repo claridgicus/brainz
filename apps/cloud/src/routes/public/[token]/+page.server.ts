@@ -6,11 +6,11 @@
  * never the owner, members, keys, or invites.
  */
 import { error } from "@sveltejs/kit";
-import { requirePlatform } from "$lib/server/api-util";
-import { createDb } from "$lib/server/db";
-import { resolvePublicVault } from "$lib/server/public-vault";
-import { vaultClient } from "$lib/server/vault-client";
-import { redactAccess } from "$lib/server/do-helpers";
+import { requirePlatform } from "#lib/server/api-util.ts";
+import { createDb } from "#lib/server/db.ts";
+import { resolvePublicVault } from "#lib/server/public-vault.ts";
+import { vaultClient } from "#lib/server/vault-client.ts";
+import { redactAccess } from "#lib/server/do-helpers.ts";
 import type { PageServerLoad } from "./$types";
 
 export const load: PageServerLoad = async (event) => {

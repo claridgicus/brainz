@@ -7,7 +7,7 @@
 // Pure and deterministic (positions hash the concept id, no randomness).
 
 import type { Edge, GraphNode } from "@brainz/contracts";
-import { VAULT_ID, type RadialLayout } from "$lib/graph-radial";
+import { VAULT_ID, type RadialLayout } from "#lib/graph-radial.ts";
 
 export type Shell = 0 | 1 | 2;
 

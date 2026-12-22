@@ -20,7 +20,7 @@
  *   cloud-only `claim` tool (CLOUD_MCP_TOOLS in @brainz/contracts). On
  *   `/mcp/agent` only, also `create_vault` (AGENT_KEY_MCP_TOOLS), which
  *   returns a new key for the new vault; `/mcp` hands out no keys.
- *   Keys carry their row's role (pinned decision in $lib/server/vault-access):
+ *   Keys carry their row's role (pinned decision in #lib/server/vault-access):
  *   an `editor` key gets every vault tool (reads AND writes); a `viewer` key
  *   (only a `bzs_` service key mints one) gets the read tools only, by
  *   absence. A key on a SERVICE vault (`provisioned_by` set) gets no account
@@ -34,7 +34,7 @@
  *   context/list/stats — buildPublicVaultMcpServer), NO write/onboard/task/claim
  *   tools, per-IP rate-limited. Rotated/revoked/disabled token → generic 401.
  * - `Authorization: Bearer bzat_...` (Wave OA, `/mcp` only) → an OAuth 2.1
- *   access token ($lib/server/oauth): token → grant → its vault(s), acting as
+ *   access token (#lib/server/oauth): token → grant → its vault(s), acting as
  *   the signed-in user. The user's CURRENT membership role picks the surface:
  *   owner/editor get the directory vault tools, a viewer gets the read tools
  *   only. A multi-vault grant gets buildMultiVaultMcpServer instead: a
@@ -49,7 +49,7 @@
  *   resource, so its 401s carry a bare `Bearer` challenge.
  * - NO Authorization header → see the endpoint split above. No URL of any kind
  *   is ever returned — both the sign-in link and claim approval travel by
- *   EMAIL only ($lib/server/claim).
+ *   EMAIL only (#lib/server/claim).
  *
  * Stateless: a fresh McpServer + transport per request (no session ids),
  * served through @hono/mcp's fetch-native StreamableHTTPTransport — chosen

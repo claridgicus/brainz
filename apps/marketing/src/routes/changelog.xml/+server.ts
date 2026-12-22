@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { changelogDays, dayUpdated, formatDate } from "$lib/changelog";
-import { GITHUB_URL, SITE_URL } from "$lib/links";
+import { changelogDays, dayUpdated, formatDate } from "#lib/changelog.ts";
+import { GITHUB_URL, SITE_URL } from "#lib/links.ts";
 
 /** Atom feed of the changelog: one entry per landing day, prerendered to build/changelog.xml. */
 export const prerender = true;
