@@ -100,6 +100,8 @@ import {
   decisionScopeLinks,
   decodeGitFeedCursor,
   diffFeedEvents,
+  decodeCommit,
+  decodeTree,
   diffTrees,
   encodeCommit,
   encodeGitFeedCursor,
@@ -189,6 +191,7 @@ import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { configDistance, mergeConfig, parseConfigText } from "./config.js";
 import { openDb } from "./db.js";
 import { blobSha } from "./git/fs-objects.js";
 import { acquireLock } from "./git/fs-refs.js";
@@ -295,6 +298,11 @@ const HISTORY_RULES = "2";
 /** The vault's own config file (committed in a git-backed vault). */
 const CONFIG_FILE = "brainz.config.json";
 
+/** A tree mode of a plain file (not a symlink, submodule or directory). */
+function isRegularFile(mode: string | null | undefined): boolean {
+  return mode === "100644" || mode === "100755";
+}
+
 /** True for a path (relative, slash-separated) that holds a node: a .md file outside dot-dirs and node_modules. */
 export function isNodePath(rel: string): boolean {
   if (!rel.toLowerCase().endsWith(".md")) return false;
@@ -314,6 +322,24 @@ function splitLane(lane: TaskLane | undefined): { committed: TaskLane | undefine
       ...(updatedAt ? { heartbeatAt: updatedAt } : {}),
     },
   };
+}
+
+/** Whether the configured provider can be expected to work (missing credentials and legacy providers can't). */
+function embeddingStatusFor(config: VaultConfig): "ready" | "unavailable" {
+  const provider: string = config.embedding?.provider ?? "none";
+  if (provider === "openai") {
+    // Removed in favor of "cloudflare" (Workers AI). Legacy configs degrade
+    // to keyword-only with a hint — never a crash.
+    process.stderr.write(
+      'brainz: embedding provider "openai" was removed — set "cloudflare" in brainz.config.json (falling back to keyword-only search)\n',
+    );
+    return "unavailable";
+  }
+  if (provider === "none") return "unavailable";
+  if (provider === "cloudflare" && !(process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_API_TOKEN)) {
+    return "unavailable";
+  }
+  return "ready";
 }
 
 function sameJson(a: unknown, b: unknown): boolean {
@@ -379,11 +405,21 @@ export class Vault {
   #config: VaultConfig;
   #embeddingStatus: "ready" | "unavailable";
   #embedderPromise: Promise<Embedder | null> | null = null;
+  /** Bumped when the embedding settings change: a failure of the old provider says nothing about the new one. */
+  #embedderEpoch = 0;
   #closed = false;
   /** In-memory half of the last-accessed throttle (engine AccessThrottle). */
   #accessThrottle = new AccessThrottle();
   /** Set when the vault is a git repository (config `store: "git"`): every write is a commit. */
   #git: GitStore | null = null;
+  /**
+   * The branch head whose committed config this process uses (git vaults). The
+   * index can't stand in for it: the index is shared, so another process may
+   * have brought it to a commit this one has never seen.
+   */
+  #configCommit: string | null = null;
+  /** The config file content last reported as not committable (one warning per content). */
+  #configWarned: string | null = null;
   /** This process holds the working-tree lock (reentrancy guard). */
   #worktreeBusy = false;
   /** A sync was asked for while the lock was held here: run it before releasing. */
@@ -419,23 +455,7 @@ export class Vault {
     this.dir = dir;
     this.#db = db;
     this.#config = config;
-    const provider: string = config.embedding?.provider ?? "none";
-    if (provider === "openai") {
-      // Removed in favor of "cloudflare" (Workers AI). Legacy configs degrade
-      // to keyword-only with a hint — never a crash.
-      process.stderr.write(
-        'brainz: embedding provider "openai" was removed — set "cloudflare" in brainz.config.json (falling back to keyword-only search)\n',
-      );
-      this.#embeddingStatus = "unavailable";
-    } else if (
-      provider === "none" ||
-      (provider === "cloudflare" &&
-        !(process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_API_TOKEN))
-    ) {
-      this.#embeddingStatus = "unavailable";
-    } else {
-      this.#embeddingStatus = "ready";
-    }
+    this.#embeddingStatus = embeddingStatusFor(config);
   }
 
   /** Open (creating dirs/config if missing) and reindex a vault directory. */
@@ -662,13 +682,20 @@ export class Vault {
   async #getEmbedder(): Promise<Embedder | null> {
     if (this.#embeddingStatus === "unavailable") return null;
     this.#embedderPromise ??= createEmbedder(this.#config.embedding ?? { provider: "none" });
+    const epoch = this.#embedderEpoch;
     const embedder = await this.#embedderPromise;
-    if (!embedder) this.#embeddingStatus = "unavailable";
+    if (!embedder) this.#embedderFailed(epoch);
     return embedder;
+  }
+
+  /** Degrade to keyword-only search, unless the settings moved to another provider meanwhile. */
+  #embedderFailed(epoch: number): void {
+    if (epoch === this.#embedderEpoch) this.#embeddingStatus = "unavailable";
   }
 
   async #embedPending(pending: PendingEmbedding[]): Promise<void> {
     if (pending.length === 0) return;
+    const epoch = this.#embedderEpoch;
     const embedder = await this.#getEmbedder();
     if (!embedder) return;
     const insert = this.#db.prepare(
@@ -684,7 +711,7 @@ export class Vault {
         insert.run(p.id, Buffer.from(packed.buffer, packed.byteOffset, packed.byteLength), p.hash);
       });
     } catch {
-      this.#embeddingStatus = "unavailable"; // degrade gracefully; keyword search still works
+      this.#embedderFailed(epoch); // degrade gracefully; keyword search still works
     }
   }
 
@@ -774,13 +801,14 @@ export class Vault {
 
   /** Returns null when embeddings are unavailable (caller falls back to keyword). */
   async #semanticSearch(query: string, limit: number, type?: string): Promise<SearchHit[] | null> {
+    const epoch = this.#embedderEpoch;
     const embedder = await this.#getEmbedder();
     if (!embedder) return null;
     let queryVec: Float32Array;
     try {
       [queryVec] = await embedder.embed([query]);
     } catch {
-      this.#embeddingStatus = "unavailable";
+      this.#embedderFailed(epoch);
       return null;
     }
     const rows = (
@@ -1570,8 +1598,11 @@ export class Vault {
     });
     const pendingPaths = new Set<string>();
     let timer: NodeJS.Timeout | null = null;
+    const configPath = path.join(this.dir, CONFIG_FILE);
     const schedule = (p: string): void => {
-      if (!p.toLowerCase().endsWith(".md")) return;
+      // In a git vault a hand edit to the settings is committed like a note's.
+      const isConfig = this.#git !== null && path.resolve(p) === configPath;
+      if (!isConfig && !p.toLowerCase().endsWith(".md")) return;
       pendingPaths.add(path.resolve(p));
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
@@ -1617,7 +1648,9 @@ export class Vault {
         } catch {
           return;
         }
-        if (head === this.rev) return;
+        // Another process may have indexed the head already: this one still
+        // has its settings to load and its caller to tell.
+        if (head === this.rev && head === this.#configCommit) return;
         busy = true;
         void (async () => {
           try {
@@ -2782,17 +2815,38 @@ export class Vault {
     return null;
   }
 
-  #reloadConfig(text: string | null): void {
-    if (text === null) return;
-    try {
-      const raw = JSON.parse(text) as Partial<VaultConfig>;
-      this.#config = {
-        ...raw,
-        name: typeof raw.name === "string" && raw.name ? raw.name : path.basename(this.dir),
-        embedding: raw.embedding ?? { provider: "cloudflare" },
-      };
-    } catch {
-      /* a hand-mangled config: keep the last good one */
+  /** The config file in a root tree (a plain file only), or null. */
+  #configIn(tree: string): { sha: string; text: string } | null {
+    const root = this.#git!.repo.objects.getSync(tree);
+    const entry = root && decodeTree(root.data).find((e) => e.name === CONFIG_FILE);
+    return entry && isRegularFile(entry.mode) ? { sha: entry.sha, text: this.#blobText(entry.sha) } : null;
+  }
+
+  /**
+   * Use the config committed at `head`: the one every process on the vault
+   * uses, whatever the working tree holds. A commit without a readable config
+   * keeps the last good one. Synchronous, so a sync that started on an older
+   * head can't put its settings back over a newer one's.
+   */
+  #loadCommittedConfig(head: string): void {
+    if (head === this.#configCommit) return;
+    const commit = this.#git!.repo.objects.getSync(head);
+    if (!commit) throw new Error(`git: commit ${head} not found`);
+    const raw = parseConfigText(this.#configIn(decodeCommit(commit.data).tree)?.text ?? null);
+    this.#configCommit = head;
+    if (!raw) return;
+    const next: VaultConfig = {
+      ...raw,
+      name: typeof raw.name === "string" && raw.name ? raw.name : path.basename(this.dir),
+      embedding: (raw.embedding as EmbeddingConfig | undefined) ?? { provider: "cloudflare" },
+    };
+    if (sameJson(next, this.#config)) return;
+    const embeddingChanged = !sameJson(next.embedding, this.#config.embedding);
+    this.#config = next;
+    if (embeddingChanged) {
+      this.#embedderEpoch++;
+      this.#embedderPromise = null;
+      this.#embeddingStatus = embeddingStatusFor(next);
     }
   }
 
@@ -2831,6 +2885,7 @@ export class Vault {
     for (let round = 0; round < 32; round++) {
       const head = g.repo.refs.readSync(g.branch);
       const indexed = this.#gitStateGet("indexed_commit");
+      if (head !== null) this.#loadCommittedConfig(head);
       if (head === indexed) return head;
       const chain: { sha: string; commit: Commit }[] = [];
       let found = indexed === null;
@@ -2867,7 +2922,7 @@ export class Vault {
         const parent = commit.parents[0] ?? null;
         const changes = await diffTrees(objects, await this.#treeOf(parent), commit.tree);
         const files = changes
-          .filter((c) => isNodePath(c.path) || c.path === CONFIG_FILE)
+          .filter((c) => isNodePath(c.path))
           .map((c) => ({ ...c, text: c.newSha !== null ? this.#blobText(c.newSha) : null }));
         const pending: PendingEmbedding[] = [];
         const applied = this.#db
@@ -2880,8 +2935,6 @@ export class Vault {
           })
           .immediate();
         if (!applied) break;
-        const config = files.find((f) => f.path === CONFIG_FILE);
-        if (config) this.#reloadConfig(config.text);
         await this.#embedPending(pending);
       }
     }
@@ -2904,10 +2957,9 @@ export class Vault {
         ? "import"
         : "normal";
     const pos = Number(this.#db.prepare("INSERT INTO git_commit (sha, at) VALUES (?, ?)").run(sha, at).lastInsertRowid);
-    const nodes = files.filter((f) => isNodePath(f.path));
     const idAtPath = this.#db.prepare("SELECT id FROM concepts WHERE file_path = ?");
     const touched = new Set<string>();
-    for (const f of nodes) {
+    for (const f of files) {
       if (f.oldSha !== null) {
         const row = idAtPath.get(this.#abs(f.path)) as { id: string } | undefined;
         if (row) touched.add(row.id);
@@ -2923,7 +2975,7 @@ export class Vault {
     const ids = [...touched].sort();
     const before = new Map(ids.map((id) => [id, this.#nodeState(id)]));
     // Adds and edits first, then deletions: a node moved within the commit keeps its rows.
-    for (const f of nodes) {
+    for (const f of files) {
       if (f.text === null) continue;
       try {
         this.#indexNote(this.#abs(f.path), f.text, f.newSha!, pending);
@@ -2931,7 +2983,7 @@ export class Vault {
         /* unparsable: skipped, like a folder reindex */
       }
     }
-    for (const f of nodes) {
+    for (const f of files) {
       if (f.text !== null) continue;
       const row = idAtPath.get(this.#abs(f.path)) as { id: string } | undefined;
       if (row) this.#removeConcept(row.id);
@@ -3275,7 +3327,7 @@ export class Vault {
           if (currentSha !== c.oldSha) {
             // Edited by hand since: not ours to overwrite. Pin the blob the
             // edit was based on, so committing it later merges against that.
-            if (isNodePath(c.path)) {
+            if (isNodePath(c.path) || c.path === CONFIG_FILE) {
               g.meta.prepare("INSERT OR IGNORE INTO worktree_pin (path, base_sha) VALUES (?, ?)").run(c.path, c.oldSha);
             }
             continue;
@@ -3334,11 +3386,13 @@ export class Vault {
   }
 
   /**
-   * Commit notes edited by hand in the working tree (SPEC.md "Vault format"):
-   * every node file that differs from the commit the working tree was synced
-   * to. Planned against the head like any write; a node the head changed
-   * meanwhile 3-way merges (base = the synced commit, ours = head, theirs =
-   * the file), and on overlapping body edits the hand edit wins.
+   * Commit notes and settings edited by hand in the working tree (SPEC.md
+   * "Git-backed vaults"): every node file, and the config, that differs from
+   * the commit the working tree was synced to. Planned against the head like
+   * any write; a node the head changed meanwhile 3-way merges (base = the
+   * synced commit, ours = head, theirs = the file), and on overlapping body
+   * edits the hand edit wins. The config merges the same way, setting by
+   * setting (mergeConfig).
    */
   async #importWorktreeLocked(): Promise<void> {
     const g = this.#git!;
@@ -3357,12 +3411,14 @@ export class Vault {
     for (const f of await listFiles(g.repo.objects, await this.#treeOf(recorded))) {
       // Regular files only: a tracked symlink (or submodule) is never a note
       // the scan sees, so it must not read as deleted by hand.
-      if (isNodePath(f.path) && (f.mode === "100644" || f.mode === "100755")) baseFiles.set(f.path, f.sha);
+      if ((isNodePath(f.path) || f.path === CONFIG_FILE) && isRegularFile(f.mode)) baseFiles.set(f.path, f.sha);
     }
     const worktree = new Map<string, string>();
     // A note git ignores is not the vault's: never committed as a hand edit.
     // (A tracked one stays: git never reports tracked paths as ignored.)
     const scanned = this.#scanMarkdownFiles();
+    const configPath = path.join(this.dir, CONFIG_FILE);
+    if (fs.lstatSync(configPath, { throwIfNoEntry: false })?.isFile()) scanned.push(configPath);
     const ignored = ignoredPaths(this.dir, g.repo.dirs, scanned.map((f) => this.#rel(f)));
     for (const file of scanned) {
       if (ignored.has(this.#rel(file))) continue;
@@ -3372,6 +3428,7 @@ export class Vault {
         /* vanished mid-scan */
       }
     }
+    await this.#adoptConfigDrift(recorded, worktree.get(CONFIG_FILE) ?? null);
     // A pinned file's base is the blob it was edited from, not the synced commit's.
     const pins = new Map(
       (g.meta.prepare("SELECT path, base_sha FROM worktree_pin").all() as { path: string; base_sha: string | null }[]).map(
@@ -3384,6 +3441,7 @@ export class Vault {
       const content = worktree.get(rel) ?? null;
       const base = pins.has(rel) ? pins.get(rel)! : (baseFiles.get(rel) ?? null);
       const sha = content === null ? null : blobSha(content);
+      if (sha !== base && rel === CONFIG_FILE && !this.#committableConfig(content)) continue;
       if (sha !== base) edits.push({ path: rel, content, baseSha: base });
       else if (pins.has(rel)) stale.push(rel); // reverted to its base: just behind, not edited
     }
@@ -3421,6 +3479,14 @@ export class Vault {
           writes.push({ path: e.path, content: e.content });
           continue;
         }
+        if (e.path === CONFIG_FILE) {
+          const oursConfig = parseConfigText(ours);
+          const theirs = parseConfigText(e.content)!;
+          const merged = oursConfig ? mergeConfig(parseConfigText(base) ?? {}, oursConfig, theirs) : theirs;
+          const text = sameJson(merged, theirs) ? e.content : sameJson(merged, oursConfig) ? ours : `${JSON.stringify(merged, null, 2)}\n`;
+          writes.push({ path: e.path, content: text });
+          continue;
+        }
         const parse = (raw: string | null): NodeDoc | null => (raw === null ? null : parseNodeDoc(raw));
         const merged = mergeNode(parse(base), parse(ours), parse(e.content), { id: idOf(e.path, e.content ?? ours) });
         if (merged.status === "conflict") {
@@ -3431,12 +3497,17 @@ export class Vault {
         }
       }
       if (writes.length === 0) return { result: new Map() };
+      const notes = writes.filter((w) => w.path !== CONFIG_FILE);
+      const what = [
+        ...(notes.length > 0 ? [`${notes.length} note${notes.length === 1 ? "" : "s"}`] : []),
+        ...(notes.length < writes.length ? ["the vault settings"] : []),
+      ].join(" and ");
       return {
         writes,
         op: "edit",
         actor: this.actor,
-        summary: `Commit hand edits to ${writes.length} note${writes.length === 1 ? "" : "s"}`,
-        nodes: [...new Set(writes.map((w) => idOf(w.path, w.content ?? edits.find((e) => e.path === w.path)?.content ?? null)))].sort(),
+        summary: `Commit hand edits to ${what}`,
+        nodes: [...new Set(notes.map((w) => idOf(w.path, w.content ?? edits.find((e) => e.path === w.path)?.content ?? null)))].sort(),
         done: () => new Map(writes.map((w) => [w.path, w.content])),
       };
     });
@@ -3460,6 +3531,55 @@ export class Vault {
     }
   }
 
+  /**
+   * Once per vault: find the base of a config edited by hand under a brainz
+   * that never committed such edits. That one moved the synced commit past
+   * the file without pinning what the edit was based on, so taking the synced
+   * config as the base would commit the old file over every settings change
+   * made since. The base is the committed version the file differs least from
+   * (the newest of equals), and is pinned like any other hand edit's.
+   */
+  async #adoptConfigDrift(synced: string, content: string | null): Promise<void> {
+    const g = this.#git!;
+    if (stateGet(g.meta, "store_state", "config_base_known") !== null) return;
+    const file = parseConfigText(content);
+    if (content === null || file?.store !== "git") return; // not committable yet: decide when it is
+    let best: { sha: string; distance: number } | null = null;
+    const seen = new Set<string>();
+    for await (const { commit } of walkFirstParent(g.repo.objects, synced)) {
+      const version = this.#configIn(commit.tree);
+      if (!version || seen.has(version.sha)) continue;
+      const first = seen.size === 0;
+      seen.add(version.sha);
+      if (first && version.sha === blobSha(content)) break; // as synced: nothing drifted
+      const parsed = parseConfigText(version.text);
+      if (!parsed) continue;
+      const distance = configDistance(parsed, file);
+      if (best === null || distance < best.distance) best = { sha: version.sha, distance };
+      if (distance === 0) break;
+    }
+    if (best) g.meta.prepare("INSERT OR REPLACE INTO worktree_pin (path, base_sha) VALUES (?, ?)").run(CONFIG_FILE, best.sha);
+    stateSet(g.meta, "store_state", "config_base_known", "1");
+  }
+
+  /**
+   * Whether a hand-edited config can be committed: a JSON object that still
+   * says `"store": "git"`. A deleted, half-typed or replaced file is left as
+   * it is (committing it would leave every clone without a git vault), and
+   * running processes keep the committed settings.
+   */
+  #committableConfig(content: string | null): boolean {
+    if (parseConfigText(content)?.store === "git") return true;
+    const seen = content ?? "";
+    if (this.#configWarned !== seen) {
+      this.#configWarned = seen;
+      process.stderr.write(
+        `brainz: ${CONFIG_FILE} was edited by hand but not committed (it must be a JSON object with "store": "git"); running processes keep the committed settings, but a new one reads this file to find the git store, so fix it before starting one\n`,
+      );
+    }
+    return false;
+  }
+
   /** reindex() of a git vault: catch up with the branch, commit hand edits, sync the working tree. */
   async #gitRefresh(): Promise<void> {
     await this.#syncIndex();
@@ -3471,7 +3591,7 @@ export class Vault {
   }
 
   /**
-   * Bring the index up to the branch head (git vaults; a no-op otherwise).
+   * Bring the index and the settings up to the branch head (git vaults; a no-op otherwise).
    * Long-running readers (the MCP server, the web app) call it before a read
    * so writes from other processes are seen.
    */
@@ -3502,9 +3622,8 @@ export class Vault {
         actor: this.actor,
         summary: "Update vault settings",
         nodes: [],
-        done: () => {
-          this.#reloadConfig(text);
-        },
+        // The sync that followed the commit loaded the settings.
+        done: () => undefined,
       };
     });
   }

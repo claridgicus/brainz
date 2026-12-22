@@ -85,6 +85,18 @@ describe("stdio MCP on a git-backed vault", () => {
     expect(unknownEpic.isError).toBe(true);
   });
 
+  it("uses settings another process committed from the next call, without a restart", async () => {
+    const cli = await Vault.open(dir);
+    try {
+      await cli.configureDreaming({ cadenceHours: 72 });
+      expect((await callJson("dream", { action: "status" })).cadenceHours).toBe(72);
+      await cli.configureDreaming({ cadenceHours: 24 });
+      expect((await callJson("dream", { action: "status" })).cadenceHours).toBe(24);
+    } finally {
+      cli.close();
+    }
+  });
+
   it("returns rev and merges or refuses a stale baseCommit", async () => {
     const created = await callJson("upsert_concept", { id: "rev-probe", title: "Rev probe", body: "one\ntwo\nthree\n", relations: { related_to: ["auth-system"] } });
     expect(created.rev).toMatch(/^[0-9a-f]{40}$/);
