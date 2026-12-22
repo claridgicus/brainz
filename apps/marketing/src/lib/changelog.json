@@ -1,10 +1,17 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "3ead0b824244cbcde373aa5b3243e61d65c527bc",
+  "mchangelog": "a65dd985e5f5d8d2465662c9234be9850d936b0e",
   "days": [
     {
       "date": "2026-12-22",
-      "added": [],
+      "added": [
+        {
+          "text": "Count page changes inside both sites first-party",
+          "pr": 47,
+          "breaking": false,
+          "sha": "a65dd985e5f5d8d2465662c9234be9850d936b0e"
+        }
+      ],
       "fixed": [
         {
           "text": "Harden task workflows and record the transition actor",
