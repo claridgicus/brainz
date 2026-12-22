@@ -148,6 +148,19 @@ describe("SlotBuffer", () => {
 		expect(b.hit(5, 0.9, 0.2)).toBeNull();
 	});
 
+	it("keeps removed edges drawn until their replacements are all in (keepGone)", () => {
+		const b = new SlotBuffer();
+		b.sync([{ id: A, d: "M0,0L10,0", style: red, key: "r", seq: 1 }]);
+		const next = [{ id: B, d: "M0,5L10,5", style: red, key: "r", seq: 1 }];
+		let t = 0;
+		// Over budget at once: B isn't in yet, so A still shows.
+		expect(b.sync(next, 5, () => (t += 10), true)).toBe(false);
+		expect(b.hit(5, 0, 1)).toBe(A);
+		expect(b.sync(next, Infinity, () => 0, true)).toBe(true);
+		expect(b.hit(5, 0, 1)).toBeNull();
+		expect(b.hit(5, 5, 1)).toBe(B);
+	});
+
 	it("leaves new path data past the tessellation budget for the next call", () => {
 		const b = new SlotBuffer();
 		let t = 0;

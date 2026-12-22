@@ -753,6 +753,10 @@ try {
 		const dom = d.id.replace('@c:', ''); const m = g.nodes.find((n) => n.id !== dom && g.edges.some((e) => e.from === n.id && e.to === dom));
 		return m?.id ?? dom; })()`);
 	const layoutsBefore = Number((await stats()).workerLayouts ?? 0);
+	// The fewest edges with a route in any frame of the jump (the old ones stay until the new are routed).
+	await page.evaluate(`(() => { const s = ${SVG}; const drawn = () => { const v = s.__edges?.(); return v ? v.filter((e) => e.d).length : s.querySelectorAll('g.edges > path:not(.probe)[d]').length; };
+		const w = (window.__drawn = { before: drawn(), fewest: Infinity, frames: 0 }); const t0 = performance.now();
+		const tick = () => { w.fewest = Math.min(w.fewest, drawn()); w.frames++; if (performance.now() - t0 < 1500) requestAnimationFrame(tick); }; requestAnimationFrame(tick); })()`);
 	await page.evaluate(`window.__bench.select(${JSON.stringify(farId)})`);
 	const farShown = await until(() => page.evaluate(`!!document.querySelector('g.node[data-id="${farId}"]')`), (v) => v === true, 60);
 	await sleep(1200);
@@ -768,6 +772,9 @@ try {
 		60,
 	);
 	step("after the far jump settles, every edge it shows has a route", farRouted !== null && farRouted.edges > 0 && farRouted.unrouted === 0, JSON.stringify(farRouted));
+
+	const drawn = await page.evaluate(`window.__drawn`);
+	step("the far jump never blanks the edges on its way", drawn.before > 0 && drawn.frames > 5 && drawn.fewest > 0, JSON.stringify(drawn));
 
 	console.log("a pan right after a save waits for the new map (2000 concepts)");
 	await open("n=2000&layout=force");

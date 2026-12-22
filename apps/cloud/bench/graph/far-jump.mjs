@@ -5,7 +5,7 @@
 // in it (JS entry points by function, style, layout, paint, GC).
 //
 //   node bench/graph/far-jump.mjs <bench dist> <out dir> <label> [extra query, e.g. "&proxied=1"]
-//   env: WAITS=0,8000 (ms after settle)  REPS=3  HOW=select,click  TRACE=1  PROF=1  THROTTLE=2  TOP=5  N=5000
+//   env: WAITS=0,8000 (ms after settle)  REPS=3  HOW=select,click  TRACE=1  PROF=1  THROTTLE=2  WORKER_MS=65  TOP=5  N=5000
 //
 // Build the dist first: npx vite build --config bench/graph/vite.config.ts --minify false
 // (unminified, so traced function names read). Run it on the T4 gate box for the gate numbers.
@@ -32,6 +32,8 @@ const TRACE = !!process.env.TRACE;
 const PROF = !!process.env.PROF;
 /** CDP CPU throttling (e.g. 2 on a fast desktop, to come nearer a 4-vCPU box); off by default. */
 const THROTTLE = Number(process.env.THROTTLE ?? 1);
+/** Least ms between two replies of one layout worker (THROTTLE slows only the main thread): 65 is about the T4's pace. */
+const WORKER_MS = Number(process.env.WORKER_MS ?? 0);
 
 const server = await serveDir(path.resolve(distArg));
 let page;
@@ -46,6 +48,14 @@ for (let i = 0; i < 4 && !page; i++) {
 const errors = [];
 page.on("Runtime.exceptionThrown", (p) => errors.push(p.exceptionDetails.exception?.description ?? p.exceptionDetails.text));
 if (THROTTLE > 1) await page.send("Emulation.setCPUThrottlingRate", { rate: THROTTLE });
+if (WORKER_MS > 0)
+	await page.send("Page.addScriptToEvaluateOnNewDocument", {
+		source: `{ const Real = window.Worker; window.Worker = class extends Real {
+			#fn = null; #next = 0;
+			get onmessage() { return this.#fn; }
+			set onmessage(fn) { this.#fn = fn; super.onmessage = (ev) => { const now = performance.now(); const at = Math.max(now, this.#next); this.#next = at + ${WORKER_MS};
+				if (at <= now) fn.call(this, ev); else setTimeout(() => fn.call(this, ev), at - now); }; } }; }`,
+	});
 let traceBuf = null;
 let traceDone = null;
 page.on("Tracing.dataCollected", (p) => traceBuf?.push(...p.value));
@@ -64,13 +74,19 @@ const settled = async (cap = 400) => {
 // From the moment the jump starts until its cluster is expanded and the concept's node is mounted.
 const WATCH = `(cid, id) => { const t0 = performance.now(); const lts = []; let maxF = 0, last = t0, frames = 0;
 	let po; try { po = new PerformanceObserver((l) => { for (const e of l.getEntries()) lts.push(Math.round(e.duration)); }); po.observe({ type: 'longtask', buffered: false }); } catch {}
+	// Long animation frames: what ran in each, by script (cheap enough for the untraced gate runs).
+	const loafs = []; let lo; try { lo = new PerformanceObserver((l) => { for (const e of l.getEntries()) loafs.push({ at: Math.round(e.startTime - t0), ms: Math.round(e.duration), blocking: Math.round(e.blockingDuration), render: e.renderStart ? Math.round(e.startTime + e.duration - e.renderStart) : 0, style: e.styleAndLayoutStart ? Math.round(e.startTime + e.duration - e.styleAndLayoutStart) : 0,
+		scripts: e.scripts.map((x) => ({ at: Math.round(x.startTime - e.startTime), ms: Math.round(x.duration), forced: Math.round(x.forcedStyleAndLayoutDuration), by: x.invoker, fn: x.sourceFunctionName, pos: x.sourceCharPosition })) }); }); lo.observe({ type: 'long-animation-frame', buffered: false }); } catch {}
+	let minDrawn = Infinity, minDrawnAt = 0;
 	window.__far = { done: false, t0: performance.timeOrigin + t0 };
 	const tick = (t) => { frames++; maxF = Math.max(maxF, t - last); last = t; const s = ${SVG};
 		const exp = (s.dataset.expanded ?? '').split(',').includes(cid); const node = !!s.querySelector('g.node[data-id="' + CSS.escape(id) + '"]');
 		if (exp && window.__far.tExp === undefined) window.__far.tExp = Math.round(t - t0);
 		if (node && window.__far.tNode === undefined) window.__far.tNode = Math.round(t - t0);
 		const el = t - t0;
-		if ((window.__far.tExp !== undefined && window.__far.tNode !== undefined && el > 1500) || el > 15000) { po?.disconnect(); Object.assign(window.__far, { done: true, maxFrame: Math.round(maxF), frames, longTasks: lts.slice(0, 20), workerLayouts: s.dataset.workerLayouts ?? null, gl: s.classList.contains('gl-edges'), edges: s.dataset.edges ?? null }); return; }
+		// Edges with a route this frame (a jump that blanks them shows as a low minimum).
+		const ve = s.__edges?.(); if (ve) { let n = 0; for (const e of ve) if (e.d) n++; if (n < minDrawn) { minDrawn = n; minDrawnAt = Math.round(el); } }
+		if ((window.__far.tExp !== undefined && window.__far.tNode !== undefined && el > 1500) || el > 15000) { po?.disconnect(); lo?.disconnect(); Object.assign(window.__far, { done: true, loafs, minDrawn, minDrawnAt, maxFrame: Math.round(maxF), frames, longTasks: lts.slice(0, 20), workerLayouts: s.dataset.workerLayouts ?? null, gl: s.classList.contains('gl-edges'), edges: s.dataset.edges ?? null }); return; }
 		requestAnimationFrame(tick); };
 	requestAnimationFrame(tick); }`;
 // The cluster bubble furthest from the centre that is still on screen.
@@ -171,6 +187,8 @@ try {
 				const row = { wait, rep, how, target: tgt, layoutsAtHit: atHit, ...f, settledAfter, unrouted, traced };
 				rows.push(row);
 				console.log(`far wait${wait} ${how} r${rep} tExp ${f?.tExp} tNode ${f?.tNode} maxFrame ${f?.maxFrame} gl ${f?.gl} unrouted ${unrouted}/${f?.edges}${settledAfter ? "" : " NOT-SETTLED"} LT ${JSON.stringify(f?.longTasks)} target ${tgt.cid} n=${tgt.count} d=${tgt.d} layoutsAtHit ${atHit}`);
+				console.log(`   fewest drawn edges ${f?.minDrawn} at ${f?.minDrawnAt}ms`);
+				for (const l of f?.loafs ?? []) console.log(`   long frame ${l.ms}ms @${l.at} (blocking ${l.blocking}, render ${l.render}, style+layout+paint ${l.style}): ${l.scripts.map((x) => `${x.ms}ms ${x.by} ${x.fn}:${x.pos}${x.forced ? ` forced ${x.forced}` : ""} +${x.at}`).join(" | ")}`);
 				for (const t of traced ?? []) console.log(t.error ? `   trace: ${t.error}` : `   task ${t.ms}ms @${t.at} (of ${t.of}): ${JSON.stringify(t.kinds)}\n      js ${JSON.stringify(t.js)}`);
 			}
 } catch (e) {

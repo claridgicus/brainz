@@ -354,6 +354,8 @@
 			routeRaf = requestAnimationFrame(drainRoutes);
 			return;
 		}
+		// Mid-glide or mid-mount the current edges' bundle is still owed: keep the old ones until it is in.
+		if (!bundleDirty && !bundlePending) dropRetired();
 		// A hidden fresh map is all in once its routes are: show it.
 		if (freshMount && !firstBundle && !mountIncomplete) {
 			freshMount = false;
@@ -708,6 +710,8 @@
 	 */
 	/** The GPU layer still has new path data to tessellate (see syncEdges). */
 	let edgeSyncPending = false;
+	/** A new map since the last full sync: the old map's edges go at once (else they wait for the new ones). */
+	let slotsFresh = true;
 	/** The edge (or tie) behind each stroke last passed to the layer, for the hover hit-test. */
 	let strokeSources: Array<SVGPathElement | VPath> = [];
 	/** Per class/style key, a real (unpainted, unhit) path that virtual edges' looks are read off. */
@@ -796,7 +800,8 @@
 				if (d && st && st.rgba[3] > 0.003 && (st.width > 0 || st.widthSw > 0)) items.push({ id: el, d, style: st, key: keys[i]!, seq: el instanceof VPath ? el.seq : 0, pickable: el instanceof VPath });
 			}
 			const wasPending = edgeSyncPending;
-			edgeSyncPending = !edgeLayer!.syncSlots(items, EDGE_SYNC_MS);
+			edgeSyncPending = !edgeLayer!.syncSlots(items, EDGE_SYNC_MS, !slotsFresh);
+			if (!edgeSyncPending) slotsFresh = false;
 			if (edgeSyncPending) scheduleEdges(true);
 			// Not settled while edges are still being tessellated over frames.
 			else if (wasPending) svg.dataset["settled"] = settledNow(layoutHot()) ? "1" : "0";
@@ -1190,6 +1195,7 @@
 	}
 
 	function clearDom(): void {
+		cancelEdgeHalf();
 		labelQueue = [];
 		// A new map's ring room: --r1s is worked out afresh.
 		r1sK = 0;
@@ -1208,6 +1214,8 @@
 		hullEls.clear();
 		edgeEls.clear();
 		vEdges.clear();
+		retiredEdges.clear();
+		slotsFresh = true;
 		styleProbes.clear();
 		rNodes = new Set();
 		rBubbles = new Map();
@@ -1828,7 +1836,6 @@
 							if (!bundleDeferred()) draw();
 						} else {
 							routeBudget = ROUTES_PER_FRAME;
-							tiesG.innerHTML = "";
 							applyBundle(res, p.whole, p.cacheKey, p.t0);
 						}
 						if (!routeQueue.size) drainRoutes();
@@ -2231,15 +2238,15 @@
 	 */
 	/** When the last LOD pass ended (see edgesFrame). */
 	let lodRanAt = -Infinity;
-	function lodPass(): void {
+	function lodPass(body: () => void = lodPassBody): void {
 		// The exact screen-px units once a zoom has come to rest, in a frame of their own.
 		if (viewport && !inMotion()) scheduleScreenUnits();
-		if (!edgeWatch) return lodPassBody();
+		if (!edgeWatch) return body();
 		if (virtualEdges()) {
 			const dirty = edgesDirty;
 			edgesDirty = false;
 			try {
-				lodPassBody();
+				body();
 			} finally {
 				lodRanAt = performance.now();
 				// Virtual edges that changed set edgesDirty again (see vEdges); the observer has the rest.
@@ -2249,7 +2256,7 @@
 		}
 		edgeWatch.disconnect();
 		try {
-			lodPassBody();
+			body();
 		} finally {
 			lodRanAt = performance.now();
 			watchEdges();
@@ -2264,7 +2271,20 @@
 		// The view's state classes (hovering, focusing, radial) restyle every edge.
 		edgeWatch.observe(svg, { attributes: true, attributeFilter: ["class"] });
 	}
+	/**
+	 * The edge half of a pass made mid-glide, run in the frame after it. Opening a far cluster
+	 * mounts its nodes and re-aggregates, diffs and re-labels the map's edges: in one task that
+	 * was the jump's longest (most of a 50ms budget on a 4-core box, and past it on a bad frame).
+	 * Edges new to the view are routed when the glide ends, so nothing shows a frame late.
+	 */
+	let edgeHalfRaf = 0;
+	function cancelEdgeHalf(): void {
+		if (edgeHalfRaf) cancelAnimationFrame(edgeHalfRaf);
+		edgeHalfRaf = 0;
+	}
 	function lodPassBody(): void {
+		// This pass does all of what a waiting half would.
+		cancelEdgeHalf();
 		// The force map is still settling (hidden): the pass after it settles mounts it.
 		if (!nodesG || treeSettling) return;
 		// The clustered layout is budgeted: a pass that would mount more goes on next frame
@@ -2447,105 +2467,6 @@
 			if (!animating) for (const id of manualOpen.keys()) if (!nextExpanded.has(id)) manualOpen.delete(id);
 		}
 
-		// --- edges: endpoints → representative, aggregated by rep pair.
-		// Per pass, each concept's representative is worked out once, and a bubble is one
-		// object (the aggregation below asks for both ends of every vault edge: at 5k
-		// that was ~20k fresh objects a pass, and a far jump's long task).
-		const reps = new Map<string, EndRef | null>();
-		const bubbleRefs = new Map<string, EndRef>();
-		const repOf = (id: string): EndRef | null => {
-			let r = reps.get(id);
-			if (r !== undefined) return r;
-			const cid = mode === "tree" && !nodes.has(id) ? index.clusterOf.get(id)! : null;
-			if (nodes.has(id)) r = { kind: "node", id };
-			// Folded into a "+N" bubble, or inside a collapsed cluster's bubble.
-			else if (cid !== null && (residual.has(id) || (!nextExpanded.has(cid) && bubbles.has(cid)))) {
-				r = bubbleRefs.get(cid);
-				if (!r) bubbleRefs.set(cid, (r = { kind: "bubble", id: cid }));
-			}
-			// Off-screen (known position), unless the type LOD hides it outright.
-			else r = eligible.has(id) ? { kind: "ghost", id } : null;
-			reps.set(id, r);
-			return r;
-		};
-		const endPos = (r: EndRef): P | null => (r.kind === "bubble" ? bubbles.get(r.id) ?? null : posOf(r.id));
-		// Map every edge to its endpoints' representatives and aggregate — only
-		// when the render set changed (panning within it reuses the list, so a pass
-		// costs O(rendered edges), not O(vault edges)).
-		const sig = `${[...nodes].join(",")}#${[...bubbles.keys()].join(",")}#${[...residual].join(",")}#${eligibleEdges.length}#${clusterableEdges.length}`;
-		// Force: kept up to date incrementally (only the edges whose ends changed representative).
-		if (sig !== edgeCache.sig && mode === "tree" && !radial) {
-			edgeCache = { sig, list: aggregateIncremental(repOf, nodes, residual, nextExpanded, bubbles) };
-		} else if (sig !== edgeCache.sig) {
-			const all = new Map<string, RenderEdge>();
-			const relCounts = new Map<string, Map<string, number>>();
-			const list = mode === "tree" ? clusterableEdges : eligibleEdges;
-			const pairs = mode === "tree" ? bubblePairKeys(list) : null;
-			for (let i = 0; i < list.length; i++) {
-				const e = list[i]!;
-				const a = repOf(e.from);
-				const b = repOf(e.to);
-				if (!a || !b) continue;
-				if (a.kind === "ghost" && b.kind === "ghost") continue;
-				if (a.kind === b.kind && a.id === b.id) continue;
-				const single = a.kind !== "bubble" && b.kind !== "bubble";
-				if (single) {
-					const key = `${e.from}|${e.relation}|${e.to}`;
-					all.set(key, { key, a, b, weight: 1, relation: e.relation, rel: e.relation, from: e.from, to: e.to });
-				} else {
-					// Two collapsed clusters (the overview's usual case): the pair's key, made once per edge list.
-					let key = a.kind === "bubble" && b.kind === "bubble" && pairs ? pairs[i]! : "";
-					if (!key) {
-						const ka = `${a.kind}:${a.id}`;
-						const kb = `${b.kind}:${b.id}`;
-						key = ka < kb ? `~${ka}|${kb}` : `~${kb}|${ka}`;
-					}
-					const agg = all.get(key);
-					if (agg) agg.weight++;
-					else all.set(key, { key, a, b, weight: 1, relation: null, rel: e.relation, from: e.from, to: e.to });
-					let rc = relCounts.get(key);
-					if (!rc) relCounts.set(key, (rc = new Map()));
-					rc.set(e.relation, (rc.get(e.relation) ?? 0) + 1);
-				}
-			}
-			for (const [key, rc] of relCounts) {
-				let best = "";
-				let bn = 0;
-				for (const [r, n] of rc) if (n > bn || (n === bn && r < best)) [best, bn] = [r, n];
-				all.get(key)!.rel = best;
-			}
-			// Radial overview: a lone link between two collapsed wedges is noise
-			// (and a long chord across the disc to rasterise).
-			if (radial) for (const [key, e] of all) if (e.weight < 2 && e.a.kind === "bubble" && e.b.kind === "bubble") all.delete(key);
-			edgeCache = { sig, list: [...all.values()] };
-		}
-		// At least one drawn end must be on screen.
-		const vis = (r: EndRef): boolean => {
-			if (r.kind === "ghost") return false;
-			const p = endPos(r);
-			return p !== null && onScreen(p, r.kind === "bubble" ? bubbles.get(r.id)!.r : nodeR.get(r.id)!);
-		};
-		const edges = new Map<string, RenderEdge>();
-		for (const e of edgeCache.list) if (vis(e.a) || vis(e.b)) edges.set(e.key, e);
-		// Edge budget: keep edges touching the selection, then those nearest the centre.
-		const edgeBudget = radial ? RADIAL_EDGE_BUDGET : EDGE_BUDGET;
-		if (edges.size > edgeBudget) {
-			const cx = width / 2;
-			const cy = height / 2;
-			const scored = [...edges.values()].map((e) => {
-				const pa = endPos(e.a) ?? { x: 0, y: 0 };
-				const pb = endPos(e.b) ?? { x: 0, y: 0 };
-				const m = toS({ x: (pa.x + pb.x) / 2, y: (pa.y + pb.y) / 2 });
-				// The selection's path edges first, then edges between forced nodes, then nearest the centre.
-				const onPath = e.relation !== null && pathHops.has(`${e.from}|${e.to}`) ? -2e9 : 0;
-				const sel = onPath || (forced.has(e.from) && forced.has(e.to) ? -1e9 : 0);
-				return { e, s: sel + Math.hypot(m.x - cx, m.y - cy) };
-			});
-			scored.sort((x, y) => x.s - y.s);
-			edges.clear();
-			for (const { e } of scored.slice(0, edgeBudget)) edges.set(e.key, e);
-		}
-
 		// --- detail tiers: labels + glow for the nodes nearest the centre.
 		const always = new Set<string>(forced);
 		if (hovered) always.add(hovered);
@@ -2563,7 +2484,7 @@
 		// Strand gaps and weight labels are sized in screen px: re-route only when
 		// the zoom drifted noticeably since the last bundling (not per frame).
 		if (Math.abs(Math.log(view.k / bundleK)) > Math.log(1.4)) bundleDirty = true;
-		reconcile(nodes, bubbles, hulls, edges);
+		const nodesChanged = reconcileNodes(nodes, bubbles, hulls);
 		svg.dataset["mode"] = mode;
 		svg.dataset["layout"] = radial ? "radial" : "force";
 		svg.classList.toggle("radial", radial);
@@ -2582,12 +2503,130 @@
 		svg.dataset["expanded"] = [...expanded].sort().join(",");
 		svg.dataset["expandPolicy"] = expandPolicy;
 		svg.dataset["clusters"] = String(mode === "tree" ? index.clusters.size : 0);
-		svg.dataset["edges"] = String(edgeEls.size);
-		draw();
+		const edgeHalf = (): void => {
+			// --- edges: endpoints → representative, aggregated by rep pair.
+			// Per pass, each concept's representative is worked out once, and a bubble is one
+			// object (the aggregation below asks for both ends of every vault edge: at 5k
+			// that was ~20k fresh objects a pass, and a far jump's long task).
+			const reps = new Map<string, EndRef | null>();
+			const bubbleRefs = new Map<string, EndRef>();
+			const repOf = (id: string): EndRef | null => {
+				let r = reps.get(id);
+				if (r !== undefined) return r;
+				const cid = mode === "tree" && !nodes.has(id) ? index.clusterOf.get(id)! : null;
+				if (nodes.has(id)) r = { kind: "node", id };
+				// Folded into a "+N" bubble, or inside a collapsed cluster's bubble.
+				else if (cid !== null && (residual.has(id) || (!nextExpanded.has(cid) && bubbles.has(cid)))) {
+					r = bubbleRefs.get(cid);
+					if (!r) bubbleRefs.set(cid, (r = { kind: "bubble", id: cid }));
+				}
+				// Off-screen (known position), unless the type LOD hides it outright.
+				else r = eligible.has(id) ? { kind: "ghost", id } : null;
+				reps.set(id, r);
+				return r;
+			};
+			const endPos = (r: EndRef): P | null => (r.kind === "bubble" ? bubbles.get(r.id) ?? null : posOf(r.id));
+			// Map every edge to its endpoints' representatives and aggregate — only
+			// when the render set changed (panning within it reuses the list, so a pass
+			// costs O(rendered edges), not O(vault edges)).
+			const sig = `${[...nodes].join(",")}#${[...bubbles.keys()].join(",")}#${[...residual].join(",")}#${eligibleEdges.length}#${clusterableEdges.length}`;
+			// Force: kept up to date incrementally (only the edges whose ends changed representative).
+			if (sig !== edgeCache.sig && mode === "tree" && !radial) {
+				edgeCache = { sig, list: aggregateIncremental(repOf, nodes, residual, nextExpanded, bubbles) };
+			} else if (sig !== edgeCache.sig) {
+				const all = new Map<string, RenderEdge>();
+				const relCounts = new Map<string, Map<string, number>>();
+				const list = mode === "tree" ? clusterableEdges : eligibleEdges;
+				const pairs = mode === "tree" ? bubblePairKeys(list) : null;
+				for (let i = 0; i < list.length; i++) {
+					const e = list[i]!;
+					const a = repOf(e.from);
+					const b = repOf(e.to);
+					if (!a || !b) continue;
+					if (a.kind === "ghost" && b.kind === "ghost") continue;
+					if (a.kind === b.kind && a.id === b.id) continue;
+					const single = a.kind !== "bubble" && b.kind !== "bubble";
+					if (single) {
+						const key = `${e.from}|${e.relation}|${e.to}`;
+						all.set(key, { key, a, b, weight: 1, relation: e.relation, rel: e.relation, from: e.from, to: e.to });
+					} else {
+						// Two collapsed clusters (the overview's usual case): the pair's key, made once per edge list.
+						let key = a.kind === "bubble" && b.kind === "bubble" && pairs ? pairs[i]! : "";
+						if (!key) {
+							const ka = `${a.kind}:${a.id}`;
+							const kb = `${b.kind}:${b.id}`;
+							key = ka < kb ? `~${ka}|${kb}` : `~${kb}|${ka}`;
+						}
+						const agg = all.get(key);
+						if (agg) agg.weight++;
+						else all.set(key, { key, a, b, weight: 1, relation: null, rel: e.relation, from: e.from, to: e.to });
+						let rc = relCounts.get(key);
+						if (!rc) relCounts.set(key, (rc = new Map()));
+						rc.set(e.relation, (rc.get(e.relation) ?? 0) + 1);
+					}
+				}
+				for (const [key, rc] of relCounts) {
+					let best = "";
+					let bn = 0;
+					for (const [r, n] of rc) if (n > bn || (n === bn && r < best)) [best, bn] = [r, n];
+					all.get(key)!.rel = best;
+				}
+				// Radial overview: a lone link between two collapsed wedges is noise
+				// (and a long chord across the disc to rasterise).
+				if (radial) for (const [key, e] of all) if (e.weight < 2 && e.a.kind === "bubble" && e.b.kind === "bubble") all.delete(key);
+				edgeCache = { sig, list: [...all.values()] };
+			}
+			// At least one drawn end must be on screen.
+			const vis = (r: EndRef): boolean => {
+				if (r.kind === "ghost") return false;
+				const p = endPos(r);
+				return p !== null && onScreen(p, r.kind === "bubble" ? bubbles.get(r.id)!.r : nodeR.get(r.id)!);
+			};
+			const edges = new Map<string, RenderEdge>();
+			for (const e of edgeCache.list) if (vis(e.a) || vis(e.b)) edges.set(e.key, e);
+			// Edge budget: keep edges touching the selection, then those nearest the centre.
+			const edgeBudget = radial ? RADIAL_EDGE_BUDGET : EDGE_BUDGET;
+			if (edges.size > edgeBudget) {
+				const cx = width / 2;
+				const cy = height / 2;
+				const scored = [...edges.values()].map((e) => {
+					const pa = endPos(e.a) ?? { x: 0, y: 0 };
+					const pb = endPos(e.b) ?? { x: 0, y: 0 };
+					const m = toS({ x: (pa.x + pb.x) / 2, y: (pa.y + pb.y) / 2 });
+					// The selection's path edges first, then edges between forced nodes, then nearest the centre.
+					const onPath = e.relation !== null && pathHops.has(`${e.from}|${e.to}`) ? -2e9 : 0;
+					const sel = onPath || (forced.has(e.from) && forced.has(e.to) ? -1e9 : 0);
+					return { e, s: sel + Math.hypot(m.x - cx, m.y - cy) };
+				});
+				scored.sort((x, y) => x.s - y.s);
+				edges.clear();
+				for (const { e } of scored.slice(0, edgeBudget)) edges.set(e.key, e);
+			}
+
+			reconcileEdges(edges, nodesChanged);
+			svg.dataset["edges"] = String(edgeEls.size);
+			draw();
+			// More to mount than one frame's budget: the next frame's pass goes on.
+			if (mountIncomplete) lodNextFrame();
+			if (mode === "tree") schedulePrefetch();
+		};
+		// (A sticky focus dims by both halves: whole passes there.)
+		if (animating && nodesChanged && mode === "tree" && !radial && !freshMount && focused === null && virtualEdges()) {
+			// Place what was just mounted; its edges next frame. Until then the mount isn't done.
+			const incomplete = mountIncomplete;
+			mountIncomplete = true;
+			draw();
+			const forIndex = index;
+			const forEligible = eligible;
+			edgeHalfRaf = requestAnimationFrame(() => {
+				edgeHalfRaf = 0;
+				// The graph or its filter moved on: a whole pass.
+				if (index !== forIndex || eligible !== forEligible) return scheduleLod();
+				mountIncomplete = incomplete;
+				lodPass(edgeHalf);
+			});
+		} else edgeHalf();
 		svg.dataset["lodMs"] = (performance.now() - t0).toFixed(1);
-		// More to mount than one frame's budget: the next frame's pass goes on.
-		if (mountIncomplete) lodNextFrame();
-		if (mode === "tree") schedulePrefetch();
 	}
 
 	// Idle-time prefetch: lay out the clusters nearest the viewport centre ahead
@@ -2625,7 +2664,8 @@
 	}
 
 	// ------------------------------------------------------------ DOM pools
-	function reconcile(nodes: Set<string>, bubbles: Map<string, Bubble>, hulls: Map<string, number>, edges: Map<string, RenderEdge>): void {
+	/** Mount and unmount the nodes, bubbles and hulls of a pass; true when any changed. */
+	function reconcileNodes(nodes: Set<string>, bubbles: Map<string, Bubble>, hulls: Map<string, number>): boolean {
 		let changed = false;
 		// nodes
 		for (const [id, el] of nodeEls) {
@@ -2689,12 +2729,20 @@
 				hullEls.set(cid, el);
 			}
 		}
-		// edges
+		rNodes = nodes;
+		rBubbles = bubbles;
+		rHulls = hulls;
+		if (changed) bundleDirty = true;
+		return changed;
+	}
+	/** Swap in a pass's edges, then re-apply the hover, focus and selection to all it mounted. */
+	function reconcileEdges(edges: Map<string, RenderEdge>, nodesChanged: boolean): void {
+		let changed = nodesChanged;
 		for (const [key, entry] of edgeEls) {
 			const next = edges.get(key);
 			if (!next) {
 				if (!removeAllowed()) continue;
-				entry.el.remove();
+				retireEdge(entry.el);
 				entry.label?.remove();
 				edgeEls.delete(key);
 				changed = true;
@@ -2727,9 +2775,6 @@
 			edgeEls.set(key, { el, label, edge: e });
 			changed = true;
 		}
-		rNodes = nodes;
-		rBubbles = bubbles;
-		rHulls = hulls;
 		rEdges = edges;
 		if (changed) {
 			bundleDirty = true;
@@ -3033,6 +3078,7 @@
 		const cacheKey = `${edgeCache.sig}#${posVersion}#${mode}`;
 		if (whole && bundleCache?.key === cacheKey && Math.abs(Math.log(view.k / bundleK)) <= Math.log(1.4)) {
 			for (const [key, entry] of edgeEls) applyRoute(entry, bundleCache.paths.get(key), bundleCache.mids.get(key));
+			if (!routeQueue.size) dropRetired();
 			bundleDirty = false;
 			return;
 		}
@@ -3047,10 +3093,9 @@
 			const viaHub = edge.a.kind === "bubble" && edge.b.kind === "bubble";
 			if (a && b) inputs.push({ key, a, b, strands: Math.min(edge.weight, MAX_STRANDS), arrow, weight: edge.weight, viaHub });
 		}
-		tiesG.innerHTML = "";
-		for (const t of trunkLabels) t.remove();
-		trunkLabels = [];
 		if (hot || !bundling) {
+			clearTies();
+			dropRetired();
 			// Straight lines drawn now win over any bundled route still queued.
 			routeQueue.clear();
 			for (const inp of inputs) {
@@ -3097,6 +3142,28 @@
 		return animating || mountIncomplete;
 	}
 
+	/**
+	 * Edges that left the render set but are still drawn: the ones replacing them have no
+	 * route until their bundle is in, so taking these away at once left the view with no
+	 * edges for a frame or more at a jump's end. They go when the new routes land.
+	 */
+	const retiredEdges = new Set<EdgeEl>();
+	function retireEdge(el: EdgeEl): void {
+		// Radial routes its edges in the same task, and a hidden map has nothing to keep on show.
+		if (radial || freshMount || !el.getAttribute("d")) el.remove();
+		else retiredEdges.add(el);
+	}
+	function dropRetired(): void {
+		for (const el of retiredEdges) el.remove();
+		retiredEdges.clear();
+	}
+	/** The last bundle's cable-ties and trunk counts, kept until the next one's replace them. */
+	function clearTies(): void {
+		tiesG.innerHTML = "";
+		for (const t of trunkLabels) t.remove();
+		trunkLabels = [];
+	}
+
 	/** A worker bundle that never came back: route the edges here. */
 	function bundleLost(): void {
 		if (bundleTimer) clearTimeout(bundleTimer);
@@ -3113,7 +3180,10 @@
 
 	/** Apply a bundle's routes, cable-ties and trunk counts (drawn here or by the worker). */
 	function applyBundle(res: BundleResult, whole: boolean, cacheKey: string, t0: number): void {
+		clearTies();
 		for (const [key, entry] of edgeEls) applyRoute(entry, res.paths.get(key), res.mids.get(key));
+		// Routes over this frame's budget are still queued: drainRoutes drops them after the last.
+		if (!routeQueue.size) dropRetired();
 		if (whole) bundleCache = { key: cacheKey, paths: res.paths, mids: res.mids };
 		// Cable-ties: every tie in two paths (dark band + light core), not one
 		// element per tie.
@@ -3841,6 +3911,7 @@
 				}
 				edgeEls.clear();
 				vEdges.clear();
+				retiredEdges.clear();
 				edgeCache = { sig: "", list: [] };
 				bundleCache = null;
 				bundleDirty = true;
@@ -3943,6 +4014,7 @@
 			svg.removeEventListener("pointerdown", release, { capture: true });
 			svg.removeEventListener("wheel", release, { capture: true });
 			if (lodTimer) clearTimeout(lodTimer);
+			cancelEdgeHalf();
 			if (movedTimer) clearTimeout(movedTimer);
 			movedTimer = null;
 			sim?.stop();
