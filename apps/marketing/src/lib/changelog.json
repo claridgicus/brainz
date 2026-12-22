@@ -1,10 +1,16 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "8ec10a90182b6dd18f3fd87308de090977e7a289",
+  "mchangelog": "22d022a42bc83ad9c452b96f9eb5dc2ca4874620",
   "days": [
     {
       "date": "2026-12-22",
       "added": [
+        {
+          "text": "Rotate service keys and close their races",
+          "pr": 64,
+          "breaking": false,
+          "sha": "22d022a42bc83ad9c452b96f9eb5dc2ca4874620"
+        },
         {
           "text": "Delete service-key activity records after 90 days",
           "pr": 58,
