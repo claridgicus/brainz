@@ -90,7 +90,7 @@ Upload it, choose the verified **Developer identity** (the directory shows that 
 | Field | Value |
 |---|---|
 | MCP Server URL | `https://brainz.brownmatter.ai/mcp` (universal URL, not a template) |
-| Authentication | **OAuth**. Every tool call needs a vault; unauthenticated `tools/list` works and `tools/call` gets a 401 challenge. Declared `auth.type: "oauth"` in `mcp.json`. **Mixed** would also be accepted, but `/mcp` has no callable public tool. |
+| Authentication | **OAuth**. Every tool call needs a vault; any unauthenticated request, `initialize` included, gets a 401 challenge. Declared `auth.type: "oauth"` in `mcp.json`. |
 | Client registration | `client.mode: "dcr"`. Discovery supplies `registration_endpoint`, so there are no endpoint overrides, no client ID and no secret field. The server also supports CIMD if OpenAI prefers it. |
 | Scopes | `baseScopes: ["vault"]` |
 | Callback URL | ChatGPT registers its own through DCR, and redirect URIs are matched exactly, so there is no allowlist to maintain. The exact ChatGPT callback is **UNCONFIRMED** in OpenAI's docs. |

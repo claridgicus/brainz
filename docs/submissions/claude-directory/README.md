@@ -135,7 +135,9 @@ Screenshots from James's account stay out of the repo.
   "Connect claude.ai to Brainz" consent; **Allow access** returned to Claude with the connector
   **Connected**. The README, the skill and brownmatter.ai/docs tell users to pick **Sign in
   now**. Whether "No sign-in" still gets the inline Connect card on the lazy-auth 401 is
-  untested; follow-up task `claude-connector-dialog-detects-no-sign-in-for-brainz-mcp`.
+  untested. Since 2026-12-22 `/mcp` answers anonymous `initialize` with the 401 challenge instead
+  (task `claude-connector-dialog-detects-no-sign-in-for-brainz-mcp`); re-check what the dialog
+  detects once that is live.
 - **Commands in chat:** `/brainz:context directory submissions` was recognised as a command
   (`/context` chip). The turn did not run: the account had reached its usage limit (resets
   2026-12-19), so the `get_context` call through Claude is still to do.

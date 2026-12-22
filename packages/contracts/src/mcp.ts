@@ -1610,7 +1610,7 @@ export const signInOutputSchema = z
   .strict();
 
 /**
- * PUBLIC_MCP_TOOLS — the toolset an UNAUTHENTICATED /mcp connection sees on
+ * PUBLIC_MCP_TOOLS — the toolset an UNAUTHENTICATED /mcp/agent connection sees on
  * Brainz Cloud: `signup` (provision an anonymous workspace) and `sign_in`
  * (email a returning human a magic sign-in link). Deliberately NOT part of
  * MCP_TOOLS (the local stdio server has no accounts, and the authenticated
@@ -1914,9 +1914,8 @@ export type PublicVaultReadToolName = (typeof PUBLIC_VAULT_READ_TOOL_NAMES)[numb
 
 /**
  * DIRECTORY_HIDDEN_TOOL_NAMES — vault tools Brainz Cloud leaves OFF its
- * directory surfaces: OAuth (`bzat_`) connections and the unauthenticated
- * `/mcp` lazy-auth listing, which is what Claude / ChatGPT directory clients
- * see. `session_hook` hands back steps for installing a persistent primer in
+ * directory surface: OAuth (`bzat_`) connections to `/mcp`, which is what
+ * Claude / ChatGPT directory clients use. `session_hook` hands back steps for installing a persistent primer in
  * the caller's harness, which a hosted chat client has no repo for and which
  * directory review reads as steering the model. `bz_` key connections and the
  * local stdio server keep it.
@@ -1933,8 +1932,8 @@ export const DIRECTORY_MCP_TOOL_NAMES = MCP_TOOL_NAMES.filter(
 /**
  * The cloud endpoint for agent self-signup: unauthenticated callers get the
  * PUBLIC_MCP_TOOLS (`signup`, `sign_in`) there, and `bz_` keys work there as
- * on `/mcp`. `/mcp` itself is the directory endpoint (OAuth + lazy auth) and
- * hands out no API keys.
+ * on `/mcp`. `/mcp` itself is the directory endpoint (OAuth; no
+ * credentials gets the 401 sign-in challenge) and hands out no API keys.
  */
 export const AGENT_MCP_PATH = "/mcp/agent";
 

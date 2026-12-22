@@ -31,9 +31,8 @@ You need a free Brainz account with a vault: sign up at
    a repository**, enter `claridgicus/brainz` and choose **Sync**. (Or zip this
    folder from a clone of the repository and use **Add** → **Upload plugin**.)
 2. Add **Brainz** from that marketplace and open it.
-3. Under **Connectors**, choose **Connect**, then **Continue**. Under
-   **Authentication**, choose **Sign in now** (Claude may preselect "No
-   sign-in", which leaves the tools failing), then **Add**.
+3. Under **Connectors**, choose **Connect**, then **Continue**. If Claude asks
+   under **Authentication**, choose **Sign in now**, then **Add**.
 4. Sign in to Brainz in the browser, tick the vaults Claude may use, and allow
    access.
 

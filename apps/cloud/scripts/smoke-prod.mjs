@@ -7,9 +7,10 @@
  * reach every edge):
  *   - cloud `/` and `/login` answer 200
  *   - marketing `/changelog` answers 200
- *   - cloud `/mcp` completes an MCP `initialize` handshake (no auth needed:
- *     initialize and tools/list are public, see mcp-endpoint.ts) and names
- *     itself `brainz-cloud`
+ *   - cloud `/mcp` answers an `initialize` without credentials with the 401
+ *     OAuth challenge (what makes clients sign in, see mcp-endpoint.ts)
+ *   - cloud `/mcp/agent` completes an MCP `initialize` handshake (public) and
+ *     names itself `brainz-cloud-public`
  *   - with --cloud-version: every cloud check also requires the response's
  *     `x-brainz-version` header (src/lib/server/version-header.ts) to be that
  *     version, so a previous version still answering at an edge never passes
@@ -99,31 +100,49 @@ export function buildChecks({ cloud, marketing, only, cloudVersion, marketingSha
       return `HTTP ${res.status}${app === "cloud" ? checkVersion(res, cloudVersion) : ""}`;
     },
   });
+  const initialize = (fetchImpl, url) =>
+    fetchImpl(url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify(MCP_INITIALIZE),
+      signal: AbortSignal.timeout(15_000),
+    });
   const checks = [
     status200("cloud", "cloud /", `${cloud}/`),
     status200("cloud", "cloud /login", `${cloud}/login`),
     status200("marketing", "marketing /changelog", `${marketing}/changelog`),
     {
       app: "cloud",
-      name: "cloud /mcp initialize",
+      name: "cloud /mcp sign-in challenge",
       url: `${cloud}/mcp`,
       async run(fetchImpl) {
-        const res = await fetchImpl(`${cloud}/mcp`, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            accept: "application/json, text/event-stream",
-          },
-          body: JSON.stringify(MCP_INITIALIZE),
-          signal: AbortSignal.timeout(15_000),
-        });
+        const res = await initialize(fetchImpl, `${cloud}/mcp`);
+        await res.body?.cancel();
+        if (res.status !== 401) throw new Error(`HTTP ${res.status}, expected the 401 sign-in challenge`);
+        const challenge = res.headers.get("www-authenticate") ?? "";
+        const metadata = `resource_metadata="${cloud}/.well-known/oauth-protected-resource/mcp"`;
+        if (!challenge.startsWith("Bearer ") || !challenge.includes(metadata)) {
+          throw new Error(`unexpected challenge ${challenge || "(no www-authenticate header)"}`);
+        }
+        return `HTTP 401 OAuth challenge${checkVersion(res, cloudVersion)}`;
+      },
+    },
+    {
+      app: "cloud",
+      name: "cloud /mcp/agent initialize",
+      url: `${cloud}/mcp/agent`,
+      async run(fetchImpl) {
+        const res = await initialize(fetchImpl, `${cloud}/mcp/agent`);
         const body = await res.text();
         if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
         const msg = parseMcpBody(res.headers.get("content-type"), body);
         if (!msg) throw new Error("no JSON-RPC message in the response");
         if (msg.error) throw new Error(`JSON-RPC error ${msg.error.code}: ${msg.error.message}`);
         const info = msg.result?.serverInfo;
-        if (info?.name !== "brainz-cloud") {
+        if (info?.name !== "brainz-cloud-public") {
           throw new Error(`unexpected serverInfo ${JSON.stringify(info)}`);
         }
         const version = checkVersion(res, cloudVersion);

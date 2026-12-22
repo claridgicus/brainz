@@ -346,9 +346,8 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
 		</li>
 		<li>
 			Name it <code>Brainz</code>, paste <code>{MCP_URL}</code> as the URL, and click
-			<strong>Continue</strong>. Under <strong>Authentication</strong> pick
-			<strong>Sign in now</strong> (Claude may preselect &ldquo;No sign-in&rdquo;) and click
-			<strong>Add</strong>.
+			<strong>Continue</strong>. If Claude asks under <strong>Authentication</strong>, pick
+			<strong>Sign in now</strong>, then click <strong>Add</strong>.
 		</li>
 		<li>
 			Click <strong>Connect</strong>. Claude opens brainz.brownmatter.ai: sign in with a magic link
@@ -388,9 +387,8 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
 		<li>Add <strong>Brainz</strong> from that marketplace and open it.</li>
 		<li>
 			Under <strong>Connectors</strong>, choose <strong>Connect</strong>, then
-			<strong>Continue</strong>. Under <strong>Authentication</strong> pick
-			<strong>Sign in now</strong> (Claude may preselect &ldquo;No sign-in&rdquo;, which leaves
-			every tool failing) and click <strong>Add</strong>.
+			<strong>Continue</strong>. If Claude asks under <strong>Authentication</strong>, pick
+			<strong>Sign in now</strong>, then click <strong>Add</strong>.
 		</li>
 		<li>
 			Sign in to Brainz, tick the vaults Claude may use and click

@@ -30,8 +30,8 @@ It is exposed as an MCP server (Streamable HTTP) at two endpoints:
   plus `claim`, on either endpoint. On `/mcp/agent` they also see
   `create_vault`, which makes another vault for the same account and returns a
   NEW API key for it (the key you used stays bound to its own vault).
-- Unauthenticated connections to `/mcp` can list the vault tools; calling one
-  starts OAuth sign-in (for clients such as Claude and ChatGPT).
+- Unauthenticated connections to `/mcp` get a 401 that starts OAuth sign-in
+  (for clients such as Claude and ChatGPT).
 
 ## SECURITY RULES (read first, they override everything below)
 

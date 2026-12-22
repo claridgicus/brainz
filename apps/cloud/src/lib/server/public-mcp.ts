@@ -1,18 +1,13 @@
 /**
- * The two servers a connection with NO Authorization header gets. A
- * present-but-invalid bearer never reaches either; it still 401s.
+ * The server a connection to `/mcp/agent` (AGENT_MCP_PATH) with NO
+ * Authorization header gets: two callable tools, `signup` and `sign_in`
+ * (PUBLIC_MCP_TOOLS in @brainz/contracts). This is the agent self-signup
+ * surface. A present-but-invalid bearer never reaches it; it still 401s.
  *
- * - `/mcp/agent` (AGENT_MCP_PATH) → buildPublicMcpServer: two callable tools,
- *   `signup` and `sign_in` (PUBLIC_MCP_TOOLS in @brainz/contracts). This is the
- *   agent self-signup surface; it is the only place an API key is handed out.
- * - `/mcp` (the directory endpoint) → buildDirectoryListingMcpServer: no
- *   callable tools at all. Lazy authentication (Wave OA): it LISTS the
- *   directory vault tools (DIRECTORY_MCP_TOOL_NAMES) so Claude / ChatGPT know
- *   they exist, and the route answers every `tools/call` without a token with
- *   an HTTP 401 OAuth challenge before the SDK runs (callsGatedTool in
- *   #lib/server/oauth). The handlers registered there are a fallback only.
- *   Directory policy: OpenAI forbids plugins that "collect, solicit, or
- *   process" API keys, so signup/sign_in are not on /mcp.
+ * `/mcp` (the directory endpoint) serves nothing without credentials: it
+ * answers the HTTP 401 OAuth challenge (#lib/server/mcp-endpoint). Directory
+ * policy: OpenAI forbids plugins that "collect, solicit, or process" API keys,
+ * so signup/sign_in are not on /mcp.
  *
  * Signup v2 (Wave G — agent self-signup guardrails): `signup` provisions an
  * ANONYMOUS, PROVISIONAL workspace — a Better Auth-compatible user row with a
@@ -47,20 +42,16 @@
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
-  DIRECTORY_MCP_TOOL_NAMES,
-  MCP_TOOLS,
-  OAUTH_MCP_TOOLS,
   PUBLIC_MCP_TOOLS,
   signInInputSchema,
   signupInputSchema,
-  type McpToolDef,
   type PublicMcpToolDef,
   type SignInInput,
   type SignInOutput,
   type SignupInput,
   type SignupOutput,
 } from "@brainz/contracts";
-import { serverInstructions, slugify } from "@brainz/engine";
+import { slugify } from "@brainz/engine";
 import { count, eq, gt, and } from "drizzle-orm";
 import { generateApiKey, hashApiKey, keyPrefixOf } from "./api-keys";
 import { placeholderEmail, SIGNUP_EXPIRY_MS, UNCLAIMED_WORKSPACE_NAME } from "./claim";
@@ -319,39 +310,6 @@ export function buildPublicMcpServer(deps: SignupDeps): McpServer {
     );
   }
 
-  return server;
-}
-
-/**
- * Build the unauthenticated DIRECTORY listing (`/mcp`, no auth): the directory
- * vault tools plus `create_vault` (OAUTH_MCP_TOOLS), listed for lazy
- * authentication, with the neutral server
- * instructions. The route 401s every `tools/call` before the SDK runs; the
- * handlers here only answer if that gate is ever bypassed.
- */
-export function buildDirectoryListingMcpServer(): McpServer {
-  const server = new McpServer(
-    { name: SERVER_NAME, version: SERVER_VERSION },
-    { instructions: serverInstructions() },
-  );
-  const listed = new Set<string>(DIRECTORY_MCP_TOOL_NAMES);
-  // The single-vault OAuth surface: the directory vault tools, then create_vault.
-  const tools = [
-    ...(MCP_TOOLS as readonly McpToolDef[]).filter((t) => listed.has(t.name)),
-    ...OAUTH_MCP_TOOLS,
-  ];
-  for (const tool of tools) {
-    server.registerTool(
-      tool.name,
-      {
-        title: tool.title,
-        description: tool.description,
-        inputSchema: tool.inputSchema.shape,
-        annotations: { title: tool.title, ...tool.annotations },
-      },
-      async () => fail(`sign in required: connect Brainz with OAuth to use ${tool.name}`),
-    );
-  }
   return server;
 }
 
