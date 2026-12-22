@@ -1,6 +1,6 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "141995e21aef2cad48dff691a9553e2591c99a0e",
+  "mchangelog": "fbcb82f540151c94156f939001560443ec33a2ed",
   "days": [
     {
       "date": "2026-12-22",
@@ -13,6 +13,12 @@
         }
       ],
       "fixed": [
+        {
+          "text": "Record who moved a task on every write",
+          "pr": 55,
+          "breaking": true,
+          "sha": "fbcb82f540151c94156f939001560443ec33a2ed"
+        },
         {
           "text": "Keep one index per branch in git-backed vaults",
           "pr": 54,
