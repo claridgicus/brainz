@@ -14,9 +14,9 @@
  * `page` is the SvelteKit route id (`/(app)/v/[slug]/board`), never the real
  * path, so vault slugs, invite and claim tokens never reach the dataset; an
  * unmatched path is `404`. `kind` is `load` (full load) or `nav` (page
- * change). A ping is written only when it names one of the app's own page
- * routes. No cookie, IP address, user agent, query string, user or vault id
- * is ever written.
+ * change). A ping is written only when it names one of the app's own counted
+ * page routes (never `/oauth/*`). No cookie, IP address, user agent, query
+ * string, user or vault id is ever written.
  *
  * Counting must never cost a visitor their page: a missing binding is a no-op
  * and any error is swallowed.
@@ -26,6 +26,11 @@ import { readCapped } from "./oauth";
 
 /** Paths that are never pages: REST, MCP, OAuth endpoints and discovery docs. */
 const NOT_PAGES = ["/api/", "/mcp", "/oauth/", "/.well-known/"];
+
+/** Is `pathname` in an area that is never counted, by a full load or by a ping? */
+function isNeverCounted(pathname: string): boolean {
+  return NOT_PAGES.some((prefix) => pathname === prefix.replace(/\/$/, "") || pathname.startsWith(prefix));
+}
 
 /** Longest string written per blob (Analytics Engine caps all blobs at 16 KB). */
 const MAX_BLOB = 96;
@@ -67,10 +72,7 @@ export function isPageView(request: Request, response: Response): boolean {
   // Speculative loads are not views.
   const purpose = request.headers.get("sec-purpose") ?? request.headers.get("purpose") ?? "";
   if (purpose.includes("prefetch") || purpose.includes("prerender")) return false;
-  const { pathname } = new URL(request.url);
-  if (NOT_PAGES.some((prefix) => pathname === prefix.replace(/\/$/, "") || pathname.startsWith(prefix))) {
-    return false;
-  }
+  if (isNeverCounted(new URL(request.url).pathname)) return false;
   return (response.headers.get("content-type") ?? "").includes("text/html");
 }
 
@@ -102,27 +104,36 @@ export const NAV_PING_PATH = "/_pv";
 const MAX_PING_BODY = 512;
 
 /**
- * The app's page route ids (`/`, `/login`, `/(app)/v/[slug]/board`, …), read
- * from the route files at build time. Only these are accepted from a ping, so
- * no text a client makes up reaches the dataset.
+ * The route ids of the page files given, without those in a never-counted area
+ * (the OAuth consent page). A layout group (`/(app)`) is not part of the URL,
+ * so it is ignored when matching the area.
+ */
+export function countedRouteIds(files: string[]): string[] {
+  return files
+    .map((file) => file.slice("/src/routes".length, -"/+page.svelte".length) || "/")
+    .filter((id) => !isNeverCounted(id.replace(/\/\([^)]+\)/g, "")));
+}
+
+/**
+ * The app's counted page route ids (`/`, `/login`, `/(app)/v/[slug]/board`,
+ * …), read from the route files at build time. Only these are accepted from a
+ * ping, so no text a client makes up reaches the dataset.
  */
 export const PAGE_ROUTE_IDS: ReadonlySet<string> = new Set(
-  Object.keys(import.meta.glob("/src/routes/**/+page.svelte")).map(
-    (file) => file.slice("/src/routes".length, -"/+page.svelte".length) || "/",
-  ),
+  countedRouteIds(Object.keys(import.meta.glob("/src/routes/**/+page.svelte"))),
 );
 
 export interface NavPingInput {
   request: Request;
   /** The request's `cf` properties (`event.platform.cf`), if any. */
   cf?: unknown;
-  /** Route ids a ping may name (default: the app's own pages). */
+  /** Route ids a ping may name (default: the app's own counted pages). */
   routes?: ReadonlySet<string>;
 }
 
 /**
  * The data point for a page-change ping, or null when it is not a valid one:
- * a same-origin `POST /_pv` whose body is `{"route": <a page route id>,
+ * a same-origin `POST /_pv` whose body is `{"route": <a counted page route id>,
  * "status"?: <100-599>}`. Anything else (another origin, an unknown route, a
  * malformed or oversized body) is dropped.
  */

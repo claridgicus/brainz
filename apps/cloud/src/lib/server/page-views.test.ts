@@ -1,6 +1,7 @@
 import type { AnalyticsEngineDataPoint, AnalyticsEngineDataset } from "@cloudflare/workers-types";
 import { describe, expect, it } from "vitest";
 import {
+  countedRouteIds,
   navPingPoint,
   PAGE_ROUTE_IDS,
   pageViewPoint,
@@ -148,6 +149,14 @@ describe("PAGE_ROUTE_IDS", () => {
     for (const id of ["/", "/login", "/(app)/dashboard", "/(app)/v/[slug]/board"]) expect(PAGE_ROUTE_IDS.has(id), id).toBe(true);
     for (const id of ["/api/vaults", "/mcp", "", "/v/acme/board"]) expect(PAGE_ROUTE_IDS.has(id), id).toBe(false);
   });
+
+  it("leaves out pages in never-counted areas, in a layout group or not", () => {
+    expect(PAGE_ROUTE_IDS.has("/oauth/authorize")).toBe(false);
+    const file = (id: string) => `/src/routes${id}/+page.svelte`;
+    const never = ["/oauth/authorize", "/(app)/oauth/authorize", "/oauth", "/api/docs", "/mcp", "/.well-known/x"];
+    const counted = ["/oauth-help", "/(app)/dashboard"];
+    expect(countedRouteIds([...never, ...counted, ""].map(file))).toEqual([...counted, "/"]);
+  });
 });
 
 describe("navPingPoint", () => {
@@ -173,6 +182,10 @@ describe("navPingPoint", () => {
     for (const route of ["/v/acme-secret/board", "/api/vaults", "a@b.example", "", null, 7]) {
       expect(await navPingPoint({ request: ping({ route }) }), String(route)).toBeNull();
     }
+  });
+
+  it("drops a ping for the OAuth consent page, which full loads do not count either", async () => {
+    expect(await navPingPoint({ request: ping({ route: "/oauth/authorize", status: 200 }) })).toBeNull();
   });
 
   it("drops a cross-origin, origin-less, malformed, oversized or non-POST ping", async () => {
