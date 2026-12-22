@@ -137,17 +137,19 @@ const appHandle: Handle = async ({ event, resolve }) => {
  * version-header.ts), and each HTML page served is counted first-party
  * (see page-views.ts; best-effort, never alters or fails the response).
  * The page-change ping (`POST /_pv`) is answered here, before sessions or
- * routing: it reads no cookie and touches no database.
+ * routing: it reads no cookie and touches no database (hooks.server.test.ts).
  */
 export const handle: Handle = async (input) => {
   const { event } = input;
   // Prerender/build has no bindings (reading them throws there).
   // SvelteKit types `platform` read-only, but it is a plain property.
   if (!building) (event as { platform?: App.Platform }).platform = workerPlatform(event.request);
+  const versionId = event.platform?.env?.CF_VERSION_METADATA?.id;
   if (event.request.method === "POST" && event.url.pathname === NAV_PING_PATH) {
-    return recordNavPing(event.platform?.env?.PAGE_VIEWS, { request: event.request, cf: event.platform?.cf });
+    const answer = await recordNavPing(event.platform?.env?.PAGE_VIEWS, { request: event.request, cf: event.platform?.cf });
+    return withVersionHeader(answer, versionId);
   }
-  const response = withVersionHeader(await appHandle(input), event.platform?.env?.CF_VERSION_METADATA?.id);
+  const response = withVersionHeader(await appHandle(input), versionId);
   if (!building) {
     recordPageView(event.platform?.env?.PAGE_VIEWS, {
       request: event.request,
