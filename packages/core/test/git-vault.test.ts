@@ -9,6 +9,7 @@ import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync,
 import { hostname, tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import { MergeConflictError, Vault, enclosingRepo, findGitDirs, inspectGitDir, migrateVault } from "../src/index.js";
 
@@ -395,6 +396,69 @@ describe("task lifecycle, lanes and the feed on git", () => {
     expect((await again.taskFeed({})).events).toEqual(all.events);
     expect((await again.taskFeed({ since: mid })).events).toEqual(tail.events);
     expect(again.getConcept(id)?.taskStatus).toBe("taken");
+  });
+
+  it("a fresh clone derives the same feed and burndown, tasks without createdAt included", async () => {
+    if (!hasGit) return;
+    const dir = tmp();
+    writeFileSync(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "t", embedding: { provider: "none" } }));
+    mkdirSync(path.join(dir, "concepts"));
+    const note = (id: string, extra = "") =>
+      writeFileSync(path.join(dir, "concepts", `${id}.md`), `---\nid: ${id}\ntitle: ${id}\ntype: task\n${extra}---\n\nSee [[old]] and [[open]].\n`);
+    note("open", "estimate: 3\n");
+    note("old", "task_status: done\ntaken_by: w\ntaken_at: 2026-12-01T00:00:00.000Z\ndone_at: 2026-12-02T00:00:00.000Z\n");
+    const now = new Date(Date.now() + 60_000);
+    const folder = await Vault.open(dir);
+    const folderBurndown = folder.burndown({}, now);
+    folder.close();
+    await migrateVault(dir);
+    const vault = await open(dir);
+    // Migrating keeps the dates the folder vault showed.
+    expect(vault.burndown({}, now)).toEqual(folderBurndown);
+    await vault.takeTask({ id: "open", takenBy: "w" });
+    // A hand-written note without createdAt, committed after the migration.
+    note("hand");
+    await vault.reindex();
+
+    const same = async (v: Vault) => {
+      const clone = path.join(tmp(), "clone");
+      git(dir, "clone", "-q", dir, clone);
+      const c = await open(clone);
+      expect(c.taskEvents()).toEqual(v.taskEvents());
+      expect(await c.taskFeed({})).toEqual(await v.taskFeed({}));
+      expect(c.burndown({}, now)).toEqual(v.burndown({}, now));
+    };
+    await same(vault);
+
+    // The note's file being gone changes nothing either.
+    const before = vault.burndown({}, now);
+    rmSync(path.join(dir, "concepts", "open.md"));
+    expect(vault.burndown({}, now)).toEqual(before);
+  });
+
+  it("dates tasks by the import commit when it carries no birth times, and rebuilds an index of older rules", async () => {
+    if (!hasGit) return;
+    const dir = tmp();
+    writeFileSync(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "t", embedding: { provider: "none" } }));
+    mkdirSync(path.join(dir, "concepts"));
+    writeFileSync(path.join(dir, "concepts", "t1.md"), "---\nid: t1\ntitle: T1\ntype: task\n---\n\nx\n");
+    await migrateVault(dir);
+    // An import made before birth times were recorded.
+    const body = git(dir, "log", "-1", "--format=%B");
+    expect(body).toMatch(/^\{"at":"[^"]+","task":"t1","kind":"created","backfilled":true\}$/m);
+    git(dir, "commit", "-q", "--amend", "-m", body.split("\n").filter((l) => !l.startsWith("{")).join("\n"));
+    const at = new Date(Number(git(dir, "log", "-1", "--format=%ct")) * 1000).toISOString();
+    const expected = [{ at, task: "t1", kind: "created", backfilled: true }];
+    const vault = await open(dir);
+    expect(vault.taskEvents()).toEqual(expected);
+    vault.close();
+
+    // An index that dated it by the file, before the rules were recorded.
+    const db = new Database(path.join(dir, ".brainz", "index.db"));
+    db.prepare("UPDATE git_event SET at = '2020-01-01T00:00:00.000Z'").run();
+    db.prepare("DELETE FROM git_state WHERE key = 'history_rules'").run();
+    db.close();
+    expect((await open(dir)).taskEvents()).toEqual(expected);
   });
 
   it("refuses the feed and lanes on a folder vault with how to migrate", async () => {
