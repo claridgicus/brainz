@@ -3,7 +3,7 @@
 	import LegalPage from "$lib/components/LegalPage.svelte";
 	import { APP_URL, SUPPORT_EMAIL } from "$lib/links";
 
-	// Approved by James 2026-10-28; "Last access" approved 2026-12-14; Connected apps approved 2026-12-17; Service keys approved 2026-12-17; First-party page counts approved 2026-12-18; Page-change counts approved 2026-12-22. Every statement here is drawn from what
+	// Approved by James 2026-10-28; "Last access" approved 2026-12-14; Connected apps approved 2026-12-17; Service keys approved 2026-12-17; First-party page counts approved 2026-12-18; Page-change counts approved 2026-12-22; Changes log entries approved 2026-12-22. Every statement here is drawn from what
 	// apps/cloud actually stores and sends — change the code, change this page.
 	const title = "Privacy Policy — Brainz";
 	const description =
@@ -176,6 +176,7 @@
 			Rate-limit records and request logs: we do not yet delete rate-limit records automatically.
 			Request logs are kept for Cloudflare's Workers Logs retention period.
 		</li>
+		<li>Page-view counts: three months, then deleted automatically.</li>
 		<li>
 			Service-key activity records: not yet deleted automatically; deleted with your account.
 		</li>
@@ -228,6 +229,15 @@
 		above.
 	</p>
 	<ul>
+		<li>
+			<strong>22 December 2026:</strong> page counts now also include changes of page inside the
+			site, not only full page loads.
+		</li>
+		<li>
+			<strong>18 December 2026:</strong> we now count page views ourselves with Cloudflare Workers
+			Analytics Engine, without cookies, IP addresses or account details. Added what we store about
+			account service keys and the log of their calls.
+		</li>
 		<li>
 			<strong>17 December 2026:</strong> you can now see the apps connected to your account and
 			revoke them yourself on your account page.
