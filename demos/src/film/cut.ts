@@ -79,7 +79,8 @@ export const cutArgs = (input: CutInput): string[] => {
     graph.push(`[${acc}][cap${i}]overlay=eof_action=pass:format=auto[o${i}]`);
     acc = `o${i}`;
   });
-  graph.push(`[${acc}]format=yuv420p[film]`);
+  // Recorded frames are JPEGs (full range); the feed wants limited-range yuv420p, said outright.
+  graph.push(`[${acc}]scale=out_range=tv,format=yuv420p[film]`);
 
   args.push(
     "-filter_complex", graph.join(";"),
@@ -89,6 +90,7 @@ export const cutArgs = (input: CutInput): string[] => {
     "-profile:v", "high",
     "-level:v", "4.2",
     "-pix_fmt", "yuv420p",
+    "-color_range", "tv",
     "-r", String(FILM_FPS),
     "-preset", "slow",
     "-crf", String(CRF),

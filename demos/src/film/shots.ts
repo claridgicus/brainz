@@ -125,8 +125,11 @@ const burndown: ShotScript = async (capture, plan, lengthMs) => {
   if (plan.burndown === undefined) throw new Error("the burndown shot needs a snapshot");
   await capture.page.goto(plan.burndown);
   await capture.until(`!!document.querySelector('[data-testid="bench-burndown"] svg')`);
+  // The square has no width to spare: a gentler drift keeps the chart's edges in frame.
+  const square = capture.page.viewportSize()!.width <= capture.page.viewportSize()!.height;
+  const [a, b] = square ? ["scale(0.96)", "scale(1.01)"] : ["scale(1.04) translateX(1.5%)", "scale(1.12) translateX(-2.5%)"];
   await capture.page.addStyleTag({
-    content: `@keyframes film-drift { from { transform: scale(1.04) translateX(1.5%); } to { transform: scale(1.12) translateX(-2.5%); } }
+    content: `@keyframes film-drift { from { transform: ${a}; } to { transform: ${b}; } }
       [data-testid="bench-burndown"] section { animation: film-drift ${lengthMs + 600}ms cubic-bezier(.4,0,.2,1) both paused; }`,
   });
   await capture.hold(400);

@@ -61,8 +61,8 @@ export const seedCopy = async (
 /**
  * The MCP shot's terminal: a real `get_context` on the local copy (the real
  * vault would stamp every included concept as accessed), seeded by the hub,
- * its briefing trimmed to the lines that fit the panel. The copy has no
- * bodies, so the briefing is its headings, links and code areas.
+ * shown as the concepts it pulled in (its section headings), as many as fit
+ * the panel. The copy has no bodies, so headings are what it has to say.
  */
 export const contextTranscript = async (
   origin: string,
@@ -80,7 +80,11 @@ export const contextTranscript = async (
     `/api/vaults/${vault.id}/context`,
     { ids: [hub], depth: 1, tokenBudget: 1500 },
   );
-  const lines = bundle.markdown.split("\n").map((line) => line.trimEnd()).filter((line) => line.trim() !== "");
+  // The concepts it pulled in, one heading each, without the slug: what an agent skims first.
+  const lines = bundle.markdown
+    .split("\n")
+    .filter((line) => line.startsWith("## "))
+    .map((line) => line.replace(/\s*\([a-z0-9-]+\)\s*$/, "").trimEnd());
   const output = [...lines.slice(0, maxLines), `{"included":${bundle.included.length},"truncated":${bundle.truncated},"approxTokens":${bundle.approxTokens}}`];
   return { agent: `${agent} · brainz MCP`, command: `get_context({ ids: ["${hub}"] })`, output };
 };

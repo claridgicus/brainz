@@ -167,7 +167,14 @@ const run = async (flags: Flags): Promise<number> => {
     const clips: string[] = [];
     for (const [i, shot] of STORYBOARD.entries()) {
       if (flags.command === "cut") {
-        const clip = join(flags.clips!, `${shot.id}.${aspect}.mp4`);
+        let clip = join(flags.clips!, `${shot.id}.${aspect}.mp4`);
+        // The end card is drawn, not recorded: render it unless a clip stands in.
+        if (!existsSync(clip) && shot.id === "end-card") {
+          const png = join(work, `end-card.${aspect}.png`);
+          await writeFile(png, await renderEndCard(aspect));
+          clip = join(work, `cut-end-card.${aspect}.mp4`);
+          stillClip(png, clipLength(shot), clip);
+        }
         if (!existsSync(clip)) throw new Error(`no clip for ${shot.id} (${aspect}): ${clip}`);
         clips.push(clip);
         continue;

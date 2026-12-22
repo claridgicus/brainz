@@ -117,7 +117,8 @@ describe("the cut", () => {
   it("overlays each caption from its cue, faded, and encodes to Twitter's spec", () => {
     expect(graph).toContain("setpts=PTS-STARTPTS+0.000/TB[cap0]");
     expect(graph).toContain("fade=t=in:st=0:d=0.150:alpha=1");
-    expect(args).toEqual(expect.arrayContaining(["-profile:v", "high", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-an"]));
+    expect(args).toEqual(expect.arrayContaining(["-profile:v", "high", "-pix_fmt", "yuv420p", "-color_range", "tv", "-movflags", "+faststart", "-an"]));
+    expect(graph).toContain("scale=out_range=tv,format=yuv420p[film]");
     expect(args.at(-1)).toBe("out.mp4");
   });
 
