@@ -1,6 +1,6 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "9b00e5ecd21c6c8e3e57de2fe93b4092c9a0ef57",
+  "mchangelog": "27ad59887831c5f9188f90327795b35f9e0afa60",
   "days": [
     {
       "date": "2026-12-22",
@@ -19,6 +19,12 @@
         }
       ],
       "fixed": [
+        {
+          "text": "Share committed settings and commit config hand edits",
+          "pr": 63,
+          "breaking": false,
+          "sha": "27ad59887831c5f9188f90327795b35f9e0afa60"
+        },
         {
           "text": "Clear stale claims when a task moves back to open",
           "pr": 62,
