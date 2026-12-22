@@ -1,6 +1,6 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "22d022a42bc83ad9c452b96f9eb5dc2ca4874620",
+  "mchangelog": "3d2164387dfefb0420448e72fc3dc1b0fac5ecb8",
   "days": [
     {
       "date": "2026-12-22",
@@ -25,6 +25,12 @@
         }
       ],
       "fixed": [
+        {
+          "text": "Keep brainz writes when a plain git commit follows a hand edit",
+          "pr": 68,
+          "breaking": false,
+          "sha": "3d2164387dfefb0420448e72fc3dc1b0fac5ecb8"
+        },
         {
           "text": "Clear stale claims when a dream moves a task",
           "pr": 69,
