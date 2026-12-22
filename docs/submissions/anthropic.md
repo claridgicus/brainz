@@ -202,7 +202,7 @@ Example prompts for reviewers (they match the seeded reviewer vault):
 
 | Field | Answer |
 |---|---|
-| Authentication requirement | **Always required.** Every tool call needs a vault, so signing in on connect is the clearer UX. `/mcp` also supports lazy auth: unauthenticated `initialize` and `tools/list` succeed, and any `tools/call` gets HTTP 401 with `WWW-Authenticate: Bearer resource_metadata="https://brainz.brownmatter.ai/.well-known/oauth-protected-resource/mcp", scope="vault"`. So **Required when the server asks** also works. |
+| Authentication requirement | **Always required.** Every tool call needs a vault, so signing in on connect is the clearer UX. Every unauthenticated `/mcp` request, `initialize` included, gets HTTP 401 with `WWW-Authenticate: Bearer resource_metadata="https://brainz.brownmatter.ai/.well-known/oauth-protected-resource/mcp", scope="vault"`. (Lazy auth, where only `tools/call` was challenged, was dropped on 2026-12-22.) |
 | Authentication method | OAuth 2.0, with Claude registering itself: **DCR** (`registration_endpoint`) or **CIMD** (`client_id_metadata_document_supported: true`, `none` in `token_endpoint_auth_methods_supported`). Both are the default `oauth_dcr` / `oauth_cimd` types. |
 | Anthropic-held client ID/secret | Leave empty. Not needed with DCR/CIMD. |
 | Scopes | `vault`. The PRM advertises `scopes_supported: ["vault"]` and the AS lists `offline_access` too, so Claude appends it. A refresh token is always issued either way. |
@@ -279,9 +279,9 @@ go to `mcp-review@anthropic.com`.
 
 | Requirement (source) | Brainz | Evidence |
 |---|---|---|
-| Remote, reachable over HTTPS (submission) | **pass** | `https://brainz.brownmatter.ai/mcp` answers `initialize` with 200 |
+| Remote, reachable over HTTPS (submission) | **pass** | `https://brainz.brownmatter.ai/mcp` answers `initialize` with 200 for a signed-in client, and with the 401 challenge otherwise |
 | OAuth 2.0 for tools acting on a user's account (submission) | **pass** | Own AS: DCR + CIMD, PKCE S256, PRM, RFC 8414 metadata |
-| 401 + `resource_metadata` for gated calls, not 200 `isError` (lazy-auth) | **pass** | Unauthenticated `tools/call` → `HTTP/2 401` with the challenge above |
+| 401 + `resource_metadata` without credentials, not 200 `isError` (authentication) | **pass** | Any unauthenticated request → `HTTP/2 401` with the challenge above |
 | PRM `resource` equals the MCP URL exactly (authentication) | **pass** | `https://brainz.brownmatter.ai/mcp` |
 | S256 PKCE advertised and enforced (authentication) | **pass** | `plain` is rejected (SPEC-CLOUD Wave OA) |
 | `claude.ai` callback and Claude Code loopback on any port (authentication) | **pass** | Loopback port-ignoring match, live probe used `127.0.0.1:53682` |
@@ -320,6 +320,8 @@ only):
 - `POST /oauth/revoke` → 200, then `tools/call` → 401
 
 ## Evidence: live client run, 2026-10-29
+
+(Before 2026-12-22, when `/mcp` still used lazy auth. It now challenges at `initialize`.)
 
 Signed in to claude.ai and to Brainz as James, against production. The custom connector and
 the `brainz-test` server were removed afterwards.

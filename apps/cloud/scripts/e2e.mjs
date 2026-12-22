@@ -16,7 +16,7 @@
  * session on /dashboard, key still works, token single-use → signup w/ email
  * auto-fires the claim + decline path → per-IP rate limit → invalid bearer
  * still 401 → password sign-in only for the provisioned reviewer → magic-link
- * request rate-limit trips → OAuth 2.1 (discovery, lazy-auth 401, reviewer
+ * request rate-limit trips → OAuth 2.1 (discovery, sign-in 401, reviewer
  * password login, DCR, consent, PKCE token exchange, MCP over the access
  * token, refresh rotation + reuse revocation) →
  * restart with backdated expiries: unclaimed keys 401 "workspace expired
@@ -1305,26 +1305,14 @@ async function main() {
     });
     step("revoked bearer on /mcp → 401", afterRevoke.status === 401, `status ${afterRevoke.status}`);
 
-    // 12. Unauthenticated /mcp is the DIRECTORY listing: the directory vault
-    // tools (lazy auth), never signup/sign_in/session_hook/claim, and the
-    // neutral server instructions.
-    const dirTransport = new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`));
+    // 12. /mcp serves nothing without credentials: a real MCP client can't
+    // connect, and gets the 401 that starts OAuth (challenge checked in 19b).
     const dir = new Client({ name: "brainz-e2e-directory", version: "0.0.0" });
-    await dir.connect(dirTransport);
-    const dirNames = (await dir.listTools()).tools.map((t) => t.name);
-    step(
-      "unauthenticated /mcp tools/list is the directory vault tools only (no API-key handout)",
-      JSON.stringify(dirNames) === JSON.stringify([...DIRECTORY_MCP_TOOL_NAMES, "create_vault"]) &&
-        !["signup", "sign_in", "session_hook", "claim"].some((n) => dirNames.includes(n)),
-      dirNames.join(", "),
+    const dirError = await dir.connect(new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`))).then(
+      () => null,
+      (err) => err,
     );
-    const dirInstructions = dir.getInstructions() ?? "";
-    step(
-      "/mcp sends the neutral server instructions (no 'every session' steering)",
-      dirInstructions.includes("get_context") && !/every session|don't wait/i.test(dirInstructions),
-      dirInstructions.slice(0, 60),
-    );
-    await dir.close();
+    step("an MCP client without credentials can't connect to /mcp (401)", dirError?.code === 401, String(dirError));
 
     // 12a. PUBLIC signup lives on /mcp/agent: absent auth serves signup + sign_in.
     const pubTransport = new StreamableHTTPClientTransport(new URL(`${BASE}${AGENT_MCP_PATH}`));
@@ -2632,7 +2620,7 @@ async function main() {
 
     // ================================================================
     // 19b. OAUTH 2.1 (Wave OA) — the directory path. Discovery documents,
-    // the lazy-auth 401 challenge, reviewer password sign-in (no email
+    // the sign-in 401 challenge, reviewer password sign-in (no email
     // verification), DCR, authorize → login → consent → code to a loopback
     // redirect on a port the client never registered, form-encoded token
     // exchange with NO Origin (server-to-server), MCP over the access token on
@@ -2669,29 +2657,34 @@ async function main() {
         asMeta.json?.token_endpoint_auth_methods_supported?.includes("none"),
     );
 
-    // Lazy auth: a gated tools/call with no token is an HTTP 401 challenge.
+    // Sign-in at connect time: any request with no token is an HTTP 401 challenge.
     const rpc = (body, headers = {}) =>
       fetch(`${BASE}/mcp`, {
         method: "POST",
         headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...headers },
         body: JSON.stringify(body),
       });
-    const gated = await rpc({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "search_concepts", arguments: { query: "x" } } });
-    const challenge = gated.headers.get("www-authenticate") ?? "";
-    step(
-      "unauthenticated gated tools/call → 401 + resource_metadata challenge, no error code (not a 200 isError)",
-      gated.status === 401 &&
-        viaProxy(challenge).includes(`resource_metadata="${BASE}/.well-known/oauth-protected-resource/mcp"`) &&
-        challenge.includes('scope="vault"') &&
-        !challenge.includes("error="),
-      `status ${gated.status} — ${challenge} — issuer ${issuer}`,
-    );
-    const signupOnDirectory = await rpc({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "signup", arguments: {} } });
-    step(
-      "unauthenticated signup on /mcp → 401 challenge (no API key is handed out on the directory endpoint)",
-      signupOnDirectory.status === 401,
-      `status ${signupOnDirectory.status}`,
-    );
+    const INITIALIZE = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "0" } } };
+    const anonymous = {
+      initialize: () => rpc(INITIALIZE),
+      "tools/list": () => rpc({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      "tools/call": () => rpc({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "search_concepts", arguments: { query: "x" } } }),
+      "tools/call signup": () => rpc({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "signup", arguments: {} } }),
+      "GET stream": () => fetch(`${BASE}/mcp`, { headers: { accept: "text/event-stream" } }),
+    };
+    for (const [name, send] of Object.entries(anonymous)) {
+      const res = await send();
+      await res.body?.cancel();
+      const challenge = res.headers.get("www-authenticate") ?? "";
+      step(
+        `unauthenticated ${name} on /mcp → 401 + resource_metadata challenge, no error code`,
+        res.status === 401 &&
+          viaProxy(challenge).includes(`resource_metadata="${BASE}/.well-known/oauth-protected-resource/mcp"`) &&
+          challenge.includes('scope="vault"') &&
+          !challenge.includes("error="),
+        `status ${res.status} — ${challenge} — issuer ${issuer}`,
+      );
+    }
     const agentRpc = (body, headers = {}) =>
       fetch(`${BASE}${AGENT_MCP_PATH}`, {
         method: "POST",

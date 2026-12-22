@@ -26,8 +26,8 @@ create a vault, point any orchestrator at `https://brainz.brownmatter.ai/mcp`.
   production ⇒ `createAuth` throws).
 - **Remote MCP** (`/mcp`, `/mcp/agent`): stateless Streamable HTTP via
   `@hono/mcp`, tools iterated from `MCP_TOOLS` in `@brainz/contracts` (same
-  registry as the stdio server). `/mcp` is the directory endpoint (OAuth + lazy
-  auth, `bz_` keys) and never hands out an API key; `/mcp/agent` serves the
+  registry as the stdio server). `/mcp` is the directory endpoint (OAuth, `bz_`
+  keys; no credentials gets the 401 sign-in challenge) and never hands out an API key; `/mcp/agent` serves the
   unauthenticated `signup` / `sign_in` agent self-signup tools and accepts
   `bz_` keys. Shared handler: `src/lib/server/mcp-endpoint.ts`.
 - **Embeddings**: Workers AI `@cf/baai/bge-base-en-v1.5` on content-hash
@@ -114,8 +114,9 @@ Every green `ci` run of a push to `main` deploys that commit to production:
    `test:all` on this sha.
 5. **Smoke check**, once per app (`node scripts/smoke-prod.mjs --only cloud
    --cloud-version <id>`, `--only marketing --marketing-sha <sha>`): cloud `/`
-   and `/login` return 200 and `/mcp` completes an MCP `initialize` handshake
-   as `brainz-cloud`, each answered with the `x-brainz-version` header of the
+   and `/login` return 200, `/mcp` answers an `initialize` without credentials
+   with the 401 OAuth challenge and `/mcp/agent` completes the handshake as
+   `brainz-cloud-public`, each answered with the `x-brainz-version` header of the
    version this run deployed (the Worker's `CF_VERSION_METADATA` binding);
    marketing `/changelog` returns 200 and `/version.json` (written by its
    build) names the deployed sha. So a previous version still answering at an
@@ -436,6 +437,13 @@ lives in `src/lib/server/oauth.ts`, `src/routes/oauth/**` and
   rule on the `brownmatter.ai` zone blocks Anthropic's egress range
   `160.79.104.0/21`. Anthropic fetches discovery, registration and tokens
   from it, with a 10 s timeout.
+- **Checking request errors** (the directory's Health figure). In Cloudflare
+  zone analytics (`httpRequestsAdaptiveGroups`), filter
+  `requestSource: "eyeball"`: without it, the adapter's Cache API misses show up
+  as thousands of `504`s on `GET /mcp` that no client received. The
+  directory's requests carry the user agent `Claude-User`. A `401` with no token is the
+  normal start of sign-in; whether Anthropic counts it as an error is not
+  documented.
 
 ## Migration 0015: one authorization code per authorize request
 

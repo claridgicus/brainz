@@ -2,10 +2,10 @@
  * The remote MCP request handler, shared by the two cloud MCP endpoints:
  *
  * - `/mcp` — the DIRECTORY endpoint (what the Claude Connectors Directory and
- *   the ChatGPT directory list). OAuth 2.1 (`bzat_`) plus lazy auth, and `bz_`
- *   keys / public-vault tokens as before. With NO Authorization header it
- *   offers no callable tool: it lists the directory vault tools and answers
- *   every `tools/call` with the HTTP 401 OAuth challenge. It never hands out an
+ *   the ChatGPT directory list). OAuth 2.1 (`bzat_`), plus `bz_`
+ *   keys / public-vault tokens as before. Sign-in happens at connect time: with
+ *   NO Authorization header EVERY request (`initialize`, `tools/list`, the GET
+ *   stream, anything else) gets the HTTP 401 OAuth challenge. It never hands out an
  *   API key (OpenAI forbids plugins that "collect, solicit, or process" API
  *   keys). OAuth connections never see `session_hook`
  *   (DIRECTORY_HIDDEN_TOOL_NAMES) or `claim`.
@@ -81,14 +81,12 @@ import { keyRole, resolveApiKey, WORKSPACE_EXPIRED_MESSAGE } from "./vault-acces
 import { buildMcpServer, buildMultiVaultMcpServer, buildPublicVaultMcpServer, type ExtraTool } from "./mcp";
 import { handleAgentCreateVault, handleOAuthCreateVault, type CreateVaultDeps } from "./mcp-create-vault";
 import {
-  callsGatedTool,
   isAccessTokenFormat,
   issuerFor,
   resolveAccessToken,
   wwwAuthenticate,
 } from "./oauth";
 import {
-  buildDirectoryListingMcpServer,
   buildPublicMcpServer,
   signupDepsFromDb,
 } from "./public-mcp";
@@ -125,19 +123,6 @@ function unauthorized(
             : "Bearer",
     },
   });
-}
-
-/** The directory endpoint has no public tool: every unauthenticated tools/call is gated. */
-const NO_PUBLIC_TOOLS: ReadonlySet<string> = new Set();
-
-/** The JSON-RPC body of a POST, read from a clone (the transport reads the original). */
-async function peekJsonRpc(request: Request): Promise<unknown> {
-  if (request.method !== "POST") return null;
-  try {
-    return await request.clone().json();
-  } catch {
-    return null;
-  }
 }
 
 /** Mirror onboard / sync completion into the D1 control-plane columns. */
@@ -193,16 +178,10 @@ export async function handleMcpRequest(event: RequestEvent, surface: McpSurface)
   let server: McpServer;
   const bearerToken = parseBearer(event.request.headers.get("authorization"));
   if (event.request.headers.get("authorization") === null && surface === "directory") {
-    // Lazy-auth gate (Wave OA): on the directory endpoint EVERY tools/call
-    // without a token gets the HTTP 401 OAuth challenge BEFORE the SDK runs.
-    // initialize and tools/list fall through to the listing server, which
-    // offers no API key and no callable tool.
-    if (callsGatedTool(await peekJsonRpc(event.request), NO_PUBLIC_TOOLS)) {
-      return unauthorized(issuer, surface, "Authentication required for this tool", {
-        tokenPresented: false,
-      });
-    }
-    server = buildDirectoryListingMcpServer();
+    // Sign-in at connect time: the challenge on `initialize` is what makes an
+    // MCP client run OAuth while connecting. It covers every method, so no
+    // request body is read and nothing is served without credentials.
+    return unauthorized(issuer, surface, "sign in to connect", { tokenPresented: false });
   } else if (event.request.headers.get("authorization") === null) {
     // Agent endpoint, absent auth → the agent self-signup server (signup +
     // sign_in). Invalid auth never lands here — it still 401s below.

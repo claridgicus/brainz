@@ -1,9 +1,7 @@
 /**
  * Public MCP server tests over fake SignupDeps, exercised through a real MCP
  * client via the SDK's InMemoryTransport — proves the unauthenticated
- * /mcp/agent surface offers only PUBLIC_MCP_TOOLS (signup + sign_in), that the
- * unauthenticated /mcp directory listing offers the directory vault tools for
- * lazy auth (Wave OA) and never signup/sign_in/session_hook, that signup v2
+ * /mcp/agent surface offers only PUBLIC_MCP_TOOLS (signup + sign_in), that signup v2
  * (Wave G) provisions an ANONYMOUS provisional account (placeholder identity,
  * 7-day expiry), returns NO URL of any kind, fires the claim request when an
  * email is supplied, and enforces the per-IP rate limit with the TOCTOU-safe
@@ -14,10 +12,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
-  DIRECTORY_MCP_TOOL_NAMES,
-  MCP_TOOLS,
-  OAUTH_MCP_TOOLS,
-  OAUTH_MCP_TOOL_NAMES,
   PUBLIC_MCP_TOOLS,
   PUBLIC_MCP_TOOL_NAMES,
   signInOutputSchema,
@@ -28,7 +22,6 @@ import { hashApiKey } from "./api-keys";
 import { isPlaceholderEmail, SIGNUP_EXPIRY_MS, UNCLAIMED_WORKSPACE_NAME } from "./claim";
 import { SIGNUP_RATE_LIMIT } from "./rate-limit";
 import {
-  buildDirectoryListingMcpServer,
   buildPublicMcpServer,
   type ProvisionedSignup,
   type SignupDeps,
@@ -63,8 +56,8 @@ function fakeDeps(overrides: Partial<SignupDeps> = {}) {
   return { deps, persisted, claimRequests, signInRequests, attempts };
 }
 
-async function connect(deps: SignupDeps | "directory"): Promise<Client> {
-  const server = deps === "directory" ? buildDirectoryListingMcpServer() : buildPublicMcpServer(deps);
+async function connect(deps: SignupDeps): Promise<Client> {
+  const server = buildPublicMcpServer(deps);
   const client = new Client({ name: "test-client", version: "0.0.0" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
@@ -82,37 +75,6 @@ function allText(result: Awaited<ReturnType<Client["callTool"]>>): string {
     .map((c) => c.text)
     .join("\n");
 }
-
-describe("directory listing (unauthenticated /mcp)", () => {
-  it("lists the directory vault tools only: no signup, sign_in, session_hook or claim", async () => {
-    const client = await connect("directory");
-    const { tools } = await client.listTools();
-    // Wave OA: the gated vault tools are LISTED so directory clients know they
-    // exist; calling one is answered by the /mcp route's 401 OAuth challenge.
-    expect(tools.map((t) => t.name)).toEqual([...DIRECTORY_MCP_TOOL_NAMES, ...OAUTH_MCP_TOOL_NAMES]);
-    for (const name of ["signup", "sign_in", "session_hook", "claim"]) {
-      expect(tools.map((t) => t.name)).not.toContain(name);
-    }
-    for (const tool of tools) {
-      const contract = [...MCP_TOOLS, ...OAUTH_MCP_TOOLS].find((t) => t.name === tool.name)!;
-      expect(tool.annotations).toEqual({ title: contract.title, ...contract.annotations });
-    }
-  });
-
-  it("sends the neutral server instructions, not the directive session primer", async () => {
-    const client = await connect("directory");
-    const instructions = client.getInstructions() ?? "";
-    expect(instructions).toContain("get_context");
-    expect(instructions).not.toMatch(/every session|don't wait|by default/i);
-  });
-
-  it("a gated tool that slips past the route's 401 gate is an isError, never vault data", async () => {
-    const client = await connect("directory");
-    const result = await client.callTool({ name: "search_concepts", arguments: { query: "x" } });
-    expect(result.isError).toBe(true);
-    expect(text(result)).toMatch(/sign in required/);
-  });
-});
 
 describe("agent self-signup server (unauthenticated /mcp/agent)", () => {
   it("lists exactly signup + sign_in with their contract annotations", async () => {

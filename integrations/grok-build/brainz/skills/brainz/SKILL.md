@@ -20,10 +20,9 @@ this plugin acts on the one vault the user picked when signing in.
 
 ## Authentication
 
-The server signs in with OAuth, and the token is scoped to one vault. Brainz
-lets clients list its tools without signing in, so the tools show up before the
-user has authenticated. If a Brainz tool call fails with `Auth required` or a
-401:
+The server signs in with OAuth, and the token covers the vaults the user ticked.
+The tools appear only after sign-in. If the Brainz tools are missing, or a call
+fails with `Auth required` or a 401:
 
 - Tell the user to open `/mcps`, select **brainz** under **Plugin: brainz**,
   press `i` and approve access in the browser. The tools work after that, with

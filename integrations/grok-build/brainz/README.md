@@ -15,9 +15,8 @@ holds a task pile that several agents can claim from.
    create an account), tick the vaults Grok may use and approve. Grok stores the
    tokens and refreshes them itself, so you do this once per machine.
 
-Until you sign in, Grok still connects and lists the Brainz tools, but every
-tool call fails with `Auth required`. Brainz lets clients list its tools without
-a token, so Grok does not start the sign-in by itself.
+Until you sign in, the Brainz server doesn't connect and its tools don't appear:
+Brainz answers a connection without a token with a sign-in request.
 
 Try: "Use Brainz to get the context for the checkout flow before you change it."
 

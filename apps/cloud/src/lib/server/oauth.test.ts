@@ -15,7 +15,6 @@ import { membersDbFrom } from "./members";
 import {
   AuthorizationAlreadyExchangedError,
   authorizationServerMetadata,
-  callsGatedTool,
   connectedAppName,
   createAuthorizationCode,
   fetchClientMetadataDocument,
@@ -1057,21 +1056,6 @@ describe("connected apps", () => {
     expect(connectedAppName("bzc_abc", "ChatGPT")).toBe("ChatGPT");
     expect(connectedAppName("bzc_abc", null)).toBe("An unnamed application");
     expect(connectedAppName("https://claude.ai/oauth/mcp-client.json", null)).toBe("claude.ai");
-  });
-});
-
-describe("lazy-auth gate", () => {
-  const PUBLIC = new Set(["signup", "sign_in"]);
-  const call = (name: string) => ({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: {} } });
-
-  it("flags gated tool calls only", () => {
-    expect(callsGatedTool(call("search_concepts"), PUBLIC)).toBe(true);
-    expect(callsGatedTool(call("signup"), PUBLIC)).toBe(false);
-    expect(callsGatedTool({ jsonrpc: "2.0", id: 1, method: "tools/list" }, PUBLIC)).toBe(false);
-    expect(callsGatedTool({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }, PUBLIC)).toBe(false);
-    expect(callsGatedTool([call("sign_in"), call("get_context")], PUBLIC)).toBe(true);
-    expect(callsGatedTool(null, PUBLIC)).toBe(false);
-    expect(callsGatedTool("garbage", PUBLIC)).toBe(false);
   });
 });
 

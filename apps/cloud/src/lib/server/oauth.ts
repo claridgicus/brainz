@@ -1618,24 +1618,6 @@ export function grantAddVaultStatements<S>(
   ];
 }
 
-// ------------------------------------------------------ lazy-auth gate
-
-/**
- * Does this JSON-RPC body (single message or batch) call a tool that is NOT
- * in the public allow-list? Such a call without a token must get an HTTP 401
- * challenge before the MCP SDK runs — a 200 `isError` never starts sign-in.
- */
-export function callsGatedTool(body: unknown, publicTools: ReadonlySet<string>): boolean {
-  const messages = Array.isArray(body) ? body : [body];
-  return messages.some((msg) => {
-    if (!msg || typeof msg !== "object") return false;
-    const m = msg as { method?: unknown; params?: { name?: unknown } };
-    if (m.method !== "tools/call") return false;
-    const name = m.params?.name;
-    return typeof name === "string" && !publicTools.has(name);
-  });
-}
-
 // ---------------------------------------------------------------- CSRF
 
 const FORM_TYPES = ["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"];

@@ -5,7 +5,7 @@ import { buildChecks, parseArgs, parseMcpBody, runCheck, smoke, summaryMarkdown 
 const INIT_RESULT = {
   jsonrpc: "2.0",
   id: 1,
-  result: { protocolVersion: "2025-06-18", serverInfo: { name: "brainz-cloud", version: "0.1.0" } },
+  result: { protocolVersion: "2025-06-18", serverInfo: { name: "brainz-cloud-public", version: "0.1.0" } },
 };
 
 type Route = (init?: RequestInit) => Response;
@@ -27,11 +27,17 @@ const sse = (msg: unknown) =>
     headers: { "content-type": "text/event-stream" },
   });
 
+const CHALLENGE =
+  'Bearer resource_metadata="https://c.test/.well-known/oauth-protected-resource/mcp", scope="vault"';
+const challenge = (header: string | null = CHALLENGE, status = 401) =>
+  Response.json({ error: "unauthorized" }, { status, headers: header ? { "www-authenticate": header } : {} });
+
 const healthy = (): Record<string, Route> => ({
   "https://c.test/": () => new Response("ok"),
   "https://c.test/login": () => new Response("ok"),
   "https://m.test/changelog": () => new Response("ok"),
-  "https://c.test/mcp": () => sse(INIT_RESULT),
+  "https://c.test/mcp": () => challenge(),
+  "https://c.test/mcp/agent": () => sse(INIT_RESULT),
 });
 
 const opts = { cloud: "https://c.test", marketing: "https://m.test", attempts: 3, delayMs: 0, sleep: async () => {} };
@@ -56,16 +62,18 @@ describe("smoke", () => {
   it("passes when every production surface answers", async () => {
     const { impl } = fakeFetch(healthy());
     const results = await smoke({ ...opts, fetchImpl: impl });
-    expect(results.map((r: { ok: boolean }) => r.ok)).toEqual([true, true, true, true]);
-    expect(results[3].detail).toContain("brainz-cloud 0.1.0");
+    expect(results.map((r: { ok: boolean }) => r.ok)).toEqual([true, true, true, true, true]);
+    expect(results[3].detail).toBe("HTTP 401 OAuth challenge");
+    expect(results[4].detail).toContain("brainz-cloud-public 0.1.0");
   });
 
-  it("checks exactly /, /login, marketing /changelog and the MCP handshake", () => {
+  it("checks exactly /, /login, marketing /changelog, the /mcp challenge and the MCP handshake", () => {
     expect(buildChecks(opts).map((c: { url: string }) => c.url)).toEqual([
       "https://c.test/",
       "https://c.test/login",
       "https://m.test/changelog",
       "https://c.test/mcp",
+      "https://c.test/mcp/agent",
     ]);
   });
 
@@ -89,21 +97,31 @@ describe("smoke", () => {
 
   it("fails the MCP check on a JSON-RPC error or a foreign server", async () => {
     const routes = healthy();
-    routes["https://c.test/mcp"] = () => sse({ jsonrpc: "2.0", id: 1, error: { code: -32603, message: "boom" } });
+    routes["https://c.test/mcp/agent"] = () => sse({ jsonrpc: "2.0", id: 1, error: { code: -32603, message: "boom" } });
     let results = await smoke({ ...opts, fetchImpl: fakeFetch(routes).impl });
-    expect(results[3]).toMatchObject({ ok: false, detail: "JSON-RPC error -32603: boom" });
+    expect(results[4]).toMatchObject({ ok: false, detail: "JSON-RPC error -32603: boom" });
 
-    routes["https://c.test/mcp"] = () => sse({ ...INIT_RESULT, result: { serverInfo: { name: "other" } } });
+    routes["https://c.test/mcp/agent"] = () => sse({ ...INIT_RESULT, result: { serverInfo: { name: "other" } } });
     results = await smoke({ ...opts, fetchImpl: fakeFetch(routes).impl });
-    expect(results[3].ok).toBe(false);
-    expect(results[3].detail).toContain("unexpected serverInfo");
+    expect(results[4].ok).toBe(false);
+    expect(results[4].detail).toContain("unexpected serverInfo");
+  });
+
+  it("fails when /mcp serves callers without credentials, or challenges them without the metadata URL", async () => {
+    const run = async (res: () => Response) => {
+      const results = await smoke({ ...opts, fetchImpl: fakeFetch({ ...healthy(), "https://c.test/mcp": res }).impl });
+      return results[3];
+    };
+    expect(await run(() => sse(INIT_RESULT))).toMatchObject({ ok: false, detail: "HTTP 200, expected the 401 sign-in challenge" });
+    expect(await run(() => challenge(null))).toMatchObject({ ok: false, detail: "unexpected challenge (no www-authenticate header)" });
+    expect(await run(() => challenge("Bearer"))).toMatchObject({ ok: false, detail: "unexpected challenge Bearer" });
   });
 
   it("renders a summary row per check", async () => {
     const results = await smoke({ ...opts, fetchImpl: fakeFetch(healthy()).impl });
     const md = summaryMarkdown(results);
     expect(md).toContain("### Production smoke check");
-    expect(md.match(/^\| ✅/gm)).toHaveLength(4);
+    expect(md.match(/^\| ✅/gm)).toHaveLength(5);
   });
 });
 
@@ -117,7 +135,8 @@ describe("smoke: the new version must be the one answering", () => {
       "https://c.test/": () => h(new Response("ok")),
       "https://c.test/login": () => h(new Response("ok")),
       "https://m.test/changelog": () => new Response("ok"),
-      "https://c.test/mcp": () => h(sse(INIT_RESULT)),
+      "https://c.test/mcp": () => h(challenge()),
+      "https://c.test/mcp/agent": () => h(sse(INIT_RESULT)),
       "https://m.test/version.json": () => Response.json({ sha: "abc123" }),
     };
   };
@@ -129,7 +148,8 @@ describe("smoke: the new version must be the one answering", () => {
       ["cloud /", true],
       ["cloud /login", true],
       ["marketing /changelog", true],
-      ["cloud /mcp initialize", true],
+      ["cloud /mcp sign-in challenge", true],
+      ["cloud /mcp/agent initialize", true],
       ["marketing build", true],
     ]);
     expect(results[0].detail).toBe("HTTP 200, version v-new");
@@ -138,7 +158,7 @@ describe("smoke: the new version must be the one answering", () => {
   it("fails every cloud check while the previous version answers", async () => {
     const { impl } = fakeFetch(versioned("v-old"));
     const results = await smoke({ ...opts, only: "cloud", cloudVersion: "v-new", fetchImpl: impl });
-    expect(results).toHaveLength(3);
+    expect(results).toHaveLength(4);
     for (const r of results) {
       expect(r).toMatchObject({ ok: false, attempts: 3, detail: "served by version v-old, expected v-new" });
     }

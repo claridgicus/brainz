@@ -1,7 +1,7 @@
 {
   "name": "brainz",
   "displayName": "Brainz",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Your product's specs, decisions and tasks in Claude. Connects the Brainz knowledge graph (brainz.brownmatter.ai) and teaches Claude to pull a briefing before it works, record what it decides, and work a shared task pile with your team and other agents.",
   "author": {
     "name": "Brownmatter",
