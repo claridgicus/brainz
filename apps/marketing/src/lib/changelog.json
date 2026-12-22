@@ -1,6 +1,6 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "f861c30d6d53e0b8b0ee100153f42b98d4d9cf70",
+  "mchangelog": "9b00e5ecd21c6c8e3e57de2fe93b4092c9a0ef57",
   "days": [
     {
       "date": "2026-12-22",
@@ -19,6 +19,12 @@
         }
       ],
       "fixed": [
+        {
+          "text": "Clear stale claims when a task moves back to open",
+          "pr": 62,
+          "breaking": false,
+          "sha": "9b00e5ecd21c6c8e3e57de2fe93b4092c9a0ef57"
+        },
         {
           "text": "Refuse oversized page-change pings unread",
           "pr": 61,
