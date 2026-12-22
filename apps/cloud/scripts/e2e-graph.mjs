@@ -786,6 +786,79 @@ try {
 		return r ? Math.round(Math.hypot(r.x + r.width / 2 - (b.x + b.width / 2), r.y + r.height / 2 - (b.y + b.height / 2))) : null; })()`);
 	step("the saved concept is centred on the new map", saved !== null && saved < 60, `off-centre ${saved}px`);
 
+	console.log("clusters whose layout is still queued in the worker (2000 concepts)");
+	// Keep the member-layout queue's replies back (the first worker the Graph starts): its
+	// clusters stay not laid out until __release(). Jumps' own layouts and bundles get through.
+	const { identifier: holdScript } = await page.send("Page.addScriptToEvaluateOnNewDocument", {
+		source: `{ const Real = window.Worker; let first = true; let hold = true; const held = []; window.__held = held;
+			window.Worker = class extends Real { #fn = null; #queue = first; constructor(...a) { super(...a); first = false; }
+				get onmessage() { return this.#fn; }
+				set onmessage(fn) { this.#fn = fn; super.onmessage = (ev) => { if (hold && this.#queue && 'cid' in ev.data) held.push(() => fn.call(this, ev), ev.data); else fn.call(this, ev); }; } };
+			// Let the replies through: all of them (and any later one), or only these clusters'.
+			window.__release = (only) => { if (!only) hold = false; for (let i = 0; i < held.length; i += 2) if (held[i] && (!only || only.includes(held[i + 1].cid))) { const go = held[i]; held[i] = null; go(); } };
+			// Where the held layouts put each concept, relative to its cluster's centre.
+			window.__heldPos = () => { const m = new Map(); for (const h of held) if (h && typeof h !== 'function') h.ids.forEach((id, i) => m.set(id, { cid: h.cid, x: h.xy[2 * i], y: h.xy[2 * i + 1] })); return m; }; }`,
+	});
+	const heldCount = () => page.evaluate("window.__held.length / 2");
+	/** Wait until no more layouts come in (the queue has run dry). */
+	const allHeld = async () => {
+		let n = -1;
+		for (let i = 0; i < 100; i++) {
+			const next = await heldCount();
+			if (next > 0 && next === n) return next;
+			n = next;
+			await sleep(500);
+		}
+		return n;
+	};
+
+	// A cluster zoomed into view stays a bubble while its layout is queued; the reply opens it.
+	await open("n=2000&mode=all&layout=force");
+	await zoomTo(1);
+	const heldShut = await allHeld();
+	await sleep(700);
+	const shut = await stats();
+	await page.evaluate("window.__release()"); // no input after this: only the replies can open it
+	const opened = await until(stats, (v) => v.expanded !== "" && Number(v.rendered) > 5, 40);
+	step("a cluster held shut for its queued layout opens when the reply lands", heldShut > 0 && shut.expanded === "" && Number(shut.bubbles) > 0 && opened !== null, JSON.stringify({ held: heldShut, before: shut.expanded, bubbles: shut.bubbles, after: opened?.expanded ?? null, rendered: opened?.rendered ?? null }));
+
+	// A selected concept's neighbours are always mounted, at their cluster's centre while its layout
+	// is queued. Pick the concept with the most neighbours in other clusters, well off their centres.
+	const calm = () => page.evaluate(`${SVG}.dataset.settled === '1'`);
+	const selectAcross = async () => {
+		await open("n=2000&mode=all&layout=force");
+		await allHeld();
+		const id = await page.evaluate(`(() => { const pos = window.__heldPos(); const n = new Map();
+			for (const e of window.__bench.graph().edges) { const a = pos.get(e.from), b = pos.get(e.to); if (!a || !b || a.cid === b.cid) continue;
+				for (const [x, y] of [[e.from, b], [e.to, a]]) if (Math.hypot(y.x, y.y) > 80) n.set(x, (n.get(x) ?? 0) + 1); }
+			return [...n].sort((x, y) => y[1] - x[1])[0][0]; })()`);
+		await page.evaluate(`window.__bench.select(${JSON.stringify(id)})`);
+		await sleep(1000);
+		await until(calm, (v) => v === true);
+		return id;
+	};
+	// Every concept end of an edge: at its cluster's centre, or at the concept's own place?
+	const edgeEnds = () => page.evaluate(`(() => { const s = ${SVG}; const pos = window.__heldPos(); const discs = new Map(window.__bench.discs().map((d) => [d.id, d])); const out = [];
+		const v = s.__edges?.() ?? [...s.querySelectorAll('g.edges > path:not(.probe)')].map((p) => ({ key: p.dataset.key ?? '', d: p.getAttribute('d') }));
+		for (const { key, d } of v) { const parts = key.split('|'); if (!d || parts.length !== 3 || key.startsWith('~')) continue;
+			const n = d.split('M').filter(Boolean)[0].match(/-?\\d*\\.?\\d+(?:e[-+]?\\d+)?/g).map(Number);
+			for (const [id, x, y] of [[parts[0], n[0], n[1]], [parts[2], n[n.length - 2], n[n.length - 1]]]) {
+				const p = pos.get(id); const c = p && discs.get(p.cid); if (!c || Math.hypot(p.x, p.y) <= 80) continue;
+				out.push({ end: key + '>' + id, cid: p.cid, centre: Math.hypot(x - c.x, y - c.y) < 40, own: Math.hypot(x - c.x - p.x, y - c.y - p.y) < 40 }); } }
+		return out; })()`);
+	// Close the selection: the neighbours are gone when their layouts land. One late re-route (the map reads as
+	// unsettled until it has run), after which no edge ends at a centre in place of its concept.
+	await selectAcross();
+	const theirs = [...new Set((await edgeEnds()).filter((e) => e.centre && !e.own).map((e) => e.cid))];
+	await page.evaluate("window.__bench.close()");
+	await sleep(1000);
+	await until(calm, (v) => v === true);
+	const armed = await page.evaluate(`(() => { window.__release(${JSON.stringify(theirs)}); return ${SVG}.dataset.settled === '0'; })()`);
+	const rested = await until(calm, (v) => v === true, 50);
+	const late = await edgeEnds();
+	step("layouts landing for clusters no longer on show re-route once, late, and leave every edge end in place", theirs.length > 0 && armed && rested === true && late.length > 0 && late.every((e) => e.own), JSON.stringify({ clusters: theirs.length, armed, rested, ends: late.length, atConcept: late.filter((e) => e.own).length }));
+	await page.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: holdScript });
+
 	step("no uncaught page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
 } finally {
 	await page.close();
