@@ -748,10 +748,11 @@ try {
 
 	console.log("search jump into a far cluster not laid out yet (2000 concepts)");
 	await open("n=2000&layout=force");
-	const farId = await page.evaluate(`(() => { const ds = window.__bench.discs(); const g = window.__bench.graph();
+	const FAR_ID = `(() => { const ds = window.__bench.discs(); const g = window.__bench.graph();
 		const d = [...ds].sort((a, b) => Math.hypot(b.x, b.y) - Math.hypot(a.x, a.y))[0];
 		const dom = d.id.replace('@c:', ''); const m = g.nodes.find((n) => n.id !== dom && g.edges.some((e) => e.from === n.id && e.to === dom));
-		return m?.id ?? dom; })()`);
+		return m?.id ?? dom; })()`;
+	const farId = await page.evaluate(FAR_ID);
 	const layoutsBefore = Number((await stats()).workerLayouts ?? 0);
 	// The fewest edges with a route in any frame of the jump (the old ones stay until the new are routed).
 	await page.evaluate(`(() => { const s = ${SVG}; const drawn = () => { const v = s.__edges?.(); return v ? v.filter((e) => e.d).length : s.querySelectorAll('g.edges > path:not(.probe)[d]').length; };
@@ -775,6 +776,27 @@ try {
 
 	const drawn = await page.evaluate(`window.__drawn`);
 	step("the far jump never blanks the edges on its way", drawn.before > 0 && drawn.frames > 5 && drawn.fewest > 0, JSON.stringify(drawn));
+
+	// Where a jump draws the opened cluster's edges: during the glide on a machine that can, else at
+	// its end. Each path forced, on a slow glide, so neither hangs on how loaded this box is.
+	// (5000 concepts: there the jump opens its cluster at once; at 2000 only as it arrives.)
+	for (const early of [true, false]) {
+		await open("n=5000&layout=force&mode=all");
+		const target = await page.evaluate(FAR_ID);
+		await page.evaluate(`(() => { const s = ${SVG}; s.__glideEdges(${early}, 2500);
+			const routed = () => (s.__edges?.() ?? [...s.querySelectorAll('g.edges > path:not(.probe)')].map((p) => ({ key: p.dataset.key ?? '', d: p.getAttribute('d') }))).filter((e) => e.d).map((e) => e.key);
+			const at = () => s.querySelector('g').getAttribute('transform'); let was = at(); const t0 = performance.now();
+			const w = (window.__glide = { firstNew: null, lastMove: 0, fewest: Infinity, done: false });
+			const tick = () => { const t = Math.round(performance.now() - t0); const now = at(); if (now !== was) { w.lastMove = t; was = now; }
+				const keys = routed(); w.fewest = Math.min(w.fewest, keys.length);
+				// (The target's own edges to other concepts: the overview draws none.)
+				if (w.firstNew === null && keys.some((k) => { const p = k.split('|'); return p.length === 3 && (p[0] === ${JSON.stringify(target)} || p[2] === ${JSON.stringify(target)}); })) w.firstNew = t;
+				if (t < 2500 || (s.dataset.settled !== '1' && t < 15000)) requestAnimationFrame(tick); else w.done = true; };
+			requestAnimationFrame(tick); window.__bench.select(${JSON.stringify(target)}); })()`);
+		const g = await until(() => page.evaluate(`({ ...window.__glide, path: ${SVG}.dataset.glideEdges })`), (v) => v.done, 200);
+		const ok = g !== null && g.firstNew !== null && g.fewest > 0 && g.path === (early ? "early" : "late") && (early ? g.firstNew < g.lastMove : g.firstNew >= g.lastMove);
+		step(early ? "a jump that can afford it shows the opened cluster's edges while the view still moves, never blank" : "a jump that can't shows them once the view stops, never blank", ok, JSON.stringify(g));
+	}
 
 	console.log("a pan right after a save waits for the new map (2000 concepts)");
 	await open("n=2000&layout=force");
