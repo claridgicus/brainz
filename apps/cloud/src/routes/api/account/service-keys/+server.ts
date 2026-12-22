@@ -13,7 +13,7 @@
  */
 import { json } from "@sveltejs/kit";
 import { serviceKeyCreateRequestSchema } from "@brainz/contracts";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNull } from "drizzle-orm";
 import { hashApiKey } from "#lib/server/api-keys.ts";
 import { guarded, HttpError, parseBody, requirePlatform } from "#lib/server/api-util.ts";
 import { createDb, schema } from "#lib/server/db.ts";
@@ -34,7 +34,19 @@ export const GET = guarded(async (event) => {
     .from(schema.serviceKey)
     .where(eq(schema.serviceKey.userId, user.id))
     .orderBy(desc(schema.serviceKey.createdAt));
-  return json({ keys: keys.map(serviceKeyToWire) });
+  // The vault keys each one minted that still exist: what a revoke may take with it.
+  const minted = await db
+    .select({ mintedBy: schema.apiKey.mintedBy, n: count() })
+    .from(schema.apiKey)
+    .where(
+      inArray(
+        schema.apiKey.mintedBy,
+        db.select({ id: schema.serviceKey.id }).from(schema.serviceKey).where(eq(schema.serviceKey.userId, user.id)),
+      ),
+    )
+    .groupBy(schema.apiKey.mintedBy);
+  const counts = new Map(minted.map((m) => [m.mintedBy, m.n]));
+  return json({ keys: keys.map((k) => serviceKeyToWire(k, counts.get(k.id) ?? 0)) });
 });
 
 export const POST = guarded(async (event) => {
@@ -80,7 +92,7 @@ export const POST = guarded(async (event) => {
     .run();
   const [inserted] = await db.select({ id: schema.serviceKey.id }).from(schema.serviceKey).where(eq(schema.serviceKey.id, row.id));
   if (!inserted) throw await mintRefusal(db, user.id, prefix);
-  return json({ ...serviceKeyToWire(row), key }, { status: 201 });
+  return json({ ...serviceKeyToWire(row, 0), key }, { status: 201 });
 });
 
 /** Why a mint was refused: the active-key cap, the overlapping key, or the personal vaults already in the range (the owner's own). */

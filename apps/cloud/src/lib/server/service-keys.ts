@@ -131,8 +131,8 @@ export function serviceKeyRateLimitFromEnv(env: ServiceEnv): number {
 type ServiceKeyRow = typeof schema.serviceKey.$inferSelect;
 type Db = ReturnType<typeof createDb>;
 
-/** The wire shape of a service key (never the hash or plaintext). */
-export function serviceKeyToWire(k: ServiceKeyRow) {
+/** The wire shape of a service key (never the hash or plaintext); `mintedKeyCount` = live vault keys it minted. */
+export function serviceKeyToWire(k: ServiceKeyRow, mintedKeyCount: number) {
   return {
     id: k.id,
     name: k.name,
@@ -142,6 +142,7 @@ export function serviceKeyToWire(k: ServiceKeyRow) {
     createdAt: k.createdAt.toISOString(),
     lastUsedAt: k.lastUsedAt ? k.lastUsedAt.toISOString() : null,
     revokedAt: k.revokedAt ? k.revokedAt.toISOString() : null,
+    mintedKeyCount,
   };
 }
 

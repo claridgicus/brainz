@@ -32,6 +32,7 @@
 	let error = $state<string | null>(null);
 	let fresh = $state<{ name: string; key: string } | null>(null);
 	let revokeTarget = $state<ServiceKey | null>(null);
+	let revokeMinted = $state(false);
 	let revoking = $state(false);
 	let auditFor = $state<ServiceKey | null>(null);
 	let audit = $state<ServiceKeyEvent[] | null>(null);
@@ -60,12 +61,20 @@
 		}
 	}
 
+	const vaultKeys = (n: number) => `${n} vault key${n === 1 ? "" : "s"}`;
+
+	function askRevoke(k: ServiceKey) {
+		revokeMinted = false;
+		error = null;
+		revokeTarget = k;
+	}
+
 	async function revoke() {
 		if (!revokeTarget) return;
 		revoking = true;
 		error = null;
 		try {
-			await api.revokeServiceKey(revokeTarget.id);
+			await api.revokeServiceKey(revokeTarget.id, revokeMinted ? "revoke" : "keep");
 			keys = await api.listServiceKeys();
 			revokeTarget = null;
 		} catch (err) {
@@ -159,7 +168,7 @@
 					<span class="row-actions">
 						<button type="button" class="btn btn-sm" onclick={() => showAudit(k)}>Activity</button>
 						{#if !k.revokedAt}
-							<button type="button" class="btn btn-danger btn-sm" onclick={() => (revokeTarget = k)}>
+							<button type="button" class="btn btn-danger btn-sm" onclick={() => askRevoke(k)}>
 								Revoke
 							</button>
 						{/if}
@@ -190,9 +199,21 @@
 {#if revokeTarget}
 	<Modal title="Revoke service key?" onclose={() => (revokeTarget = null)}>
 		<p>
-			<strong>{revokeTarget.name}</strong> stops working at once. Vaults it made, and the vault keys
-			it minted, keep working; revoke those per vault.
+			<strong>{revokeTarget.name}</strong> stops working at once. The vaults it made stay.
+			{#if revokeTarget.mintedKeyCount > 0}
+				So do the {vaultKeys(revokeTarget.mintedKeyCount)} it minted, unless you revoke them too.
+			{/if}
 		</p>
+		{#if revokeTarget.mintedKeyCount > 0}
+			<label class="check minted">
+				<input type="checkbox" bind:checked={revokeMinted} disabled={revoking} />
+				<span>
+					Also revoke the {vaultKeys(revokeTarget.mintedKeyCount)} it minted.
+					<span class="muted">Every tenant or agent using one loses access at once.</span>
+				</span>
+			</label>
+		{/if}
+		{#if error}<p class="error-text" role="alert">{error}</p>{/if}
 		<div class="row">
 			<button type="button" class="btn btn-danger" onclick={revoke} disabled={revoking}>
 				{#if revoking}<span class="spinner"></span>{/if}
@@ -275,6 +296,9 @@
 	}
 	.check input {
 		margin: 3px 0 0;
+	}
+	.minted {
+		margin: 0 0 16px;
 	}
 	.create {
 		margin-bottom: 4px;

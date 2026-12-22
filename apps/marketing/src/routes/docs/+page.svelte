@@ -540,7 +540,9 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
 		vault content</strong>. It only lists, creates and archives vaults made with service keys
 		(<code>GET /api/service/vaults</code>, <code>POST|DELETE …/archive</code>) and mints or revokes
 		their keys. Your personal vaults are out of its reach. Every call is rate-limited and logged in
-		the key's Activity view, and revoking the service key stops it at once.
+		the key's Activity view, and revoking the service key stops it at once. The vault keys it
+		minted keep working unless you tick the box to revoke them too, and a replacement service key
+		with the same prefix can revoke them later.
 	</p>
 
 	<h2 id="onboard">Onboard your product</h2>

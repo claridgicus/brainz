@@ -5,13 +5,15 @@
  * - GET  (`vaults:read-meta`) — the vault's `bz_` keys, metadata only.
  * - POST (`keys:mint`) `{role: viewer|editor, label}` — mint a `bz_` key bound
  *   to exactly this vault. The plaintext appears ONLY in this response. A
- *   `viewer` key gets the read tools only. Refused (409) while archived.
+ *   `viewer` key gets the read tools only. Refused (409) while archived. The
+ *   insert re-checks that the service key is still active, so a mint in
+ *   flight can't outlive "revoke its vault keys too".
  */
 import { json } from "@sveltejs/kit";
 import { serviceVaultKeyCreateRequestSchema } from "@brainz/contracts";
 import { eq } from "drizzle-orm";
 import { generateApiKey, hashApiKey, keyPrefixOf } from "#lib/server/api-keys.ts";
-import { HttpError, parseBody } from "#lib/server/api-util.ts";
+import { HttpError, parseBody, requirePlatform } from "#lib/server/api-util.ts";
 import { schema } from "#lib/server/db.ts";
 import { requireServiceVault, serviceRoute, serviceVaultKeyToWire } from "#lib/server/service-keys.ts";
 
@@ -41,7 +43,16 @@ export const POST = serviceRoute("keys.mint", "keys:mint", async (call, event) =
     role: body.role,
     mintedBy: call.key.id,
   };
-  await call.db.insert(schema.apiKey).values(row);
+  const saved = await requirePlatform(event)
+    .env.DB.prepare(
+      `INSERT INTO api_key (id, vault_id, name, key_hash, key_prefix, created_at, role, minted_by)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE EXISTS (SELECT 1 FROM service_key WHERE id = ? AND revoked_at IS NULL)
+       RETURNING id`,
+    )
+    .bind(row.id, row.vaultId, row.name, row.keyHash, row.keyPrefix, row.createdAt.getTime(), row.role, row.mintedBy, call.key.id)
+    .first();
+  if (!saved) throw new HttpError(401, "this service key was revoked");
   call.apiKeyId = row.id;
   return json({ ...serviceVaultKeyToWire(row), key }, { status: 201 });
 });

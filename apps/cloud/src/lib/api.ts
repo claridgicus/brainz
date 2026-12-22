@@ -454,8 +454,11 @@ export function createApi(fetchFn: Fetch) {
     createServiceKey(body: { name: string; scopes: ServiceKeyScope[]; vaultPrefix: string }) {
       return request(serviceKeyCreateResponseSchema, "/api/account/service-keys", { method: "POST", body });
     },
-    async revokeServiceKey(keyId: string): Promise<void> {
-      await expectNoContent(await fetchFn(`/api/account/service-keys/${enc(keyId)}`, { method: "DELETE" }));
+    /** Revoke a service key; the vault keys it minted keep working unless `mintedKeys` is "revoke". */
+    async revokeServiceKey(keyId: string, mintedKeys: "keep" | "revoke" = "keep"): Promise<void> {
+      await expectNoContent(
+        await fetchFn(`/api/account/service-keys/${enc(keyId)}?mintedKeys=${mintedKeys}`, { method: "DELETE" }),
+      );
     },
     async listServiceKeyEvents(keyId: string): Promise<ServiceKeyEvent[]> {
       return (await request(serviceKeyEventListResponseSchema, `/api/account/service-keys/${enc(keyId)}/events`)).events;

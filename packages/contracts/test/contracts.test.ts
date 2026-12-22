@@ -30,6 +30,7 @@ import {
   conceptTypeEntrySchema,
   CONTRACTS_VERSION,
   serviceKeyCreateRequestSchema,
+  serviceKeyRevokeQuerySchema,
   serviceKeyVaultPrefixSchema,
   serviceVaultCreateRequestSchema,
   serviceVaultKeyCreateRequestSchema,
@@ -1140,6 +1141,12 @@ describe("service provisioning shapes (contracts 42, 46)", () => {
     expect(
       serviceKeyCreateRequestSchema.parse({ name: "nf", scopes: ["vaults:create", "keys:mint"], vaultPrefix: "nf-*" }),
     ).toEqual({ name: "nf", scopes: ["vaults:create", "keys:mint"], vaultPrefix: "nf-" });
+  });
+
+  it("a revoke keeps the minted vault keys unless asked", () => {
+    expect(serviceKeyRevokeQuerySchema.parse({})).toEqual({ mintedKeys: "keep" });
+    expect(serviceKeyRevokeQuerySchema.parse({ mintedKeys: "revoke" })).toEqual({ mintedKeys: "revoke" });
+    expect(serviceKeyRevokeQuerySchema.safeParse({ mintedKeys: "all" }).success).toBe(false);
   });
 
   it("a service key needs a vault prefix (contracts 46)", () => {

@@ -65,8 +65,9 @@ function event(opts: {
   method?: string;
   body?: unknown;
   params?: Record<string, string>;
+  query?: string;
 }): RequestEvent {
-  const url = new URL("http://localhost/api/test");
+  const url = new URL(`http://localhost/api/test${opts.query ?? ""}`);
   const headers: Record<string, string> = { "cf-connecting-ip": "203.0.113.9" };
   if (opts.bearer) headers.authorization = `Bearer ${opts.bearer}`;
   const init: RequestInit = { method: opts.method ?? "GET", headers };
@@ -562,18 +563,82 @@ describe("vault-scoped keys minted by a service key", () => {
     expect(refused.every((r) => r.outcome === "denied")).toBe(true);
   });
 
-  it("after a rotation, the new key reaches the old key's vaults but can't revoke the keys it minted", async () => {
+  it("a replacement key may revoke what a revoked service key minted, and nothing else", async () => {
     const a = await mintServiceKey("u1", { vaultPrefix: "nf-x" });
     const v = serviceVaultSchema.parse((await createServiceVault(a, { name: "1" })).body);
     const minted = await mintVaultKey(a.key, v.id, "editor");
+    const dash = await call(vaultKeysSession.POST, { user: "u1", method: "POST", params: { vaultId: v.id }, body: { name: "mine" } });
     expect((await call(accountKey.DELETE, { user: "u1", method: "DELETE", params: { keyId: a.id } })).status).toBe(204);
+    // By default the vault key outlives the service key that minted it.
+    expect((await call(keySelf.GET, { bearer: minted.key })).body).toMatchObject({ vaultId: v.id });
     // A's range is free once it is revoked, so B may cover it.
     const b = await mintServiceKey("u1", { vaultPrefix: "nf-" });
-    expect((await call(vault.GET, { bearer: b.key, params: { vaultId: v.id } })).status).toBe(200);
-    const res = await call(key.DELETE, { bearer: b.key, method: "DELETE", params: { vaultId: v.id, keyId: minted.id } });
-    expect(res.status).toBe(403);
-    expect(String(res.body?.error)).toContain("only revoke keys it minted");
-    expect((await call(keySelf.GET, { bearer: minted.key })).body).toMatchObject({ vaultId: v.id });
+    const revokeWith = (bearer: string, keyId: string) =>
+      call(key.DELETE, { bearer, method: "DELETE", params: { vaultId: v.id, keyId } });
+    expect((await revokeWith(b.key, String(dash.body?.id))).status).toBe(403);
+    // A key minted by a service key that is still active stays off limits.
+    d1.db.prepare(`UPDATE service_key SET revoked_at = NULL WHERE id = ?`).run(a.id);
+    expect((await revokeWith(b.key, minted.id)).status).toBe(403);
+    d1.db.prepare(`UPDATE service_key SET revoked_at = 1 WHERE id = ?`).run(a.id);
+    // So does one minted by another account's revoked key, and any vault outside B's reach.
+    d1.db.prepare(`UPDATE service_key SET user_id = 'u2' WHERE id = ?`).run(a.id);
+    expect((await revokeWith(b.key, minted.id)).status).toBe(403);
+    d1.db.prepare(`UPDATE service_key SET user_id = 'u1' WHERE id = ?`).run(a.id);
+    const elsewhere = await mintServiceKey("u1", { vaultPrefix: "zz-" });
+    expect((await revokeWith(elsewhere.key, minted.id)).status).toBe(404);
+
+    expect((await revokeWith(b.key, minted.id)).status).toBe(204);
+    expect((await call(keySelf.GET, { bearer: minted.key })).status).toBe(401);
+  });
+
+  it("revoking a service key can take the vault keys it minted with it", async () => {
+    const sk = await mintServiceKey("u1");
+    const other = await mintServiceKey("u1");
+    const v = serviceVaultSchema.parse((await createServiceVault(sk, { name: "Store" })).body);
+    const w = serviceVaultSchema.parse((await createServiceVault(other, { name: "Store" })).body);
+    const mine = [await mintVaultKey(sk.key, v.id, "editor"), await mintVaultKey(sk.key, v.id, "viewer")];
+    const theirs = await mintVaultKey(other.key, w.id, "editor");
+    const dash = (await call(vaultKeysSession.POST, { user: "u1", method: "POST", params: { vaultId: v.id }, body: { name: "mine" } }))
+      .body as { key: string };
+    const counts = async () =>
+      Object.fromEntries(
+        serviceKeyListResponseSchema
+          .parse((await call(accountKeys.GET, { user: "u1" })).body)
+          .keys.map((k) => [k.id, k.mintedKeyCount]),
+      );
+    expect(await counts()).toEqual({ [sk.id]: 2, [other.id]: 1 });
+
+    const revoke = (user: string, query: string) =>
+      call(accountKey.DELETE, { user, method: "DELETE", params: { keyId: sk.id }, query });
+    expect((await revoke("u1", "?mintedKeys=maybe")).status).toBe(400);
+    expect((await revoke("u2", "?mintedKeys=revoke")).status).toBe(404);
+    expect(await counts()).toEqual({ [sk.id]: 2, [other.id]: 1 });
+
+    // Revoked first without the option, then again with it: the leftovers go, the revoke date stays.
+    expect((await revoke("u1", "")).status).toBe(204);
+    expect((await counts())[sk.id]).toBe(2);
+    const [{ revoked_at }] = rows(`SELECT revoked_at FROM service_key WHERE id = ?`, sk.id);
+    expect((await revoke("u1", "?mintedKeys=revoke")).status).toBe(204);
+    expect(rows(`SELECT revoked_at FROM service_key WHERE id = ?`, sk.id)).toEqual([{ revoked_at }]);
+    expect(await counts()).toEqual({ [sk.id]: 0, [other.id]: 1 });
+    for (const k of mine) expect((await call(keySelf.GET, { bearer: k.key })).status).toBe(401);
+    for (const k of [theirs, dash]) expect((await call(keySelf.GET, { bearer: k.key })).status).toBe(200);
+  });
+
+  it("a mint in flight while its service key is revoked with its vault keys leaves none behind", async () => {
+    const sk = await mintServiceKey("u1");
+    const v = serviceVaultSchema.parse((await createServiceVault(sk, { name: "Store" })).body);
+    // Revoke once the mint has authenticated and is about to insert.
+    const prepare = d1.prepare.bind(d1);
+    const revoked = vi.fn(() => d1.db.prepare(`UPDATE service_key SET revoked_at = 1 WHERE id = ?`).run(sk.id));
+    d1.prepare = (query: string) => {
+      if (/INSERT INTO api_key/i.test(query)) revoked();
+      return prepare(query);
+    };
+    const res = await call(keys.POST, { bearer: sk.key, method: "POST", params: { vaultId: v.id }, body: { role: "editor", label: "x" } });
+    expect(revoked).toHaveBeenCalledOnce();
+    expect(res.status).toBe(401);
+    expect(rows(`SELECT id FROM api_key`)).toEqual([]);
   });
 
   it("a vault-scoped key can't touch another vault, and a viewer key can't write", async () => {
