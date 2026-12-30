@@ -430,3 +430,41 @@ export {
   safePattern,
 } from "./safe-pattern.js";
 export type { PatternRun, SafePattern } from "./safe-pattern.js";
+
+export {
+  DECISION_LIST_DEFAULT_LIMIT,
+  DECISION_LIST_MAX_LIMIT,
+  DECISION_REQUEST_FIELD,
+  DECISION_REQUEST_STATES,
+  DECISION_URGENCIES,
+  DecisionRequestError,
+  PENDING_DECISION_TYPE,
+  checkAskTargets,
+  decisionAnsweredEvents,
+  decisionFlowType,
+  decisionRequestOf,
+  decisionRequestView,
+  guardRequestFields,
+  isSameAsk,
+  parseDecisionRequest,
+  planDecisionAnswer,
+  planDecisionAsk,
+  requireDecisionRequest,
+  selectDecisionRequests,
+} from "./decision-request.js";
+export type {
+  AnswerDecisionInput,
+  AskDecisionInput,
+  DecisionAnswer,
+  DecisionAnswerPlan,
+  DecisionAskPlan,
+  DecisionContextLink,
+  DecisionOption,
+  DecisionRequest,
+  DecisionRequestErrorCode,
+  DecisionRequestState,
+  DecisionRequestView,
+  DecisionUrgency,
+  ListDecisionsInput,
+  ListDecisionsResult,
+} from "./decision-request.js";

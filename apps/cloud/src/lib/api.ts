@@ -36,6 +36,14 @@ import {
   taskMoveResponseSchema,
   taskDecisionsResponseSchema,
   ackDecisionsOutputSchema,
+  answerDecisionOutputSchema,
+  askDecisionOutputSchema,
+  getDecisionOutputSchema,
+  listDecisionsOutputSchema,
+  type AnswerDecisionOutput,
+  type AskDecisionOutput,
+  type GetDecisionOutput,
+  type ListDecisionsOutput,
   type TaskDecisionsResponse,
   type AckDecisionsOutput,
   taskEventsResponseSchema,
@@ -71,7 +79,7 @@ import {
   type VaultMember,
   type VaultRole,
 } from "@brainz/contracts";
-import { slugify } from "@brainz/engine";
+import { slugify, type AnswerDecisionInput, type AskDecisionInput, type ListDecisionsInput } from "@brainz/engine";
 
 export type Fetch = typeof globalThis.fetch;
 
@@ -383,6 +391,25 @@ export function createApi(fetchFn: Fetch) {
       return request(ackDecisionsOutputSchema, `/api/vaults/${enc(vaultId)}/tasks/${enc(id)}/decisions/ack`, {
         method: "POST",
         body: {},
+      });
+    },
+    /** The vault's decision requests (SPEC.md "Decision requests"), pending ones oldest first. */
+    listDecisions(vaultId: string, q: ListDecisionsInput = {}): Promise<ListDecisionsOutput> {
+      const p = new URLSearchParams();
+      for (const [k, v] of Object.entries(q)) if (v !== undefined) p.set(k, String(v));
+      const qs = p.toString();
+      return request(listDecisionsOutputSchema, `/api/vaults/${enc(vaultId)}/decisions${qs ? `?${qs}` : ""}`);
+    },
+    getDecision(vaultId: string, id: string): Promise<GetDecisionOutput> {
+      return request(getDecisionOutputSchema, `/api/vaults/${enc(vaultId)}/decisions/${enc(id)}`);
+    },
+    askDecision(vaultId: string, input: AskDecisionInput): Promise<AskDecisionOutput> {
+      return request(askDecisionOutputSchema, `/api/vaults/${enc(vaultId)}/decisions`, { method: "POST", body: input });
+    },
+    answerDecision(vaultId: string, id: string, answer: Omit<AnswerDecisionInput, "id">): Promise<AnswerDecisionOutput> {
+      return request(answerDecisionOutputSchema, `/api/vaults/${enc(vaultId)}/decisions/${enc(id)}/answer`, {
+        method: "POST",
+        body: answer,
       });
     },
 

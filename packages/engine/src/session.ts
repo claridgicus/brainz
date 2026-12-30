@@ -56,6 +56,7 @@ export function sessionInstructions(opts: SessionInstructionsOptions = {}): stri
   lines.push(
     "- **Looking for work:** `list_tasks` to survey, `take_task` to claim (it returns a briefing), `complete_task` when done.",
     "- **Decisions follow the task:** `take_task` and `get_concept` on a task list every decision and constraint it inherits from itself and its feature, epic and domain. Respect them. While you work, re-read the task with `get_concept`: `decisionsSince` lists decisions made since you took it; read them, then call `ack_decisions`. Record a decision you make as a `decision` concept linked to the feature or epic it governs, so the other open tasks there inherit it.",
+    "- **When a person has to decide:** file it with `ask_decision` (question, options, the one you recommend, the tasks it `blocks`) and move on to other work. The answer arrives as a `decision_answered` event in `task_events`, or read it with `get_decision`.",
     "- **After the work:** write back what changed or what you learned with `upsert_concept` (anchor it with `codeAreas`), and file follow-ups with `create_task`. A graph that lags the code misleads the next agent.",
     "- **Before filing a task:** look first (`search_concepts` / `list_tasks`). `create_task` never overwrites: a task whose id exists, or that looks like an existing one, is refused with the candidates. Resolve it with `duplicateOf: <id>` (adds your report to that task) or, for genuinely distinct work, `force: true`.",
     "- **No orphans:** every concept must link to the graph. A new concept (any type) must relate to or wiki-link an EXISTING concept: pass relations (`part_of`, `realizes`, `governed_by`, `related_to`, …), or for a task its `domain`, `epic`, `realizes` or `governedBy`. An unlinked one is refused with suggested links (one clear match is linked for you, reported as `autoLinked`). Edits and deletes that would leave any concept linked to nothing are refused, naming it; a delete can pass `reparentTo: <id>`.",
@@ -107,6 +108,7 @@ export function serverInstructions(opts: ServerInstructionsOptions = {}): string
     "- `upsert_concept`, `link_concepts` and `delete_concept` edit the graph.",
     "- `list_tasks`, `create_task`, `take_task` and `complete_task` manage the vault's task pile.",
     "- A task inherits the decisions and constraints linked to it or to its feature, epic or domain: `take_task` and `get_concept` list them, `decisionsSince` marks the ones new since the task was taken, and `ack_decisions` marks them read.",
+    "- `ask_decision` files a question for a person to decide without waiting; `list_decisions` and `get_decision` read the requests, and `answer_decision` records an answer, which makes the request an active decision.",
     "- `onboard` and `sync` return playbooks for indexing a codebase into the vault; `dream` runs or configures the consolidation sweep.",
   );
   return lines.join("\n");

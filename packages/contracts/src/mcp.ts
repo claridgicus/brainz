@@ -27,6 +27,16 @@ import {
   suggestedLinkSchema,
 } from "./decisions.js";
 import {
+  answerDecisionInputSchema,
+  answerDecisionOutputSchema,
+  askDecisionInputSchema,
+  askDecisionOutputSchema,
+  getDecisionInputSchema,
+  getDecisionOutputSchema,
+  listDecisionsInputSchema,
+  listDecisionsOutputSchema,
+} from "./decision-requests.js";
+import {
   CONCEPT_STATUSES,
   CONCEPT_TYPES,
   TASK_STATUSES,
@@ -1458,7 +1468,9 @@ export const MCP_TOOLS = [
       "reopened, scope_added / scope_removed (tags, epics, iterations), estimated, deleted, edited (task " +
       "fields changed), decision (a decision or constraint linked to the task, or to a feature, epic or " +
       "domain the task is in (`via`), was created, edited, linked, unlinked or deleted), lane (set_lane / clear_lane) " +
-      "and transition (the task's workflow state changed: from, to, by, note). Pass the returned `cursor` back as `since` to " +
+      "transition (the task's workflow state changed: from, to, by, note) and decision_answered (a decision " +
+      "request (`concept`) that blocks the task was answered: option or text, note, by, askedBy; a request that " +
+      "blocks no task has its own id as `task`). Pass the returned `cursor` back as `since` to " +
       "get only what happened after it; `hasMore` means another page is ready. `reset: true` means `since` " +
       "is no longer valid: no events are returned, and `cursor` is the current head. `tags` and `epic` " +
       "filter by the task. Read-only.",
@@ -1557,6 +1569,56 @@ export const MCP_TOOLS = [
       "that were new.",
     inputSchema: ackDecisionsInputSchema,
     outputSchema: ackDecisionsOutputSchema,
+    annotations: ADDITIVE_WRITE_TOOL,
+  },
+  // Decision requests (SPEC.md "Decision requests").
+  {
+    name: "ask_decision",
+    title: "Ask for a decision",
+    description:
+      "File a question for a person to decide and return its id at once, without waiting for the answer. " +
+      "Takes the `question`, `options` ({id, label, detail}) with an optional `recommended` one, `blocks` " +
+      "(ids of the tasks waiting on it), `governs` (other concepts it will apply to), `context` links and " +
+      "`urgency`. The request is stored as a pending `decision` concept; once answered it is an active " +
+      "decision that the tasks it governs inherit, and task_events carries a `decision_answered` event. " +
+      "Asking again with the same askedBy and `key` (or the same question text) returns the existing request " +
+      "with `existing: true`. Like any new concept it must link to an existing one, through `blocks`, " +
+      "`governs` or a wiki-link in `details`; an unlinked one is refused with suggested links.",
+    inputSchema: askDecisionInputSchema,
+    outputSchema: askDecisionOutputSchema,
+    annotations: ADDITIVE_WRITE_TOOL,
+  },
+  {
+    name: "get_decision",
+    title: "Get a decision request",
+    description:
+      "Fetch one decision request by id: its state (pending or answered), question, options, and once " +
+      "answered the `answer` (the option's id or free text, note, who answered and when). Read-only.",
+    inputSchema: getDecisionInputSchema,
+    outputSchema: getDecisionOutputSchema,
+    annotations: READ_ONLY_TOOL,
+  },
+  {
+    name: "list_decisions",
+    title: "List decision requests",
+    description:
+      "List the vault's decision requests: pending ones oldest first, then answered ones newest first. " +
+      "`state`, `since`, `askedBy` and `lane` narrow the list. Decisions recorded without a request are not " +
+      "included (list_concepts with type decision lists every decision). Read-only.",
+    inputSchema: listDecisionsInputSchema,
+    outputSchema: listDecisionsOutputSchema,
+    annotations: READ_ONLY_TOOL,
+  },
+  {
+    name: "answer_decision",
+    title: "Answer a decision request",
+    description:
+      "Record the answer to a pending decision request: `option` (one of its option ids) or `text`, with an " +
+      "optional `note`. The request becomes an active decision, its title gains the answer, the tasks it " +
+      "governs inherit it, and a `decision_answered` event is recorded. A request is answered once: the same " +
+      "answer again changes nothing, and a different one is refused with the standing answer.",
+    inputSchema: answerDecisionInputSchema,
+    outputSchema: answerDecisionOutputSchema,
     annotations: ADDITIVE_WRITE_TOOL,
   },
 ] as const;

@@ -20,6 +20,10 @@ import {
   createTaskConflictSchema,
   cliRelatedJsonSchema,
   cliSearchJsonSchema,
+  cliDecisionAnswerJsonSchema,
+  cliDecisionAskJsonSchema,
+  cliDecisionGetJsonSchema,
+  cliDecisionListJsonSchema,
   cliTransitionJsonSchema,
   cliValidateJsonSchema,
   cliWorkflowJsonSchema,
@@ -944,6 +948,47 @@ describe("brainz burndown", () => {
     expect(res.err).toContain("unknown burndown scope");
     const bad = await run(["add", "X", "--start", "soon", "--vault", dir]);
     expect(bad.code).not.toBe(0);
+  });
+});
+
+describe("brainz decision", () => {
+  it("asks, lists, answers and gets; --json parses with the contracts", async () => {
+    const dir = await copyDemoVault();
+    const json = async (schema: Parameters<typeof expectContract>[0], ...args: string[]) => {
+      const res = await run(["decision", ...args, "--vault", dir, "--json"]);
+      expect(res.code, res.err).toBe(0);
+      const value = JSON.parse(res.out);
+      expectContract(schema, value);
+      return value;
+    };
+    const ask = ["ask", "Import vCards?", "--option", "yes=Import = now", "--option", "no=Skip", "--recommended", "yes"];
+    const flags = ["--governs", "contact-import", "--context", "Spec=https://example.com/?a=b", "--asked-by", "lane-a", "--no-free-text"];
+    const { decision } = await json(cliDecisionAskJsonSchema, ...ask, ...flags);
+    expect(decision).toMatchObject({
+      askedBy: "lane-a",
+      allowFreeText: false,
+      options: [{ id: "yes", label: "Import = now" }, { id: "no", label: "Skip" }],
+      context: [{ label: "Spec", url: "https://example.com/?a=b" }],
+    });
+    expect((await json(cliDecisionAskJsonSchema, ...ask, ...flags)).existing).toBe(true);
+    expect((await json(cliDecisionListJsonSchema, "list", "--state", "pending")).total).toBe(1);
+
+    const text = await run(["decision", "answer", decision.id, "--text", "Maybe", "--vault", dir]);
+    expect(text.code).toBe(1);
+    expect(text.err).toContain("not free text");
+    await json(cliDecisionAnswerJsonSchema, "answer", decision.id, "--option", "yes", "--by", "Jo");
+    expect((await json(cliDecisionGetJsonSchema, "get", decision.id)).decision.answer).toMatchObject({ option: "yes", by: "Jo" });
+    const human = await run(["decision", "list", "--vault", dir]);
+    expect(human.out).toContain("answered by Jo: Import = now");
+  });
+
+  it("exits 1 on bad input and unknown ids", async () => {
+    const dir = await copyDemoVault();
+    for (const args of [["get", "ghost"], ["list", "--state", "held"], ["ask", "Q?", "--governs", "ghost"], ["ask", "Q?", "--option", "x"]]) {
+      const res = await run(["decision", ...args, "--vault", dir]);
+      expect(res.code, args.join(" ")).toBe(1);
+      expect(res.out).toBe("");
+    }
   });
 });
 

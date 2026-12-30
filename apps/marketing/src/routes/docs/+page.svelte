@@ -4,7 +4,7 @@
 
 	const title = "Docs — Get started with Brainz";
 	const description =
-		"Wire Brainz into your agents in minutes: hosted remote MCP at brainz.brownmatter.ai or the local-first CLI over stdio. All eighteen MCP tools, documented.";
+		"Wire Brainz into your agents in minutes: hosted remote MCP at brainz.brownmatter.ai or the local-first CLI over stdio. Every MCP tool, documented.";
 
 	const remoteMcpSnippet = `{
   "mcpServers": {
@@ -297,6 +297,43 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
 				"Mark the decisions a task inherits as read: the ones new since it was taken (or last " +
 				"acknowledged) stop being flagged new on take_task, get_concept and the board. Returns the ids " +
 				"that were new.",
+		},
+		{
+			name: "ask_decision",
+			title: "Ask for a decision",
+			description:
+				"File a question for a person to decide and return its id at once, without waiting for the answer. " +
+				"Takes the `question`, `options` ({id, label, detail}) with an optional `recommended` one, `blocks` " +
+				"(ids of the tasks waiting on it), `governs` (other concepts it will apply to), `context` links and " +
+				"`urgency`. The request is stored as a pending `decision` concept; once answered it is an active " +
+				"decision that the tasks it governs inherit, and task_events carries a `decision_answered` event. " +
+				"Asking again with the same askedBy and `key` (or the same question text) returns the existing request " +
+				"with `existing: true`. Like any new concept it must link to an existing one, through `blocks`, " +
+				"`governs` or a wiki-link in `details`; an unlinked one is refused with suggested links.",
+		},
+		{
+			name: "get_decision",
+			title: "Get a decision request",
+			description:
+				"Fetch one decision request by id: its state (pending or answered), question, options, and once " +
+				"answered the `answer` (the option's id or free text, note, who answered and when). Read-only.",
+		},
+		{
+			name: "list_decisions",
+			title: "List decision requests",
+			description:
+				"List the vault's decision requests: pending ones oldest first, then answered ones newest first. " +
+				"`state`, `since`, `askedBy` and `lane` narrow the list. Decisions recorded without a request are not " +
+				"included (list_concepts with type decision lists every decision). Read-only.",
+		},
+		{
+			name: "answer_decision",
+			title: "Answer a decision request",
+			description:
+				"Record the answer to a pending decision request: `option` (one of its option ids) or `text`, with an " +
+				"optional `note`. The request becomes an active decision, its title gains the answer, the tasks it " +
+				"governs inherit it, and a `decision_answered` event is recorded. A request is answered once: the same " +
+				"answer again changes nothing, and a different one is refused with the standing answer.",
 		},
 	];
 </script>
@@ -598,7 +635,7 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
 		isn't configured or available, it degrades gracefully to keyword-only.
 	</p>
 
-	<h2 id="tools">The eighteen MCP tools</h2>
+	<h2 id="tools">The MCP tools</h2>
 	<p>
 		These names and descriptions are the exact text your orchestrator sees — lifted from the tool
 		registry that both the hosted and local servers register from, so they never drift.

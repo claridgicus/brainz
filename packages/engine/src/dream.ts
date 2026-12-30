@@ -136,6 +136,8 @@ export interface DreamConcept {
   body: string;
   createdAt?: string;
   updatedAt?: string;
+  /** Never merged away or into: a decision request, whose id its asker holds. */
+  locked?: true;
 }
 
 export interface DreamSnapshot {
@@ -351,7 +353,7 @@ function opts(o?: Partial<DreamOptions>): DreamOptions {
 }
 
 function isMergeable(c: DreamConcept): boolean {
-  return c.type !== "task" && !DREAM_PROTECTED_IDS.includes(c.id);
+  return c.type !== "task" && !c.locked && !DREAM_PROTECTED_IDS.includes(c.id);
 }
 
 const STOPWORDS = new Set([

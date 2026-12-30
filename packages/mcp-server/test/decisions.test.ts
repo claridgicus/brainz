@@ -11,7 +11,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { getMcpTool, type McpToolName } from "@brainz/contracts";
+import { decisionRefusalSchema, getMcpTool, type McpToolName } from "@brainz/contracts";
 import { Vault } from "@brainz/core";
 import { createServer } from "../src/server.js";
 
@@ -109,5 +109,26 @@ describe("local decision flow", () => {
     const done = await callJson("complete_task", { id: "t1", outcome: "We decided to retry nightly." });
     expect(done.warning).toMatch(/reads like a decision/);
     expect(done.suggestedScopes.map((s: { id: string }) => s.id)).toEqual(["feat", "ep", "dom"]);
+  });
+});
+
+describe("decision requests over stdio", () => {
+  it("asks, repeats, answers and lists, each parsing with its contract; a second answer is refused", async () => {
+    const args = { question: "Batch the emails?", options: [{ id: "yes", label: "Batch" }], blocks: ["t1"], key: "batch" };
+    const asked = await callJson("ask_decision", args);
+    // Asked by the connected client when no label is given.
+    expect(asked).toMatchObject({ existing: false, decision: { state: "pending", askedBy: "decisions-test" } });
+    const id = asked.decision.id as string;
+    expect((await callJson("ask_decision", args)).existing).toBe(true);
+    expect((await callJson("list_decisions", { state: "pending" })).decisions.map((d: { id: string }) => d.id)).toEqual([id]);
+    await callJson("answer_decision", { id, text: "Not yet", by: "Jo" });
+    expect(await callJson("get_decision", { id })).toMatchObject({ decision: { state: "answered", answer: { text: "Not yet", by: "Jo" } } });
+    expect((await callJson("get_concept", { id: "t1" })).decisions.map((d: { id: string }) => d.id)).toContain(id);
+
+    const refused = await call("answer_decision", { id, option: "yes" });
+    expect(refused.isError).toBe(true);
+    const [line, ...json] = refused.content[0].text.split("\n");
+    expect(line).toContain("already answered by Jo");
+    expect(decisionRefusalSchema.safeParse(JSON.parse(json.join("\n"))).success).toBe(true);
   });
 });

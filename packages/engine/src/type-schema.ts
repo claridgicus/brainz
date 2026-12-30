@@ -404,10 +404,12 @@ export function validateConceptFields(
   ctx: FieldValidationContext = {},
 ): FieldError[] {
   const errors: FieldError[] = [];
-  const value = fields ?? {};
-  if (!isPlainObject(value)) {
+  const given = fields ?? {};
+  if (!isPlainObject(given)) {
     return [{ path: "fields", keyword: "type", message: "fields must be an object" }];
   }
+  // The store's own request data (decision-request.ts guards it), not a field of the type.
+  const { decisionRequest: _request, ...value } = given;
   let size = 0;
   try {
     size = JSON.stringify(value).length;

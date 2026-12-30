@@ -1,0 +1,233 @@
+/** Decision requests (SPEC.md "Decision requests"): planning asks and answers, the reserved field, listing. */
+import { describe, expect, it } from "vitest";
+import {
+  DECISION_REQUEST_FIELD,
+  DecisionGraph,
+  DecisionRequestError,
+  PENDING_DECISION_TYPE,
+  TypeSchemaError,
+  checkAskTargets,
+  decisionAnsweredEvents,
+  decisionFlowType,
+  decisionRequestView,
+  decisionScopeLinks,
+  guardRequestFields,
+  isSameAsk,
+  parseDecisionRequest,
+  planDecisionAnswer,
+  planDecisionAsk,
+  selectDecisionRequests,
+  validateConceptFields,
+  type AskDecisionInput,
+  type DecisionRequestView,
+} from "../src/index.js";
+
+const NOW = "2026-12-31T00:00:00.000Z";
+const LATER = "2026-12-31T01:00:00.000Z";
+const ask = (over: Partial<AskDecisionInput> = {}) =>
+  planDecisionAsk(
+    {
+      question: "Split the bill?",
+      options: [
+        { id: "yes", label: "Split it", detail: "One each." },
+        { id: "no", label: "Keep one" },
+      ],
+      recommended: "yes",
+      blocks: ["t1"],
+      governs: ["feat"],
+      ...over,
+    },
+    "lane-a",
+    NOW,
+  );
+const answer = (plan = ask(), input: { option?: string; text?: string; note?: string } = { option: "yes" }) =>
+  planDecisionAnswer({ id: "d", title: plan.title, body: plan.body, request: plan.request }, { id: "d", ...input }, "Jo", LATER);
+const codeOf = (fn: () => unknown): string | undefined => {
+  try {
+    fn();
+  } catch (err) {
+    return err instanceof DecisionRequestError ? err.code : String(err);
+  }
+  return undefined;
+};
+
+describe("planDecisionAsk", () => {
+  it("lays out a readable note linked to what it blocks and governs", () => {
+    const plan = ask({ context: [{ label: "The [report]", url: "https://x.test/r" }], details: "See [[ledger]]." });
+    expect(plan.baseId).toBe("decision-split-the-bill");
+    expect(plan.relations).toEqual({ governs: ["t1", "feat"] });
+    expect(plan.request).toMatchObject({ askedBy: "lane-a", askedAt: NOW, blocks: ["t1"], urgency: "normal", allowFreeText: true });
+    expect(plan.body).toContain("See [[ledger]].");
+    expect(plan.body).toContain("- **Split it** (`yes`, recommended): One each.");
+    expect(plan.body).toContain("- [The report](<https://x.test/r>)");
+    expect(plan.body.endsWith("## Answer\n\n_Pending._\n")).toBe(true);
+    expect(parseDecisionRequest({ [DECISION_REQUEST_FIELD]: JSON.parse(JSON.stringify(plan.request)) })).toEqual(plan.request);
+  });
+
+  it("bounds a long title and id, and handles a question with no latin letters", () => {
+    const long = ask({ question: "word ".repeat(200) });
+    expect(long.title.length).toBeLessThanOrEqual(120);
+    expect(long.baseId.length).toBeLessThanOrEqual(90);
+    expect(ask({ question: "どうする？" }).baseId).toBe("decision-request");
+    expect(ask({ title: "Decision: x" }).baseId).toBe("decision-x");
+  });
+
+  it("refuses what can't be answered", () => {
+    expect(codeOf(() => ask({ question: "  " }))).toBe("invalid");
+    expect(codeOf(() => ask({ recommended: "maybe" }))).toBe("invalid");
+    expect(codeOf(() => ask({ options: [{ id: "a", label: "A" }, { id: "a", label: "B" }], recommended: undefined }))).toBe("invalid");
+    expect(codeOf(() => ask({ options: [], recommended: undefined, allowFreeText: false }))).toBe("invalid");
+  });
+
+  it("checks its targets exist and that `blocks` are tasks", () => {
+    const types: Record<string, string> = { t1: "task", feat: "feature" };
+    expect(codeOf(() => checkAskTargets(ask(), (id) => types[id]))).toBeUndefined();
+    expect(codeOf(() => checkAskTargets(ask({ governs: ["ghost"] }), (id) => types[id]))).toBe("invalid");
+    expect(codeOf(() => checkAskTargets(ask({ blocks: ["feat"] }), (id) => types[id]))).toBe("invalid");
+  });
+
+  it("recognises a repeated ask by key, else by the question's text, per asker", () => {
+    expect(isSameAsk(ask().request, ask({ question: " split  THE bill? " }).request)).toBe(true);
+    expect(isSameAsk(ask({ key: "k" }).request, ask({ key: "k", question: "Reworded?" }).request)).toBe(true);
+    expect(isSameAsk(ask({ key: "k" }).request, ask({ key: "k2" }).request)).toBe(false);
+    expect(isSameAsk(ask({ key: "split the bill?" }).request, ask().request)).toBe(false);
+    expect(isSameAsk(ask().request, { ...ask().request, askedBy: "lane-b" })).toBe(false);
+  });
+});
+
+describe("planDecisionAnswer", () => {
+  it("writes the choice into the title, the body and the request", () => {
+    const next = answer(ask(), { option: "yes", note: "Do it now." })!;
+    expect(next.title).toBe("Split the bill? → Split it");
+    expect(next.request.answer).toEqual({ option: "yes", note: "Do it now.", by: "Jo", at: LATER });
+    expect(next.body).not.toContain("_Pending._");
+    expect(next.body.endsWith("## Answer\n\n**Split it** (`yes`)\n\nDo it now.\n\nAnswered by Jo, 2026-12-31.\n")).toBe(true);
+  });
+
+  it("keeps a body edited while the request was pending", () => {
+    const plan = ask();
+    const next = planDecisionAnswer({ id: "d", title: "T", body: "Rewritten.\n", request: plan.request }, { id: "d", text: "Later" }, "Jo", LATER)!;
+    expect(next.body.startsWith("Rewritten.\n\n## Answer\n\nLater")).toBe(true);
+  });
+
+  it("refuses both or neither, an unknown option, and free text where none is allowed", () => {
+    expect(codeOf(() => answer(ask(), {}))).toBe("invalid");
+    expect(codeOf(() => answer(ask(), { option: "yes", text: "x" }))).toBe("invalid");
+    expect(codeOf(() => answer(ask(), { option: "maybe" }))).toBe("invalid");
+    expect(codeOf(() => answer(ask({ allowFreeText: false }), { text: "x" }))).toBe("invalid");
+  });
+
+  it("takes the same answer again as a no-op and refuses a different one with the standing answer", () => {
+    const next = answer()!;
+    const again = (option: string) =>
+      planDecisionAnswer({ id: "d", title: next.title, body: next.body, request: next.request }, { id: "d", option }, "Al", LATER);
+    expect(again("yes")).toBeNull();
+    let err: unknown;
+    try {
+      again("no");
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(DecisionRequestError);
+    expect((err as DecisionRequestError).refusal).toMatchObject({ code: "already_answered", decision: { answer: { option: "yes" } } });
+  });
+});
+
+describe("the reserved field", () => {
+  const stored = { [DECISION_REQUEST_FIELD]: ask().request, owner: "x" };
+
+  it("survives edits that omit, clear or echo it", () => {
+    expect(guardRequestFields(undefined, stored)).toBeUndefined();
+    expect(guardRequestFields(null, stored)).toEqual({ [DECISION_REQUEST_FIELD]: ask().request });
+    expect(guardRequestFields({ owner: "y" }, stored)).toEqual({ ...stored, owner: "y" });
+    expect(guardRequestFields(JSON.parse(JSON.stringify(stored)), stored)).toEqual(stored);
+    expect(guardRequestFields({ owner: "y" }, {})).toEqual({ owner: "y" });
+  });
+
+  it("can't be forged", () => {
+    const forged = { [DECISION_REQUEST_FIELD]: answer()!.request };
+    expect(() => guardRequestFields(forged, stored)).toThrow(TypeSchemaError);
+    expect(() => guardRequestFields(forged, {})).toThrow(TypeSchemaError);
+    expect(() => guardRequestFields({ [DECISION_REQUEST_FIELD]: "junk" }, {})).toThrow(TypeSchemaError);
+  });
+
+  it("is not checked against the decision type's schema", () => {
+    const schema = { version: 1, fields: { type: "object" as const, properties: { owner: { type: "string" as const } }, additionalProperties: false } };
+    expect(validateConceptFields(schema, stored, "")).toEqual([]);
+    expect(validateConceptFields(schema, { ...stored, other: 1 }, "")).toHaveLength(1);
+  });
+});
+
+describe("decision flow", () => {
+  const pending = { [DECISION_REQUEST_FIELD]: ask().request };
+  const answered = { [DECISION_REQUEST_FIELD]: answer()!.request };
+
+  it("sees a pending request as neither a decision nor a scope", () => {
+    expect(decisionFlowType("decision", JSON.stringify(pending))).toBe(PENDING_DECISION_TYPE);
+    expect(decisionFlowType("decision", answered)).toBe("decision");
+    expect(decisionFlowType("decision", null)).toBe("decision");
+    const types: Record<string, string> = { req: PENDING_DECISION_TYPE, feat: "feature", old: "decision" };
+    const edges = [
+      { from: "req", to: "feat", relation: "governs" },
+      { from: "req", to: "old", relation: "supersedes" },
+    ];
+    for (const id of Object.keys(types)) expect(decisionScopeLinks(id, edges, (x) => types[x])).toEqual([]);
+  });
+
+  it("does not let a pending request supersede a standing decision", () => {
+    const metas = (type: string) =>
+      new Map(
+        [
+          { id: "t1", title: "T", type: "task", status: "active" },
+          { id: "old", title: "Old", type: "decision", status: "active" },
+          { id: "req", title: "Req", type, status: "draft" },
+        ].map((m) => [m.id, m]),
+      );
+    const edges = [
+      { from: "old", to: "t1", relation: "governs" },
+      { from: "req", to: "old", relation: "supersedes" },
+      { from: "req", to: "t1", relation: "governs" },
+    ];
+    const ids = (type: string) => new DecisionGraph(edges, (id) => metas(type).get(id)).inherited("t1").decisions.map((d) => d.id);
+    expect(ids(PENDING_DECISION_TYPE)).toEqual(["old"]);
+    expect(ids("decision")).toEqual(["req"]);
+  });
+
+  it("emits decision_answered once per blocked task, or on the request itself", () => {
+    const before = ask({ blocks: ["t1", "t2"] }).request;
+    const after = { ...before, answer: { text: "Wait", by: "Jo", at: LATER } };
+    expect(decisionAnsweredEvents("d", before, after, LATER, "user:1")).toEqual(
+      ["t1", "t2"].map((task) => ({
+        at: LATER, task, kind: "decision_answered", concept: "d", by: "Jo", askedBy: "lane-a", text: "Wait", actor: "user:1",
+      })),
+    );
+    expect(decisionAnsweredEvents("d", { ...before, blocks: [] }, { ...after, blocks: [] }, LATER).map((e) => e.task)).toEqual(["d"]);
+    expect(decisionAnsweredEvents("d", after, after, LATER)).toEqual([]);
+    expect(decisionAnsweredEvents("d", null, after, LATER)).toEqual([]);
+    expect(decisionAnsweredEvents("d", before, null, LATER)).toEqual([]);
+  });
+});
+
+describe("selectDecisionRequests", () => {
+  const view = (id: string, askedAt: string, answeredAt?: string): DecisionRequestView =>
+    decisionRequestView(
+      { id, title: id },
+      { ...ask().request, askedAt, ...(answeredAt ? { answer: { option: "yes", by: "Jo", at: answeredAt } } : {}) },
+    );
+  const all = [
+    view("p2", "2026-12-02T00:00:00.000Z"),
+    view("a1", "2026-11-01T00:00:00.000Z", "2026-12-03T00:00:00.000Z"),
+    view("p1", "2026-12-01T00:00:00.000Z"),
+    view("a2", "2026-11-01T00:00:00.000Z", "2026-12-04T00:00:00.000Z"),
+  ];
+  const ids = (f = {}) => selectDecisionRequests(all, f).decisions.map((d) => d.id);
+
+  it("orders pending oldest first, then answered newest first, and filters", () => {
+    expect(ids()).toEqual(["p1", "p2", "a2", "a1"]);
+    expect(ids({ state: "pending" })).toEqual(["p1", "p2"]);
+    expect(ids({ since: "2026-12-03T00:00:00.000Z" })).toEqual(["a2"]);
+    expect(ids({ askedBy: "someone" })).toEqual([]);
+    expect(selectDecisionRequests(all, { limit: 1 })).toMatchObject({ total: 4, decisions: [{ id: "p1" }] });
+    expect(codeOf(() => selectDecisionRequests(all, { since: "yesterday" }))).toBe("invalid");
+  });
+});

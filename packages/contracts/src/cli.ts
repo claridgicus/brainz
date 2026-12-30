@@ -13,6 +13,12 @@ import {
   vaultStatsSchema,
 } from "./domain.js";
 import { orphanAttachReportSchema } from "./api.js";
+import {
+  answerDecisionOutputSchema,
+  askDecisionOutputSchema,
+  getDecisionOutputSchema,
+  listDecisionsOutputSchema,
+} from "./decision-requests.js";
 import { createTaskResolutionFields, transitionTaskOutputSchema } from "./mcp.js";
 import { taskFeedResultSchema } from "./task-feed.js";
 import { taskWorkflowResponseSchema } from "./workflow.js";
@@ -144,6 +150,12 @@ export type CliTaskEventsJson = z.infer<typeof cliTaskEventsJsonSchema>;
 /** `brainz transition <id> <to> --json` → `{task, from, to}`, the same shape as the `transition_task` MCP tool. */
 export const cliTransitionJsonSchema = transitionTaskOutputSchema;
 export type CliTransitionJson = z.infer<typeof cliTransitionJsonSchema>;
+
+/** `brainz decision ask|get|list|answer --json` → the same shapes as the ask_decision / get_decision / list_decisions / answer_decision tools. */
+export const cliDecisionAskJsonSchema = askDecisionOutputSchema;
+export const cliDecisionGetJsonSchema = getDecisionOutputSchema;
+export const cliDecisionListJsonSchema = listDecisionsOutputSchema;
+export const cliDecisionAnswerJsonSchema = answerDecisionOutputSchema;
 
 /** `brainz workflow [--set | --reset] --json` → `{workflow, isDefault}`, the same shape as REST …/task-workflow. */
 export const cliWorkflowJsonSchema = taskWorkflowResponseSchema;

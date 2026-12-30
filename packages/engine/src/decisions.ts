@@ -18,10 +18,14 @@
  *   scope concept (anything but a task or another decision), every open or
  *   taken task in that scope's closure gets a `decision` feed event naming
  *   the scope (`via`).
+ * - **Pending decision requests** decide nothing yet: hosts pass their type as
+ *   `PENDING_DECISION_TYPE` (engine `decisionFlowType`), which is neither a
+ *   decision nor a scope here. Answering one reads as a decision created.
  *
  * Pure and Workers-safe: no clock reads, no fs, no node-only APIs.
  */
 import { MEMBERSHIP_RELATIONS, scopeClosure } from "./burndown.js";
+import { PENDING_DECISION_TYPE } from "./decision-request.js";
 import type { DecisionChange, TaskFeedEvent } from "./task-feed.js";
 import { DECISION_TYPES } from "./task-feed.js";
 import type { Edge } from "./types.js";
@@ -132,7 +136,7 @@ export class DecisionGraph {
         for (const to of this.#up.get(from) ?? []) {
           if (seen.has(to)) continue;
           seen.add(to);
-          if (!this.#meta(to) || this.#isDecision(to)) continue;
+          if (!this.#meta(to) || this.#isDecision(to) || this.#meta(to)?.type === PENDING_DECISION_TYPE) continue;
           out.push({ id: to, depth: hop });
           next.push(to);
         }
@@ -407,14 +411,14 @@ export function decisionScopeLinks(
   typeOf: (id: string) => string | undefined,
 ): string[] {
   const own = typeOf(id);
-  if (own === undefined || own === "task") return [];
+  if (own === undefined || own === "task" || own === PENDING_DECISION_TYPE) return [];
   const ownIsDecision = isDecisionType(own);
   const out = new Set<string>();
   for (const e of edges) {
     const other = e.from === id ? e.to : e.to === id ? e.from : undefined;
     if (other === undefined || other === id) continue;
     const t = typeOf(other);
-    if (t === undefined || t === "task") continue;
+    if (t === undefined || t === "task" || t === PENDING_DECISION_TYPE) continue;
     if (ownIsDecision && !isDecisionType(t)) out.add(`${other}>${id}`);
     else if (!ownIsDecision && isDecisionType(t)) out.add(`${id}>${other}`);
   }

@@ -256,6 +256,10 @@ describe("MCP_TOOLS registry", () => {
       "complete_task",
       "create_task",
       "ack_decisions",
+      "ask_decision",
+      "get_decision",
+      "list_decisions",
+      "answer_decision",
     ]);
   });
 

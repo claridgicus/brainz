@@ -1,0 +1,188 @@
+/**
+ * Decision requests (SPEC.md "Decision requests") through the REAL VaultDO
+ * class over better-sqlite3 (the shim of vault-do-decisions.test.ts): asking,
+ * answering, the feed event with its authenticated actor, decision flow before
+ * and after, idempotent asks, the reserved field, and dreaming's hands off.
+ */
+import Database from "better-sqlite3";
+import {
+  askDecisionOutputSchema,
+  decisionRefusalSchema,
+  getDecisionOutputSchema,
+  listDecisionsOutputSchema,
+  taskFeedResultSchema,
+} from "@brainz/contracts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { VaultDO } from "./vault-do";
+
+function fakeState(db = new Database(":memory:")) {
+  let ready: Promise<unknown> = Promise.resolve();
+  const sql = {
+    exec(query: string, ...raw: unknown[]) {
+      const binds = raw.map((b) => (b instanceof ArrayBuffer ? Buffer.from(b) : b));
+      const stmt = db.prepare(query);
+      const rows = stmt.reader ? (stmt.all(...binds) as Record<string, unknown>[]) : (stmt.run(...binds), []);
+      return {
+        toArray: () => rows,
+        one: () => {
+          if (rows.length !== 1) throw new Error(`expected one row, got ${rows.length}`);
+          return rows[0];
+        },
+      };
+    },
+  };
+  const state = {
+    storage: {
+      sql,
+      transactionSync<T>(fn: () => T): T {
+        return db.transaction(fn)();
+      },
+      getAlarm: async () => null,
+      setAlarm: async () => {},
+      deleteAlarm: async () => {},
+      deleteAll: async () => {},
+    },
+    blockConcurrencyWhile(fn: () => Promise<unknown>) {
+      ready = fn();
+      return ready;
+    },
+  };
+  return { state, ready: () => ready, db };
+}
+
+async function freshVault(db?: Database.Database) {
+  const fake = fakeState(db);
+  const vault = new VaultDO(fake.state as never, {});
+  await fake.ready();
+  return { vault, db: fake.db };
+}
+
+/** Wall clock under test control (Date only; promises and crypto run as usual). */
+let clock = Date.parse("2026-12-01T00:00:00.000Z");
+const tick = (ms = 60_000) => {
+  clock += ms;
+  vi.setSystemTime(clock);
+};
+beforeEach(() => {
+  clock = Date.parse("2026-12-01T00:00:00.000Z");
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(clock);
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+async function seeded() {
+  const v = await freshVault();
+  await v.vault.upsertConcept({ id: "feat", title: "Billing", body: "x", type: "feature" });
+  await v.vault.upsertConcept({ id: "t1", title: "Retry", body: "x", type: "task", relations: { part_of: ["feat"] } });
+  await v.vault.upsertConcept({ id: "t2", title: "Refund", body: "x", type: "task", relations: { part_of: ["feat"] } });
+  tick();
+  return v;
+}
+
+const ASK = {
+  question: "Split the bill?",
+  options: [
+    { id: "yes", label: "Split it" },
+    { id: "no", label: "Keep one" },
+  ],
+  recommended: "yes",
+  askedBy: "lane-a",
+  blocks: ["t1"],
+};
+
+/** One RPC as the vault client sends it. */
+async function rpc(vault: VaultDO, method: string, args: unknown): Promise<{ status: number; body: any }> {
+  const res = await vault.fetch(new Request(`https://vault-do/${method}`, { method: "POST", body: JSON.stringify(args) }));
+  return { status: res.status, body: await res.json() };
+}
+
+describe("VaultDO decision requests", () => {
+  it("files a pending request that decision flow ignores until it is answered", async () => {
+    const { vault } = await seeded();
+    await vault.takeTask({ id: "t1", takenBy: "lane-a" });
+    const head = vault.taskFeed({ since: "now" }).cursor;
+    tick();
+    const asked = await vault.askDecision({ ...ASK, governs: ["feat"] });
+    expect(askDecisionOutputSchema.safeParse(asked).success).toBe(true);
+    const id = asked.decision.id;
+    expect(vault.taskDecisions({ id: "t1" }).decisionsTotal).toBe(0);
+    expect(vault.taskFeed({ since: head }).events).toEqual([]);
+
+    tick();
+    await vault.answerDecision({ id, option: "yes", by: "Jo", actor: "user:u1" });
+    const read = vault.getDecision({ id });
+    expect(getDecisionOutputSchema.safeParse(read).success).toBe(true);
+    expect(read.decision).toMatchObject({ state: "answered", title: "Split the bill? → Split it", answer: { option: "yes", by: "Jo" } });
+    expect(vault.getConcept(id).concept).toMatchObject({ status: "active" });
+    // The task taken before the answer sees it as new.
+    expect(vault.taskDecisions({ id: "t1" })).toMatchObject({ decisionsTotal: 1, decisionsSince: [id] });
+
+    const feed = vault.taskFeed({ since: head });
+    expect(taskFeedResultSchema.safeParse(feed).success).toBe(true);
+    expect(feed.events.map(({ at: _at, ...e }) => e)).toEqual([
+      { task: "t1", kind: "decision_answered", concept: id, by: "Jo", askedBy: "lane-a", option: "yes", actor: "user:u1" },
+      { task: "t1", kind: "decision", concept: id, change: "created" },
+      { task: "t2", kind: "decision", concept: id, change: "created", via: "feat" },
+    ]);
+  });
+
+  it("puts the event on the request itself when it blocks no task", async () => {
+    const { vault } = await seeded();
+    const { decision } = await vault.askDecision({ ...ASK, blocks: [], governs: ["feat"] });
+    const head = vault.taskFeed({ since: "now" }).cursor;
+    await vault.answerDecision({ id: decision.id, text: "Wait" });
+    expect(vault.taskFeed({ since: head }).events[0]).toMatchObject({ kind: "decision_answered", task: decision.id, text: "Wait" });
+  });
+
+  it("returns the standing request for a repeated ask, before and after its answer, even two at once", async () => {
+    const { vault } = await seeded();
+    const both = await Promise.all([vault.askDecision({ ...ASK, key: "k" }), vault.askDecision({ ...ASK, key: "k", question: "Reworded?" })]);
+    expect(both.map((r) => r.existing).sort()).toEqual([false, true]);
+    const id = both[0].decision.id;
+    await vault.answerDecision({ id, option: "no" });
+    expect(await vault.askDecision({ ...ASK, key: "k" })).toMatchObject({ existing: true, decision: { id, state: "answered" } });
+    expect((await vault.askDecision({ ...ASK, key: "k", askedBy: "lane-b" })).decision.id).not.toBe(id);
+    const list = vault.listDecisions();
+    expect(listDecisionsOutputSchema.safeParse(list).success).toBe(true);
+    expect(list.decisions.map((d) => d.state)).toEqual(["pending", "answered"]);
+  });
+
+  it("lets one of two different answers sent together win", async () => {
+    const { vault } = await seeded();
+    const { decision } = await vault.askDecision(ASK);
+    const results = await Promise.allSettled([
+      vault.answerDecision({ id: decision.id, option: "yes" }),
+      vault.answerDecision({ id: decision.id, option: "no" }),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(vault.taskFeed().events.filter((e) => e.kind === "decision_answered")).toHaveLength(1);
+  });
+
+  it("maps refusals: 400 invalid, 404 unknown, 409 answered (with the standing decision) or unlinked", async () => {
+    const { vault } = await seeded();
+    const { decision } = await vault.askDecision(ASK);
+    const id = decision.id;
+    expect((await rpc(vault, "answerDecision", { id, option: "maybe" })).status).toBe(400);
+    expect((await rpc(vault, "askDecision", { ...ASK, question: "Other?", blocks: ["feat"] })).status).toBe(400);
+    expect((await rpc(vault, "getDecision", { id: "feat" })).status).toBe(404);
+    expect((await rpc(vault, "askDecision", { question: "Zzz qqq?", askedBy: "x" })).status).toBe(409);
+    await vault.answerDecision({ id, option: "yes" });
+    const again = await rpc(vault, "answerDecision", { id, option: "no" });
+    expect(again.status).toBe(409);
+    expect(decisionRefusalSchema.safeParse(again.body).success).toBe(true);
+    expect(again.body).toMatchObject({ code: "already_answered", decision: { answer: { option: "yes" } } });
+  });
+
+  it("keeps the request through ordinary edits and refuses a forged one", async () => {
+    const { vault } = await seeded();
+    const { decision } = await vault.askDecision(ASK);
+    await vault.upsertConcept({ id: decision.id, title: "Renamed", body: "Edited.", fields: { owner: "x" } });
+    expect(vault.getDecision({ id: decision.id }).decision).toMatchObject({ title: "Renamed", state: "pending" });
+    const fields = { decisionRequest: { question: "q", askedBy: "x", askedAt: "2026-12-01T00:00:00.000Z" } };
+    const forged = await rpc(vault, "upsertConcept", { id: "d2", title: "D2", body: "[[feat]]", type: "decision", fields });
+    expect(forged.status).toBe(422);
+    expect(vault.getConcept("d2").concept).toBeNull();
+  });
+});
