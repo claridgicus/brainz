@@ -5,9 +5,12 @@ import { VaultDoError } from "./vault-client";
 
 export class HttpError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  /** Extra keys of the error body, e.g. a refusal's `code`. */
+  details?: Record<string, unknown>;
+  constructor(status: number, message: string, details?: Record<string, unknown>) {
     super(message);
     this.status = status;
+    if (details) this.details = details;
   }
 }
 
@@ -23,7 +26,7 @@ export function guarded(
     try {
       return await fn(event);
     } catch (err) {
-      if (err instanceof HttpError) return apiError(err.status, err.message);
+      if (err instanceof HttpError) return json({ error: err.message, ...err.details }, { status: err.status });
       if (err instanceof VaultDoError) {
         // Typed refusals keep their details (fieldErrors; from/to/allowed).
         if (err.details) return json({ error: err.message, ...err.details }, { status: err.status });
@@ -35,31 +38,32 @@ export function guarded(
   };
 }
 
-/** Parse a JSON request body against a contract schema (400 on failure). */
+/** Parse a JSON request body against a contract schema (400 on failure, with `details` in the error body). */
 export async function parseBody<S extends z.ZodTypeAny>(
   event: RequestEvent,
   schema: S,
+  details?: Record<string, unknown>,
 ): Promise<z.infer<S>> {
   let raw: unknown;
   try {
     raw = await event.request.json();
   } catch {
-    throw new HttpError(400, "invalid JSON body");
+    throw new HttpError(400, "invalid JSON body", details);
   }
   const parsed = schema.safeParse(raw);
   if (!parsed.success) {
-    throw new HttpError(400, `invalid request: ${parsed.error.issues[0]?.message ?? "bad body"}`);
+    throw new HttpError(400, `invalid request: ${parsed.error.issues[0]?.message ?? "bad body"}`, details);
   }
   return parsed.data;
 }
 
-/** Parse URL search params against a contract schema (400 on failure). */
-export function parseQuery<S extends z.ZodTypeAny>(event: RequestEvent, schema: S): z.infer<S> {
+/** Parse URL search params against a contract schema (400 on failure, with `details` in the error body). */
+export function parseQuery<S extends z.ZodTypeAny>(event: RequestEvent, schema: S, details?: Record<string, unknown>): z.infer<S> {
   const raw: Record<string, string> = {};
   for (const [k, v] of event.url.searchParams) raw[k] = v;
   const parsed = schema.safeParse(raw);
   if (!parsed.success) {
-    throw new HttpError(400, `invalid query: ${parsed.error.issues[0]?.message ?? "bad params"}`);
+    throw new HttpError(400, `invalid query: ${parsed.error.issues[0]?.message ?? "bad params"}`, details);
   }
   return parsed.data;
 }

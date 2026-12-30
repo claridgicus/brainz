@@ -98,6 +98,51 @@ describe.each([
         fields: { decisionRequest: { ...request, answer: { option: "yes", by: "Jo", at: request.askedAt } } },
       }),
     ).rejects.toBeInstanceOf(TypeSchemaError);
+    await expect(
+      vault.upsertConcept({ id: decision.id, title: read.title, body: read.body, type: "constraint" }),
+    ).rejects.toThrow("stays a decision");
+    expect(vault.getDecision(decision.id).decision.state).toBe("pending");
+  });
+
+  it("files one request and records one answer when two vaults on the folder race", async () => {
+    const { dir, vault } = await seeded(git);
+    const other = await Vault.open(dir);
+    cleanups.push(() => other.close());
+    const asked = await Promise.all([vault.askDecision(ASK), other.askDecision(ASK), other.askDecision({ ...ASK, askedBy: "lane-b" })]);
+    expect(asked.map((r) => r.existing).filter(Boolean)).toHaveLength(1);
+    expect(vault.listDecisions().total).toBe(2);
+    const id = asked[0].decision.id;
+    const answers = await Promise.allSettled([
+      vault.answerDecision({ id, option: "yes" }),
+      other.answerDecision({ id, option: "no" }),
+    ]);
+    expect(answers.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    const kept = answers.find((r) => r.status === "fulfilled")!.value.decision;
+    expect(vault.getDecision(id).decision).toEqual(kept);
+    expect(other.getDecision(id).decision).toEqual(kept);
+  });
+
+  it("never writes over a file that holds another concept", async () => {
+    const { dir, vault } = await seeded(git);
+    const file = path.join(dir, git ? "decision" : "concepts", "decision-split-the-bill.md");
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, "---\nid: archive\ntitle: Archive\ntype: concept\n---\nSee [[feat]].\n");
+    await vault.reindex();
+    expect((await vault.askDecision(ASK)).decision.id).toBe("decision-split-the-bill-2");
+    await vault.reindex();
+    expect(vault.getConcept("archive")!.body).toContain("See [[feat]]");
+  });
+
+  it("asks and answers under a decision schema the request can't fill in, and reports it", async () => {
+    const { vault } = await seeded(git);
+    const fields = { type: "object" as const, properties: { owner: { type: "string" as const } }, required: ["owner"], additionalProperties: false };
+    await vault.setTypeSchema("decision", { version: 1, fields });
+    const { decision } = await vault.askDecision(ASK);
+    expect((await vault.answerDecision({ id: decision.id, option: "yes" })).decision.state).toBe("answered");
+    expect(vault.schemaViolations("decision").violations[0]!.errors).toHaveLength(1);
+    const read = vault.getConcept(decision.id)!;
+    await vault.upsertConcept({ id: decision.id, title: read.title, body: read.body, fields: { owner: "Jo" } });
+    expect(vault.schemaViolations("decision").count).toBe(0);
   });
 });
 

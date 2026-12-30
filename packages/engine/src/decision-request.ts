@@ -251,25 +251,46 @@ export function requireDecisionRequest(
 
 // ----------------------------------------------------------------- guarding
 
+function reserved(path: string, message: string): TypeSchemaError {
+  return new TypeSchemaError(`${path}: ${message}`, [{ path, keyword: "reserved", message }]);
+}
+
 /**
- * The `fields` input of an ordinary write with the stored request kept: absent
- * input stays absent, null or a map without the key keeps the stored request,
- * and a map that sets the key to anything else throws a {@link TypeSchemaError}.
+ * The `fields` input of an ordinary write, `from` one type (undefined: a new
+ * concept) `to` another, with the stored request kept: absent input stays
+ * absent, and null or a map without the key keeps the request. Changing the
+ * request, forging one, or retyping a request (which would publish its open
+ * question, or lose it for its asker) throws a {@link TypeSchemaError}. A
+ * field of that name anywhere else is the vault's own and passes through.
  */
-export function guardRequestFields(input: unknown, stored: unknown): unknown {
+export function guardRequestFields(input: unknown, stored: unknown, from: string | undefined, to: string): unknown {
+  const path = `fields.${DECISION_REQUEST_FIELD}`;
+  const forged = () => reserved(path, "is written by ask_decision and answer_decision only");
+  const held = decisionRequestOf(from, stored);
+  if (!held) {
+    const next = input === undefined ? stored : input;
+    // A decision's own stored field that reads as a request would be `held`.
+    if (decisionRequestOf(to, next)) throw forged();
+    return input;
+  }
+  if (to !== "decision") throw reserved("type", "a decision request stays a decision");
   if (input === undefined) return undefined;
   if (input !== null && !isMap(input)) return input; // validation reports it
-  const held = isMap(stored) ? stored[DECISION_REQUEST_FIELD] : undefined;
-  const given = input?.[DECISION_REQUEST_FIELD];
   // Compared as parsed: a caller echoing what it read back changes nothing.
-  const same = JSON.stringify(parseDecisionRequest(input)) === JSON.stringify(parseDecisionRequest(stored));
-  if (given !== undefined && (held === undefined || !same)) {
-    const message = "is written by ask_decision and answer_decision only";
-    throw new TypeSchemaError(`fields.${DECISION_REQUEST_FIELD}: ${message}`, [
-      { path: `fields.${DECISION_REQUEST_FIELD}`, keyword: "reserved", message },
-    ]);
+  if (
+    input?.[DECISION_REQUEST_FIELD] !== undefined &&
+    JSON.stringify(parseDecisionRequest(input)) !== JSON.stringify(held)
+  ) {
+    throw forged();
   }
-  return held === undefined ? input : { ...input, [DECISION_REQUEST_FIELD]: held };
+  return { ...input, [DECISION_REQUEST_FIELD]: (stored as Record<string, unknown>)[DECISION_REQUEST_FIELD] };
+}
+
+/** A concept's typed fields as its type's schema checks them: without the request, which is the store's own. */
+export function withoutRequest<T>(type: string, fields: T): T {
+  if (!isMap(fields) || !decisionRequestOf(type, fields)) return fields;
+  const { [DECISION_REQUEST_FIELD]: _request, ...own } = fields as Record<string, unknown>;
+  return own as T;
 }
 
 // ------------------------------------------------------------------- asking
@@ -302,6 +323,9 @@ export interface DecisionAskPlan {
   request: DecisionRequest;
   relations: Record<string, string[]>;
 }
+
+/** http(s) only; `<` and `>` would end the note's markdown link early (contracts askDecisionInputSchema has the same rule). */
+const CONTEXT_URL_RE = /^https?:\/\/[^\s<>]+$/i;
 
 const PENDING_SECTION = "## Answer\n\n_Pending._\n";
 const PENDING_SECTION_RE = /## Answer\n\n_Pending\._\s*$/;
@@ -361,7 +385,11 @@ export function planDecisionAsk(input: AskDecisionInput, askedBy: string, now: s
     ...(repo !== undefined ? { repo } : {}),
     ...(lane !== undefined ? { lane } : {}),
     blocks,
-    context: (input.context ?? []).map((c) => ({ label: c.label.trim(), url: c.url.trim() })),
+    context: (input.context ?? []).map((c) => {
+      const url = c.url.trim();
+      if (!CONTEXT_URL_RE.test(url)) invalid(`context url ${JSON.stringify(url)} must be an http(s) URL`);
+      return { label: trimmed(c.label) ?? invalid("every context link needs a `label`"), url };
+    }),
     urgency: input.urgency ?? "normal",
   };
   const title = oneLine(trimmed(input.title) ?? question, 120);

@@ -7,6 +7,7 @@ import {
   PENDING_DECISION_TYPE,
   TypeSchemaError,
   checkAskTargets,
+  conceptWriteRefusal,
   decisionAnsweredEvents,
   decisionFlowType,
   decisionRequestView,
@@ -17,7 +18,7 @@ import {
   planDecisionAnswer,
   planDecisionAsk,
   selectDecisionRequests,
-  validateConceptFields,
+  withoutRequest,
   type AskDecisionInput,
   type DecisionRequestView,
 } from "../src/index.js";
@@ -133,28 +134,51 @@ describe("planDecisionAnswer", () => {
   });
 });
 
+it("takes http(s) context links only, whoever calls it", () => {
+  for (const url of ["file:///tmp/report", "javascript:alert(1)", "https://a.example/>x"]) {
+    expect(() => ask({ context: [{ label: "Report", url }] })).toThrow(DecisionRequestError);
+  }
+});
+
 describe("the reserved field", () => {
   const stored = { [DECISION_REQUEST_FIELD]: ask().request, owner: "x" };
 
+  const edit = (input: unknown, held: unknown = stored) => guardRequestFields(input, held, "decision", "decision");
+
   it("survives edits that omit, clear or echo it", () => {
-    expect(guardRequestFields(undefined, stored)).toBeUndefined();
-    expect(guardRequestFields(null, stored)).toEqual({ [DECISION_REQUEST_FIELD]: ask().request });
-    expect(guardRequestFields({ owner: "y" }, stored)).toEqual({ ...stored, owner: "y" });
-    expect(guardRequestFields(JSON.parse(JSON.stringify(stored)), stored)).toEqual(stored);
-    expect(guardRequestFields({ owner: "y" }, {})).toEqual({ owner: "y" });
+    expect(edit(undefined)).toBeUndefined();
+    expect(edit(null)).toEqual({ [DECISION_REQUEST_FIELD]: ask().request });
+    expect(edit({ owner: "y" })).toEqual({ ...stored, owner: "y" });
+    expect(edit(JSON.parse(JSON.stringify(stored)))).toEqual(stored);
+    expect(edit({ owner: "y" }, {})).toEqual({ owner: "y" });
   });
 
-  it("can't be forged", () => {
+  it("can't be forged, overwritten or retyped away", () => {
     const forged = { [DECISION_REQUEST_FIELD]: answer()!.request };
-    expect(() => guardRequestFields(forged, stored)).toThrow(TypeSchemaError);
-    expect(() => guardRequestFields(forged, {})).toThrow(TypeSchemaError);
-    expect(() => guardRequestFields({ [DECISION_REQUEST_FIELD]: "junk" }, {})).toThrow(TypeSchemaError);
+    expect(() => edit(forged)).toThrow(TypeSchemaError);
+    expect(() => edit(forged, {})).toThrow(TypeSchemaError);
+    expect(() => edit({ [DECISION_REQUEST_FIELD]: "junk" })).toThrow(TypeSchemaError);
+    expect(() => guardRequestFields(forged, {}, undefined, "decision")).toThrow(TypeSchemaError);
+    expect(() => guardRequestFields(undefined, forged, "feature", "decision")).toThrow(TypeSchemaError);
+    expect(() => guardRequestFields(undefined, stored, "decision", "constraint")).toThrow("a decision request stays a decision");
+  });
+
+  it("leaves a field of the same name on other concepts alone", () => {
+    const own = { [DECISION_REQUEST_FIELD]: "R-17" };
+    expect(guardRequestFields(own, {}, undefined, "feature")).toEqual(own);
+    expect(guardRequestFields({ [DECISION_REQUEST_FIELD]: "R-18" }, own, "decision", "decision")).toEqual({ [DECISION_REQUEST_FIELD]: "R-18" });
+    const properties = { [DECISION_REQUEST_FIELD]: { type: "string" as const } };
+    const schema = { version: 1, fields: { type: "object" as const, properties, required: [DECISION_REQUEST_FIELD] } };
+    expect(conceptWriteRefusal("feature", schema, own, "")).toBeNull();
+    expect(conceptWriteRefusal("decision", schema, own, "")).toBeNull();
   });
 
   it("is not checked against the decision type's schema", () => {
     const schema = { version: 1, fields: { type: "object" as const, properties: { owner: { type: "string" as const } }, additionalProperties: false } };
-    expect(validateConceptFields(schema, stored, "")).toEqual([]);
-    expect(validateConceptFields(schema, { ...stored, other: 1 }, "")).toHaveLength(1);
+    expect(conceptWriteRefusal("decision", schema, stored, "")).toBeNull();
+    expect(conceptWriteRefusal("decision", schema, { ...stored, other: 1 }, "")!.fieldErrors).toHaveLength(1);
+    expect(withoutRequest("decision", stored)).toEqual({ owner: "x" });
+    expect(withoutRequest("feature", stored)).toBe(stored);
   });
 });
 

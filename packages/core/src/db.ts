@@ -30,6 +30,34 @@ export function openShared(path: string): Database.Database {
   }
 }
 
+/**
+ * Run `fn` while holding the lock file at `path`, one holder at a time across
+ * processes and across vaults opened in this one. The lock is SQLite's own on
+ * an otherwise empty database, so the system releases it when its holder dies
+ * and no lock ever has to be judged stale. Waits without blocking the event
+ * loop: the holder may be in this process.
+ */
+export async function withFileLock<R>(path: string, fn: () => Promise<R>, waitMs = 10_000): Promise<R> {
+  const db = new Database(path, { timeout: 0 });
+  try {
+    const deadline = Date.now() + waitMs;
+    for (;;) {
+      try {
+        db.exec("BEGIN EXCLUSIVE");
+        break;
+      } catch (err) {
+        if (!String((err as { code?: unknown }).code).startsWith("SQLITE_BUSY")) throw err;
+        if (Date.now() >= deadline) throw new Error("the vault is busy with another decision request; retry");
+        await new Promise((resolve) => setTimeout(resolve, 5 + Math.random() * 20));
+      }
+    }
+    return await fn();
+  } finally {
+    if (db.inTransaction) db.exec("ROLLBACK");
+    db.close();
+  }
+}
+
 export function openDb(path: string): Database.Database {
   const db = openShared(path);
   db.exec(`

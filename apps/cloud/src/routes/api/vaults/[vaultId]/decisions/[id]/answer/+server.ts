@@ -15,7 +15,7 @@ import { vaultClient } from "#lib/server/vault-client.ts";
 
 export const POST = guarded(async (event) => {
   const { vault, accessor, actor } = await requireVaultAccess(event, event.params.vaultId!, { role: "editor" });
-  const body = await parseBody(event, answerDecisionBodySchema);
+  const body = await parseBody(event, answerDecisionBodySchema, { code: "invalid" });
   const by = body.by ?? accessor;
   const client = vaultClient(requirePlatform(event).env.VAULT_DO, vault.id);
   return json(await client.answerDecision({ ...body, id: event.params.id!, ...(by ? { by } : {}), actor }));

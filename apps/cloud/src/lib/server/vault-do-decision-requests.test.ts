@@ -185,4 +185,25 @@ describe("VaultDO decision requests", () => {
     expect(forged.status).toBe(422);
     expect(vault.getConcept("d2").concept).toBeNull();
   });
+
+  it("refuses to retype a request", async () => {
+    const { vault } = await seeded();
+    const { decision } = await vault.askDecision(ASK);
+    const res = await rpc(vault, "upsertConcept", { id: decision.id, title: "T", body: "[[feat]]", type: "constraint" });
+    expect(res.status).toBe(422);
+    expect(vault.taskDecisions({ id: "t1" }).decisionsTotal).toBe(0);
+    expect(vault.listDecisions({ state: "pending" }).total).toBe(1);
+  });
+
+  it("suggests or adds a link for an unlinked ask whose id is taken, as for a free one", async () => {
+    const { vault } = await seeded();
+    await vault.upsertConcept({ id: "billing-rules", title: "Billing rules", body: "[[feat]]", type: "feature" });
+    const ask = { question: "Should billing rules change?", title: "Billing rules rollout", askedBy: "x" };
+    const free = await rpc(vault, "askDecision", ask);
+    await vault.upsertConcept({ id: "decision-billing-rules-rollout", title: "Old", body: "[[feat]]", type: "decision" });
+    const taken = await rpc(vault, "askDecision", { ...ask, askedBy: "y" });
+    expect(taken.status).toBe(free.status);
+    if (free.status === 200) expect(taken.body.autoLinked).toEqual(free.body.autoLinked);
+    else expect(taken.body.error).toContain("billing-rules");
+  });
 });

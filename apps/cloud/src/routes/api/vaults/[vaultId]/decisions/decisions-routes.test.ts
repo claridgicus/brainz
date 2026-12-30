@@ -161,7 +161,9 @@ describe("asking", () => {
   it("refuses a viewer and an unsafe link", async () => {
     expect((await collection.POST(post("decisions", ASK, { role: "viewer" }))).status).toBe(403);
     const bad = { ...ASK, context: [{ label: "x", url: "javascript:alert(1)" }] };
-    expect((await collection.POST(post("decisions", bad, { role: "editor" }))).status).toBe(400);
+    const res = await collection.POST(post("decisions", bad, { role: "editor" }));
+    expect(res.status).toBe(400);
+    expect(decisionRefusalSchema.parse(await res.json()).code).toBe("invalid");
     expect(clientCalls).toBe(0);
   });
 });

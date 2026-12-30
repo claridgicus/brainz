@@ -451,6 +451,7 @@ export {
   planDecisionAsk,
   requireDecisionRequest,
   selectDecisionRequests,
+  withoutRequest,
 } from "./decision-request.js";
 export type {
   AnswerDecisionInput,

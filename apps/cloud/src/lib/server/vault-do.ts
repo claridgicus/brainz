@@ -85,6 +85,7 @@ import {
   planDecisionAsk,
   requireDecisionRequest,
   selectDecisionRequests,
+  withoutRequest,
   type AnswerDecisionInput,
   type AskDecisionInput,
   type DecisionRequest,
@@ -910,7 +911,7 @@ export class VaultDO {
       .toArray();
     const { count, violations, schemaErrors } = findSchemaViolations(
       schema,
-      rows.map((r) => ({ id: r.id, title: r.title, body: r.body, fields: parseFieldsJson(r.fields_json) })),
+      rows.map((r) => ({ id: r.id, title: r.title, body: r.body, fields: withoutRequest(key, parseFieldsJson(r.fields_json)) })),
       this.#fieldValidationContext(),
     );
     return { type: key, schemaVersion: schema?.version ?? null, count, violations, ...(schemaErrors ? { schemaErrors } : {}) };
@@ -1366,7 +1367,7 @@ export class VaultDO {
     const type: AnyConceptType = this.#resolveType(requestedType);
     const storedFields = parseFieldsJson(existing?.fields_json ?? null);
     const resolvedFields = resolveFieldsInput(
-      opts.ownsRequest ? input.fields : guardRequestFields(input.fields, storedFields),
+      opts.ownsRequest ? input.fields : guardRequestFields(input.fields, storedFields, existing?.type, type),
       storedFields,
     );
     const fields = opts.validate
@@ -2262,9 +2263,12 @@ export class VaultDO {
     const { baseId, title, body } = plan;
     let relations = plan.relations;
     let autoLinked: { id: string; relation: string } | undefined;
-    const verdict = checkOrphanWrite(this.#orphanView(), { kind: "upsert", id: baseId, targets: linkTargetsOf(relations, body) });
+    // The id it would get now: under a taken one the check would read as an edit.
+    const freeId = (): string => firstFreeTaskId(baseId, (x) => this.#getRow(x) !== null);
+    const likelyId = freeId();
+    const verdict = checkOrphanWrite(this.#orphanView(), { kind: "upsert", id: likelyId, targets: linkTargetsOf(relations, body) });
     if (!verdict.ok && verdict.conflict === "unlinked") {
-      const suggestions = await this.#linkSuggestions({ id: baseId, title, type: "decision", body });
+      const suggestions = await this.#linkSuggestions({ id: likelyId, title, type: "decision", body });
       const pick = pickAutoLink(suggestions, this.taskGuardSettings());
       if (!pick) throw new ConflictError(orphanConflictMessage(verdict, suggestions));
       autoLinked = { id: pick.id, relation: pick.relation };
@@ -2275,7 +2279,7 @@ export class VaultDO {
       const found = repeated();
       if (found) return { existing: found };
       checkAskTargets(plan, (id) => this.#getRow(id)?.type);
-      const id = firstFreeTaskId(baseId, (x) => this.#getRow(x) !== null);
+      const id = freeId();
       this.#assertOrphanWrite({ kind: "upsert", id, targets: linkTargetsOf(relations, body) });
       this.#writeConceptNow(
         id,

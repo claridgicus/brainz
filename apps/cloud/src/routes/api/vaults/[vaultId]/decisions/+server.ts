@@ -17,13 +17,13 @@ import { vaultClient } from "#lib/server/vault-client.ts";
 
 export const GET = guarded(async (event) => {
   const { vault } = await requireVaultAccess(event, event.params.vaultId!);
-  const filter = parseQuery(event, listDecisionsQuerySchema);
+  const filter = parseQuery(event, listDecisionsQuerySchema, { code: "invalid" });
   return json(await vaultClient(requirePlatform(event).env.VAULT_DO, vault.id).listDecisions(filter));
 });
 
 export const POST = guarded(async (event) => {
   const { vault, accessor } = await requireVaultAccess(event, event.params.vaultId!, { role: "editor" });
-  const body = await parseBody(event, askDecisionInputSchema);
+  const body = await parseBody(event, askDecisionInputSchema, { code: "invalid" });
   const askedBy = body.askedBy ?? accessor;
   const client = vaultClient(requirePlatform(event).env.VAULT_DO, vault.id);
   const result = await client.askDecision({ ...body, ...(askedBy ? { askedBy } : {}) });

@@ -66,7 +66,6 @@ import {
   createSerialQueue,
   serializeNote,
   taskIdCandidate,
-  firstFreeTaskId,
   slugify,
   unpackVector,
   ORPHAN_LIST_LIMIT,
@@ -110,6 +109,7 @@ import {
   planDecisionAsk,
   requireDecisionRequest,
   selectDecisionRequests,
+  withoutRequest,
   PENDING_DECISION_TYPE,
   DECISION_REQUEST_FIELD,
   decodeGitFeedCursor,
@@ -212,7 +212,7 @@ import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { configDistance, mergeConfig, parseConfigText } from "./config.js";
-import { openDb } from "./db.js";
+import { openDb, withFileLock } from "./db.js";
 import { blobSha } from "./git/fs-objects.js";
 import { acquireLock } from "./git/fs-refs.js";
 import { type IndexEntry, parseIndex } from "./git/index-file.js";
@@ -1166,8 +1166,8 @@ export class Vault {
   /**
    * ask_decision: file a pending decision request, or return the one this
    * asker already filed for the same question. The lookup, the free id and the
-   * write are one step: a commit planned against the head in a git vault, the
-   * write chain in a folder vault.
+   * write are one step: a commit planned against the head in a git vault,
+   * {@link #requestStep} in a folder vault.
    */
   async askDecision(
     input: AskDecisionInput,
@@ -1175,10 +1175,13 @@ export class Vault {
     const askedBy = input.askedBy?.trim() || "local";
     const plan = planDecisionAsk(input, askedBy, new Date().toISOString());
     const repeated = (): DecisionRequestView | undefined => this.#decisionRequests().find((d) => isSameAsk(d, plan.request));
-    const write = (): UpsertInput & { id: string } => {
+    // `fileTaken`: a note with another id can sit in the file an id would get.
+    const write = async (fileTaken: (id: string) => Promise<boolean> | boolean): Promise<UpsertInput & { id: string }> => {
       checkAskTargets(plan, (id) => this.#getMeta(id)?.type);
+      let n = 1;
+      while (this.#getMeta(taskIdCandidate(plan.baseId, n)) !== null || (await fileTaken(taskIdCandidate(plan.baseId, n)))) n++;
       return {
-        id: firstFreeTaskId(plan.baseId, (id) => this.#getMeta(id) !== null),
+        id: taskIdCandidate(plan.baseId, n),
         title: plan.title,
         body: plan.body,
         type: "decision",
@@ -1197,16 +1200,26 @@ export class Vault {
       return this.#commit<{ decision: DecisionRequestView; existing: boolean; autoLinked?: { id: string; relation: string } }>(async (ctx) => {
         const found = repeated();
         if (found) return { result: { decision: found, existing: true } };
-        const next = write();
+        const next = await write(async (id) => (await ctx.readText(nodePath({ id, type: "decision" }))) !== null);
         const commit = await this.#gitUpsertPlan(ctx, next, next.id, plan.title, opts);
         return { ...commit, done: async (rev: string | null) => result(await commit.done(rev)) };
       });
     }
-    return this.#serialized(async () => {
+    return this.#requestStep(async () => {
       const found = repeated();
       if (found) return { decision: found, existing: true };
-      return result(await this.#upsertConceptLocked(write(), opts));
+      const next = await write((id) => fs.existsSync(path.join(this.dir, "concepts", `${id}.md`)));
+      return result(await this.#upsertConceptLocked(next, { ...opts, createOnly: true }));
     });
+  }
+
+  /**
+   * One ask or answer on a folder vault: on this process's write chain, and
+   * under a lock other processes' asks and answers wait for, so a request is
+   * filed once and answered once however many processes share the folder.
+   */
+  #requestStep<R>(fn: () => Promise<R>): Promise<R> {
+    return this.#serialized(() => withFileLock(path.join(this.dir, ".brainz", "decision-requests.lock"), fn));
   }
 
   /**
@@ -1244,7 +1257,7 @@ export class Vault {
         };
       });
     }
-    return this.#serialized(async () => {
+    return this.#requestStep(async () => {
       const { current, write } = plan();
       if (!write) return { decision: current };
       return { decision: requireDecisionRequest(write.id, await this.#upsertConceptLocked(write, opts)) };
@@ -1343,7 +1356,7 @@ export class Vault {
 
   async #upsertConceptLocked(
     input: UpsertInput & { baseCommit?: string },
-    opts: { allowOrphan?: boolean; lifecycle?: boolean; ownsRequest?: boolean } & TransitionContext,
+    opts: { allowOrphan?: boolean; lifecycle?: boolean; ownsRequest?: boolean; createOnly?: boolean } & TransitionContext,
   ): Promise<Concept & { autoLinked?: { id: string; relation: string }; rev?: string }> {
     const title = input.title?.trim();
     if (!title) throw new Error("upsertConcept requires a non-empty title");
@@ -1402,7 +1415,8 @@ export class Vault {
     }
     const before = this.#taskState(id);
     await fsp.mkdir(path.dirname(filePath), { recursive: true });
-    await fsp.writeFile(filePath, serializeNote(data, body));
+    // `createOnly`: never over a file that appeared since the id was picked.
+    await fsp.writeFile(filePath, serializeNote(data, body), { flag: opts.createOnly ? "wx" : "w" });
     await this.#reindexFile(filePath);
     this.#recordTaskDiff(before, this.#taskState(id), { ...(opts.by ? { by: opts.by } : {}), ...(opts.note ? { note: opts.note } : {}) });
 
@@ -1497,7 +1511,15 @@ export class Vault {
   #applyUpsertFields(data: Record<string, unknown>, given: UpsertInput, id: string, title: string, ownsRequest = false): void {
     const input = ownsRequest
       ? given
-      : { ...given, fields: guardRequestFields(given.fields, parseFields(data.fields)) as UpsertInput["fields"] };
+      : {
+          ...given,
+          fields: guardRequestFields(
+            given.fields,
+            parseFields(data.fields),
+            data.type === undefined ? undefined : noteType(data.type),
+            noteType(given.type ?? data.type),
+          ) as UpsertInput["fields"],
+        };
     // Read before the type is overwritten: a new note, or one retyped to task, creates the task.
     const wasTask = data.type === "task";
     const before = { type: data.type, task_status: data.task_status };
@@ -2133,7 +2155,7 @@ export class Vault {
         id: r.id,
         title: r.title,
         body: r.body,
-        fields: r.fields ? (JSON.parse(r.fields) as Record<string, unknown>) : {},
+        fields: withoutRequest(type, r.fields ? (JSON.parse(r.fields) as Record<string, unknown>) : {}),
       })),
       this.fieldValidationContext(),
     );
