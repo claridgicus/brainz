@@ -208,6 +208,29 @@ describe("VaultDO decision requests", () => {
     expect((await answering).decision).toMatchObject({ state: "answered", askedBy: "lane-a" });
   });
 
+  it("never applies an answer to another question that took the id meanwhile", async () => {
+    const { vault } = await seeded();
+    const { decision } = await vault.askDecision({ ...ASK, title: "Rollout", question: "Run a dry run?" });
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    const spy = vi.spyOn(crypto.subtle, "digest").mockImplementationOnce(async (alg, data) => {
+      await held;
+      return digest(alg, data);
+    });
+    try {
+      const answering = vault.answerDecision({ id: decision.id, option: "yes" });
+      vault.deleteConcept(decision.id);
+      const { decision: other } = await vault.askDecision({ ...ASK, title: "Rollout", question: "Release to production?" });
+      expect(other.id).toBe(decision.id);
+      release();
+      await expect(answering).rejects.toMatchObject({ code: "conflict" });
+      expect(vault.getDecision({ id: other.id }).decision.state).toBe("pending");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("refuses to retype a request", async () => {
     const { vault } = await seeded();
     const { decision } = await vault.askDecision(ASK);

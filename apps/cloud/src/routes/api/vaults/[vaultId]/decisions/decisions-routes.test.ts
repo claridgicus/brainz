@@ -142,7 +142,7 @@ describe("reading decision requests", () => {
 
   it("refuses a bad filter and a non-member", async () => {
     expect((await collection.GET(event({ path: "decisions?state=held", role: "viewer" }))).status).toBe(400);
-    for (const since of ["soon", "1"]) {
+    for (const since of ["soon", "1", "2026-02-31"]) {
       expect((await collection.GET(event({ path: `decisions?since=${since}`, role: "viewer" }))).status).toBe(400);
     }
     expect((await collection.GET(event({ path: "decisions", role: null }))).status).toBe(404);

@@ -74,6 +74,7 @@ import {
   decisionScopeLinks,
   DECISION_REQUEST_FIELD,
   DecisionRequestError,
+  assertSameRequest,
   checkAskTargets,
   decisionAnsweredEvents,
   decisionFlowType,
@@ -2311,10 +2312,12 @@ export class VaultDO {
    */
   async answerDecision(args: AnswerDecisionInput & { actor?: string }): Promise<{ decision: DecisionRequestView }> {
     const by = args.by?.trim() || "an agent";
+    let first: DecisionRequest | undefined;
     for (let attempt = 0; attempt < 6; attempt++) {
       const row = this.#getRow(args.id);
       const current = this.#requireRequest(args.id, row);
       const request = decisionRequestOf(row!.type, row!.fields_json)!;
+      assertSameRequest(args.id, (first ??= request), request);
       const plan = planDecisionAnswer(
         { id: row!.id, title: row!.title, body: row!.body, request },
         args,

@@ -100,6 +100,7 @@ import {
   claimHeartbeat,
   decisionScopeLinks,
   DecisionRequestError,
+  assertSameRequest,
   checkAskTargets,
   decisionAnsweredEvents,
   decisionFlowType,
@@ -318,7 +319,7 @@ const COMMIT_ATTEMPTS = 24;
  * same commits would derive different events: an index built under another
  * value is rebuilt from history, so every clone agrees.
  */
-const HISTORY_RULES = "2";
+const HISTORY_RULES = "3";
 
 /** The vault's own config file (committed in a git-backed vault). */
 const CONFIG_FILE = "brainz.config.json";
@@ -761,6 +762,7 @@ export class Vault {
       // Providers batch internally (Cloudflare chunks texts per request).
       const vectors = await embedder.embed(pending.map((p) => p.text));
       pending.forEach((p, j) => {
+        if (this.#indexedHash(p.id) !== p.hash) return; // changed meanwhile: that write embeds its own text
         const packed = packVector(vectors[j]);
         // better-sqlite3 requires Buffer for BLOBs; this is a no-copy view.
         insert.run(p.id, Buffer.from(packed.buffer, packed.byteOffset, packed.byteLength), p.hash);
@@ -1281,38 +1283,40 @@ export class Vault {
    */
   async answerDecision(input: AnswerDecisionInput): Promise<{ decision: DecisionRequestView }> {
     const by = input.by?.trim() || "local";
-    const plan = (): { current: DecisionRequestView; write: (UpsertInput & { id: string }) | null } => {
+    let first: DecisionRequest | undefined;
+    // `answered` is what the write records: read back by id later, it could be another request.
+    const plan = () => {
       const { decision: current, body } = this.getDecision(input.id);
       const stored = this.getConcept(input.id)!.fields;
       const request = decisionRequestOf("decision", stored)!;
+      assertSameRequest(input.id, (first ??= request), request);
       const next = planDecisionAnswer({ id: current.id, title: current.title, body, request }, input, by, new Date().toISOString());
+      if (!next) return { answered: current, write: null, planned: undefined };
       return {
-        current,
-        write: next && {
+        answered: decisionRequestView({ id: current.id, title: next.title }, next.request),
+        write: {
           id: current.id,
           title: next.title,
           body: next.body,
-          status: "active",
+          status: "active" as const,
           fields: { ...stored, [DECISION_REQUEST_FIELD]: next.request },
         },
+        planned: this.#indexedHash(current.id),
       };
     };
     const opts = { by, lifecycle: true, ownsRequest: true };
     if (this.#git) {
       return this.#commit<{ decision: DecisionRequestView }>(async (ctx) => {
-        const { current, write } = plan();
-        if (!write) return { result: { decision: current } };
+        const { answered, write } = plan();
+        if (!write) return { result: { decision: answered } };
         const commit = await this.#gitUpsertPlan(ctx, write, write.id, write.title, opts);
-        return {
-          ...commit,
-          done: async (rev: string | null) => ({ decision: requireDecisionRequest(write.id, await commit.done(rev)) }),
-        };
+        return { ...commit, done: () => ({ decision: answered }) };
       });
     }
     return this.#requestStep(async () => {
-      const { current, write } = plan();
-      if (!write) return { decision: current };
-      return { decision: requireDecisionRequest(write.id, await this.#upsertConceptLocked(write, { ...opts, asIndexed: true })) };
+      const { answered, write, planned } = plan();
+      if (write) await this.#upsertConceptLocked(write, { ...opts, onlyOver: planned });
+      return { decision: answered };
     });
   }
 
@@ -1408,7 +1412,7 @@ export class Vault {
 
   async #upsertConceptLocked(
     input: UpsertInput & { baseCommit?: string },
-    opts: { allowOrphan?: boolean; lifecycle?: boolean; ownsRequest?: boolean; createOnly?: boolean; asIndexed?: boolean } & TransitionContext,
+    opts: { allowOrphan?: boolean; lifecycle?: boolean; ownsRequest?: boolean; createOnly?: boolean; onlyOver?: string } & TransitionContext,
   ): Promise<Concept & { autoLinked?: { id: string; relation: string }; rev?: string }> {
     const title = input.title?.trim();
     if (!title) throw new Error("upsertConcept requires a non-empty title");
@@ -1423,7 +1427,7 @@ export class Vault {
     if (existing) {
       filePath = existing.filePath;
       const raw = await fsp.readFile(filePath, "utf8");
-      if (opts.asIndexed && sha256(raw) !== this.#indexedHash(id)) throw new NoteChanged();
+      if (opts.onlyOver !== undefined && sha256(raw) !== opts.onlyOver) throw new NoteChanged();
       data = readFrontmatter(raw).frontmatter; // preserve unknown keys
     } else {
       filePath = path.join(this.dir, "concepts", `${id}.md`);
@@ -1468,10 +1472,15 @@ export class Vault {
     }
     const before = this.#taskState(id);
     await fsp.mkdir(path.dirname(filePath), { recursive: true });
-    // `asIndexed`: only over the content the caller read from the index (again: awaits since the read above).
-    if (opts.asIndexed && sha256(fs.readFileSync(filePath, "utf8")) !== this.#indexedHash(id)) throw new NoteChanged();
-    // `createOnly`: never over a file that appeared since the id was picked.
-    await fsp.writeFile(filePath, serializeNote(data, body), { flag: opts.createOnly ? "wx" : "w" });
+    if (opts.onlyOver !== undefined) {
+      // Only over the content (its hash) the caller planned from. Checked again
+      // because of the awaits since the read above; none between this and the write.
+      if (sha256(fs.readFileSync(filePath, "utf8")) !== opts.onlyOver) throw new NoteChanged();
+      fs.writeFileSync(filePath, serializeNote(data, body));
+    } else {
+      // `createOnly`: never over a file that appeared since the id was picked.
+      await fsp.writeFile(filePath, serializeNote(data, body), { flag: opts.createOnly ? "wx" : "w" });
+    }
     await this.#reindexFile(filePath);
     this.#recordTaskDiff(before, this.#taskState(id), { ...(opts.by ? { by: opts.by } : {}), ...(opts.note ? { note: opts.note } : {}) });
 

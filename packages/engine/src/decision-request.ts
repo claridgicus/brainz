@@ -439,6 +439,16 @@ export function checkAskTargets(plan: DecisionAskPlan, typeOf: (id: string) => s
 
 // ---------------------------------------------------------------- answering
 
+/**
+ * For an answer that is retried because its note changed: throws `conflict`
+ * unless `now` is still the request the caller `first` answered. Its id can
+ * have been deleted and taken by another question, which this answer isn't for.
+ */
+export function assertSameRequest(id: string, first: DecisionRequest, now: DecisionRequest): void {
+  if (isSameAsk(first, now) && first.askedAt === now.askedAt && first.question === now.question) return;
+  throw new DecisionRequestError("conflict", `"${id}" became another request while answering it; read it again before answering`);
+}
+
 /** What an answer changes on the stored concept. */
 export interface DecisionAnswerPlan {
   title: string;
@@ -453,12 +463,12 @@ function answerSection(request: DecisionRequest, answer: DecisionAnswer): string
   return `## Answer\n\n${lines.join("\n\n")}`;
 }
 
-/** The body with the answer where the pending section stood, or at the end when an edit removed that. */
+/** The body with the answer where the pending section stood (the rest untouched), or at the end when an edit removed that. */
 function answeredBody(body: string, section: string): string {
-  const at = body.lastIndexOf(PENDING_SECTION);
-  const before = at < 0 ? body : body.slice(0, at);
-  const after = at < 0 ? "" : body.slice(at + PENDING_SECTION.length);
-  return `${[before.trimEnd(), section, after.trim()].filter(Boolean).join("\n\n")}\n`;
+  const pending = [...body.matchAll(/## Answer(\r?\n)\r?\n_Pending\._/g)].at(-1);
+  if (!pending) return body.trim() ? `${body.trimEnd()}\n\n${section}\n` : `${section}\n`;
+  const text = section.replace(/\n/g, pending[1]!);
+  return body.slice(0, pending.index) + text + body.slice(pending.index + pending[0].length);
 }
 
 /**
@@ -539,14 +549,20 @@ export function decisionAnsweredEvents(
 
 // ------------------------------------------------------------------ listing
 
+/** Date.parse alone also takes "1" (2001) and Feb 31 (Mar 3). Contracts listDecisionsInputSchema has the same rule. */
+function isIsoTime(v: string): boolean {
+  const day = /^\d{4}-\d{2}-\d{2}(?=T|$)/.exec(v)?.[0];
+  if (day === undefined || Number.isNaN(Date.parse(v)) || Number.isNaN(Date.parse(day))) return false;
+  return new Date(day).toISOString().startsWith(day);
+}
+
 /** Pending requests oldest first, then answered ones newest first. */
 export function selectDecisionRequests(
   all: readonly DecisionRequestView[],
   filter: ListDecisionsInput = {},
 ): ListDecisionsResult {
   const since = filter.since === undefined ? undefined : Date.parse(filter.since);
-  // Date.parse alone also takes "1" (2001); contracts listDecisionsInputSchema has the same rule.
-  if (since !== undefined && (Number.isNaN(since) || !/^\d{4}-\d{2}-\d{2}(T|$)/.test(filter.since!))) {
+  if (since !== undefined && !isIsoTime(filter.since!)) {
     throw new DecisionRequestError("invalid", "`since` must be an ISO date or date-time");
   }
   const when = (d: DecisionRequestView): string => d.answer?.at ?? d.askedAt;

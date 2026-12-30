@@ -121,10 +121,13 @@ export const getDecisionOutputSchema = z
 export type GetDecisionOutput = z.infer<typeof getDecisionOutputSchema>;
 
 const listLimit = z.number().int().min(1).max(200);
-const isoTime = z
-  .string()
-  // Date.parse alone also takes "1" (2001).
-  .refine((v) => /^\d{4}-\d{2}-\d{2}(T|$)/.test(v) && !Number.isNaN(Date.parse(v)), "must be an ISO date or date-time");
+/** Date.parse alone also takes "1" (2001) and Feb 31 (Mar 3). */
+const isIsoTime = (v: string): boolean => {
+  const day = /^\d{4}-\d{2}-\d{2}(?=T|$)/.exec(v)?.[0];
+  if (day === undefined || Number.isNaN(Date.parse(v)) || Number.isNaN(Date.parse(day))) return false;
+  return new Date(day).toISOString().startsWith(day);
+};
+const isoTime = z.string().refine(isIsoTime, "must be an ISO date or date-time");
 
 /** `list_decisions` MCP tool input. */
 export const listDecisionsInputSchema = z.object({

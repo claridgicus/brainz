@@ -6,8 +6,24 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import Database from "better-sqlite3";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DecisionRequestError, TypeSchemaError, Vault, migrateVault } from "../src/index.js";
+
+/** Runs once, between a folder write's first look at the note and the write itself. */
+const race = vi.hoisted(() => ({ beforeWrite: null as (() => Promise<void>) | null }));
+vi.mock("node:fs/promises", async (original) => {
+  const fsp = await original<typeof import("node:fs/promises")>();
+  return {
+    ...fsp,
+    mkdir: async (...args: Parameters<typeof fsp.mkdir>) => {
+      const hook = race.beforeWrite;
+      race.beforeWrite = null;
+      await hook?.();
+      return fsp.mkdir(...args);
+    },
+  };
+});
 
 process.env.GIT_CEILING_DIRECTORIES = [tmpdir(), realpathSync(tmpdir())].join(path.delimiter);
 
@@ -162,6 +178,23 @@ describe("a folder vault's files, changed behind its index", () => {
     expect(readFileSync(file, "utf8")).toContain("Half an edit.");
   });
 
+  it("keeps an edit saved, and indexed by another process, while the answer is being written", async () => {
+    const { dir, vault } = await seeded(false);
+    const { decision } = await vault.askDecision(ASK);
+    const { filePath } = vault.getConcept(decision.id)!;
+    const other = await Vault.open(dir);
+    cleanups.push(() => other.close());
+    race.beforeWrite = async () => {
+      writeFileSync(filePath, readFileSync(filePath, "utf8").replace("## Answer", "Because of May.\n\n## Answer"));
+      await other.reindex();
+    };
+    await vault.answerDecision({ id: decision.id, option: "yes" });
+    expect(race.beforeWrite).toBeNull();
+    const note = readFileSync(filePath, "utf8");
+    expect(note).toContain("Because of May.");
+    expect(note).toContain("Answered by");
+  });
+
   it("finds a request whose write was never indexed instead of filing it again", async () => {
     const { dir, vault } = await seeded(false);
     const { decision } = await vault.askDecision(ASK);
@@ -196,5 +229,14 @@ describe("the git vault's feed", () => {
     const again = await Vault.open(dir);
     cleanups.push(() => again.close());
     expect((await again.taskFeed({ since: cursor })).events).toEqual(events);
+    again.close();
+    // An index a version without decision requests built from the same commits.
+    const db = new Database(path.join(dir, ".brainz", "index.db"));
+    expect(db.prepare("DELETE FROM git_event WHERE kind = 'decision_answered'").run().changes).toBe(1);
+    db.prepare("UPDATE git_state SET value = '2' WHERE key = 'history_rules'").run();
+    db.close();
+    const upgraded = await Vault.open(dir);
+    cleanups.push(() => upgraded.close());
+    expect((await upgraded.taskFeed({ since: cursor })).events).toEqual(events);
   });
 });

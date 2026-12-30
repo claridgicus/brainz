@@ -462,6 +462,25 @@ describe("per-vault settings", () => {
   });
 });
 
+describe("locked concepts", () => {
+  it("are never merged away or into (a decision request's asker holds its id)", async () => {
+    const locking = (id: string): DreamSnapshot => {
+      const snap = seeded();
+      return { ...snap, concepts: snap.concepts.map((c) => (c.id === id ? { ...c, locked: true as const } : c)) };
+    };
+    const open = await runToDeep(seeded(), fakeLlm(PROPOSALS));
+    expect(open.light.duplicates).toHaveLength(1);
+    for (const id of ["session-refresh", "session-refreshing"]) {
+      const snap = locking(id);
+      expect((await runToDeep(snap, fakeLlm(PROPOSALS))).light.duplicates).toEqual([]);
+      // Staged before it was locked: the plan refuses it.
+      const plan = planDeep(open, snap, { now: NOW });
+      expect(plan.rejected.protected).toBe(1);
+      expect(plan.ops.some((op) => op.id === "session-refreshing" && op.after === null)).toBe(false);
+    }
+  });
+});
+
 describe("mergeDreamConcept", () => {
   const base = {
     id: "t",

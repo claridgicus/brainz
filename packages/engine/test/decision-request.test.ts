@@ -148,11 +148,15 @@ it("answers in place, keeping what was added after the pending section, or at th
   expect(added).not.toContain("_Pending._");
   expect(added.match(/## Answer/g)).toHaveLength(1);
   expect(added.endsWith("\n\nAddendum.\n")).toBe(true);
+  expect(at(`${plan.body}\n    code\n`).endsWith(".\n\n    code\n")).toBe(true);
+  const crlf = at(plan.body.replace(/\n/g, "\r\n"));
+  expect(crlf).not.toContain("_Pending._");
+  expect(crlf).not.toMatch(/[^\r]\n/);
   expect(at("Rewritten.\n")).toMatch(/^Rewritten\.\n\n## Answer\n/);
 });
 
 it("takes ISO times only in `since`", () => {
-  for (const since of ["1", "soon", "Dec 1 2026"]) expect(() => selectDecisionRequests([], { since })).toThrow(DecisionRequestError);
+  for (const since of ["1", "soon", "Dec 1 2026", "2026-02-31", "2026-02-31T00:00:00Z"]) expect(() => selectDecisionRequests([], { since })).toThrow(DecisionRequestError);
   for (const since of ["2026-12-01", NOW]) expect(selectDecisionRequests([], { since }).total).toBe(0);
 });
 

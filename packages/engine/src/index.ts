@@ -439,6 +439,7 @@ export {
   DECISION_URGENCIES,
   DecisionRequestError,
   PENDING_DECISION_TYPE,
+  assertSameRequest,
   checkAskTargets,
   decisionAnsweredEvents,
   decisionFlowType,
