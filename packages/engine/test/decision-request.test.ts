@@ -140,6 +140,22 @@ it("takes http(s) context links only, whoever calls it", () => {
   }
 });
 
+it("answers in place, keeping what was added after the pending section, or at the end without one", () => {
+  const plan = ask();
+  const at = (body: string) =>
+    planDecisionAnswer({ id: "d", title: plan.title, body, request: plan.request }, { id: "d", option: "yes" }, "Jo", LATER)!.body;
+  const added = at(`${plan.body}\nAddendum.\n`);
+  expect(added).not.toContain("_Pending._");
+  expect(added.match(/## Answer/g)).toHaveLength(1);
+  expect(added.endsWith("\n\nAddendum.\n")).toBe(true);
+  expect(at("Rewritten.\n")).toMatch(/^Rewritten\.\n\n## Answer\n/);
+});
+
+it("takes ISO times only in `since`", () => {
+  for (const since of ["1", "soon", "Dec 1 2026"]) expect(() => selectDecisionRequests([], { since })).toThrow(DecisionRequestError);
+  for (const since of ["2026-12-01", NOW]) expect(selectDecisionRequests([], { since }).total).toBe(0);
+});
+
 describe("the reserved field", () => {
   const stored = { [DECISION_REQUEST_FIELD]: ask().request, owner: "x" };
 
@@ -167,6 +183,8 @@ describe("the reserved field", () => {
     const own = { [DECISION_REQUEST_FIELD]: "R-17" };
     expect(guardRequestFields(own, {}, undefined, "feature")).toEqual(own);
     expect(guardRequestFields({ [DECISION_REQUEST_FIELD]: "R-18" }, own, "decision", "decision")).toEqual({ [DECISION_REQUEST_FIELD]: "R-18" });
+    const ticket = { question: "q", askedBy: "x", askedAt: NOW, ticket: "R-17" };
+    expect(decisionFlowType("decision", { [DECISION_REQUEST_FIELD]: ticket })).toBe("decision");
     const properties = { [DECISION_REQUEST_FIELD]: { type: "string" as const } };
     const schema = { version: 1, fields: { type: "object" as const, properties, required: [DECISION_REQUEST_FIELD] } };
     expect(conceptWriteRefusal("feature", schema, own, "")).toBeNull();

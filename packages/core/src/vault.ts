@@ -76,6 +76,7 @@ import {
   linkTargetsOf,
   memoryOrphanView,
   normalizeRelations,
+  orphanConflict,
   orphanConflictMessage,
   pickAutoLink,
   orphanAttachReport,
@@ -98,6 +99,7 @@ import {
   canonicalNote,
   claimHeartbeat,
   decisionScopeLinks,
+  DecisionRequestError,
   checkAskTargets,
   decisionAnsweredEvents,
   decisionFlowType,
@@ -405,6 +407,31 @@ interface PendingEmbedding {
   hash: string;
 }
 
+/** The note on disk is no longer the one indexed: read again and retry. */
+class NoteChanged extends Error {}
+
+/** The orphan guard refused a new concept no suggestion was clear enough to link. */
+class UnlinkedError extends Error {
+  readonly verdict: { ok: false; conflict: "unlinked"; id: string };
+  readonly suggestions: LinkSuggestion[];
+  constructor(verdict: { ok: false; conflict: "unlinked"; id: string }, suggestions: LinkSuggestion[]) {
+    super(orphanConflictMessage(verdict, suggestions));
+    this.verdict = verdict;
+    this.suggestions = suggestions;
+  }
+}
+
+/** An ask whose orphan refusal is reported as a decision request's own. */
+async function askRefusal<R>(asked: Promise<R>): Promise<R> {
+  try {
+    return await asked;
+  } catch (err) {
+    if (!(err instanceof UnlinkedError)) throw err;
+    const { suggestions } = err;
+    throw new DecisionRequestError("unlinked", orphanConflict(err.verdict, suggestions).error, { suggestions });
+  }
+}
+
 function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
@@ -533,8 +560,14 @@ export class Vault {
       await this.#gitRefresh();
       return;
     }
-    const files = this.#scanMarkdownFiles();
     const pending: PendingEmbedding[] = [];
+    this.#indexFiles(pending);
+    await this.#embedPending(pending);
+  }
+
+  /** The index half of a folder vault's reindex; `pending` collects what is left to embed. */
+  #indexFiles(pending: PendingEmbedding[]): void {
+    const files = this.#scanMarkdownFiles();
     const seen = new Set<string>();
     for (const file of files) {
       seen.add(file);
@@ -551,7 +584,6 @@ export class Vault {
     for (const row of rows) {
       if (!seen.has(row.file_path)) this.#removeConcept(row.id);
     }
-    await this.#embedPending(pending);
   }
 
   /** Reindex a single file (or remove its rows if the file is gone). */
@@ -1197,29 +1229,49 @@ export class Vault {
       ...(saved.autoLinked ? { autoLinked: saved.autoLinked } : {}),
     });
     if (this.#git) {
-      return this.#commit<{ decision: DecisionRequestView; existing: boolean; autoLinked?: { id: string; relation: string } }>(async (ctx) => {
+      return askRefusal(this.#commit<{ decision: DecisionRequestView; existing: boolean; autoLinked?: { id: string; relation: string } }>(async (ctx) => {
         const found = repeated();
         if (found) return { result: { decision: found, existing: true } };
         const next = await write(async (id) => (await ctx.readText(nodePath({ id, type: "decision" }))) !== null);
         const commit = await this.#gitUpsertPlan(ctx, next, next.id, plan.title, opts);
         return { ...commit, done: async (rev: string | null) => result(await commit.done(rev)) };
-      });
+      }));
     }
-    return this.#requestStep(async () => {
+    return askRefusal(this.#requestStep(async () => {
       const found = repeated();
       if (found) return { decision: found, existing: true };
       const next = await write((id) => fs.existsSync(path.join(this.dir, "concepts", `${id}.md`)));
       return result(await this.#upsertConceptLocked(next, { ...opts, createOnly: true }));
-    });
+    }));
   }
 
   /**
    * One ask or answer on a folder vault: on this process's write chain, and
    * under a lock other processes' asks and answers wait for, so a request is
-   * filed once and answered once however many processes share the folder.
+   * filed once and answered once however many processes share the folder. The
+   * files are the truth, so they are indexed first (a hand edit, or a write
+   * whose process died before indexing it), and `fn` runs again when the note
+   * it answers changed on disk meanwhile.
    */
-  #requestStep<R>(fn: () => Promise<R>): Promise<R> {
-    return this.#serialized(() => withFileLock(path.join(this.dir, ".brainz", "decision-requests.lock"), fn));
+  async #requestStep<R>(fn: () => Promise<R>): Promise<R> {
+    const pending: PendingEmbedding[] = [];
+    try {
+      return await this.#serialized(() =>
+        withFileLock(path.join(this.dir, ".brainz", "decision-requests.lock"), async () => {
+          for (let attempt = 0; attempt < 5; attempt++) {
+            this.#indexFiles(pending);
+            try {
+              return await fn();
+            } catch (err) {
+              if (!(err instanceof NoteChanged)) throw err;
+            }
+          }
+          throw new DecisionRequestError("conflict", "the request's note keeps changing on disk or can't be read; check the file and try again");
+        }),
+      );
+    } finally {
+      await this.#embedPending(pending); // may call a provider: not under the lock
+    }
   }
 
   /**
@@ -1260,7 +1312,7 @@ export class Vault {
     return this.#requestStep(async () => {
       const { current, write } = plan();
       if (!write) return { decision: current };
-      return { decision: requireDecisionRequest(write.id, await this.#upsertConceptLocked(write, opts)) };
+      return { decision: requireDecisionRequest(write.id, await this.#upsertConceptLocked(write, { ...opts, asIndexed: true })) };
     });
   }
 
@@ -1356,7 +1408,7 @@ export class Vault {
 
   async #upsertConceptLocked(
     input: UpsertInput & { baseCommit?: string },
-    opts: { allowOrphan?: boolean; lifecycle?: boolean; ownsRequest?: boolean; createOnly?: boolean } & TransitionContext,
+    opts: { allowOrphan?: boolean; lifecycle?: boolean; ownsRequest?: boolean; createOnly?: boolean; asIndexed?: boolean } & TransitionContext,
   ): Promise<Concept & { autoLinked?: { id: string; relation: string }; rev?: string }> {
     const title = input.title?.trim();
     if (!title) throw new Error("upsertConcept requires a non-empty title");
@@ -1371,6 +1423,7 @@ export class Vault {
     if (existing) {
       filePath = existing.filePath;
       const raw = await fsp.readFile(filePath, "utf8");
+      if (opts.asIndexed && sha256(raw) !== this.#indexedHash(id)) throw new NoteChanged();
       data = readFrontmatter(raw).frontmatter; // preserve unknown keys
     } else {
       filePath = path.join(this.dir, "concepts", `${id}.md`);
@@ -1405,7 +1458,7 @@ export class Vault {
       if (!verdict.ok && verdict.conflict === "unlinked") {
         const suggestions = await this.#linkSuggestions({ id, title, type: String(data.type ?? "concept"), body });
         const pick = pickAutoLink(suggestions, this.taskGuardSettings());
-        if (!pick) throw new Error(orphanConflictMessage(verdict, suggestions));
+        if (!pick) throw new UnlinkedError(verdict, suggestions);
         const rel = relationsOf();
         data.relations = { ...rel, [pick.relation]: [...(rel[pick.relation] ?? []), pick.id] };
         autoLinked = { id: pick.id, relation: pick.relation };
@@ -1415,6 +1468,8 @@ export class Vault {
     }
     const before = this.#taskState(id);
     await fsp.mkdir(path.dirname(filePath), { recursive: true });
+    // `asIndexed`: only over the content the caller read from the index (again: awaits since the read above).
+    if (opts.asIndexed && sha256(fs.readFileSync(filePath, "utf8")) !== this.#indexedHash(id)) throw new NoteChanged();
     // `createOnly`: never over a file that appeared since the id was picked.
     await fsp.writeFile(filePath, serializeNote(data, body), { flag: opts.createOnly ? "wx" : "w" });
     await this.#reindexFile(filePath);
@@ -1423,6 +1478,10 @@ export class Vault {
     const saved = this.getConcept(id);
     if (!saved) throw new Error(`failed to index upserted concept: ${id}`);
     return autoLinked ? { ...saved, autoLinked } : saved;
+  }
+
+  #indexedHash(id: string): string | undefined {
+    return (this.#db.prepare("SELECT hash FROM concepts WHERE id = ?").get(id) as { hash: string } | undefined)?.hash;
   }
 
   /** The store as the orphan invariant reads it (engine checkOrphanWrite). */
@@ -4003,7 +4062,7 @@ export class Vault {
         if (!verdict.ok && verdict.conflict === "unlinked") {
           const suggestions = await this.#linkSuggestions({ id, title, type: String(next.frontmatter.type ?? "concept"), body: next.body });
           const pick = pickAutoLink(suggestions, this.taskGuardSettings());
-          if (!pick) throw new Error(orphanConflictMessage(verdict, suggestions));
+          if (!pick) throw new UnlinkedError(verdict, suggestions);
           const rel = relationsOf();
           next.frontmatter.relations = { ...rel, [pick.relation]: [...(rel[pick.relation] ?? []), pick.id] };
           autoLinked = { id: pick.id, relation: pick.relation };

@@ -6,6 +6,7 @@
  */
 import { z } from "zod";
 import type { AnswerDecisionInput, AskDecisionInput, DecisionRequestView, ListDecisionsInput } from "@brainz/engine";
+import { suggestedLinkSchema } from "./decisions.js";
 
 export const DECISION_URGENCY_NAMES = ["low", "normal", "high"] as const;
 export const DECISION_REQUEST_STATE_NAMES = ["pending", "answered"] as const;
@@ -120,7 +121,10 @@ export const getDecisionOutputSchema = z
 export type GetDecisionOutput = z.infer<typeof getDecisionOutputSchema>;
 
 const listLimit = z.number().int().min(1).max(200);
-const isoTime = z.string().refine((v) => !Number.isNaN(Date.parse(v)), "must be an ISO date or date-time");
+const isoTime = z
+  .string()
+  // Date.parse alone also takes "1" (2001).
+  .refine((v) => /^\d{4}-\d{2}-\d{2}(T|$)/.test(v) && !Number.isNaN(Date.parse(v)), "must be an ISO date or date-time");
 
 /** `list_decisions` MCP tool input. */
 export const listDecisionsInputSchema = z.object({
@@ -174,13 +178,15 @@ export type AnswerDecisionOutput = z.infer<typeof answerDecisionOutputSchema>;
 /**
  * A refused ask or answer: the MCP `isError` text is `Error: <error>`
  * followed by this object as JSON; REST answers 400 / 404 / 409 with it.
- * `already_answered` carries the standing decision.
+ * `already_answered` carries the standing decision, `unlinked` (the orphan
+ * guard) the links it suggests; `conflict` means try again.
  */
 export const decisionRefusalSchema = z
   .object({
     error: z.string(),
-    code: z.enum(["invalid", "not_found", "already_answered"]),
+    code: z.enum(["invalid", "not_found", "already_answered", "unlinked", "conflict"]),
     decision: decisionRequestSchema.optional(),
+    suggestions: z.array(suggestedLinkSchema).optional(),
   })
   .strict();
 

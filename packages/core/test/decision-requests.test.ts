@@ -3,7 +3,7 @@
  * behaviour on a folder and a git-backed vault, and the git vault's
  * `decision_answered` event, derived from the commit that answered.
  */
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -78,7 +78,7 @@ describe.each([
     await expect(vault.answerDecision({ id: decision.id, option: "no" })).rejects.toBeInstanceOf(DecisionRequestError);
     await expect(vault.answerDecision({ id: "feat", text: "x" })).rejects.toThrow("not a decision request");
     await expect(vault.askDecision({ ...ASK, question: "Other?", blocks: ["ghost"] })).rejects.toThrow("unknown concept: ghost");
-    await expect(vault.askDecision({ question: "Zzz qqq?", askedBy: "x" })).rejects.toThrow(/link/);
+    await expect(vault.askDecision({ question: "Zzz qqq?", askedBy: "x" })).rejects.toMatchObject({ code: "unlinked", suggestions: [] });
   });
 
   it("keeps the request through ordinary edits and refuses a forged answer", async () => {
@@ -143,6 +143,35 @@ describe.each([
     const read = vault.getConcept(decision.id)!;
     await vault.upsertConcept({ id: decision.id, title: read.title, body: read.body, fields: { owner: "Jo" } });
     expect(vault.schemaViolations("decision").count).toBe(0);
+  });
+});
+
+describe("a folder vault's files, changed behind its index", () => {
+  it("answers the note as it is on disk, and refuses one it can't read", async () => {
+    const { vault } = await seeded(false);
+    const { decision } = await vault.askDecision(ASK);
+    const { filePath } = vault.getConcept(decision.id)!;
+    writeFileSync(filePath, readFileSync(filePath, "utf8").replace("## Answer", "Because of May.\n\n## Answer"));
+    await vault.answerDecision({ id: decision.id, option: "yes" });
+    expect(readFileSync(filePath, "utf8")).toMatch(/Because of May\.\n\n## Answer\n\n\*\*Split it/);
+
+    const second = await vault.askDecision({ ...ASK, askedBy: "lane-b" });
+    const file = vault.getConcept(second.decision.id)!.filePath;
+    writeFileSync(file, "---\ntitle: [broken\n---\nHalf an edit.\n");
+    await expect(vault.answerDecision({ id: second.decision.id, option: "yes" })).rejects.toBeInstanceOf(DecisionRequestError);
+    expect(readFileSync(file, "utf8")).toContain("Half an edit.");
+  });
+
+  it("finds a request whose write was never indexed instead of filing it again", async () => {
+    const { dir, vault } = await seeded(false);
+    const { decision } = await vault.askDecision(ASK);
+    const { filePath } = vault.getConcept(decision.id)!;
+    const written = readFileSync(filePath, "utf8");
+    rmSync(filePath);
+    await vault.reindex();
+    writeFileSync(filePath, written);
+    expect(await vault.askDecision(ASK)).toMatchObject({ existing: true, decision: { id: decision.id } });
+    expect(existsSync(path.join(dir, "concepts", `${decision.id}-2.md`))).toBe(false);
   });
 });
 

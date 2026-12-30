@@ -50,9 +50,9 @@ function fakeState(db = new Database(":memory:")) {
   return { state, ready: () => ready, db };
 }
 
-async function freshVault(db?: Database.Database) {
+async function freshVault(db?: Database.Database, env: Record<string, unknown> = {}) {
   const fake = fakeState(db);
-  const vault = new VaultDO(fake.state as never, {});
+  const vault = new VaultDO(fake.state as never, env);
   await fake.ready();
   return { vault, db: fake.db };
 }
@@ -72,8 +72,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-async function seeded() {
-  const v = await freshVault();
+async function seeded(env?: Record<string, unknown>) {
+  const v = await freshVault(undefined, env);
   await v.vault.upsertConcept({ id: "feat", title: "Billing", body: "x", type: "feature" });
   await v.vault.upsertConcept({ id: "t1", title: "Retry", body: "x", type: "task", relations: { part_of: ["feat"] } });
   await v.vault.upsertConcept({ id: "t2", title: "Refund", body: "x", type: "task", relations: { part_of: ["feat"] } });
@@ -167,7 +167,9 @@ describe("VaultDO decision requests", () => {
     expect((await rpc(vault, "answerDecision", { id, option: "maybe" })).status).toBe(400);
     expect((await rpc(vault, "askDecision", { ...ASK, question: "Other?", blocks: ["feat"] })).status).toBe(400);
     expect((await rpc(vault, "getDecision", { id: "feat" })).status).toBe(404);
-    expect((await rpc(vault, "askDecision", { question: "Zzz qqq?", askedBy: "x" })).status).toBe(409);
+    const unlinked = await rpc(vault, "askDecision", { question: "Zzz qqq?", askedBy: "x" });
+    expect(unlinked.status).toBe(409);
+    expect(decisionRefusalSchema.parse(unlinked.body)).toMatchObject({ code: "unlinked", suggestions: [] });
     await vault.answerDecision({ id, option: "yes" });
     const again = await rpc(vault, "answerDecision", { id, option: "no" });
     expect(again.status).toBe(409);
@@ -180,10 +182,30 @@ describe("VaultDO decision requests", () => {
     const { decision } = await vault.askDecision(ASK);
     await vault.upsertConcept({ id: decision.id, title: "Renamed", body: "Edited.", fields: { owner: "x" } });
     expect(vault.getDecision({ id: decision.id }).decision).toMatchObject({ title: "Renamed", state: "pending" });
-    const fields = { decisionRequest: { question: "q", askedBy: "x", askedAt: "2026-12-01T00:00:00.000Z" } };
+    const { id: _id, title: _title, state: _state, ...request } = decision;
+    const fields = { decisionRequest: { ...request, question: "q" } };
     const forged = await rpc(vault, "upsertConcept", { id: "d2", title: "D2", body: "[[feat]]", type: "decision", fields });
     expect(forged.status).toBe(422);
     expect(vault.getConcept("d2").concept).toBeNull();
+  });
+
+  it("returns the request it answered even when the id is someone else's by the time it is embedded", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const run = async (_model: string, input: { text: string[] }) => {
+      if (input.text[0]!.includes("Answered by")) await held;
+      return { data: [[1, 0, 0, 0]] };
+    };
+    const { vault } = await seeded({ AI: { run } });
+    const { decision } = await vault.askDecision(ASK);
+    const answering = vault.answerDecision({ id: decision.id, option: "yes" });
+    await new Promise((r) => setTimeout(r, 20)); // the answer lands; its embed is held
+    expect(vault.listDecisions({ state: "answered" }).total).toBe(1);
+    vault.deleteConcept(decision.id);
+    const { decision: other } = await vault.askDecision({ ...ASK, askedBy: "lane-b" });
+    expect(other.id).toBe(decision.id);
+    release();
+    expect((await answering).decision).toMatchObject({ state: "answered", askedBy: "lane-a" });
   });
 
   it("refuses to retype a request", async () => {

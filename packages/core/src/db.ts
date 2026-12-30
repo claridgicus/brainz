@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { ACCESS_TABLE_SQL, DECISION_ACK_TABLE_SQL } from "@brainz/engine";
+import { ACCESS_TABLE_SQL, DECISION_ACK_TABLE_SQL, DecisionRequestError } from "@brainz/engine";
 
 const BUSY_TIMEOUT_MS = 5000;
 
@@ -47,7 +47,7 @@ export async function withFileLock<R>(path: string, fn: () => Promise<R>, waitMs
         break;
       } catch (err) {
         if (!String((err as { code?: unknown }).code).startsWith("SQLITE_BUSY")) throw err;
-        if (Date.now() >= deadline) throw new Error("the vault is busy with another decision request; retry");
+        if (Date.now() >= deadline) throw new DecisionRequestError("conflict", "the vault is busy with another decision request; try again");
         await new Promise((resolve) => setTimeout(resolve, 5 + Math.random() * 20));
       }
     }

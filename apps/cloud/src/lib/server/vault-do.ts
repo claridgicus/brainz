@@ -166,6 +166,7 @@ import {
   ORPHAN_EXEMPT_IDS,
   checkOrphanWrite,
   linkTargetsOf,
+  orphanConflict,
   orphanConflictMessage,
   pickAutoLink,
   orphanAttachReport,
@@ -1234,7 +1235,7 @@ export class VaultDO {
       }
       if (err instanceof ConflictError) return json({ error: err.message }, 409);
       if (err instanceof DecisionRequestError) {
-        return json(err.refusal, { invalid: 400, not_found: 404, already_answered: 409 }[err.code]);
+        return json(err.refusal, { invalid: 400, not_found: 404, already_answered: 409, unlinked: 409, conflict: 409 }[err.code]);
       }
       // A typed-schema refusal or an invalid schema (contracts fieldsRefusalSchema).
       if (err instanceof TypeSchemaError) return json(err.refusal, 422);
@@ -2266,21 +2267,25 @@ export class VaultDO {
     // The id it would get now: under a taken one the check would read as an edit.
     const freeId = (): string => firstFreeTaskId(baseId, (x) => this.#getRow(x) !== null);
     const likelyId = freeId();
-    const verdict = checkOrphanWrite(this.#orphanView(), { kind: "upsert", id: likelyId, targets: linkTargetsOf(relations, body) });
-    if (!verdict.ok && verdict.conflict === "unlinked") {
+    // What the orphan guard refuses for a new concept: linking to nothing.
+    const unlinked = (id: string): boolean =>
+      !checkOrphanWrite(this.#orphanView(), { kind: "upsert", id, targets: linkTargetsOf(relations, body) }).ok;
+    const refusal = (id: string, suggestions: LinkSuggestion[]): DecisionRequestError =>
+      new DecisionRequestError("unlinked", orphanConflict({ ok: false, conflict: "unlinked", id }, suggestions).error, { suggestions });
+    if (unlinked(likelyId)) {
       const suggestions = await this.#linkSuggestions({ id: likelyId, title, type: "decision", body });
       const pick = pickAutoLink(suggestions, this.taskGuardSettings());
-      if (!pick) throw new ConflictError(orphanConflictMessage(verdict, suggestions));
+      if (!pick) throw refusal(likelyId, suggestions);
       autoLinked = { id: pick.id, relation: pick.relation };
       relations = { ...relations, [pick.relation]: [...(relations[pick.relation] ?? []), pick.id] };
     }
     const hash = await sha256Hex(`${title}\n\n${body}`);
-    const outcome = this.#atomic((): { existing: DecisionRequestView } | { id: string } => {
+    const outcome = this.#atomic((): { decision: DecisionRequestView; existing: boolean } => {
       const found = repeated();
-      if (found) return { existing: found };
+      if (found) return { decision: found, existing: true };
       checkAskTargets(plan, (id) => this.#getRow(id)?.type);
       const id = freeId();
-      this.#assertOrphanWrite({ kind: "upsert", id, targets: linkTargetsOf(relations, body) });
+      if (unlinked(id)) throw refusal(id, []); // its link target went meanwhile
       this.#writeConceptNow(
         id,
         title,
@@ -2289,15 +2294,12 @@ export class VaultDO {
         { id, title, body, type: "decision", status: "draft", relations, fields: { [DECISION_REQUEST_FIELD]: plan.request } },
         { insertOnly: true, ownsRequest: true },
       );
-      return { id };
+      // Read here: by the time the embedding is done the id can be another request's.
+      return { decision: this.#requireRequest(id, this.#getRow(id)), existing: false };
     });
-    if ("existing" in outcome) return { decision: outcome.existing, existing: true };
-    await this.#tryEmbed(outcome.id, `${title}\n\n${body}`, hash);
-    return {
-      decision: this.#requireRequest(outcome.id, this.#getRow(outcome.id)),
-      existing: false,
-      ...(autoLinked ? { autoLinked } : {}),
-    };
+    if (outcome.existing) return outcome;
+    await this.#tryEmbed(outcome.decision.id, `${title}\n\n${body}`, hash);
+    return { ...outcome, ...(autoLinked ? { autoLinked } : {}) };
   }
 
   /**
@@ -2323,7 +2325,7 @@ export class VaultDO {
       const { title, body } = plan;
       const hash = await sha256Hex(`${title}\n\n${body}`);
       const written = this.#atomic(() => {
-        if (JSON.stringify(this.#getRow(args.id)) !== JSON.stringify(row)) return false;
+        if (JSON.stringify(this.#getRow(args.id)) !== JSON.stringify(row)) return null;
         const fields = { ...parseFieldsJson(row!.fields_json), [DECISION_REQUEST_FIELD]: plan.request };
         this.#writeConceptNow(
           args.id,
@@ -2334,13 +2336,13 @@ export class VaultDO {
           { ownsRequest: true },
           { by, ...actorOpt(args.actor) },
         );
-        return true;
+        return this.#requireRequest(args.id, this.#getRow(args.id));
       });
       if (!written) continue;
       await this.#tryEmbed(args.id, `${title}\n\n${body}`, hash);
-      return { decision: this.#requireRequest(args.id, this.#getRow(args.id)) };
+      return { decision: written };
     }
-    throw new ConflictError(`decision request "${args.id}" kept changing while answering it; try again`);
+    throw new DecisionRequestError("conflict", `decision request "${args.id}" kept changing while answering it; try again`);
   }
 
   /** Every task's decision counts for list_tasks / the board. */

@@ -15,6 +15,7 @@
  *
  * Pure and Workers-safe: no clock reads, no fs, no node-only APIs.
  */
+import type { LinkSuggestion } from "./orphans.js";
 import { slugify } from "./slugify.js";
 import type { TaskFeedEvent } from "./task-feed.js";
 import { TypeSchemaError } from "./type-schema.js";
@@ -127,21 +128,41 @@ export interface ListDecisionsResult {
   decisions: DecisionRequestView[];
 }
 
-export type DecisionRequestErrorCode = "invalid" | "not_found" | "already_answered";
+/**
+ * `unlinked`: the orphan guard found nothing to link the request to;
+ * `conflict`: another write kept getting in the way, so retry.
+ */
+export type DecisionRequestErrorCode = "invalid" | "not_found" | "already_answered" | "unlinked" | "conflict";
 
-/** A refused ask or answer. `decision` is the standing request when it was already answered. */
+/** A refused ask or answer: with the standing `decision` when already answered, link `suggestions` when unlinked. */
 export class DecisionRequestError extends Error {
   readonly code: DecisionRequestErrorCode;
   readonly decision?: DecisionRequestView;
-  constructor(code: DecisionRequestErrorCode, message: string, decision?: DecisionRequestView) {
+  readonly suggestions?: LinkSuggestion[];
+  constructor(
+    code: DecisionRequestErrorCode,
+    message: string,
+    { decision, suggestions }: { decision?: DecisionRequestView; suggestions?: LinkSuggestion[] } = {},
+  ) {
     super(message);
     this.name = "DecisionRequestError";
     this.code = code;
     if (decision) this.decision = decision;
+    if (suggestions) this.suggestions = suggestions;
   }
   /** The refusal as the servers report it (contracts `decisionRefusalSchema`). */
-  get refusal(): { error: string; code: DecisionRequestErrorCode; decision?: DecisionRequestView } {
-    return { error: this.message, code: this.code, ...(this.decision ? { decision: this.decision } : {}) };
+  get refusal(): {
+    error: string;
+    code: DecisionRequestErrorCode;
+    decision?: DecisionRequestView;
+    suggestions?: LinkSuggestion[];
+  } {
+    return {
+      error: this.message,
+      code: this.code,
+      ...(this.decision ? { decision: this.decision } : {}),
+      ...(this.suggestions ? { suggestions: this.suggestions } : {}),
+    };
   }
 }
 
@@ -177,11 +198,13 @@ function parseAnswer(v: unknown): DecisionAnswer | undefined {
 export function parseDecisionRequest(fields: unknown): DecisionRequest | null {
   const v = isMap(fields) ? fields[DECISION_REQUEST_FIELD] : undefined;
   if (!isMap(v)) return null;
+  // Every request is written with these; a vault's own field of this name rarely has them all.
+  if (!Array.isArray(v.options) || !Array.isArray(v.blocks) || typeof v.allowFreeText !== "boolean") return null;
   const question = text(v.question);
   const askedBy = text(v.askedBy);
   const askedAt = text(v.askedAt);
   if (question === undefined || askedBy === undefined || askedAt === undefined) return null;
-  const options = (Array.isArray(v.options) ? v.options : []).flatMap((o): DecisionOption[] => {
+  const options = v.options.flatMap((o): DecisionOption[] => {
     const id = isMap(o) ? text(o.id) : undefined;
     const label = isMap(o) ? text(o.label) : undefined;
     if (id === undefined || label === undefined) return [];
@@ -202,13 +225,13 @@ export function parseDecisionRequest(fields: unknown): DecisionRequest | null {
     question,
     options,
     ...(recommended !== undefined ? { recommended } : {}),
-    allowFreeText: v.allowFreeText !== false,
+    allowFreeText: v.allowFreeText,
     ...(key !== undefined ? { key } : {}),
     askedBy,
     askedAt,
     ...(repo !== undefined ? { repo } : {}),
     ...(lane !== undefined ? { lane } : {}),
-    blocks: (Array.isArray(v.blocks) ? v.blocks : []).filter((b): b is string => typeof b === "string" && b !== ""),
+    blocks: v.blocks.filter((b): b is string => typeof b === "string" && b !== ""),
     context,
     urgency: DECISION_URGENCIES.includes(v.urgency as DecisionUrgency) ? (v.urgency as DecisionUrgency) : "normal",
     ...(answer ? { answer } : {}),
@@ -327,8 +350,7 @@ export interface DecisionAskPlan {
 /** http(s) only; `<` and `>` would end the note's markdown link early (contracts askDecisionInputSchema has the same rule). */
 const CONTEXT_URL_RE = /^https?:\/\/[^\s<>]+$/i;
 
-const PENDING_SECTION = "## Answer\n\n_Pending._\n";
-const PENDING_SECTION_RE = /## Answer\n\n_Pending\._\s*$/;
+const PENDING_SECTION = "## Answer\n\n_Pending._";
 
 function askBody(request: DecisionRequest, details: string | undefined): string {
   const parts = [request.question];
@@ -345,7 +367,7 @@ function askBody(request: DecisionRequest, details: string | undefined): string 
     parts.push(`## Context\n\n${lines.join("\n")}`);
   }
   parts.push(PENDING_SECTION);
-  return parts.join("\n\n");
+  return `${parts.join("\n\n")}\n`;
 }
 
 /** Check an ask and lay out the concept it makes. Throws {@link DecisionRequestError} `invalid`. */
@@ -428,7 +450,15 @@ function answerSection(request: DecisionRequest, answer: DecisionAnswer): string
   const option = request.options.find((o) => o.id === answer.option);
   const said = option ? `**${oneLine(option.label, 500)}** (\`${option.id}\`)` : (answer.text ?? "");
   const lines = [said, ...(answer.note ? [answer.note] : []), `Answered by ${oneLine(answer.by, 200)}, ${answer.at.slice(0, 10)}.`];
-  return `## Answer\n\n${lines.join("\n\n")}\n`;
+  return `## Answer\n\n${lines.join("\n\n")}`;
+}
+
+/** The body with the answer where the pending section stood, or at the end when an edit removed that. */
+function answeredBody(body: string, section: string): string {
+  const at = body.lastIndexOf(PENDING_SECTION);
+  const before = at < 0 ? body : body.slice(0, at);
+  const after = at < 0 ? "" : body.slice(at + PENDING_SECTION.length);
+  return `${[before.trimEnd(), section, after.trim()].filter(Boolean).join("\n\n")}\n`;
 }
 
 /**
@@ -454,7 +484,7 @@ export function planDecisionAnswer(
     throw new DecisionRequestError(
       "already_answered",
       `"${current.id}" was already answered by ${request.answer.by}; to change it, record a decision that supersedes it`,
-      decisionRequestView(current, request),
+      { decision: decisionRequestView(current, request) },
     );
   }
   const option = request.options.find((o) => o.id === optionId);
@@ -472,12 +502,10 @@ export function planDecisionAnswer(
     by: by.trim(),
     at: now,
   };
-  const section = answerSection(request, answer);
-  const kept = current.body.replace(PENDING_SECTION_RE, "").trimEnd();
   return {
     // Briefings list a decision by its title alone, so the title says what was decided.
     title: `${current.title} → ${oneLine(option?.label ?? free!, 80)}`,
-    body: kept ? `${kept}\n\n${section}` : section,
+    body: answeredBody(current.body, answerSection(request, answer)),
     request: { ...request, answer },
   };
 }
@@ -517,7 +545,8 @@ export function selectDecisionRequests(
   filter: ListDecisionsInput = {},
 ): ListDecisionsResult {
   const since = filter.since === undefined ? undefined : Date.parse(filter.since);
-  if (since !== undefined && Number.isNaN(since)) {
+  // Date.parse alone also takes "1" (2001); contracts listDecisionsInputSchema has the same rule.
+  if (since !== undefined && (Number.isNaN(since) || !/^\d{4}-\d{2}-\d{2}(T|$)/.test(filter.since!))) {
     throw new DecisionRequestError("invalid", "`since` must be an ISO date or date-time");
   }
   const when = (d: DecisionRequestView): string => d.answer?.at ?? d.askedAt;
