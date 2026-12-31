@@ -119,6 +119,47 @@ export function singleDomainGraph(n = 4): GraphPayload {
 	return { nodes, edges };
 }
 
+/**
+ * A vault shaped like a real product's: epics and features in domains, some
+ * features inside features, specs and decisions on features, most concepts
+ * tasks (half in epics), and some tasks split into sub-tasks. Every hierarchy
+ * level the Gource sphere can show, heavy on the outside.
+ */
+export function productGraph(n: number, seed = 42): GraphPayload {
+	const rand = rng(seed + n);
+	const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rand() * xs.length)]!;
+	const nodes: GraphNode[] = [];
+	const edges: Edge[] = [];
+	const ids: Record<string, string[]> = {};
+	const add = (type: string, count: number, parentsOf: (i: number) => Array<[string, string]>): void => {
+		for (let i = 0; i < count; i++) {
+			const list = (ids[type] ??= []);
+			const id = `${type}-${list.length}`;
+			const links = parentsOf(i);
+			nodes.push({ id, title: `${type[0]!.toUpperCase()}${type.slice(1)} ${list.length}`, type, tags: [], degree: 0 });
+			for (const [relation, to] of links) edges.push({ from: id, to, relation });
+			list.push(id);
+		}
+	};
+	const share = (f: number): number => Math.max(1, Math.round(n * f));
+	const domains = Math.max(3, Math.min(16, share(0.01)));
+	add("domain", domains, () => []);
+	add("epic", share(0.015), () => [["part_of", pick(ids.domain!)]]);
+	const features = share(0.1);
+	add("feature", features, (i) => [["part_of", i > features * 0.7 ? pick(ids.feature!) : pick(ids.domain!)]]);
+	add("spec", share(0.08), () => [["part_of", pick(ids.feature!)]]);
+	add("decision", share(0.1), () => [["part_of", pick(ids.feature!)]]);
+	for (const [type, f] of [["story", 0.06], ["constraint", 0.04], ["workflow", 0.03]] as const) add(type, share(f), () => [["part_of", pick(ids.feature!)]]);
+	const tasks = Math.max(1, n - nodes.length);
+	add("task", tasks, (i) =>
+		i > tasks * 0.82 ? [["part_of", pick(ids.task!)]] : rand() < 0.5 ? [["part_of", pick(ids.epic!)], ["realizes", pick(ids.feature!)]] : [["realizes", pick(ids.feature!)]],
+	);
+	const deg = new Map<string, number>();
+	for (const e of edges) for (const id of [e.from, e.to]) deg.set(id, (deg.get(id) ?? 0) + 1);
+	for (const node of nodes) node.degree = deg.get(node.id) ?? 0;
+	return { nodes, edges };
+}
+
 /** Append `k` isolated glossary concepts (no edges: the radial unplaced ring). */
 export function withIsolated(g: GraphPayload, k: number): GraphPayload {
 	const extra: GraphNode[] = Array.from({ length: k }, (_, i) => ({ id: `isolated-${i}`, title: `Isolated ${i}`, type: "glossary", tags: [], degree: 0 }));

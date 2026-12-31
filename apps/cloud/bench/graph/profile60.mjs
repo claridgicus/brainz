@@ -185,7 +185,7 @@ async function gource() {
 	rows.push(await phase("gource", "live pan", () => dragLoop(cx, cy, 200, 140, "right")));
 	rows.push(await phase("gource", "live hover", () => hoverLoop(cx, cy, 300, 220)));
 	rows.push(await phase("gource", "live zoom-to-cursor", () => wheelLoop(W * 0.38, H * 0.44)));
-	await page.evaluate(`${G}.gourceRenderer.flyToShell(2)`);
+	await page.evaluate(`${G}.gourceRenderer.unfocus()`);
 	await sleep(1500);
 	const hub = await page.evaluate(`(() => { const g = window.__bench.graph(); return [...g.nodes].filter((n) => n.type === 'feature').sort((a, b) => b.degree - a.degree)[0]?.id ?? ''; })()`);
 	rows.push(await phase("gource", "click-to-face", async () => { await page.evaluate(`window.__bench.focus(${JSON.stringify(hub)})`); await sleep(2500); }));

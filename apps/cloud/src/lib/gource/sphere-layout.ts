@@ -1,38 +1,29 @@
-// The Gource sphere's layout (SPEC-CLOUD "Gource mode"; James picked shells
-// by type, decision-gource-sphere): the vault at the centre, then three
-// concentric shells, inner core = domains; middle = epics, features, specs,
-// decisions; outer = tasks and every other leaf. Each domain is a
-// "continent": its concepts cluster around the domain's direction on every
-// shell, so a domain reads as a column from the core to the surface.
+// The Gource sphere's layout (SPEC-CLOUD "Gource mode"; decision-gource-
+// sphere): the vault at the centre, then one concentric shell per hierarchy
+// level the view holds (shells.ts). Each domain is a "continent": its concepts
+// cluster around the domain's direction on every shell, so a domain reads as a
+// column from the core to the surface. The layout gives directions and levels;
+// the renderer owns the radii, which follow the live counts.
 // Pure and deterministic (positions hash the concept id, no randomness).
 
 import type { Edge, GraphNode } from "@brainz/contracts";
 import { VAULT_ID, type RadialLayout } from "#lib/graph-radial.ts";
+import { levelRank, levelsOf } from "./shells";
 
-export type Shell = 0 | 1 | 2;
-
-/** Shell radii (world units), core → outer. */
-export const SHELL_RADII: readonly [number, number, number] = [1, 2.15, 3.3];
-export const SHELL_NAMES = ["Core", "Middle", "Outer"] as const;
-
-const MIDDLE_TYPES: ReadonlySet<string> = new Set(["epic", "feature", "spec", "decision", "milestone", "iteration"]);
-
-/** Which shell a concept type sits on. */
-export function shellOf(type: string): Shell {
-	if (type === "domain") return 0;
-	if (MIDDLE_TYPES.has(type)) return 1;
-	return 2;
-}
+/** How much of its continent's cap each rank may spread over (inner shells are smaller). */
+const RANK_SPREAD = [0.75, 0.35, 0.8, 0.9, 1] as const;
 
 export interface SpherePoint {
 	id: string;
 	type: string;
 	title: string;
-	shell: Shell;
+	/** Its hierarchy level (a `shells.ts` key); its shell's radius is the renderer's. */
+	level: number;
 	/** The domain (continent) it belongs to; null when no path reaches one. */
 	domain: string | null;
 	/** Tree parent ("@vault" for domains), from the radial layout. */
 	parent: string | null;
+	/** Unit direction from the vault. */
 	x: number;
 	y: number;
 	z: number;
@@ -75,12 +66,12 @@ export function fibonacciDirections(n: number): V3[] {
 
 /**
  * Lay the scene out. Domains (the radial layout's ring-1 roots, in its
- * order) get evenly spread directions; every other concept sits on its
- * type's shell inside a cap around its domain's direction (the cap grows
+ * order) get evenly spread directions; every other concept sits inside a cap around its domain's direction (the cap grows
  * with the domain's size, so big domains are bigger continents). Concepts no
  * domain reaches share one extra continent.
  */
-export function sphereLayout(nodes: readonly GraphNode[], radial: RadialLayout): SphereLayout {
+export function sphereLayout(nodes: readonly GraphNode[], edges: readonly Edge[], radial: RadialLayout): SphereLayout {
+	const levels = levelsOf(nodes, edges);
 	const roots = radial.children.get(VAULT_ID) ?? [];
 	const byId = new Map(nodes.map((n) => [n.id, n]));
 	const unplacedKey = "@unplaced";
@@ -98,14 +89,13 @@ export function sphereLayout(nodes: readonly GraphNode[], radial: RadialLayout):
 	const spacing = Math.sqrt((4 * Math.PI) / Math.max(1, continents.length));
 	const points: SpherePoint[] = [];
 	for (const n of nodes) {
-		const shell = shellOf(n.type);
+		const level = levels.get(n.id)!;
 		const dKey = radial.domainOf.get(n.id) ?? unplacedKey;
 		const c = domainDir.get(dKey) ?? [0, 1, 0];
-		const r = SHELL_RADII[shell];
 		let dir: V3 = c;
 		if (!(n.type === "domain" && dKey === n.id)) {
 			const share = Math.sqrt((size.get(dKey) ?? 1) / Math.max(1, nodes.length));
-			const cap = Math.min(spacing * 0.62, 0.12 + share * 1.6) * (shell === 0 ? 0.35 : shell === 1 ? 0.75 : 1);
+			const cap = Math.min(spacing * 0.62, 0.12 + share * 1.6) * RANK_SPREAD[levelRank(level)]!;
 			const u = norm(cross(c, Math.abs(c[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]));
 			const w = cross(c, u);
 			const a = hash01(n.id, 1) * Math.PI * 2;
@@ -121,12 +111,12 @@ export function sphereLayout(nodes: readonly GraphNode[], radial: RadialLayout):
 			id: n.id,
 			type: n.type,
 			title: byId.get(n.id)?.title ?? n.id,
-			shell,
+			level,
 			domain: dKey === unplacedKey ? null : dKey,
 			parent: parent === undefined ? null : parent === VAULT_ID ? "@vault" : parent,
-			x: dir[0] * r,
-			y: dir[1] * r,
-			z: dir[2] * r,
+			x: dir[0],
+			y: dir[1],
+			z: dir[2],
 		});
 	}
 	return { points, domainDir };

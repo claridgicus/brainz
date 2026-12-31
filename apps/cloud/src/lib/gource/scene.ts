@@ -20,7 +20,7 @@ export const VERB: Record<string, string> = {
 	lane: "is working on",
 	deleted: "deleted",
 };
-import type { ActorState } from "./timeline";
+import type { ActorState, SceneEvent } from "./timeline";
 
 /** The scene's parent map for the timeline (concept → tree parent). */
 export function parentMap(layout: RadialLayout): Map<string, string> {
@@ -103,6 +103,29 @@ export function filterToEpic(nodes: readonly GraphNode[], edges: readonly Edge[]
 	if (!epic) return { nodes: [...nodes], edges: [...edges] };
 	const keep = scopeClosure(epic, edges);
 	keep.add(epic);
+	return {
+		nodes: nodes.filter((n) => keep.has(n.id)),
+		edges: edges.filter((e) => keep.has(e.from) && keep.has(e.to)),
+	};
+}
+
+/**
+ * The Follow filter: what the actor touched, each with its tree path to the
+ * vault, or null when they touched nothing in the view.
+ */
+export function filterToActor(
+	nodes: readonly GraphNode[],
+	edges: readonly Edge[],
+	stream: readonly SceneEvent[],
+	parent: ReadonlyMap<string, string>,
+	actor: string,
+): { nodes: GraphNode[]; edges: Edge[] } | null {
+	const keep = new Set<string>();
+	for (const e of stream) {
+		if (e.actor !== actor) continue;
+		for (let id: string | undefined = e.concept; id !== undefined && !keep.has(id); id = parent.get(id)) keep.add(id);
+	}
+	if (keep.size === 0) return null;
 	return {
 		nodes: nodes.filter((n) => keep.has(n.id)),
 		edges: edges.filter((e) => keep.has(e.from) && keep.has(e.to)),

@@ -691,13 +691,25 @@ try {
 	await page.evaluate(`document.querySelector('[data-testid="gource-live"]').click()`);
 	const g3 = await until(gs, (v) => v !== null && v.mode === "live" && v.concepts === 5000, 50);
 	step("live shows the whole vault and the lanes still running", g3 !== null && g3.lanes > 0, JSON.stringify(g3));
+	// Shells: one per level the view holds, listed in the key; Follow narrows the view and reshapes them.
+	const shellsNow = () => page.evaluate(`(() => { const el = ${G}; const rows = [...el.querySelectorAll('[data-testid="gource-shellkey"] div')].slice(1).map((d) => d.textContent.trim());
+		return { shells: Number(el.dataset.shells), rows, buttons: el.querySelectorAll('.depth button').length, concepts: Number(el.dataset.concepts) }; })()`);
+	const sh0 = await until(shellsNow, (v) => v.concepts === 5000 && v.rows.length === v.shells, 50);
+	step("live draws one shell per level the vault holds, named in the key", sh0 !== null && sh0.shells >= 4 && sh0.buttons === sh0.shells && /domains/.test(sh0.rows[0]) && /features/.test(sh0.rows[1]) && sh0.rows.some((r) => /^\d+tasks/.test(r)), JSON.stringify(sh0 ?? (await shellsNow())));
+	const pickFollow = (v) => page.evaluate(`(() => { const s = document.querySelector('[data-testid="gource-follow"]'); s.value = ${JSON.stringify(v)}; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+	await pickFollow("herdr:lane-0");
+	const sh1 = await until(shellsNow, (v) => v.concepts > 0 && v.concepts < 1000 && v.rows.length === v.shells, 50);
+	step("Follow narrows the sphere to what the actor touched", sh1 !== null, JSON.stringify(sh1 ?? (await shellsNow())));
+	await pickFollow("");
+	const sh2 = await until(shellsNow, (v) => v.concepts === 5000 && v.shells === sh0?.shells, 50);
+	step("clearing Follow brings the whole vault back", sh2 !== null, JSON.stringify(sh2 ?? (await shellsNow())));
 	// The click view: the sphere turns to face a concept and flies in a shell; Esc backs out.
 	const hub = await page.evaluate(`(() => { const g = window.__bench.graph(); return g.nodes.find((n) => n.type === "feature")?.id ?? ""; })()`);
 	await page.evaluate(`window.__bench.focus(${JSON.stringify(hub)})`);
-	const faced = await until(() => page.evaluate(`(() => { const d = ${G}.dataset; return { focus: d.focus, shell: d.shell }; })()`), (v) => v.focus === hub && v.shell !== "2", 60);
+	const faced = await until(() => page.evaluate(`(() => { const d = ${G}.dataset; return { focus: d.focus, shell: Number(d.shell), outer: Number(d.shells) - 1 }; })()`), (v) => v.focus === hub && v.shell < v.outer, 60);
 	step("clicking a concept faces it and flies in past the outer shell", faced !== null, `${hub}: ${JSON.stringify(faced)}`);
 	await page.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
-	const backed = await until(() => page.evaluate(`(() => { const d = ${G}.dataset; return { focus: d.focus, shell: d.shell }; })()`), (v) => v.focus === "" && v.shell === "2", 60);
+	const backed = await until(() => page.evaluate(`(() => { const d = ${G}.dataset; return { focus: d.focus, shell: Number(d.shell), outer: Number(d.shells) - 1 }; })()`), (v) => v.focus === "" && v.shell === v.outer, 60);
 	step("Esc leaves the click view and flies back out", backed !== null, JSON.stringify(backed));
 	// Scroll zooms toward the pointer: the scene point under it holds its pixel (no recentring).
 	const settle = `new Promise((res) => { const r = ${G}.gourceRenderer; let prev = -1, still = 0, n = 0;

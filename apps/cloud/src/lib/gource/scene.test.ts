@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ActorState } from "./timeline";
-import { actorAlpha, actorHome3, axisLabels, discBottomY, isBeaming, isPerson, windows } from "./scene";
+import { actorAlpha, actorHome3, axisLabels, discBottomY, filterToActor, isBeaming, isPerson, windows } from "./scene";
 
 const actor = (over: Partial<ActorState> = {}): ActorState => ({ name: "herdr:x", target: "t", lastAt: 0, lastKind: "edited", holding: new Set(), ...over });
 
@@ -69,5 +69,19 @@ describe("the vault name under its disc", () => {
 		const byDistance = (0.28 * h) / (2 * t * Math.hypot(3, 4));
 		expect(radiusPx).toBeCloseTo((0.28 * h) / (2 * t * 4));
 		expect(radiusPx).toBeGreaterThan(byDistance * 1.2);
+	});
+
+	it("narrows to what an actor touched, each with its path to the vault", () => {
+		const nodes = ["d", "f", "t1", "t2", "f2"].map((id) => ({ id, title: id, type: "task", tags: [], degree: 1 }));
+		const edges = [["f", "d"], ["t1", "f"], ["t2", "f"], ["f2", "d"]].map(([from, to]) => ({ from: from!, to: to!, relation: "part_of" }));
+		const parent = new Map(edges.map((e) => [e.from, e.to]));
+		const stream = [
+			{ at: 1, concept: "t1", kind: "taken" as const, actor: "a" },
+			{ at: 2, concept: "f2", kind: "edited" as const, actor: "b" },
+		];
+		const mine = filterToActor(nodes, edges, stream, parent, "a")!;
+		expect(mine.nodes.map((n) => n.id)).toEqual(["d", "f", "t1"]);
+		expect(mine.edges).toHaveLength(2);
+		expect(filterToActor(nodes, edges, stream, parent, "nobody")).toBeNull();
 	});
 });
