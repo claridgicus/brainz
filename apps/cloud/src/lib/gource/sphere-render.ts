@@ -49,6 +49,8 @@ THREE.ColorManagement.enabled = false;
 /** Most pulses drawn per frame (the newest win). */
 export const MAX_PULSES = 160;
 const FOV = 42;
+/** Camera distance over a concept's radius that keeps the click view's tilted concept, and its label, inside the top edge. */
+const CLEAR_RATIO = 2.3;
 /** The longest the first frame waits for the shaders to compile (see warm()). */
 const WARM_TIMEOUT_MS = 2000;
 /** A new layout (a filter, new concepts) glides from the old one over this long. */
@@ -276,8 +278,7 @@ export class SphereRenderer {
 	private placed = false;
 	/** The outermost radius once every concept of the view is born: what the camera frames. */
 	private fullOuter = outerRadius(3);
-	/** Every level's radius in that final sphere, and its outermost level. */
-	private readonly fullRadii = new Float32Array(LEVELS);
+	/** That final sphere's outermost level. */
 	private fullLast = -1;
 	/** Progress of the glide from the last layout (0–1), and its eased value. */
 	private morphAt = 1;
@@ -297,9 +298,13 @@ export class SphereRenderer {
 	private arcEnds: [number[], number[]] = [[], []];
 	/** The click view's concept, until the user turns the sphere away. */
 	private faced: string | null = null;
-	/** The concept the camera keeps its distance to while the shells move, and the radius it was last at. */
+	/** The concept the camera keeps in place on screen while the shells and the layout move: where it last was, and the radius its shell is heading to. */
 	private keptId: string | null = null;
-	private keptRadius = 0;
+	private readonly keptAt = new THREE.Vector3();
+	private keptAim = 0;
+	/** The click view's own distance for the current sphere: the target over it is the user's zoom. */
+	private framed = 1;
+	private readonly turn = new THREE.Quaternion();
 	/** The camera frames the whole sphere (and keeps doing so when it is resized or reshaped). */
 	private atFit = true;
 	private discScale = 1;
@@ -591,7 +596,6 @@ export class SphereRenderer {
 			else if (p.type === "epic") this.headIdx[1].push(i);
 		});
 		const levels = liveLevels(held);
-		levelRadii(held, this.fullRadii);
 		this.fullLast = levels.at(-1) ?? -1;
 		// An empty view keeps the last frame: there is nothing to fly in to.
 		if (levels.length > 0) this.fullOuter = outerRadius(levels.length);
@@ -651,16 +655,15 @@ export class SphereRenderer {
 		this.countedAt = -1;
 
 		if (this.atFit) this.targetDistance = this.fitDistance();
-		// The click view keeps facing its concept when the new layout turned it well away.
-		const f = this.faced === null ? undefined : this.index.get(this.faced);
-		if (f !== undefined) {
-			const p = this.points[f]!;
-			const was = v.fromArray(from, f * 3).normalize();
-			if (entering[f] || was.x * p.x + was.y * p.y + was.z * p.z < 0.98) this.aim(p);
-		}
-		// Back in the view: the sphere may have changed while it was hidden.
+		// The click view reframes for the new sphere, at the user's zoom; updateShells() holds its concept in place on the way.
 		const k = this.keptId === null ? undefined : this.index.get(this.keptId);
-		if (k !== undefined && entering[k]) this.approach(k);
+		if (k !== undefined) {
+			const zoom = this.targetDistance / this.framed;
+			// Back in the view after being hidden: start from where it is now.
+			if (entering[k]) this.localPos(k, this.keptAt);
+			if (entering[k] && this.faced === this.keptId) this.aim(this.keptAt);
+			this.frame(k, zoom);
+		}
 	}
 
 	/**
@@ -723,14 +726,22 @@ export class SphereRenderer {
 	 * when a birth passed), and ease every radius to the one its count asks for.
 	 */
 	private updateShells(ph: Playhead, dt: number): void {
+		const kept = this.keptId === null ? undefined : this.index.get(this.keptId);
 		if (this.countedAt !== ph.cursor || this.bornFor !== ph.timeline) {
 			this.counts.fill(0);
 			for (let i = 0; i < this.points.length; i++) if (this.born(i, ph)) this.counts[this.points[i]!.level]!++;
+			const relaid = this.countedAt < 0;
 			this.countedAt = ph.cursor;
 			this.shellList = null;
 			this.countedAtTime = ph.t;
 			this.live = liveLevels(this.counts);
 			levelRadii(this.counts, this.targetRadii);
+			if (kept !== undefined) {
+				// A replay growing the shell backs the camera off with it; a new layout was framed in setScene().
+				const aim = this.targetRadii[this.points[kept]!.level]!;
+				if (!relaid) this.targetDistance = this.clear(this.targetDistance, this.keptAim, aim);
+				this.keptAim = aim;
+			}
 		}
 		const f = this.placed && !this.reducedMotion ? 1 - Math.pow(0.5, dt / 200) : 1;
 		if (this.points.length > 0) this.placed = true;
@@ -750,14 +761,21 @@ export class SphereRenderer {
 		}
 		this.pointMat.uniforms["morph"]!.value = this.lineMat.uniforms["morph"]!.value = this.morph;
 		if (moving) this.shape++;
-		// The camera moves with the click view's concept, so a growing sphere never carries it past.
-		const kept = this.keptId === null ? undefined : this.index.get(this.keptId);
-		if (kept !== undefined) {
-			const r = this.localPos(kept, this.arcA).length();
-			this.distance = Math.max(0.6, this.distance + r - this.keptRadius);
-			this.targetDistance = Math.max(0.6, this.targetDistance + r - this.keptRadius);
-			this.keptRadius = r;
-		}
+		if (kept === undefined) return;
+		// The click view's concept holds its place on screen: the camera backs off as its shell grows,
+		// and the sphere turns against the glide that carries it to its new direction.
+		const now = this.localPos(kept, this.arcA);
+		this.distance = this.clear(this.distance, this.keptAt.length(), now.length());
+		const was = this.arcB.copy(this.keptAt).normalize();
+		this.keptAt.copy(now);
+		if (was.dot(now.normalize()) > 1 - 1e-9 || was.lengthSq() === 0) return;
+		const q = this.world.quaternion;
+		q.premultiply(this.turn.setFromUnitVectors(this.arcLift.copy(now).applyQuaternion(q), was.applyQuaternion(q)));
+		if (this.faced === this.keptId) this.turnTo(now);
+	}
+	/** `distance` once a concept's radius goes from `was` to `r`: no nearer for its size than it was, up to what keeps it on screen. */
+	private clear(distance: number, was: number, r: number): number {
+		return was > 0 && r > was ? Math.max(distance, Math.min(distance / was, CLEAR_RATIO) * r) : distance;
 	}
 
 	/** The live shells, core → surface, and what is born on each (the same array until that changes). */
@@ -900,23 +918,28 @@ export class SphereRenderer {
 	face(id: string): void {
 		const i = this.index.get(id);
 		if (i === undefined) return;
-		this.aim(this.points[i]!);
-		this.approach(i);
+		// Before the first frame every radius is still 0: aim by its direction (a `?focus=` entry).
+		const { x, y, z } = this.points[i]!;
+		this.aim(this.localPos(i, this.keptAt).lengthSq() > 0 ? this.keptAt : this.arcA.set(x, y, z));
+		this.frame(i, 1);
 		this.faced = this.keptId = id;
 		this.atFit = false;
 	}
-	private aim(p: SpherePoint): void {
-		const dir = new THREE.Vector3(p.x, p.y, p.z).normalize();
+	private aim(at: THREE.Vector3): void {
+		this.turnTo(at.clone().normalize());
+		this.targetPan.set(0, 0);
+	}
+	private turnTo(dir: THREE.Vector3): void {
 		// Face the camera, tipped up a little so the concept sits above the vault, not on it.
 		const facing = new THREE.Quaternion().setFromUnitVectors(dir, new THREE.Vector3(0, 0, 1));
 		this.targetQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -0.42).multiply(facing);
-		this.targetPan.set(0, 0);
 	}
-	/** One shell in from the whole-sphere fit (the outer shells fade in draw()), measured from where concept `i` is now: updateShells() adds the rest as its shell moves. */
-	private approach(i: number): void {
+	/** One shell in from the whole-sphere fit (the outer shells fade in draw()), times the user's zoom. */
+	private frame(i: number, zoom: number): void {
 		const { level } = this.points[i]!;
-		this.keptRadius = this.localPos(i, this.arcA).length();
-		this.targetDistance = this.fitDistance() * (level === this.fullLast ? 0.8 : 0.66) - this.fullRadii[level]! + this.keptRadius;
+		this.keptAim = this.targetRadii[level]!;
+		this.framed = this.fitDistance() * (level === this.fullLast ? 0.8 : 0.66);
+		this.targetDistance = Math.max(0.6, this.framed * zoom);
 	}
 	/** Back out to the whole sphere. */
 	unfocus(): void {

@@ -15,6 +15,7 @@
 	}: { graph: GraphPayload; events: TaskFeedResultWire["events"]; initial?: GourceShare; iconUrl?: string | null; vaultName?: string } = $props();
 	let selectedId = $state<string | null>(null);
 	let focusId = $state<string | null>(null);
+	let enabledTypes = $state<string[] | null>(null);
 	// An in-memory task feed: cursors are `b.<index>`, pages of 500.
 	// svelte-ignore state_referenced_locally
 	const source = taskFeedSource(async (since) => {
@@ -28,6 +29,8 @@
 		selected: () => selectedId,
 		/** Record a new event: the next live poll (every 4s) picks it up. */
 		record: (e: TaskFeedResultWire["events"][number]) => events.push(e),
+		/** The workspace's type chips (null: every type). */
+		types: (types: string[] | null) => (enabledTypes = types),
 		/** The workspace's click on the sphere (null leaves the click view). */
 		focus: (id: string | null) => {
 			focusId = id;
@@ -45,6 +48,7 @@
 		{selectedId}
 		{initial}
 		{focusId}
+		{enabledTypes}
 		onselect={(id) => ((selectedId = id), (focusId = id))}
 		onunfocus={() => (focusId = null)}
 	/>
