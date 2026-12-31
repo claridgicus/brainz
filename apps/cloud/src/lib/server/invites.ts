@@ -10,12 +10,14 @@
  * has at most one live invite per vault.
  *
  * An invite carries its inviter's authority, so it is live only while the
- * inviter is still an owner of the vault. Once they are demoted or removed it
- * can't be accepted or resent, and it is off the pending list.
+ * inviter is still an owner of the vault. Demoting or removing them deletes
+ * their pending invites (#lib/server/members), and every read and write here
+ * also requires the inviter to be an owner.
  *
  * Requests overlap, so what must hold is part of each write, never only a read
- * before it: accept re-checks that the invite is live, create that the address
- * is not a member, and revoke/resend that the invite is still pending.
+ * before it: accept re-checks that the invite is live, create that the inviter
+ * is an owner and the address not a member, and revoke/resend that the invite
+ * is still pending. Expiry is judged by when the accept request came in.
  *
  * Accepting requires a session whose email matches the invite's
  * (case-insensitively, via the shared normalizeEmail choke-point); mismatch,
@@ -88,8 +90,8 @@ export interface InviteDb {
   getMemberRole(vaultId: string, userId: string): Promise<VaultRole | null>;
   /**
    * Store the invite in place of any pending one for its (vault, email), as
-   * one atomic step. False when nothing was stored because the address is a
-   * member by now.
+   * one atomic step. False when nothing was stored because by now the address
+   * is a member, or the inviter is no owner (then the pending one is kept).
    */
   replacePendingInvite(row: InviteRow): Promise<boolean>;
   // The three reads below only see invites whose inviter is still an owner.
@@ -101,7 +103,8 @@ export interface InviteDb {
   deletePendingInvite(vaultId: string, inviteId: string): Promise<boolean>;
   /**
    * Resend: swap in a fresh token hash + expiry (single stored token), if the
-   * invite is still unaccepted; false when nothing was changed.
+   * invite is still unaccepted and its inviter an owner; false when nothing
+   * was changed.
    */
   refreshInviteToken(inviteId: string, tokenHash: string, expiresAt: Date): Promise<boolean>;
   /**
@@ -109,7 +112,9 @@ export interface InviteDb {
    * consumed, as one atomic step that does nothing unless the invite is live:
    * it still has this token, is unaccepted and unexpired, and its inviter is
    * still an owner. A user who is already a member keeps their role; the
-   * invite is still consumed. True when a membership was created.
+   * invite is still consumed. Any other pending invite for the same (vault,
+   * email) is deleted: overlapping creates used to be able to leave one.
+   * True when a membership was created.
    */
   acceptLive(args: {
     inviteId: string;
@@ -174,6 +179,9 @@ export function inviteDbFrom(db: Db): InviteDb {
       return rows.length > 0 ? (rows[0].role as VaultRole) : null;
     },
     replacePendingInvite: async (row) => {
+      const inviterIsOwner = sql`EXISTS (
+        SELECT 1 FROM vault_member o
+         WHERE o.vault_id = ${row.vaultId} AND o.user_id = ${row.invitedBy} AND o.role = 'owner')`;
       const [, inserted] = await db.batch([
         db
           .delete(schema.vaultInvite)
@@ -182,6 +190,7 @@ export function inviteDbFrom(db: Db): InviteDb {
               eq(schema.vaultInvite.vaultId, row.vaultId),
               eq(schema.vaultInvite.email, row.email),
               isNull(schema.vaultInvite.acceptedAt),
+              inviterIsOwner,
             ),
           ),
         db
@@ -189,7 +198,7 @@ export function inviteDbFrom(db: Db): InviteDb {
           .select(sql`
             SELECT ${row.id}, ${row.vaultId}, ${row.email}, ${row.role}, ${row.tokenHash}, ${row.invitedBy},
                    ${row.createdAt.getTime()}, ${row.expiresAt.getTime()}, NULL
-             WHERE NOT EXISTS (
+             WHERE ${inviterIsOwner} AND NOT EXISTS (
                SELECT 1 FROM vault_member m JOIN user u ON u.id = m.user_id
                 WHERE m.vault_id = ${row.vaultId} AND lower(u.email) = ${row.email})`)
           .returning({ id: schema.vaultInvite.id }),
@@ -240,15 +249,15 @@ export function inviteDbFrom(db: Db): InviteDb {
       const updated = await db
         .update(schema.vaultInvite)
         .set({ tokenHash, expiresAt })
-        .where(and(eq(schema.vaultInvite.id, inviteId), isNull(schema.vaultInvite.acceptedAt)))
+        .where(and(eq(schema.vaultInvite.id, inviteId), isNull(schema.vaultInvite.acceptedAt), INVITER_IS_OWNER))
         .returning({ id: schema.vaultInvite.id });
       return updated.length > 0;
     },
     acceptLive: async ({ inviteId, tokenHash, memberId, userId, at }) => {
       const live = sql`vault_invite.id = ${inviteId} AND vault_invite.token_hash = ${tokenHash}
         AND vault_invite.accepted_at IS NULL AND vault_invite.expires_at > ${at.getTime()} AND ${INVITER_IS_OWNER}`;
-      // One D1 batch = one implicit transaction: nothing interleaves, so both
-      // statements see the same invite.
+      // One D1 batch = one implicit transaction: nothing interleaves, so every
+      // statement sees the same invite.
       const [inserted] = await db.batch([
         db
           .insert(schema.vaultMember)
@@ -257,6 +266,10 @@ export function inviteDbFrom(db: Db): InviteDb {
           .onConflictDoNothing()
           .returning({ id: schema.vaultMember.id }),
         db.update(schema.vaultInvite).set({ acceptedAt: at }).where(live),
+        db.delete(schema.vaultInvite).where(sql`vault_invite.accepted_at IS NULL AND EXISTS (
+          SELECT 1 FROM vault_invite a
+           WHERE a.id = ${inviteId} AND a.token_hash = ${tokenHash} AND a.accepted_at = ${at.getTime()}
+             AND a.vault_id = vault_invite.vault_id AND a.email = vault_invite.email)`),
       ]);
       return inserted.length > 0;
     },
@@ -360,7 +373,12 @@ export async function createInvite(
     expiresAt: new Date(now.getTime() + INVITE_TTL_MS),
     acceptedAt: null,
   };
-  if (!(await deps.db.replacePendingInvite(row))) return alreadyMember;
+  if (!(await deps.db.replacePendingInvite(row))) {
+    const inviterRole = await deps.db.getMemberRole(args.vaultId, args.invitedByUserId);
+    return inviterRole === "owner"
+      ? alreadyMember
+      : { ok: false, status: 403, message: "you are no longer an owner of this vault" };
+  }
 
   const url = `${deps.origin}/invite/${token}`;
   await sendQuietly(() =>

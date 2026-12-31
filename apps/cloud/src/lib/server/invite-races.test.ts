@@ -14,6 +14,7 @@ import { fakeD1, seedOwner } from "./fake-d1.testutil.js";
 import {
   acceptInvite,
   createInvite,
+  hashInviteToken,
   inviteDbFrom,
   listInvites,
   resendInvite,
@@ -82,6 +83,12 @@ const removeBy = (callerUserId: string, targetUserId: string) =>
     targetUserId,
     callerUserId,
     callerRole: "owner",
+  });
+const setRole = (targetUserId: string, role: VaultRole) =>
+  changeMemberRole(membersDbFrom(createDb(d1 as unknown as D1Database), d1 as unknown as D1Database), {
+    vaultId: V,
+    targetUserId,
+    role,
   });
 const danasRole = () =>
   (d1.db.prepare(`SELECT role FROM vault_member WHERE vault_id = ? AND user_id = 'dana'`).get(V) as { role: string } | undefined)
@@ -196,6 +203,21 @@ describe("one live invite per address", () => {
     expect(danasRole()).toBeUndefined();
   });
 
+  it("accepting one uses up a second link left from before creates were atomic", async () => {
+    const { id, token } = await invite("editor");
+    const leftover = "a".repeat(64);
+    d1.db
+      .prepare(
+        `INSERT INTO vault_invite SELECT 'leftover', vault_id, email, 'owner', ?, invited_by, created_at, expires_at, NULL
+           FROM vault_invite WHERE id = ?`,
+      )
+      .run(await hashInviteToken(leftover), id);
+    expect(await accept(token)).toMatchObject({ ok: true, role: "editor" });
+    await removeBy("alice", "dana");
+    expect(await accept(leftover)).toMatchObject(INVALID);
+    expect(danasRole()).toBeUndefined();
+  });
+
   it("a create overtaken by an accept stores and emails nothing", async () => {
     const { token } = await invite("editor");
     const racing: InviteDb = {
@@ -217,15 +239,7 @@ describe("one live invite per address", () => {
 describe("an invite lasts only while its inviter is an owner", () => {
   it.each<[string, () => Promise<unknown>]>([
     ["removed", () => removeBy("alice", "bob")],
-    [
-      "demoted",
-      () =>
-        changeMemberRole(membersDbFrom(createDb(d1 as unknown as D1Database), d1 as unknown as D1Database), {
-          vaultId: V,
-          targetUserId: "bob",
-          role: "editor",
-        }),
-    ],
+    ["demoted", () => setRole("bob", "editor")],
   ])("inviter %s: the link is dead and off the pending list", async (_how, loseOwnership) => {
     const { id, token } = await invite("owner", "bob");
     expect(await loseOwnership()).toMatchObject({ ok: true });
@@ -236,6 +250,57 @@ describe("an invite lasts only while its inviter is an owner", () => {
     expect(await resendInvite(deps(), { vaultId: V, inviteId: id })).toMatchObject({ ok: false, status: 404 });
     // Another owner can invite the same address again.
     expect(await accept((await invite("viewer", "alice")).token)).toMatchObject({ ok: true, role: "viewer" });
+  });
+
+  it.each<[string, () => Promise<unknown>, () => unknown]>([
+    ["demoted, then promoted", () => setRole("bob", "viewer"), () => setRole("bob", "owner")],
+    ["removed, then added back", () => removeBy("alice", "bob"), () => addMember("bob", "owner")],
+  ])("inviter %s: the old link stays dead", async (_how, lose, regain) => {
+    const { token } = await invite("owner", "bob");
+    await lose();
+    await regain();
+    expect(await accept(token)).toMatchObject(INVALID);
+    expect(danasRole()).toBeUndefined();
+  });
+
+  it("a refused demotion or removal of the last owner keeps their invites", async () => {
+    await removeBy("alice", "bob");
+    const { token } = await invite("editor", "alice");
+    expect(await setRole("alice", "viewer")).toMatchObject({ ok: false, status: 409 });
+    expect(await removeBy("alice", "alice")).toMatchObject({ ok: false, status: 409 });
+    expect(await accept(token)).toMatchObject({ ok: true, role: "editor" });
+  });
+
+  it("a create by an owner demoted meanwhile leaves another owner's invite alone", async () => {
+    let alices = "";
+    const racing: InviteDb = {
+      ...db,
+      guard: {
+        ...db.guard,
+        countRecentByIp: async (ip, since) => {
+          await setRole("bob", "editor");
+          alices = (await invite("viewer", "alice")).token;
+          return db.guard.countRecentByIp(ip, since);
+        },
+      },
+    };
+    expect(await create("owner", "bob", racing)).toMatchObject({ ok: false, status: 403 });
+    expect(emailed).toHaveLength(1);
+    expect(await accept(alices)).toMatchObject({ ok: true, role: "viewer" });
+  });
+
+  it("a resend emails nothing when the inviter is demoted meanwhile", async () => {
+    const { id } = await invite("editor", "bob");
+    const racing: InviteDb = {
+      ...db,
+      getInviteById: async (vaultId, inviteId) => {
+        const read = await db.getInviteById(vaultId, inviteId);
+        await setRole("bob", "editor");
+        return read;
+      },
+    };
+    expect(await resendInvite(deps(racing), { vaultId: V, inviteId: id })).toMatchObject({ ok: false, status: 404 });
+    expect(emailed).toHaveLength(1);
   });
 
   it("another owner's removal leaves it alone", async () => {

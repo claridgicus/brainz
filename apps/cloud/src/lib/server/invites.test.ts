@@ -83,6 +83,7 @@ function fakeDb(overrides: Partial<FakeState> = {}) {
     getMemberRole: async (vaultId, userId) =>
       vaultId === VAULT.id ? (state.members.get(userId) ?? null) : null,
     replacePendingInvite: async (row) => {
+      if (!live(row)) return false;
       state.invites = state.invites.filter(
         (i) => i.vaultId !== row.vaultId || i.email !== row.email || i.acceptedAt !== null,
       );
