@@ -1401,7 +1401,8 @@ describe("multi-vault grants", () => {
     const batches: number[] = [];
     const spy = { ...d1, batch: async (st: readonly { run(): Promise<unknown> }[]) => (batches.push(st.length), d1.batch(st)) };
     await membersDbFrom({} as Db, spy as unknown as D1Database).deleteMember("v2", "u1");
-    expect(batches).toEqual([3]);
+    // membership, both grant writes and the invites they sent
+    expect(batches).toEqual([4]);
     expect(await ids(d1, tokens.access_token)).toEqual(["v1:owner"]);
     expect(d1.db.prepare(`SELECT COUNT(*) AS n FROM vault_member WHERE vault_id = 'v2' AND user_id = 'u1'`).get()).toEqual({ n: 0 });
   });
