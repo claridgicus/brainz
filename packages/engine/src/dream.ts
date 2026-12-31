@@ -220,8 +220,8 @@ export interface DreamSweepState {
     changed: string[];
     cursor: number;
     duplicates: DuplicateCandidate[];
-    /** Mark of each staged duplicate's text ({@link textMark}); absent on older sweeps. */
-    marks?: Record<string, string>;
+    /** Mark of each staged duplicate's text ({@link textMark}). */
+    marks: Record<string, string>;
     outcomes: OutcomeCandidate[];
     orphans: number;
     pendingLinks: number;
@@ -572,6 +572,7 @@ export function startSweep(args: {
       changed,
       cursor: 0,
       duplicates: [],
+      marks: {},
       outcomes,
       orphans,
       pendingLinks: pending.size,
@@ -615,11 +616,15 @@ function markOf(text: string): string {
   return `${text.length}-${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`;
 }
 
-/** Whether the task still states the outcome the model read (an older checkpoint: the one staged). */
+/** Whether the task still states the outcome the model read. */
 function outcomeStands(source: OutcomeCandidate, task: DreamConcept | undefined): boolean {
   const live = liveOutcome(task);
-  if (live === null) return false;
-  return source.sent === undefined ? live.slice(0, 1500) === source.outcome : markOf(live) === source.sent;
+  return live !== null && markOf(live) === source.sent;
+}
+
+/** Whether a staged duplicate still has the text it was staged with. */
+function textStands(state: DreamSweepState, c: DreamConcept | undefined): boolean {
+  return c !== undefined && Object.hasOwn(state.light.marks, c.id) && state.light.marks[c.id] === textMark(c);
 }
 
 /** The whole outcome a staged task states right now; null when it is gone or no longer done. */
@@ -669,17 +674,15 @@ function scanDuplicates(state: DreamSweepState, snapshot: DreamSnapshot, o: Drea
       found.set(key, { a: x, b: y, score: Math.round(score * 1000) / 1000, basis });
     }
   }
-  // Staged by an earlier batch without a mark (an older checkpoint): its text
-  // may have changed since, so it stays unmarked and deep goes by timestamps.
-  const unmarked = new Set(state.light.duplicates.flatMap((d) => [d.a, d.b]).filter((id) => !state.light.marks?.[id]));
   state.light.duplicates = [...found.values()]
     .sort((p, q) => q.score - p.score || p.a.localeCompare(q.a) || p.b.localeCompare(q.b))
     .slice(0, o.maxDuplicateCandidates);
   const marks: Record<string, string> = {};
   for (const id of state.light.duplicates.flatMap((d) => [d.a, d.b])) {
     const c = byId.get(id);
-    const mark = state.light.marks?.[id] ?? (c && !unmarked.has(id) ? textMark(c) : undefined);
-    if (mark !== undefined) marks[id] = mark;
+    // Kept from the batch that staged it first.
+    if (Object.hasOwn(state.light.marks, id)) marks[id] = state.light.marks[id];
+    else if (c) marks[id] = textMark(c);
   }
   state.light.marks = marks;
   state.light.cursor += batch.length;
@@ -740,7 +743,8 @@ export function remChunkPrompt(
   );
   return JSON.stringify(
     {
-      duplicates: dups.filter((d) => byId.has(d.a) && byId.has(d.b)).map((d) => ({ a: brief(d.a), b: brief(d.b), similarity: d.score })),
+      // A pair rewritten since it was staged is the next sweep's to judge.
+      duplicates: dups.filter((d) => textStands(state, byId.get(d.a)) && textStands(state, byId.get(d.b))).map((d) => ({ a: brief(d.a), b: brief(d.b), similarity: d.score })),
       outcomes: outs.flatMap((x) => {
         const task = byId.get(x.task);
         const outcome = liveOutcome(task);
@@ -964,7 +968,20 @@ export async function advanceSweep(
       if (!parsed) state.rem.unparseable++;
       else {
         const p = state.rem.proposals;
-        p.merges.push(...parsed.merges);
+        // A staged pair counts only from the call that quoted it. (With merges
+        // off none is quoted, and deep counts what comes back as phase-off.)
+        const quoted = new Set(
+          (JSON.parse(request.user) as { duplicates: { a: { id: string }; b: { id: string } }[] }).duplicates.map((d) =>
+            pairKey(d.a.id, d.b.id),
+          ),
+        );
+        const staged = new Set(state.light.duplicates.map((d) => pairKey(d.a, d.b)));
+        p.merges.push(
+          ...parsed.merges.filter((m) => {
+            const key = pairKey(m.keep, m.drop);
+            return !o.phases.merges || quoted.has(key) || !staged.has(key);
+          }),
+        );
         p.promotions.push(...parsed.promotions);
         p.links.push(...parsed.links);
         p.contradictions.push(...parsed.contradictions);
@@ -1062,12 +1079,7 @@ export function planDeep(
       ? { ...emptyProposals(), attach: state.rem.proposals.attach }
       : state.rem.proposals;
   /** Rewritten since the sweep staged it (a paused sweep may finish days later). */
-  const edited = (id: string) => {
-    const c = before.get(id);
-    if (!args.finishing || !c) return false;
-    const mark = state.light.marks?.[id];
-    return mark === undefined ? isAfter(c.updatedAt, state.startedAt) : mark !== textMark(c);
-  };
+  const edited = (id: string) => args.finishing === true && before.has(id) && !textStands(state, before.get(id));
   const accepted = emptyProposals();
   accepted.themes = [...p.themes];
 

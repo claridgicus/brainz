@@ -755,6 +755,18 @@ describe("VaultDO dreaming: one step at a time", () => {
     expect(vault.getConcept("session-refreshing").concept?.title).toBe("Session audit");
   });
 
+  it("a checkpoint from before text marks is staged again from the same point", async () => {
+    const ai = gatedAi();
+    const { vault, db } = await seededVault(billed({ AI: ai }).env);
+    vault.dreamOptions = CHUNKED;
+    await vault.alarm();
+    const saved = JSON.parse((checkpoint(db) as { value: string }).value);
+    delete saved.light.marks;
+    db.prepare(`UPDATE meta SET value = ? WHERE key = 'dream_checkpoint'`).run(JSON.stringify(saved));
+    const run = await vault.dreamRun();
+    expect(run.entry).toMatchObject({ status: "applied", rem: { status: "ok", calls: 4 }, deep: { merged: 1, promoted: 1 } });
+  });
+
   it("a concept deleted while a call reserves its budget isn't sent", async () => {
     const ai = gatedAi();
     const { d1, env } = billed({ AI: ai });

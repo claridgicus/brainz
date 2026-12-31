@@ -127,21 +127,25 @@ describe("planDeep finishing a sweep that waited", () => {
     expect(planDeep(done, rewritten, { now: NOW, finishing: true }).applied.map((a) => a.kind)).toContain("promote");
   });
 
-  it("a light checkpoint from before text marks falls back to timestamps for the pairs it had staged", async () => {
+  it("never merges a pair the model judged on other text, even when the staged text is back", async () => {
     const snap = seeded();
-    const options = { lightBatch: 3 };
     let state = startSweep({ id: "dream-1", trigger: "manual", now: NOW, since: null, snapshot: snap });
-    state = await advanceSweep(state, snap, { llm: fakeLlm(PROPOSALS), options });
-    expect(state.phase).toBe("light");
-    expect(state.light.duplicates).toHaveLength(1);
-    delete state.light.marks;
-    const later: DreamSnapshot = {
-      concepts: snap.concepts.map((c) =>
-        c.id === "session-refreshing" ? { ...c, body: "Something else now.\n", updatedAt: "2026-10-28T00:00:00.000Z" } : c,
-      ),
+    state = await advanceSweep(state, snap, { llm: fakeLlm(PROPOSALS) });
+    const meanwhile: DreamSnapshot = {
+      concepts: snap.concepts.map((c) => (c.id === "session-refreshing" ? { ...c, body: "Something else for a moment.\n" } : c)),
     };
-    while (state.phase !== "deep") state = await advanceSweep(state, later, { llm: fakeLlm(PROPOSALS), options });
-    expect(planDeep(state, later, { now: NOW, finishing: true }).applied.map((x) => x.kind)).not.toContain("merge");
+    expect(JSON.parse(remStepRequests(state, meanwhile)[0].user).duplicates).toEqual([]);
+    state = await advanceSweep(state, meanwhile, { llm: fakeLlm(PROPOSALS) });
+    expect(planDeep(state, snap, { now: NOW, finishing: true }).applied.map((x) => x.kind)).toEqual(["promote"]);
+  });
+
+  it("marks a staged pair whose id is an Object.prototype name", async () => {
+    const snap: DreamSnapshot = {
+      concepts: ["alpha", "beta", "constructor", "zulu"].map((id) => concept(id, { title: id === "constructor" || id === "zulu" ? "Same" : id, body: `${id} text\n` })),
+    };
+    let state = startSweep({ id: "dream-1", trigger: "manual", now: NOW, since: null, snapshot: snap });
+    while (state.phase === "light") state = await advanceSweep(state, snap, { llm: fakeLlm({}), options: { lightBatch: 1 } });
+    expect(JSON.parse(remStepRequests(state, snap)[0].user).duplicates).toHaveLength(1);
   });
 
   it("notices an outcome rewritten beyond the excerpt the model reads", async () => {

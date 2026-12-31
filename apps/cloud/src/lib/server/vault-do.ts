@@ -3232,7 +3232,12 @@ export class VaultDO {
     const raw = this.#metaGet("dream_checkpoint");
     if (!raw) return null;
     try {
-      return JSON.parse(raw) as DreamCheckpoint;
+      const checkpoint = JSON.parse(raw) as DreamCheckpoint;
+      // Saved by a release that didn't mark the staged text: what it staged
+      // can't be checked any more, so the sweep starts again from the same point.
+      if (checkpoint.light.marks) return checkpoint;
+      this.#metaDelete("dream_checkpoint");
+      return null;
     } catch {
       this.#metaDelete("dream_checkpoint");
       return null;
@@ -3360,8 +3365,9 @@ export class VaultDO {
    * abandons the sweep, and a new mode decides what the step may still do.
    */
   async #dreamStep(trigger: DreamTrigger, lease: DreamLease): Promise<DreamRunResult> {
-    const snapshot = this.#dreamSnapshot();
     const checkpoint = this.#dreamCheckpoint();
+    // Only light reads the whole vault; REM fetches what each call quotes.
+    const snapshot = !checkpoint || checkpoint.phase === "light" ? this.#dreamSnapshot() : { concepts: [] };
     let state: DreamSweepState | null = null;
     if (checkpoint) {
       const { resumeAt: _paused, ...stored } = checkpoint;
