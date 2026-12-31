@@ -28,6 +28,7 @@ import { guardDepsFromDb, guardMagicLinkRequest } from "./magic-link-guard";
 import type { Mailer } from "./mailer";
 import { fail, guarded, ok, type ToolResult } from "./mcp";
 import { MAGIC_LINK_EMAIL_LIMIT, MAGIC_LINK_IP_LIMIT } from "./rate-limit";
+import type { VaultLimits } from "./vaults";
 
 // ------------------------------------------------------ provisional identity
 
@@ -151,9 +152,10 @@ export interface ClaimDb {
     at: Date;
   }): Promise<boolean>;
   /**
-   * Atomic reconcile: reassign each provisional vault to `existingUserId`
-   * (applying any slug renames to dodge collisions on the target account),
-   * grant the existing user an `owner` vault_member row on every moved vault
+   * Atomic reconcile: reassign every vault the provisional user owns when the
+   * batch runs to `existingUserId` (applying any slug renames to dodge
+   * collisions on the target account), grant the existing user an `owner`
+   * vault_member row on every moved vault
    * (Wave M: membership is the access source of truth — the provisional
    * user's own member rows cascade away with their deletion), stamp the claim
    * approved, then DELETE the provisional user (which cascades away its
@@ -164,6 +166,8 @@ export interface ClaimDb {
    *  - "conflict": the target account changed after the renames were picked (a
    *    service key was minted over a moved vault's slug, or another vault took
    *    it). The caller picks again and retries.
+   *  - "over-limit": the account would own more than `maxVaultsPerUser`
+   *    personal vaults. The claim stays pending.
    *  - "refused": the claim is no longer pending or the user no longer
    *    provisional. Final.
    */
@@ -171,11 +175,10 @@ export interface ClaimDb {
     provisionalUserId: string;
     existingUserId: string;
     claimId: string;
-    /** ALL vaults being moved (renamed or not) — each needs a member row. */
-    vaultIds: string[];
     vaultRenames: { vaultId: string; slug: string }[];
+    maxVaultsPerUser: number;
     at: Date;
-  }): Promise<"moved" | "conflict" | "refused">;
+  }): Promise<"moved" | "conflict" | "over-limit" | "refused">;
   /** Delete a pending (unapproved) claim by token hash. */
   deletePendingClaimByHash(tokenHash: string): Promise<void>;
   // Rate-limit counters over magic_link_events (shared with the sign-in guard).
@@ -202,6 +205,11 @@ function isApprovalRefused(err: unknown): boolean {
   return errorMatches(err, /NOT NULL constraint failed:.*account_claims\.user_id/i);
 }
 
+/** Did a reconcile batch fail on its `vaultCapGuard`? */
+function isOverVaultLimit(err: unknown): boolean {
+  return errorMatches(err, /NOT NULL constraint failed:.*account_claims\.email/i);
+}
+
 /** `isProvisionalOwner` in SQL: a row iff the user is still provisional. */
 function provisionalUser(userId: string) {
   return sql`SELECT 1 FROM user u
@@ -223,6 +231,20 @@ function approvalGuard(db: Db, claimId: string, userId: string) {
              SELECT 1 FROM account_claims c
               WHERE c.id = ${claimId} AND c.user_id = ${userId} AND c.approved_at IS NULL)
         OR NOT EXISTS (${provisionalUser(userId)})`);
+}
+
+/**
+ * The vault cap, inside the reconcile batch: rolls it back (a claim with a NULL
+ * email, same trick as `approvalGuard`) when the two accounts together own more
+ * personal vaults than one may. A workspace with no vaults adds nothing, so it
+ * never fails here. Service vaults are counted apart, as in createVault.
+ */
+function vaultCapGuard(db: Db, claimId: string, fromUserId: string, toUserId: string, max: number) {
+  return db.insert(schema.accountClaim).select(sql`
+    SELECT ${claimId}, ${fromUserId}, NULL, '', 0, 0, NULL
+     WHERE EXISTS (SELECT 1 FROM vault WHERE owner_id = ${fromUserId} AND provisioned_by IS NULL)
+       AND (SELECT COUNT(*) FROM vault
+             WHERE owner_id IN (${fromUserId}, ${toUserId}) AND provisioned_by IS NULL) > ${max}`);
 }
 
 /** Times approveClaim re-picks slugs when the target account changes under it. */
@@ -336,9 +358,10 @@ export function claimDbFrom(db: Db): ClaimDb {
         throw err;
       }
     },
-    reconcile: async ({ provisionalUserId, existingUserId, claimId, vaultIds, vaultRenames, at }) => {
+    reconcile: async ({ provisionalUserId, existingUserId, claimId, vaultRenames, maxVaultsPerUser, at }) => {
       // One D1 batch = one implicit transaction. Order matters:
       //  0. refuse unless the claim is pending and its owner provisional,
+      //  0b. refuse when the move would pass the target account's vault cap,
       //  1. rename any colliding vault slugs FIRST (still owned by the
       //     provisional user, so the (owner_id, slug) unique index can't clash
       //     with the target account's existing slugs yet),
@@ -347,12 +370,13 @@ export function claimDbFrom(db: Db): ClaimDb {
       //     the renames were picked) gets a NULL slug, which fails NOT NULL
       //     and rolls the whole batch back. A mint checks for personal vaults
       //     in its own insert, so whichever commits second sees the first,
-      //  2. reassign ALL of the provisional user's vaults to the existing user,
-      //  2b. grant the existing user an `owner` membership on every moved
-      //     vault (Wave M: vault_member is the session-access source of
-      //     truth). Upsert: if they were somehow already a member (e.g. via a
+      //  2. grant the existing user an `owner` membership on every vault the
+      //     provisional user owns NOW, so one the agent created after the
+      //     renames were picked gets its row too (Wave M: vault_member is the
+      //     session-access source of truth). Upsert: if they were somehow already a member (e.g. via a
       //     prior invite), promote that row to owner instead of failing the
       //     (vault_id, user_id) unique index,
+      //  2b. reassign those same vaults to the existing user,
       //  3. stamp the claim approved (audit trail; survives the user delete
       //     because account_claims.user_id points at the provisional row —
       //     which we delete last, cascading the claim away),
@@ -363,6 +387,7 @@ export function claimDbFrom(db: Db): ClaimDb {
       //     automatically.
       const statements = [
         approvalGuard(db, claimId, provisionalUserId),
+        vaultCapGuard(db, claimId, provisionalUserId, existingUserId, maxVaultsPerUser),
         ...vaultRenames.map((r) =>
           db.update(schema.vault).set({ slug: r.slug }).where(eq(schema.vault.id, r.vaultId)),
         ),
@@ -380,24 +405,18 @@ export function claimDbFrom(db: Db): ClaimDb {
             ),
           ),
         db
+          .insert(schema.vaultMember)
+          .select(sql`
+            SELECT lower(hex(randomblob(16))), v.id, ${existingUserId}, 'owner', ${at.getTime()}
+              FROM vault v WHERE v.owner_id = ${provisionalUserId}`)
+          .onConflictDoUpdate({
+            target: [schema.vaultMember.vaultId, schema.vaultMember.userId],
+            set: { role: "owner" },
+          }),
+        db
           .update(schema.vault)
           .set({ ownerId: existingUserId })
           .where(eq(schema.vault.ownerId, provisionalUserId)),
-        ...vaultIds.map((vaultId) =>
-          db
-            .insert(schema.vaultMember)
-            .values({
-              id: crypto.randomUUID(),
-              vaultId,
-              userId: existingUserId,
-              role: "owner",
-              createdAt: at,
-            })
-            .onConflictDoUpdate({
-              target: [schema.vaultMember.vaultId, schema.vaultMember.userId],
-              set: { role: "owner" },
-            }),
-        ),
         db.update(schema.accountClaim).set({ approvedAt: at }).where(eq(schema.accountClaim.id, claimId)),
         db.delete(schema.user).where(eq(schema.user.id, provisionalUserId)),
       ];
@@ -407,6 +426,7 @@ export function claimDbFrom(db: Db): ClaimDb {
         return "moved";
       } catch (err) {
         if (isApprovalRefused(err)) return "refused";
+        if (isOverVaultLimit(err)) return "over-limit";
         if (isSlugConstraintError(err)) return "conflict";
         throw err;
       }
@@ -590,7 +610,7 @@ export async function validateClaimToken(
 
 export type ApproveClaimResult =
   | { ok: true; userId: string; email: string; reconciled: boolean }
-  | { ok: false; reason: "invalid" | "busy"; message: string };
+  | { ok: false; reason: "invalid" | "busy" | "vault-limit"; message: string };
 
 const INVALID_CLAIM: ApproveClaimResult = {
   ok: false,
@@ -652,6 +672,10 @@ export function claimSlug(slug: string, taken: Set<string>, prefixes: readonly s
  *    workspace now appears in the existing account's dashboard (which filters
  *    vault by owner_id). api_key rows are vault_id-scoped, so they follow the
  *    vault automatically. This is the fix for the identity-fork incident.
+ *    When the account would end up past `limits.maxVaultsPerUser`, nothing
+ *    moves and the link keeps working, so the human can delete a vault and
+ *    approve again. The hourly create limit doesn't apply: a move isn't a
+ *    create, and each vault passed that limit on the provisional account.
  *
  *  - NO existing user → PROMOTE the provisional user in place: bind
  *    user.email = claim.email, emailVerified = true, clear expires_at, fix the
@@ -665,6 +689,7 @@ export async function approveClaim(
   db: ClaimDb,
   token: string,
   now: Date,
+  limits: Pick<VaultLimits, "maxVaultsPerUser">,
 ): Promise<ApproveClaimResult> {
   const claim = await db.getClaimByHash(await hashClaimToken(token));
   if (!claim || claim.approvedAt !== null || claim.expiresAt.getTime() <= now.getTime()) {
@@ -707,11 +732,18 @@ export async function approveClaim(
         provisionalUserId: owner.id,
         existingUserId: existing.id,
         claimId: claim.id,
-        vaultIds: vaults.map((v) => v.id),
         vaultRenames,
+        maxVaultsPerUser: limits.maxVaultsPerUser,
         at: now,
       });
       if (outcome === "refused") return INVALID_CLAIM;
+      if (outcome === "over-limit") {
+        return {
+          ok: false,
+          reason: "vault-limit",
+          message: `vault limit reached: an account can own at most ${limits.maxVaultsPerUser} vaults, and this workspace would take yours past that. Sign in and delete vaults to make room, then approve again before this link expires`,
+        };
+      }
       if (outcome === "moved") return { ok: true, userId: existing.id, email: claim.email, reconciled: true };
     }
     // Nothing moved and the link is still unused.
