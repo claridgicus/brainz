@@ -224,6 +224,38 @@ describe("Vault.dream (local)", () => {
     expect(await snapshotFiles(dir)).toEqual(before);
   });
 
+  it("a task deleted while a REM call is pending isn't quoted by the next one", async () => {
+    const { vault } = await makeVault();
+    const second = { id: "task-lockout", outcome: "Accounts lock after 9 failures." };
+    await vault.upsertConcept({
+      id: second.id,
+      title: "Lock accounts",
+      type: "task",
+      taskStatus: "done",
+      doneAt: "2026-10-21T00:00:00.000Z",
+      body: `Lock them. See [[auth]].\n\n## Outcome\n\n${second.outcome}\n`,
+    });
+    const outcomes = { "task-rate-limit": "capped at 5 per IP", [second.id]: second.outcome };
+    const prompts: string[] = [];
+    let gone = "";
+    const slow: DreamLlm = {
+      name: "slow",
+      async complete({ user }) {
+        prompts.push(user);
+        if (prompts.length === 1) {
+          // Whichever outcome the first call didn't quote is the next one's.
+          const [id, text] = Object.entries(outcomes).find(([, t]) => !user.includes(t))!;
+          gone = text;
+          await vault.deleteConcept(id);
+        }
+        return "{}";
+      },
+    };
+    await vault.dream({ llm: slow, options: { remOutcomesPerCall: 1, remChangedPerCall: 2 } });
+    expect(prompts.length).toBeGreaterThan(1);
+    expect(prompts.join()).not.toContain(gone);
+  });
+
   it("settings flow into the engine: a phase that is off is not applied", async () => {
     const { vault } = await makeVault();
     await vault.configureDreaming({ phases: { merges: false } });

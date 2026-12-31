@@ -481,7 +481,11 @@ describe("VaultDO dreaming: one step at a time", () => {
     return ai;
   }
 
-  const settle = () => new Promise((r) => setTimeout(r, 20));
+  /** Wait (real time, up to 5 s) until `ready`, then for whatever else is due to settle. */
+  const settle = async (ready: () => boolean = () => true) => {
+    for (let i = 0; i < 1000 && !ready(); i++) await new Promise((r) => setTimeout(r, 5));
+    await new Promise((r) => setTimeout(r, 20));
+  };
   const HOUR = 3_600_000;
   const dreamRows = (db: Database.Database) =>
     db.prepare(`SELECT id, status, preimage_json FROM dream`).all() as { id: string; status: string; preimage_json: string }[];
@@ -500,7 +504,7 @@ describe("VaultDO dreaming: one step at a time", () => {
 
     ai.held = true;
     const run = vault.dreamRun();
-    await settle();
+    await settle(() => ai.prompts.length === 2);
     const nightly = vault.alarm();
     const retried = vault.dreamRun();
     await settle();
@@ -525,7 +529,7 @@ describe("VaultDO dreaming: one step at a time", () => {
     const { vault, db } = await seededVault(billed({ AI: ai }).env);
     ai.held = true;
     const runs = [vault.dreamRun(), vault.dreamRun()];
-    await settle();
+    await settle(() => ai.prompts.length > 0);
     ai.release();
     expect((await Promise.all(runs)).map((r) => r.status).sort()).toEqual(["done", "in-progress"]);
     expect(ai.prompts).toHaveLength(1);
@@ -539,7 +543,7 @@ describe("VaultDO dreaming: one step at a time", () => {
     const { vault, db } = await seededVault(billed({ AI: ai }).env);
     ai.held = true;
     const hung = vault.dreamRun();
-    await settle();
+    await settle(() => ai.prompts.length > 0);
     expect((await vault.dreamRun()).status).toBe("in-progress");
     vi.setSystemTime(new Date("2026-06-15T12:16:00.000Z"));
     ai.held = false;
@@ -568,7 +572,7 @@ describe("VaultDO dreaming: one step at a time", () => {
     const before = dump(db);
     hold = true;
     const hung = vault.dreamRun();
-    await settle();
+    await settle(() => waiting.length > 0);
     expect(waiting).toHaveLength(1);
     expect(dreamRows(db)).toHaveLength(1);
     hold = false;
@@ -586,7 +590,7 @@ describe("VaultDO dreaming: one step at a time", () => {
     const { vault } = await seededVault(billed({ AI: ai }).env);
     ai.held = true;
     const run = vault.dreamRun();
-    await settle();
+    await settle(() => ai.prompts.length > 0);
     const retry = await vault.dreamRun();
     ai.release();
     expect(retry.id).toBe((await run).id);
@@ -604,7 +608,7 @@ describe("VaultDO dreaming: one step at a time", () => {
       if (ai.prompts.length === 2) ai.held = true;
     };
     const hung = vault.dreamRun();
-    await settle();
+    await settle(() => ai.prompts.length === 2);
     expect(ai.prompts).toHaveLength(2);
     ai.held = false;
     ai.onCall = null;
@@ -767,6 +771,24 @@ describe("VaultDO dreaming: one step at a time", () => {
     expect(run.entry).toMatchObject({ status: "applied", rem: { status: "ok", calls: 4 }, deep: { merged: 1, promoted: 1 } });
   });
 
+  it.each(["over budget", "kill switch"])("a paid sweep with nothing left to ask finishes at once (%s)", async (why) => {
+    const ai = gatedAi();
+    const { d1, env } = billed({ AI: ai });
+    const { vault, db } = await seededVault(env);
+    vault.dreamOptions = CHUNKED;
+    await vault.alarm();
+    const saved = JSON.parse((checkpoint(db) as { value: string }).value);
+    for (const list of ["changed", "outcomes", "duplicates"]) saved.light[list] = saved.light[list].slice(0, 1);
+    saved.light.changed.push("gone-1", "gone-2");
+    saved.rem.chunks = 3;
+    db.prepare(`UPDATE meta SET value = ? WHERE key = 'dream_checkpoint'`).run(JSON.stringify(saved));
+    if (why === "over budget") await recordDreamSpend(d1, "u1", utcDay(new Date()), 5, 0);
+    else d1.db.prepare(`INSERT INTO control_flag (key, value, updated_at) VALUES (?, 'all', 0)`).run(KILL_SWITCH_FLAG);
+    const run = await vault.dreamRun();
+    expect(run).toMatchObject({ status: "done", entry: { status: "applied", rem: { status: "ok", calls: 1 } } });
+    expect(ai.prompts).toHaveLength(1);
+  });
+
   it("a concept deleted while a call reserves its budget isn't sent", async () => {
     const ai = gatedAi();
     const { d1, env } = billed({ AI: ai });
@@ -921,7 +943,7 @@ describe("VaultDO dreaming: one step at a time", () => {
     const two = await seededVault(env, "v2");
     ai.held = true;
     const runs = [one.vault.dreamRun(), two.vault.dreamRun()];
-    await settle();
+    await settle(() => ai.prompts.length > 0);
     ai.release();
     const [a, b] = await Promise.all(runs);
     expect(ai.prompts).toHaveLength(1);

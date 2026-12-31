@@ -163,14 +163,14 @@ export interface OutcomeCandidate {
   task: string;
   title: string;
   outcome: string;
-  /** Mark of the whole outcome the model was last sent an excerpt of. */
-  sent?: string;
 }
 
 export interface MergeProposal {
   keep: string;
   drop: string;
   confidence: number;
+  /** The call that proposed it wasn't sent this pair, so deep never applies it. */
+  unquoted?: boolean;
 }
 export interface PromoteProposal {
   task: string;
@@ -178,6 +178,8 @@ export interface PromoteProposal {
   type: string;
   body: string;
   confidence: number;
+  /** Mark of the whole outcome its call was sent an excerpt of; absent when it was sent none. */
+  sent?: string;
 }
 export interface LinkProposal {
   from: string;
@@ -616,10 +618,10 @@ function markOf(text: string): string {
   return `${text.length}-${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`;
 }
 
-/** Whether the task still states the outcome the model read. */
-function outcomeStands(source: OutcomeCandidate, task: DreamConcept | undefined): boolean {
+/** Whether the task still states the outcome the promotion was made from. */
+function outcomeStands(pr: PromoteProposal, task: DreamConcept | undefined): boolean {
   const live = liveOutcome(task);
-  return live !== null && markOf(live) === source.sent;
+  return live !== null && markOf(live) === pr.sent;
 }
 
 /** Whether a staged duplicate still has the text it was staged with. */
@@ -933,6 +935,12 @@ export async function advanceSweep(
       return state;
     }
     if (!args.llm) {
+      // Paid answers stand: a chunk with nothing left to ask is passed over.
+      if (state.rem.calls > 0 && !remRequest(state, snapshot, state.rem.cursor, o)) {
+        state.rem.cursor++;
+        endRem(state);
+        return state;
+      }
       state.rem.status = "skipped";
       state.rem.reason = skipReason;
       state.phase = "deep";
@@ -946,12 +954,6 @@ export async function advanceSweep(
         calls++;
         state.rem.cursor++;
         continue;
-      }
-      // Deep compares a promotion's outcome with the one the model is sent.
-      const first = state.rem.cursor * o.remOutcomesPerCall;
-      for (const x of state.light.outcomes.slice(first, first + o.remOutcomesPerCall)) {
-        const outcome = liveOutcome(snapshot.concepts.find((c) => c.id === x.task));
-        x.sent = outcome === null ? undefined : markOf(outcome);
       }
       let text: string;
       try {
@@ -968,21 +970,21 @@ export async function advanceSweep(
       if (!parsed) state.rem.unparseable++;
       else {
         const p = state.rem.proposals;
-        // A staged pair counts only from the call that quoted it. (With merges
-        // off none is quoted, and deep counts what comes back as phase-off.)
-        const quoted = new Set(
-          (JSON.parse(request.user) as { duplicates: { a: { id: string }; b: { id: string } }[] }).duplicates.map((d) =>
-            pairKey(d.a.id, d.b.id),
-          ),
-        );
-        const staged = new Set(state.light.duplicates.map((d) => pairKey(d.a, d.b)));
-        p.merges.push(
-          ...parsed.merges.filter((m) => {
-            const key = pairKey(m.keep, m.drop);
-            return !o.phases.merges || quoted.has(key) || !staged.has(key);
+        // A merge or promotion counts only from the call that quoted its
+        // material, and deep checks it against the text that call was sent.
+        const material = JSON.parse(request.user) as {
+          duplicates: { a: { id: string }; b: { id: string } }[];
+          outcomes: { task: string }[];
+        };
+        const pairs = new Set(material.duplicates.map((d) => pairKey(d.a.id, d.b.id)));
+        const tasks = new Set(material.outcomes.map((x) => x.task));
+        p.merges.push(...parsed.merges.map((m) => (pairs.has(pairKey(m.keep, m.drop)) ? m : { ...m, unquoted: true })));
+        p.promotions.push(
+          ...parsed.promotions.map((pr) => {
+            const outcome = tasks.has(pr.task) ? liveOutcome(snapshot.concepts.find((c) => c.id === pr.task)) : null;
+            return outcome === null ? pr : { ...pr, sent: markOf(outcome) };
           }),
         );
-        p.promotions.push(...parsed.promotions);
         p.links.push(...parsed.links);
         p.contradictions.push(...parsed.contradictions);
         for (const t of parsed.themes) if (!p.themes.includes(t) && p.themes.length < 8) p.themes.push(t);
@@ -1088,13 +1090,15 @@ export function planDeep(
   const seenMerge = new Set<string>();
   for (const m of p.merges) {
     const key = pairKey(m.keep, m.drop);
-    if (seenMerge.has(key)) continue;
-    seenMerge.add(key);
+    // An unquoted one never hides the same merge from the call that had the pair.
+    const seen = m.unquoted ? `${key}?` : key;
+    if (seenMerge.has(seen)) continue;
+    seenMerge.add(seen);
     if (!o.phases.merges) {
       reject("phase-off");
       continue;
     }
-    if (m.keep === m.drop || !staged.has(key) || edited(m.keep) || edited(m.drop)) {
+    if (m.keep === m.drop || m.unquoted || !staged.has(key) || edited(m.keep) || edited(m.drop)) {
       reject("not-staged");
       continue;
     }
@@ -1259,7 +1263,7 @@ export function planDeep(
     }
     const source = stagedOutcomes.get(pr.task);
     // Finishing: the outcome the model read must still be the task's outcome.
-    if (!source || (args.finishing && !outcomeStands(source, before.get(pr.task)))) {
+    if (!source || (args.finishing && !outcomeStands(pr, before.get(pr.task)))) {
       reject("not-staged");
       continue;
     }

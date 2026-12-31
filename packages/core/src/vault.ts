@@ -2475,7 +2475,9 @@ export class Vault {
     const llm = lightOnly ? null : (opts.llm ?? null);
     const skipReason = lightOnly ? "light-only mode" : undefined;
     while (state.phase !== "deep") {
-      state = await advanceSweep(state, snapshot, { llm, options, skipReason });
+      // REM a call at a time, each quoting the vault as it is by then.
+      const now = state.phase === "rem" && llm ? (await this.#dreamSnapshot()).snapshot : snapshot;
+      state = await advanceSweep(state, now, { llm, options: { ...options, maxLlmCallsPerStep: 1 }, skipReason });
     }
     // Deep runs after REM, or on light's staged orphan links alone (no LLM
     // needed); light-only mode only reports them. Planned on the vault as it

@@ -3441,6 +3441,11 @@ export class VaultDO {
           if (!lease.abandoned) this.#saveDreamCheckpoint(state);
           continue;
         }
+        if (requests.length === 0 && state.rem.calls > 0 && settings.mode !== "light-only") {
+          // Nothing left to ask in this chunk: no budget or provider needed.
+          state = await advanceSweep(state, live, { llm: null, options });
+          continue;
+        }
         if ((refused || !llm) && state.rem.calls > 0 && DREAM_PAUSE.test(skipReason ?? "")) {
           // Answers are already paid for: wait and go on from here, don't start over.
           resumeAt = nextUtcDay(pickedAt);
