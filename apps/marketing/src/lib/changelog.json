@@ -1,10 +1,17 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "200a33094ab2025035a90ba2259962d5eda30450",
+  "mchangelog": "1ebe694571100c304862f918c1cf3a71542013e9",
   "days": [
     {
       "date": "2026-12-31",
-      "added": [],
+      "added": [
+        {
+          "text": "Let agents ask for a decision and carry on",
+          "pr": 77,
+          "breaking": false,
+          "sha": "1ebe694571100c304862f918c1cf3a71542013e9"
+        }
+      ],
       "fixed": [
         {
           "text": "Make revoked and replaced invites stay dead",
