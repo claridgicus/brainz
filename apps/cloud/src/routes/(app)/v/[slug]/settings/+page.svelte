@@ -720,7 +720,7 @@
 				</table>
 			</div>
 			{#if isOwner}
-				<p class="muted note">When an owner leaves, is removed or is demoted, the API keys they created for this vault stop working for good.</p>
+				<p class="muted note">When an owner leaves, is removed or is demoted, the API keys they created for this vault stop working for good. Older keys may not record who created them: revoke any you don't recognise under API keys.</p>
 			{/if}
 		{/if}
 	</section>
@@ -1468,7 +1468,8 @@
 				for this vault stop working. An owner would have to invite you back.
 			{:else}
 				Remove <strong>{removeMemberTarget.name}</strong> ({removeMemberTarget.email})? They lose
-				access immediately, and API keys they created for this vault stop working.
+				access immediately, and API keys they created for this vault stop working. Older keys may not
+				record who created them: revoke any you don't recognise under API keys.
 			{/if}
 		</p>
 		{#if removeMemberError}<p class="error-text" role="alert">{removeMemberError}</p>{/if}

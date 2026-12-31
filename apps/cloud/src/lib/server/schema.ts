@@ -332,12 +332,15 @@ export const apiKey = sqliteTable(
     /** The service key that minted it, or null for a dashboard / MCP key. */
     mintedBy: text("minted_by"),
     /**
-     * The account that minted it: the signed-in owner, the service key's account,
-     * or the workspace's account for a key minted over MCP. The key works only
-     * while that account is an OWNER member of the vault (vault-access.ts). Null
-     * only on keys from before this column whose minter can't be known.
+     * The account that minted it: the signed-in owner, or the workspace's
+     * account for a key minted over MCP. The key works only while that account
+     * is an OWNER member of the vault (vault-access.ts). Null on a key a service
+     * key minted (its minter is that service key's account) and on keys from
+     * before this column whose minter can't be known. SET NULL, not cascade: a
+     * Worker from before the column (mid-deploy, or after a rollback) deletes a
+     * claimed workspace's user without handing its keys over first.
      */
-    createdBy: text("created_by").references(() => user.id, { onDelete: "cascade" }),
+    createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
   },
   (t) => [index("api_key_created_by").on(t.createdBy)],
 );

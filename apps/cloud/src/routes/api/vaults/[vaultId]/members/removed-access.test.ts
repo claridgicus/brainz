@@ -11,7 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // auth.ts (pulled in via /mcp's magic-link path) imports $app/server at load.
 vi.mock("$app/server", () => ({ getRequestEvent: () => ({}) }));
 
-import { approveClaim, claimDbFrom, hashClaimToken, mintClaimToken } from "#lib/server/claim.ts";
+import { approveClaim, claimDbFrom, hashClaimToken, mintClaimToken, placeholderEmail } from "#lib/server/claim.ts";
 import { generateApiKey, hashApiKey } from "#lib/server/api-keys.ts";
 import { createDb } from "#lib/server/db.ts";
 import { applyMigration, fakeD1, seedMember, seedOwner } from "#lib/server/fake-d1.testutil.ts";
@@ -148,14 +148,17 @@ describe("bz_ keys follow their minter", () => {
     expect(keyCount("v1")).toBe(0);
   });
 
-  it("claiming a workspace into an existing account keeps its agent's key working", async () => {
+  it("claiming a workspace into an existing account keeps its agent's keys working, even a vault made meanwhile", async () => {
     seedOwner(d1, "agent", "ws");
     seedMember(d1, "ws", "agent", "owner");
     const key = await mintKey("agent", "ws");
     const token = mintClaimToken();
     const db = claimDbFrom(createDb(d1 as unknown as D1Database));
     const now = new Date();
-    await db.insertClaim({
+    d1.db
+      .prepare(`UPDATE user SET email = ?, expires_at = ? WHERE id = 'agent'`)
+      .run(placeholderEmail("agent"), now.getTime() + 60_000);
+    await db.replacePendingClaims({
       id: "claim",
       userId: "agent",
       email: "alice@example.com",
@@ -164,8 +167,22 @@ describe("bz_ keys follow their minter", () => {
       expiresAt: new Date(now.getTime() + 60_000),
       approvedAt: null,
     });
+    // The agent creates one more vault after approval read the list, before its batch.
+    let late = "";
+    const batch = d1.batch.bind(d1);
+    d1.batch = async (statements) => {
+      d1.batch = batch;
+      d1.db.prepare(`INSERT INTO vault (id, owner_id, slug, name, created_at) VALUES ('late', 'agent', 'late', 'late', 1)`).run();
+      seedMember(d1, "late", "agent", "owner");
+      late = await mintKey("agent", "late");
+      return batch(statements);
+    };
     expect(await approveClaim(db, token, now)).toMatchObject({ ok: true, userId: "alice", reconciled: true });
-    expect(await keyStatus(key)).toBe(200);
+    for (const k of [key, late]) expect(await keyStatus(k)).toBe(200);
+    expect(d1.db.prepare(`SELECT vault_id, role FROM vault_member WHERE user_id = 'alice' AND vault_id IN ('ws', 'late') ORDER BY vault_id`).all()).toEqual([
+      { vault_id: "late", role: "owner" },
+      { vault_id: "ws", role: "owner" },
+    ]);
   });
 });
 
@@ -214,13 +231,15 @@ describe("service keys follow their account's membership", () => {
   });
 });
 
-describe("migration 0021 backfills created_by only where the minter is certain", () => {
-  it("service-minted keys and vaults nobody joined; NULL otherwise, and those keep working", async () => {
+describe("migration 0021", () => {
+  it("fills created_by only where certain, drops keys of removed service accounts, and outlives an old Worker's claim", async () => {
     d1 = fakeD1({ through: 20 });
     const now = Date.now();
-    for (const v of ["solo", "shared", "left", "svc"]) seedOwner(d1, `${v}-owner`, v);
-    for (const v of ["solo", "shared", "left", "svc"]) seedMember(d1, v, `${v}-owner`, "owner");
+    const vaults = ["solo", "shared", "left", "svc", "gone"];
+    for (const v of vaults) seedOwner(d1, `${v}-owner`, v);
+    for (const v of vaults) if (v !== "gone") seedMember(d1, v, `${v}-owner`, "owner");
     seedMember(d1, "shared", "solo-owner", "owner");
+    seedMember(d1, "gone", "solo-owner", "owner"); // its creator was removed
     // Someone joined "left" and has gone again: the accepted invite remains.
     d1.db
       .prepare(
@@ -228,29 +247,40 @@ describe("migration 0021 backfills created_by only where the minter is certain",
          VALUES ('i', 'left', 'x@example.com', 'owner', 'h', 'left-owner', ?, ?, ?)`,
       )
       .run(now, now, now);
-    d1.db
-      .prepare(
-        `INSERT INTO service_key (id, user_id, name, key_hash, key_prefix, scopes_json, created_at)
-         VALUES ('sk', 'svc-owner', 'svc', 'h', 'bzs_', '[]', ?)`,
-      )
-      .run(now);
+    const serviceKey = d1.db.prepare(
+      `INSERT INTO service_key (id, user_id, name, key_hash, key_prefix, scopes_json, created_at) VALUES (?, ?, 'svc', ?, 'bzs_', '[]', ?)`,
+    );
+    for (const v of ["svc", "gone"]) serviceKey.run(`sk-${v}`, `${v}-owner`, v, now);
     const tokens: Record<string, string> = {};
-    for (const v of ["solo", "shared", "left", "svc"]) {
-      tokens[v] = generateApiKey();
+    const addKey = async (id: string, vaultId: string) => {
+      tokens[id] = generateApiKey();
       d1.db
         .prepare(`INSERT INTO api_key (id, vault_id, name, key_hash, key_prefix, created_at, minted_by) VALUES (?, ?, 'k', ?, 'bz_', ?, ?)`)
-        .run(v, v, await hashApiKey(tokens[v]), now, v === "svc" ? "sk" : null);
-    }
+        .run(id, vaultId, await hashApiKey(tokens[id]), now, vaultId === "svc" || vaultId === "gone" ? `sk-${vaultId}` : null);
+    };
+    for (const v of vaults) await addKey(v, v);
     applyMigration(d1, 21);
+    // The old Worker mints between the migration and the deploy: no created_by.
+    await addKey("svc-late", "svc");
     expect(d1.db.prepare(`SELECT id, created_by FROM api_key ORDER BY id`).all()).toEqual([
       { id: "left", created_by: null },
       { id: "shared", created_by: null },
       { id: "solo", created_by: "solo-owner" },
-      { id: "svc", created_by: "svc-owner" },
+      { id: "svc", created_by: null },
+      { id: "svc-late", created_by: null },
     ]);
-    for (const v of Object.keys(tokens)) expect(await keyStatus(tokens[v])).toBe(200);
-    // Deleting an account takes the keys it minted, never leaving them unattributed.
+    for (const id of ["left", "shared", "solo", "svc", "svc-late"]) expect(await keyStatus(tokens[id])).toBe(200);
+    // Inviting the removed service account back revives nothing.
+    seedMember(d1, "gone", "gone-owner", "owner");
+    expect(await keyStatus(tokens.gone)).toBe(401);
+    // A key a service key minted follows its account, whoever wrote the row.
+    seedMember(d1, "svc", "left-owner", "owner");
+    expect((await remove("left-owner", "svc", "svc-owner")).status).toBe(204);
+    for (const id of ["svc", "svc-late"]) expect(await keyStatus(tokens[id])).toBe(401);
+    expect(keyCount("svc")).toBe(0);
+    // An old Worker's claim moves the vault and deletes the user: the key lives on.
+    d1.db.prepare(`UPDATE vault SET owner_id = 'left-owner' WHERE owner_id = 'solo-owner'`).run();
     d1.db.prepare(`DELETE FROM user WHERE id = 'solo-owner'`).run();
-    expect(await keyStatus(tokens.solo)).toBe(401);
+    expect(await keyStatus(tokens.solo)).toBe(200);
   });
 });

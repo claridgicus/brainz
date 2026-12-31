@@ -19,7 +19,7 @@ vi.mock("#lib/server/db.ts", () => {
   (chain as { then: unknown }).then = (resolve: (rows: unknown[]) => unknown) => resolve(vaultRows);
   return {
     createDb: () => chain,
-    schema: { vault: {}, apiKey: {}, vaultMember: { role: {}, vaultId: {}, userId: {} }, vaultInvite: {} },
+    schema: { vault: {}, apiKey: {}, serviceKey: {}, vaultMember: { role: {}, vaultId: {}, userId: {} }, vaultInvite: {} },
   };
 });
 

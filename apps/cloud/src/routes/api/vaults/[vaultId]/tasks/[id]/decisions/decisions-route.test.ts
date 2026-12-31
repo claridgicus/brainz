@@ -25,7 +25,7 @@ vi.mock("#lib/server/db.ts", () => {
       vault: {},
       apiKey: {},
       user: {},
-      vaultMember: { role: {}, vaultId: {}, userId: {} },
+      serviceKey: {}, vaultMember: { role: {}, vaultId: {}, userId: {} },
       vaultInvite: {},
     },
   };

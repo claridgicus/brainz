@@ -21,7 +21,7 @@
  * keys"); service keys mint through /api/service/** and are never `bz_`
  * keys, so they authenticate nothing here. A key on an ARCHIVED vault is
  * refused (401), like an expired workspace. So is a key whose minter
- * (`created_by`) is no longer an OWNER member of the vault: minting is
+ * (`created_by`, or the account of the service key that minted it) is no longer an OWNER member of the vault: minting is
  * owner-only, and a key never outlives its minter's ownership.
  * =========================================================================
  *
@@ -39,7 +39,7 @@
  */
 import type { RequestEvent } from "@sveltejs/kit";
 import type { VaultRole } from "@brainz/contracts";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { hashApiKey, isApiKeyFormat, parseBearer } from "./api-keys";
 import { HttpError, requirePlatform } from "./api-util";
 import { createDb, schema } from "./db";
@@ -116,8 +116,8 @@ export function isOwnerExpired(ownerExpiresAt: Date | null, now: Date): boolean 
  *
  * A key whose minter is no longer an owner member of its vault is null, like a
  * revoked one. Removal and demotion also delete such keys; this check is what
- * holds for any other way the row can go. `created_by` is null only on keys
- * from before the column whose minter can't be known: those keep working.
+ * holds for any other way the row can go. Keys from before
+ * `created_by` whose minter can't be known keep working.
  */
 export async function resolveApiKey(
   event: RequestEvent,
@@ -132,22 +132,25 @@ export async function resolveApiKey(
       key: schema.apiKey,
       vault: schema.vault,
       ownerExpiresAt: schema.user.expiresAt,
+      serviceUserId: schema.serviceKey.userId,
       minterRole: schema.vaultMember.role,
     })
     .from(schema.apiKey)
     .innerJoin(schema.vault, eq(schema.apiKey.vaultId, schema.vault.id))
     .innerJoin(schema.user, eq(schema.vault.ownerId, schema.user.id))
+    .leftJoin(schema.serviceKey, eq(schema.apiKey.mintedBy, schema.serviceKey.id))
     .leftJoin(
       schema.vaultMember,
       and(
         eq(schema.vaultMember.vaultId, schema.apiKey.vaultId),
-        eq(schema.vaultMember.userId, schema.apiKey.createdBy),
+        eq(schema.vaultMember.userId, sql`coalesce(${schema.apiKey.createdBy}, ${schema.serviceKey.userId})`),
       ),
     )
     .where(eq(schema.apiKey.keyHash, keyHash))
     .limit(1);
   if (rows.length === 0) return null;
-  if (rows[0].key.createdBy !== null && rows[0].minterRole !== "owner") return null;
+  const minterKnown = rows[0].key.createdBy !== null || rows[0].serviceUserId !== null;
+  if (minterKnown && rows[0].minterRole !== "owner") return null;
   if (isOwnerExpired(rows[0].ownerExpiresAt, new Date())) {
     throw new HttpError(401, WORKSPACE_EXPIRED_MESSAGE);
   }

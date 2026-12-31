@@ -34,7 +34,8 @@ export async function hashApiKey(key: string): Promise<string> {
 }
 
 /**
- * Delete the keys `userId` minted on a vault unless they are an owner member of
+ * Delete the keys `userId` minted on a vault, in person or through one of their
+ * service keys, unless they are an owner member of
  * it (SPEC-CLOUD.md "Keys follow their minter"). Runs in the D1 batch that
  * removes or demotes them, AFTER the membership statement: it reads the
  * outcome, so a refused change deletes nothing.
@@ -46,11 +47,12 @@ export function revokeKeysUnlessOwnerStatement<S>(
   return db
     .prepare(
       `DELETE FROM api_key
-        WHERE vault_id = ? AND created_by = ?
+        WHERE vault_id = ?
+          AND (created_by = ? OR minted_by IN (SELECT id FROM service_key WHERE user_id = ?))
           AND NOT EXISTS (SELECT 1 FROM vault_member m
-                           WHERE m.vault_id = api_key.vault_id AND m.user_id = api_key.created_by AND m.role = 'owner')`,
+                           WHERE m.vault_id = api_key.vault_id AND m.user_id = ? AND m.role = 'owner')`,
     )
-    .bind(args.vaultId, args.userId);
+    .bind(args.vaultId, args.userId, args.userId, args.userId);
 }
 
 /** Extract a bearer token from an Authorization header (null if absent/malformed). */

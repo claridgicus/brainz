@@ -43,17 +43,17 @@ export const POST = serviceRoute("keys.mint", "keys:mint", async (call, event) =
     lastUsedAt: null,
     role: body.role,
     mintedBy: call.key.id,
-    createdBy: call.userId,
+    createdBy: null, // its minter is the service key's account
   };
   const saved = await requirePlatform(event)
     .env.DB.prepare(
-      `INSERT INTO api_key (id, vault_id, name, key_hash, key_prefix, created_at, role, minted_by, created_by)
-       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+      `INSERT INTO api_key (id, vault_id, name, key_hash, key_prefix, created_at, role, minted_by)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?
         WHERE EXISTS (SELECT 1 FROM service_key WHERE id = ? AND revoked_at IS NULL)
           AND EXISTS (SELECT 1 FROM vault_member WHERE vault_id = ? AND user_id = ? AND role = 'owner')
        RETURNING id`,
     )
-    .bind(row.id, row.vaultId, row.name, row.keyHash, row.keyPrefix, row.createdAt.getTime(), row.role, row.mintedBy, row.createdBy, call.key.id, vault.id, call.userId)
+    .bind(row.id, row.vaultId, row.name, row.keyHash, row.keyPrefix, row.createdAt.getTime(), row.role, row.mintedBy, call.key.id, vault.id, call.userId)
     .first();
   if (!saved) {
     await requireServiceVault(call, vault.id); // 404 when its account no longer owns the vault

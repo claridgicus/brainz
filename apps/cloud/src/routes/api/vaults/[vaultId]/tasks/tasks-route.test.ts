@@ -34,7 +34,7 @@ vi.mock("#lib/server/db.ts", () => {
     schema: {
       vault: {},
       apiKey: {},
-      vaultMember: { role: {}, vaultId: {}, userId: {} },
+      serviceKey: {}, vaultMember: { role: {}, vaultId: {}, userId: {} },
       vaultInvite: {},
     },
   };

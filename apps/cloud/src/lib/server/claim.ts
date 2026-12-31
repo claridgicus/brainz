@@ -160,7 +160,7 @@ export interface ClaimDb {
    * user's own member rows cascade away with their deletion), stamp the claim
    * approved, then DELETE the provisional user (which cascades away its
    * now-empty rows). api_key rows are vault_id-scoped, so they follow the
-   * vault automatically — no key move needed. All in one D1 batch.
+   * vault automatically; the keys the provisional user minted change hands. All in one D1 batch.
    *
    * Anything but "moved" changed nothing:
    *  - "conflict": the target account changed after the renames were picked (a
@@ -381,7 +381,7 @@ export function claimDbFrom(db: Db): ClaimDb {
       //     because account_claims.user_id points at the provisional row —
       //     which we delete last, cascading the claim away),
       //  3b. hand the keys it minted to the existing user: a key works only
-      //     while its minter is an owner, and `created_by` cascades,
+      //     while its minter is an owner of the vault,
       //  4. DELETE the provisional user. Vaults were already moved off it, so
       //     the cascade only removes its leftover rows (sessions, its own
       //     member rows, its own pending claims). api_key rows are
