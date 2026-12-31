@@ -347,11 +347,11 @@ export interface DreamProviderChoice {
   killSwitch: KillSwitch;
   /** The owner's operator-paid spend today (absent when the owner is unknown). */
   spend?: DreamSpendSummary;
-  /** Set when the step runs on Workers AI: `reserve()` before its calls, `flush()` once after them. */
+  /** Set when the step runs on Workers AI: `reserve()` before each call, `flush()` after it. */
   meter?: DreamMeter;
 }
 
-/** Bills one REM step's Workers AI calls to the owner's daily ledger. */
+/** Bills a REM step's Workers AI calls to the owner's daily ledger. */
 export interface DreamMeter {
   /** Usage of the calls made since the last flush. */
   usd: number;
@@ -359,10 +359,11 @@ export interface DreamMeter {
   /**
    * Set the requests' worst-case cost aside on the ledger. Resolves to null,
    * or to the skip reason when it doesn't fit under the cap (don't call then).
+   * Billed to the UTC day it is made on, which a long step may enter midway.
    */
   reserve(requests: readonly DreamLlmRequest[]): Promise<string | null>;
   /**
-   * Replace the reservation by what the calls really cost. A step that dies
+   * Replace the reservation by what the calls really cost. A call that dies
    * before this leaves its reservation spent: the ledger only over-counts.
    */
   flush(): Promise<void>;
@@ -452,16 +453,19 @@ export async function chooseDreamProvider(args: {
     };
   }
   let reserved = 0;
+  let billDay = day;
   const meter: DreamMeter = {
     usd: 0,
     calls: 0,
     async reserve(requests) {
       const usd = worstCaseCostUsd(requests);
-      if (await reserveDreamSpend(db, ownerId, day, usd, cap, now)) {
+      const at = args.now ?? new Date();
+      billDay = utcDay(at);
+      if (await reserveDreamSpend(db, ownerId, billDay, usd, cap, at)) {
         reserved += usd;
         return null;
       }
-      return `budget: what is left of today's dream budget (${fmtUsd(cap)}) doesn't cover another step; REM retries tomorrow`;
+      return `budget: what is left of today's dream budget (${fmtUsd(cap)}) doesn't cover another call; REM retries tomorrow`;
     },
     async flush() {
       if (meter.calls === 0 && reserved === 0) return;
@@ -470,7 +474,9 @@ export async function chooseDreamProvider(args: {
       meter.usd = 0;
       meter.calls = 0;
       reserved = 0;
-      await recordDreamSpend(db, ownerId, day, usd - unused, calls, now);
+      // Rounded apart, as the reservation was, so settling is exact to the micro-dollar.
+      const delta = fromMicros(toMicros(usd) - toMicros(unused));
+      await recordDreamSpend(db, ownerId, billDay, delta, calls, args.now ?? new Date());
     },
   };
   const llm = workersAiDreamLlm(args.ai, undefined, (usage) => {

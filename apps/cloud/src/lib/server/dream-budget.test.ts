@@ -206,6 +206,17 @@ describe("chooseDreamProvider", () => {
     expect(await spentUsd(d1, "u1", day)).toBe(1);
   });
 
+  it("an empty answer is still billed at its reported usage", async () => {
+    const d1 = await setup();
+    const ai = { run: async () => ({ response: "", usage: { prompt_tokens: 500, completion_tokens: 1 } }) };
+    const choice = await chooseDreamProvider({ db: d1, env, ai, ownerId: "u1", now: NOW });
+    const request = { system: "s", user: "u", maxTokens: 10 };
+    await choice.meter!.reserve([request]);
+    await expect(choice.llm!.complete(request)).rejects.toThrow(/no completion/);
+    await choice.meter!.flush();
+    expect(await spentUsd(d1, "u1", utcDay(NOW))).toBeCloseTo(dreamCostUsd({ inputTokens: 500, outputTokens: 1 }), 6);
+  });
+
   it("the worst case counts every prompt byte, so text in any script is covered", () => {
     const cost = (user: string) => worstCaseCostUsd([{ system: "", user, maxTokens: 0 }]);
     expect(cost("語".repeat(100))).toBeCloseTo(cost("a".repeat(300)), 12);

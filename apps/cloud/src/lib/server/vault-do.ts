@@ -263,6 +263,8 @@ interface DreamLease {
   /** Set when dreaming is turned off or the lease lapsed: the holder stops and writes nothing. */
   abandoned: boolean;
   expiresAt: number;
+  /** The sweep the holder is advancing, for a run that finds the lease held. */
+  sweep?: { id: string; phase: DreamPhase };
 }
 
 /** Minimal Workers AI surface (avoids model-name generics from workers-types). */
@@ -3346,6 +3348,7 @@ export class VaultDO {
         return { status: "idle", id: null };
       }
     }
+    lease.sweep = { id: state.id, phase: state.phase };
     // Spend controls are checked before every step that could reach REM;
     // light-only mode never picks a provider at all.
     const settings = this.#dreamSettings();
@@ -3353,32 +3356,28 @@ export class VaultDO {
       settings.mode === "light-only"
         ? { llm: null, skipReason: "light-only mode" }
         : await this.#dreamChoice(settings);
-    const provider = choice.llm;
-    const llm: DreamLlm | null = provider && {
-      name: provider.name,
-      complete: async (request) => {
-        // Checked before every call, not once per step.
-        if (lease.abandoned) throw new Error("the sweep was abandoned");
-        if (this.#dreamSettings().mode === "light-only") throw new Error("light-only mode");
-        lease.expiresAt = Date.now() + DREAM_LEASE_MS;
-        return provider.complete(request);
-      },
-    };
+    const { llm, skipReason, meter } = choice;
     const options = this.#dreamEngineOptions(settings);
     // One light batch per step; light finishing hands straight to REM in the same step.
-    if (state.phase === "light") state = await advanceSweep(state, snapshot, { llm, skipReason: choice.skipReason, options });
-    if (state.phase === "rem") {
-      // One bounded round of REM calls per step, its worst-case cost set aside first.
-      const refused = await this.#reserveDreamStep(choice.meter, remStepRequests(state, snapshot, options));
+    if (state.phase === "light") state = await advanceSweep(state, snapshot, { llm, skipReason, options });
+    // One bounded round of REM calls per step, advanced a call at a time: each
+    // call reserves its own cost, and a settings change stops the next one.
+    const oneCall = { ...options, maxLlmCallsPerStep: 1 };
+    const maxCalls = options.maxLlmCallsPerStep ?? DREAM_DEFAULTS.maxLlmCallsPerStep;
+    const stopped = () => lease.abandoned || (llm !== null && this.#dreamSettings().mode === "light-only");
+    for (let call = 0; call < maxCalls && state.phase === "rem" && !stopped(); call++) {
+      lease.expiresAt = Date.now() + DREAM_LEASE_MS;
+      const refused = await this.#reserveDreamCall(meter, remStepRequests(state, snapshot, oneCall));
       try {
+        if (stopped()) break;
         state = await advanceSweep(
           state,
           snapshot,
-          refused ? { llm: null, skipReason: refused, options } : { llm, skipReason: choice.skipReason, options },
+          refused ? { llm: null, skipReason: refused, options: oneCall } : { llm, skipReason, options: oneCall },
         );
       } finally {
         // Settle the reservation to the real spend; the ledger never fails a sweep.
-        await choice.meter?.flush().catch((err) => console.error("dream spend not settled:", err));
+        await meter?.flush().catch((err) => console.error("dream spend not settled:", err));
       }
     }
     // No await from here to the write (or, in deep, to the plan's first op).
@@ -3392,11 +3391,11 @@ export class VaultDO {
     if (current.mode === "light-only") {
       state = { ...state, rem: { ...state.rem, status: "skipped", reason: "light-only mode" } };
     }
-    return { status: "done", id: state.id, entry: await this.#finishDream(state, current) };
+    return { status: "done", id: state.id, entry: await this.#finishDream(state, current, lease) };
   }
 
-  /** Reserve a REM step's cost; the reason to skip REM when it doesn't fit or the ledger can't be reached. */
-  async #reserveDreamStep(meter: DreamMeter | undefined, requests: DreamLlmRequest[]): Promise<string | null> {
+  /** Reserve a REM call's cost; the reason to skip REM when it doesn't fit or the ledger can't be reached. */
+  async #reserveDreamCall(meter: DreamMeter | undefined, requests: DreamLlmRequest[]): Promise<string | null> {
     if (!meter) return null;
     try {
       return await meter.reserve(requests);
@@ -3408,9 +3407,12 @@ export class VaultDO {
 
   /**
    * Apply a plan's ops, returning the preimage of each touched concept. `ctx`
-   * names the caller who approved it; a sweep's own plan has none.
+   * names the caller who approved it; a sweep's own plan has none, but runs
+   * under its lease and stops if another run took that over. The only awaits
+   * are local hashes: callers re-embed (`#reembedDreamed`) once the dream is
+   * recorded, so a hung embedding call never leaves writes without a record.
    */
-  async #applyDreamPlan(plan: DreamPlan, ctx: TransitionContext = {}): Promise<{ preimages: DreamPreimage[]; skipped: string[] }> {
+  async #applyDreamPlan(plan: DreamPlan, ctx: TransitionContext = {}, lease?: DreamLease): Promise<{ preimages: DreamPreimage[]; skipped: string[] }> {
     const preimages: DreamPreimage[] = [];
     const skipped: string[] = [];
     // Writes first (a merge's survivor and its redirected referrers), then the
@@ -3419,9 +3421,13 @@ export class VaultDO {
     // so a concept written since, linked only to the dropped one, must not be
     // orphaned. Such a delete is skipped (the merged survivor stays; logged).
     const ordered = [...plan.ops.filter((op) => op.after), ...plan.ops.filter((op) => !op.after)];
+    const assertHeld = () => {
+      if (lease && this.#dreamLease !== lease) throw new ConflictError("another run took over this dream sweep");
+    };
     for (const op of ordered) {
       let before: ConceptRow | null;
-      if (op.after) before = await this.#writeDreamConcept(op.before, op.after, ctx);
+      assertHeld();
+      if (op.after) before = await this.#writeDreamConcept(op.before, op.after, ctx, assertHeld);
       else {
         before = this.#getRow(op.id);
         const deleted = this.#atomic(() => {
@@ -3447,9 +3453,15 @@ export class VaultDO {
     return { preimages, skipped };
   }
 
+  /** Refresh the embeddings of the concepts a recorded dream wrote. */
+  async #reembedDreamed(preimages: DreamPreimage[]): Promise<void> {
+    for (const p of preimages) if (p.afterHash !== null) await this.#reembedIfStale(p.id);
+  }
+
   async #finishDream(
     state: DreamSweepState,
     settings: DreamSettings,
+    lease: DreamLease,
   ): Promise<DreamDiaryEntry> {
     const now = new Date().toISOString();
     // Deep runs after REM, or on light's staged orphan links alone (they need
@@ -3461,7 +3473,7 @@ export class VaultDO {
         : null;
     // Propose mode writes nothing: it keeps the staged material + accepted proposals.
     const proposing = settings.mode === "propose" && plan?.status === "apply";
-    const result = plan?.status === "apply" && !proposing ? await this.#applyDreamPlan(plan) : null;
+    const result = plan?.status === "apply" && !proposing ? await this.#applyDreamPlan(plan, {}, lease) : null;
     const preimages = result?.preimages ?? [];
     // A merge whose delete was skipped (it would orphan a concept written meanwhile) reports so.
     const entry = diaryEntry(state, plan && result ? markSkippedDeletes(plan, result.skipped) : plan, new Date().toISOString(), {
@@ -3494,6 +3506,8 @@ export class VaultDO {
       this.#metaDelete("dream_backlog_since");
     }
     this.#metaDelete("dream_checkpoint");
+    // The dream is on record: only now wait on the embedding service.
+    await this.#reembedDreamed(preimages);
     return entry;
   }
 
@@ -3507,7 +3521,12 @@ export class VaultDO {
    * merge is redone. Returns the row as it was right before the write (the
    * revert preimage).
    */
-  async #writeDreamConcept(before: DreamConcept | null, after: DreamConcept, ctx: TransitionContext): Promise<ConceptRow | null> {
+  async #writeDreamConcept(
+    before: DreamConcept | null,
+    after: DreamConcept,
+    ctx: TransitionContext,
+    assertHeld: () => void,
+  ): Promise<ConceptRow | null> {
     for (let attempt = 0; ; attempt++) {
       const cur = this.#getRow(after.id);
       const merged = mergeDreamConcept(before, after, cur ? this.#rowToDreamConcept(cur) : null);
@@ -3516,6 +3535,7 @@ export class VaultDO {
         cur && cur.title === merged.title && cur.body === body
           ? cur.hash
           : await sha256Hex(`${merged.title}\n\n${body}`);
+      assertHeld();
       const now = this.#getRow(after.id);
       if (JSON.stringify(now) !== JSON.stringify(cur)) {
         if (attempt < 5) continue;
@@ -3547,7 +3567,6 @@ export class VaultDO {
         created_at: merged.createdAt ?? null,
         updated_at: merged.updatedAt ?? null,
       }, ctx);
-      await this.#reembedIfStale(merged.id);
       return cur;
     }
   }
@@ -3679,8 +3698,8 @@ export class VaultDO {
   async dreamRun(): Promise<DreamRunResult> {
     const lease = this.#takeDreamLease();
     if (!lease) {
-      const flight = this.#dreamCheckpoint();
-      return { status: "in-progress", id: flight?.id ?? null, ...(flight ? { phase: flight.phase } : {}) };
+      const sweep = this.#dreamLease?.sweep;
+      return { status: "in-progress", id: sweep?.id ?? null, ...(sweep ? { phase: sweep.phase } : {}) };
     }
     let result: DreamRunResult;
     try {
@@ -3795,6 +3814,7 @@ export class VaultDO {
       JSON.stringify(preimages),
       id,
     );
+    await this.#reembedDreamed(preimages);
     const applied = plan?.status === "apply" ? plan.applied.length : 0;
     return {
       id,
@@ -3806,14 +3826,16 @@ export class VaultDO {
   }
 
   async dreamConfigure(patch: DreamSettingsPatch): Promise<DreamStatusResult> {
+    const wasEnabled = this.#dreamEnabled();
     const next = patchDreamSettings(this.#dreamSettings(), patch);
     const { enabled, cadenceHours, ...rest } = next;
     this.#metaSet("dream_enabled", enabled ? "true" : "false");
     this.#metaSet("dream_cadence_hours", String(cadenceHours));
     this.#metaSet("dream_settings", JSON.stringify(rest));
     // Turning dreaming off also abandons any sweep in flight, and the step
-    // running right now (even if dreaming is back on before it returns).
-    if (!this.#dreamEnabled()) {
+    // running right now (even if dreaming is back on before it returns). Other
+    // changes while it is off leave a manual run alone.
+    if (wasEnabled && !enabled) {
       this.#metaDelete("dream_checkpoint");
       if (this.#dreamLease) this.#dreamLease.abandoned = true;
     }
