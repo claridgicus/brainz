@@ -87,9 +87,29 @@ describe("planDeep after a skipped REM", () => {
       ...state,
       rem: { ...state.rem, status: "skipped", reason: "budget: spent", proposals: { ...state.rem.proposals, attach } },
     };
-    const plan = planDeep(partial, snap, { now: NOW });
+    const plan = planDeep(partial, snap, { now: NOW, finishing: true });
     expect(plan.applied.map((a) => a.kind)).toEqual(["attach"]);
     expect(plan.ops.filter((op) => op.after === null)).toEqual([]);
+    // Someone approving a stored proposal later still gets what was offered.
+    const loose = { maxTouchFraction: 1 };
+    expect(planDeep(partial, snap, { now: NOW, options: loose }).applied.map((a) => a.kind)).toContain("merge");
+  });
+});
+
+describe("planDeep finishing a sweep that waited", () => {
+  it("drops a merge when either concept was edited after the sweep started; an approval doesn't", async () => {
+    const snap = seeded();
+    const state = await runToDeep(snap, fakeLlm(PROPOSALS));
+    for (const id of ["session-refresh", "session-refreshing"]) {
+      const later: DreamSnapshot = {
+        concepts: snap.concepts.map((c) => (c.id === id ? { ...c, updatedAt: "2026-10-28T00:00:00.000Z" } : c)),
+      };
+      const plan = planDeep(state, later, { now: NOW, finishing: true });
+      expect(plan.applied.map((a) => a.kind)).toEqual(["promote"]);
+      expect(plan.rejected).toMatchObject({ "not-staged": 1 });
+      expect(planDeep(state, later, { now: NOW }).applied.map((a) => a.kind)).toContain("merge");
+    }
+    expect(planDeep(state, snap, { now: NOW, finishing: true }).applied.map((a) => a.kind)).toContain("merge");
   });
 });
 

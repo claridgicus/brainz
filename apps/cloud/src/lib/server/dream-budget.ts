@@ -368,6 +368,12 @@ export interface DreamMeter {
   flush(): Promise<void>;
 }
 
+/** Why REM is skipped while the kill switch is set. */
+const KILLED: Record<Exclude<KillSwitch, "off">, string> = {
+  all: "disabled: dreaming LLM calls are switched off by the operator",
+  "workers-ai": "disabled: operator-paid dreaming is switched off; only an owner-configured LLM key runs REM",
+};
+
 const fmtUsd = (n: number) => `$${n.toFixed(2)}`;
 
 /**
@@ -394,7 +400,7 @@ export async function chooseDreamProvider(args: {
       llm: null,
       provider: null,
       killSwitch,
-      skipReason: "disabled: dreaming LLM calls are switched off by the operator",
+      skipReason: KILLED.all,
     };
   }
   if (!args.db || !args.ownerId) {
@@ -438,7 +444,7 @@ export async function chooseDreamProvider(args: {
       provider: null,
       killSwitch,
       spend,
-      skipReason: "disabled: operator-paid dreaming is switched off; only an owner-configured LLM key runs REM",
+      skipReason: KILLED["workers-ai"],
     };
   }
   if (!args.ai) return { llm: null, provider: null, killSwitch, spend, skipReason: "no LLM provider available" };
@@ -448,7 +454,10 @@ export async function chooseDreamProvider(args: {
       provider: "workers-ai",
       killSwitch,
       spend,
-      skipReason: `budget: today's dream budget is spent (${fmtUsd(spent)} of ${fmtUsd(cap)}); REM retries tomorrow`,
+      skipReason:
+        cap <= 0
+          ? "budget: no daily dream budget is set"
+          : `budget: today's dream budget is spent (${fmtUsd(spent)} of ${fmtUsd(cap)}); REM retries tomorrow`,
     };
   }
   let reserved = 0;
@@ -469,6 +478,9 @@ export async function chooseDreamProvider(args: {
         return `budget: what is left of today's dream budget (${fmtUsd(cap)}) doesn't cover another call; REM retries tomorrow`;
       }
       reserved = usd;
+      // The operator may have thrown the switch since the provider was picked.
+      const kill = await readKillSwitch(db, args.env);
+      if (kill !== "off") return KILLED[kill];
       if (utcDay(clock()) === billDay) return null;
       // Midnight passed while reserving: move the reservation to the new day.
       await meter.flush();

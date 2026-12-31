@@ -2484,7 +2484,7 @@ export class Vault {
     const live = await this.#dreamSnapshot();
     const plan =
       state.rem.status === "ok" || (!lightOnly && hasAttachProposals(state))
-        ? planDeep(state, live.snapshot, { now, options })
+        ? planDeep(state, live.snapshot, { now, options, finishing: true })
         : null;
     const proposing = settings.mode === "propose" && plan?.status === "apply";
 

@@ -917,7 +917,17 @@ function union(a: string[], b: string[]): string[] {
 export function planDeep(
   state: DreamSweepState,
   snapshot: DreamSnapshot,
-  args: { now: string; options?: Partial<DreamOptions> },
+  args: {
+    now: string;
+    options?: Partial<DreamOptions>;
+    /**
+     * The sweep itself is finishing, unattended (not a person approving its
+     * proposals later): a skipped REM's proposals are dropped, and so is a
+     * merge of a concept edited since the sweep started (the next sweep
+     * stages it again).
+     */
+    finishing?: boolean;
+  },
 ): DreamPlan {
   const o = opts(args.options);
   const before = new Map(snapshot.concepts.map((c) => [c.id, c]));
@@ -937,9 +947,13 @@ export function planDeep(
   const staged = new Set(state.light.duplicates.map((d) => pairKey(d.a, d.b)));
   const stagedOutcomes = new Map(state.light.outcomes.map((x) => [x.task, x]));
   // A skipped REM may have answered some calls first: only light's orphan
-  // links (no LLM) still count.
+  // links (no LLM) still count. (A proposal someone approves was offered already.)
   const p: RemProposals =
-    state.rem.status === "skipped" ? { ...emptyProposals(), attach: state.rem.proposals.attach } : state.rem.proposals;
+    args.finishing && state.rem.status === "skipped"
+      ? { ...emptyProposals(), attach: state.rem.proposals.attach }
+      : state.rem.proposals;
+  /** Edited since the sweep staged it (a paused sweep may finish days later). */
+  const edited = (id: string) => args.finishing === true && isAfter(before.get(id)?.updatedAt, state.startedAt);
   const accepted = emptyProposals();
   accepted.themes = [...p.themes];
 
@@ -954,7 +968,7 @@ export function planDeep(
       reject("phase-off");
       continue;
     }
-    if (m.keep === m.drop || !staged.has(key)) {
+    if (m.keep === m.drop || !staged.has(key) || edited(m.keep) || edited(m.drop)) {
       reject("not-staged");
       continue;
     }

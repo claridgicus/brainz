@@ -260,10 +260,12 @@ const DREAM_BUSY_MS = 60_000;
 
 /**
  * Skip reasons that pass: a new UTC day's budget, the operator clearing the
- * kill switch. A vault with no account to bill, or a call that costs more than
- * a whole day's cap, has nothing to wait for.
+ * kill switch. No account to bill, no budget at all ("budget: no …") or a call
+ * that costs more than a whole day's cap ("budget: one call …") don't pass.
  */
-const DREAM_PAUSE = /^(budget: (?!no account|one call)|disabled: )/;
+const DREAM_PAUSE = /^(budget: (?!no |one call)|disabled: )/;
+/** Skip reasons that leave REM owed: all of the spend controls', but not a call that can never fit. */
+const DREAM_OWED = /^(budget: (?!one call)|disabled: )/;
 
 /** The start of the UTC day after `ms`: the daily dream budget is fresh, and a paused sweep looks again. */
 function nextUtcDay(ms: number): string {
@@ -3511,7 +3513,7 @@ export class VaultDO {
     const plan =
       state.rem.status === "ok" || (settings.mode !== "light-only" && hasAttachProposals(state))
         ? // Planned on the store as it is NOW (REM awaited a model): a fresh snapshot.
-          planDeep(state, this.#dreamSnapshot(), { now, options: this.#dreamEngineOptions(settings) })
+          planDeep(state, this.#dreamSnapshot(), { now, options: this.#dreamEngineOptions(settings), finishing: true })
         : null;
     // Propose mode writes nothing: it keeps the staged material + accepted proposals.
     const proposing = settings.mode === "propose" && plan?.status === "apply";
@@ -3543,7 +3545,7 @@ export class VaultDO {
     this.#metaDelete("dream_failed_at");
     // REM skipped by the spend controls stays owed: the next sweep re-stages from the same point.
     // Not once answers were paid for: re-staging would buy them again.
-    if (state.rem.status === "skipped" && state.rem.cursor === 0 && /^(budget|disabled):/.test(state.rem.reason ?? "")) {
+    if (state.rem.status === "skipped" && state.rem.cursor === 0 && DREAM_OWED.test(state.rem.reason ?? "")) {
       this.#metaSet("dream_backlog_since", state.since ?? "*");
     } else {
       this.#metaDelete("dream_backlog_since");

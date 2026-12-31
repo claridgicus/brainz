@@ -719,6 +719,66 @@ describe("VaultDO dreaming: one step at a time", () => {
     expect(new Set(ai.prompts).size).toBe(ai.prompts.length);
   });
 
+  it("a first chunk that can never fit doesn't hold back later work", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-06-15T12:00:00.000Z"));
+    const ai = gatedAi();
+    const { env } = billed({ AI: ai, DREAM_DAILY_USD_PER_ACCOUNT: "0.0055" });
+    const { vault, db } = await seededVault(env);
+    for (let i = 0; i < 12; i++) {
+      await vault.upsertConcept({ id: `a-long-${i}`, title: `Long ${i}`, type: "glossary", body: `${i} ${"語".repeat(600)}`, relations: { part_of: ["auth"] } });
+    }
+    vault.dreamOptions = { duplicateLexical: 1.1 };
+    expect((await vault.dreamRun()).entry?.rem.reason).toMatch(/^budget: one call/);
+    expect(db.prepare(`SELECT value FROM meta WHERE key = 'dream_backlog_since'`).get()).toBeUndefined();
+    vi.setSystemTime(new Date("2026-06-15T13:00:00.000Z"));
+    await vault.upsertConcept({ id: "auth", title: "Auth", type: "domain", body: "Changed later." });
+    expect((await vault.dreamRun()).entry?.rem.status).toBe("ok");
+    expect(ai.prompts).toHaveLength(1);
+  });
+
+  it("a cap lowered to 0 ends a sweep in flight instead of pausing it for good", async () => {
+    const ai = gatedAi();
+    const { env } = billed({ AI: ai });
+    const { vault, state, ready } = await seededVault(env);
+    vault.dreamOptions = CHUNKED;
+    await vault.alarm();
+    const zero = new VaultDO(state as never, { ...env, DREAM_DAILY_USD_PER_ACCOUNT: "0" });
+    await ready();
+    zero.dreamOptions = CHUNKED;
+    const run = await zero.dreamRun();
+    expect(run.entry).toMatchObject({ status: "light-only", rem: { reason: "budget: no daily dream budget is set" } });
+    expect(ai.prompts).toHaveLength(1);
+  });
+
+  it("a concept edited while the sweep was paused isn't merged away by the older proposal", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-06-15T12:00:00.000Z"));
+    const ai = gatedAi();
+    const { d1, env } = billed({ AI: ai });
+    const { vault } = await seededVault(env);
+    vault.dreamOptions = CHUNKED;
+    await vault.alarm();
+    d1.db.prepare(`INSERT INTO control_flag (key, value, updated_at) VALUES (?, 'all', 0)`).run(KILL_SWITCH_FLAG);
+    expect((await vault.dreamRun()).status).toBe("in-progress");
+    vi.setSystemTime(new Date("2026-06-16T12:00:00.000Z"));
+    await vault.upsertConcept({ id: "session-refreshing", title: "Session audit", type: "feature", body: "Who signed in, and when." });
+    d1.db.prepare(`DELETE FROM control_flag`).run();
+    const run = await vault.dreamRun();
+    expect(run.entry).toMatchObject({ rem: { status: "ok" }, deep: { merged: 0 } });
+    expect(vault.getConcept("session-refreshing").concept?.title).toBe("Session audit");
+  });
+
+  it("the kill switch thrown while a call reserves its budget stops that call and refunds it", async () => {
+    const ai = gatedAi();
+    const { d1, env } = billed({ AI: ai });
+    const flip = async () => d1.db.prepare(`INSERT INTO control_flag (key, value, updated_at) VALUES (?, 'all', 0)`).run(KILL_SWITCH_FLAG);
+    const { vault } = await seededVault({ ...env, DB: whileReserving(d1, flip) });
+    expect((await vault.dreamRun()).entry?.rem.reason).toMatch(/^disabled: /);
+    expect(ai.prompts).toEqual([]);
+    expect(d1.db.prepare(`SELECT usd_micros, calls FROM dream_spend`).get()).toEqual({ usd_micros: 0, calls: 0 });
+  });
+
   /** The control plane, running `hook` while a budget reservation is on its way back. */
   function whileReserving(d1: ReturnType<typeof fakeD1>, hook: () => Promise<unknown>) {
     let done = false;
