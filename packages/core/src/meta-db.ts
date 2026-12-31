@@ -22,7 +22,8 @@ export function openMetaDb(file: string): Database.Database {
       machine      TEXT,
       worktree     TEXT,
       terminal     TEXT,
-      heartbeat_at TEXT
+      heartbeat_at TEXT,
+      claim        TEXT
     );
     CREATE TABLE IF NOT EXISTS store_state (
       key   TEXT PRIMARY KEY,
@@ -47,6 +48,15 @@ export function openMetaDb(file: string): Database.Database {
       base_sha TEXT
     );
   `);
+  // lane_meta.claim (the claim the heartbeat was made for) came later.
+  const hasClaim = () => (db.pragma("table_info(lane_meta)") as { name: string }[]).some((c) => c.name === "claim");
+  if (!hasClaim()) {
+    try {
+      db.exec("ALTER TABLE lane_meta ADD COLUMN claim TEXT");
+    } catch (err) {
+      if (!hasClaim()) throw err; // else another process added it first
+    }
+  }
   const has = (column: string) =>
     (db.pragma("table_info(worktree_unstaged)") as { name: string }[]).some((c) => c.name === column);
   for (const [column, type] of [["index_sha", "TEXT"], ["file_wins", "INTEGER NOT NULL DEFAULT 0"]]) {
@@ -66,18 +76,21 @@ export interface LaneMeta {
   worktree?: string;
   terminal?: string;
   heartbeatAt?: string;
+  /** The `takenAt` of the claim held at that heartbeat ("" = a claim with no time); absent = the task was not taken. */
+  claim?: string;
 }
 
 export function readLaneMeta(db: Database.Database, id: string): LaneMeta | undefined {
   const row = db
-    .prepare("SELECT machine, worktree, terminal, heartbeat_at FROM lane_meta WHERE id = ?")
-    .get(id) as { machine: string | null; worktree: string | null; terminal: string | null; heartbeat_at: string | null } | undefined;
+    .prepare("SELECT machine, worktree, terminal, heartbeat_at, claim FROM lane_meta WHERE id = ?")
+    .get(id) as { machine: string | null; worktree: string | null; terminal: string | null; heartbeat_at: string | null; claim: string | null } | undefined;
   if (!row) return undefined;
   return {
     ...(row.machine ? { machine: row.machine } : {}),
     ...(row.worktree ? { worktree: row.worktree } : {}),
     ...(row.terminal ? { terminal: row.terminal } : {}),
     ...(row.heartbeat_at ? { heartbeatAt: row.heartbeat_at } : {}),
+    ...(row.claim !== null ? { claim: row.claim } : {}),
   };
 }
 
@@ -87,10 +100,10 @@ export function writeLaneMeta(db: Database.Database, id: string, meta: LaneMeta 
     return;
   }
   db.prepare(
-    `INSERT INTO lane_meta (id, machine, worktree, terminal, heartbeat_at) VALUES (?, ?, ?, ?, ?)
+    `INSERT INTO lane_meta (id, machine, worktree, terminal, heartbeat_at, claim) VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET machine = excluded.machine, worktree = excluded.worktree,
-       terminal = excluded.terminal, heartbeat_at = excluded.heartbeat_at`,
-  ).run(id, meta.machine ?? null, meta.worktree ?? null, meta.terminal ?? null, meta.heartbeatAt ?? null);
+       terminal = excluded.terminal, heartbeat_at = excluded.heartbeat_at, claim = excluded.claim`,
+  ).run(id, meta.machine ?? null, meta.worktree ?? null, meta.terminal ?? null, meta.heartbeatAt ?? null, meta.claim ?? null);
 }
 
 export function stateGet(db: Database.Database, table: string, key: string): string | null {

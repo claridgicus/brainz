@@ -6,7 +6,7 @@
  * record as read, so processes sharing the store never overwrite each other.
  */
 import type Database from "better-sqlite3";
-import { addClaim, claimRequestCutoff, type ClaimRequestRecord } from "@brainz/engine";
+import { addClaim, claimRequestCutoff, claimTime, type ClaimRequestRecord, type RequestClaim } from "@brainz/engine";
 
 /** What `requestId` claimed, or undefined when it is new or forgotten. */
 export function readClaimRequest(db: Database.Database, requestId: string, now: number): ClaimRequestRecord | undefined {
@@ -14,6 +14,12 @@ export function readClaimRequest(db: Database.Database, requestId: string, now: 
   return db
     .prepare("SELECT task, taken_at, claims, prior_mark, landed FROM task_claim_request WHERE caller = '' AND request_id = ?")
     .get(requestId) as ClaimRequestRecord | undefined;
+}
+
+/** The time a claim on `task` made at `now` records (engine claimTime). */
+export function nextClaimTime(db: Database.Database, task: string, now: number): string {
+  const row = db.prepare("SELECT max(taken_at) AS last FROM task_claim_request WHERE task = ?").get(task) as { last: string | null };
+  return claimTime(now, row.last);
 }
 
 /** The request's claim is stored. */
@@ -30,9 +36,11 @@ export function reserveClaim(
   db: Database.Database,
   requestId: string,
   seen: ClaimRequestRecord | undefined,
-  claim: { task: string; at: string; by: string; priorMark: string | undefined },
+  task: string,
+  claim: RequestClaim,
+  priorMark: string | undefined,
 ): (() => void) | null {
-  const claims = addClaim(seen, claim.at, claim.by);
+  const claims = addClaim(seen, claim);
   const swap = db.prepare(
     "UPDATE task_claim_request SET claims = ?, taken_at = ? WHERE caller = '' AND request_id = ? AND claims = ? AND landed = ?",
   );
@@ -45,7 +53,7 @@ export function reserveClaim(
       `INSERT OR IGNORE INTO task_claim_request (caller, request_id, task, taken_at, claims, prior_mark, landed)
        VALUES ('', ?, ?, ?, ?, ?, 0)`,
     )
-    .run(requestId, claim.task, claim.at, claims, claim.priorMark ?? null);
+    .run(requestId, task, claim.at, claims, priorMark ?? null);
   if (made.changes === 0) return null;
   return () =>
     void db

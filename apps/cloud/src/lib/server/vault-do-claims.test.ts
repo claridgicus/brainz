@@ -137,11 +137,16 @@ describe("a reply that was sent", () => {
     const env = { DB: fakeD1(), SUPPORT_VAULT_ID: "support" };
     const first = await handleInbound(inbound(rawEmail({ auth: PASS })), env, client, at(0));
     const broken: VaultClient = { ...client, appendTaskSection: () => Promise.reject(new Error("kept changing")) };
+    const prepare = env.DB.prepare.bind(env.DB);
+    const flaky = {
+      ...env,
+      DB: { prepare: (q: string) => (/'sent'/.test(q) && !/count/.test(q) ? { bind: () => ({ run: () => Promise.reject(new Error("D1")) }) } : prepare(q)) },
+    } as unknown as typeof env;
     const actor = { via: "session" as const, label: "james" };
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-    const sent = await supportReply(env, broken, actor, { taskId: first.taskId!, text: "Hi.", mode: "send" }, async () => true, at(4));
+    const sent = await supportReply(flaky, broken, actor, { taskId: first.taskId!, text: "Hi.", mode: "send" }, async () => true, at(4));
     expect(sent).toMatchObject({ mode: "send", delivered: true });
-    expect(logged).toHaveBeenCalledOnce();
+    expect(logged).toHaveBeenCalledTimes(3);
     logged.mockRestore();
   });
 });
@@ -240,6 +245,19 @@ describe("take_task retried with a requestId", () => {
     await expect(vault.takeTask({ takenBy: "A", requestId: "r1" })).rejects.toThrow(/no longer held/);
   });
 
+  it("tells two callers' claims in one millisecond apart", async () => {
+    const { vault } = await pile();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await vault.takeTask({ id: "t1", requestId: "r1", actor: "key:1" });
+      vault.reopenTask({ id: "t1" });
+      await vault.takeTask({ id: "t1", requestId: "r1", actor: "key:2" });
+      await expect(vault.takeTask({ requestId: "r1", actor: "key:1" })).rejects.toThrow(/no longer held/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("forgets the id after a day", async () => {
     const { vault, fake } = await pile();
     await vault.takeTask({ requestId: "r1" });
@@ -276,12 +294,13 @@ describe("clear_lane on a taken task", () => {
     expect((await vault.takeTask({ id: "t1", takenBy: "B" })).task.takenBy).toBe("B");
   });
 
-  it("tells the feed once when the lane held only a state", async () => {
+  it.each([false, true])("tells the feed once when the lane held only a state (completed first: %s)", async (completed) => {
     const { vault } = await freshVault();
     await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task" });
     await vault.takeTask({ id: "t1", takenBy: "A" });
     vault.setLane({ id: "t1", state: "running" });
     const head = vault.taskFeed({ since: "now" }).cursor;
+    if (completed) await vault.completeTask({ id: "t1", outcome: "done" });
     vault.clearLane({ id: "t1" });
     vault.clearLane({ id: "t1" });
     const lanes = vault.taskFeed({ since: head }).events.filter((e) => e.kind === "lane");

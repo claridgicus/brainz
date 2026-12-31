@@ -74,11 +74,13 @@ export {
   TASK_COMPLETE_REMINDER,
   checkClaimRetry,
   claimRequestCutoff,
+  claimTime,
+  requestClaims,
   createTaskRelations,
   isDoneTask,
   showsDone,
 } from "./tasks.js";
-export type { ClaimRequestRecord, CreateTaskLinks } from "./tasks.js";
+export type { ClaimRequestRecord, RequestClaim, CreateTaskLinks } from "./tasks.js";
 
 export {
   DEFAULT_LINK_SUGGEST_SETTINGS,

@@ -3,6 +3,7 @@
  * a replaced workflow's transitions, decisions gained by a move and more new
  * decisions than the cap (the cloud's twin is vault-do-claims.test.ts).
  */
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -78,6 +79,23 @@ describe.each([
     expect(taken(vault)).toEqual(["t2"]);
   });
 
+  it("retries at once record one take", async () => {
+    const vault = await pile();
+    await Promise.all([1, 2, 3].map(() => vault.takeTask({ takenBy: "A", requestId: "r1" })));
+    expect(vault.taskEvents().filter((e) => e.kind === "taken")).toHaveLength(1);
+  });
+
+  it("a claim released before its dead call is retried is not taken again", async () => {
+    const vault = await pile();
+    const { task } = await vault.takeTask({ takenBy: "A", requestId: "r1" });
+    const db = side(vault);
+    cleanups.push(() => void db.close());
+    db.prepare(`UPDATE task_claim_request SET landed = 0`).run();
+    await vault.upsertConcept({ id: task.id, title: task.title, body: "b", taskStatus: "open" });
+    await expect(vault.takeTask({ takenBy: "A", requestId: "r1" })).rejects.toThrow(/no longer held/);
+    expect(taken(vault)).toEqual([]);
+  });
+
   it("racing requests with different ids get different tasks", async () => {
     const vault = await pile();
     if (!git) return; // a folder vault's claims aren't atomic (SPEC.md "Known limitations")
@@ -131,6 +149,31 @@ describe("git vault lanes and moves", () => {
     // Nor does it come back with a later claim that has no time of its own.
     await vault.upsertConcept({ id: "t1", title: "T1", body: "b", taskStatus: "taken" });
     expect(vault.getConcept("t1")!.lane).toBeUndefined();
+  });
+
+  it("a kept heartbeat survives another branch where the task is open", async () => {
+    const vault = await makeVault(true);
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "b", type: "task" });
+    const git = (...a: string[]) => execFileSync("git", a, { cwd: vault.dir, stdio: "pipe" });
+    git("branch", "other");
+    await vault.takeTask({ id: "t1", takenBy: "A" });
+    const set = await vault.setLane({ id: "t1", lane: { branch: "feat" } });
+    await vault.clearLane("t1");
+    const main = execFileSync("git", ["branch", "--show-current"], { cwd: vault.dir, encoding: "utf8" }).trim();
+    vault.close();
+    git("switch", "-q", "other");
+    const config = path.join(vault.dir, "brainz.config.json");
+    const text = await readFile(config, "utf8");
+    await writeFile(config, JSON.stringify({ ...JSON.parse(text), branch: "other" }));
+    const onOther = await Vault.open(vault.dir);
+    expect(onOther.getConcept("t1")!.taskStatus ?? "open").toBe("open");
+    await onOther.upsertConcept({ id: "x", title: "X", body: "b", type: "concept", relations: { related_to: ["t1"] } });
+    onOther.close();
+    git("checkout", "-q", "-f", main);
+    await writeFile(config, text);
+    const back = await Vault.open(vault.dir);
+    cleanups.push(() => back.close());
+    expect(back.getConcept("t1")!.lane).toEqual({ updatedAt: set.lane!.updatedAt });
   });
 
   it("a feature joining an epic feeds the epic's decisions to its live tasks", async () => {
@@ -187,14 +230,17 @@ describe("folder vault", () => {
     expect(vault.getConcept("t1")!.state).toBe("open");
     await rm(vault.taskEventsPath, { recursive: true });
     await rename(`${vault.taskEventsPath}.bak`, vault.taskEventsPath);
-    // The settings can't be saved: the logged move is taken back.
+    // The settings can't be saved: the move is logged back, and nothing already in the log is touched.
     const config = path.join(vault.dir, "brainz.config.json");
     const log = await readFile(vault.taskEventsPath, "utf8");
     await rename(config, `${config}.bak`);
     await mkdir(config);
     await expect(vault.configureTaskWorkflow({ states })).rejects.toThrow();
     expect(vault.getConcept("t1")!.state).toBe("open");
-    expect(await readFile(vault.taskEventsPath, "utf8")).toBe(log);
+    const after = await readFile(vault.taskEventsPath, "utf8");
+    expect(after.startsWith(log)).toBe(true);
+    const added = after.slice(log.length).trim().split("\n").map((l) => JSON.parse(l));
+    expect(added.map((e) => `${e.from}>${e.to}`)).toEqual(["open>new", "new>open"]);
     await rm(config, { recursive: true });
     await rename(`${config}.bak`, config);
     await vault.configureTaskWorkflow({ states });

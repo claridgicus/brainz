@@ -61,8 +61,8 @@ export function showsDone(args: { includeDone?: boolean; taskStatus?: string }):
  * The take_task request side table both hosts create (SPEC.md "take_task
  * retries"): the claim each `requestId` made, per caller. Read-side
  * bookkeeping like `decision_ack`, never content. `claims` is every claim the
- * request wrote or was about to write on `task` (JSON `{at, by}` list);
- * `landed` is 0 while no claim is known to have been stored, so a call that
+ * request wrote or was about to write on `task` (JSON {@link RequestClaim}
+ * list); `landed` is 0 while no claim is known to have been stored, so a call that
  * died in between is repeated on the same task.
  */
 export const CLAIM_REQUEST_TABLE_SQL = `CREATE TABLE IF NOT EXISTS task_claim_request (
@@ -95,15 +95,37 @@ export type ClaimRequestRecord = {
   landed: number;
 };
 
+export interface RequestClaim {
+  at: string;
+  by: string;
+  /** Git vaults: the branch head the claim was planned against (null = no commit yet). */
+  base?: string | null;
+}
+
+/** The claims a request made or was about to make, oldest first (never empty). */
+export function requestClaims(record: ClaimRequestRecord): RequestClaim[] {
+  return JSON.parse(record.claims) as RequestClaim[];
+}
+
 /** The `claims` of `record` (undefined = a new request) with one more. */
-export function addClaim(record: ClaimRequestRecord | undefined, at: string, by: string): string {
-  return JSON.stringify([...(record ? (JSON.parse(record.claims) as unknown[]) : []), { at, by }]);
+export function addClaim(record: ClaimRequestRecord | undefined, claim: RequestClaim): string {
+  return JSON.stringify([...(record ? requestClaims(record) : []), claim]);
+}
+
+/**
+ * The time a claim made at `now` (ms) records: always after `last`, the latest
+ * claim a requestId is remembered for on that task, so two claims in one
+ * millisecond under one label are still told apart.
+ */
+export function claimTime(now: number, last: string | null | undefined): string {
+  return new Date(last ? Math.max(now, Date.parse(last) + 1) : now).toISOString();
 }
 
 /**
  * A take_task repeating a `requestId` that already claimed `record.task`:
  * `held` when that claim still stands (same time, same holder), `unlanded`
- * when it may never have been stored, so the call claims that same task by
+ * when it was never stored (`landed`: the record says so, or the host's
+ * history shows the task taken since), so the call claims that same task by
  * the usual rules. Throws when the claim has ended (completed, released or
  * passed to someone else) or the retry names another task. It never falls
  * through to claiming a second task.
@@ -112,13 +134,13 @@ export function checkClaimRetry(
   record: ClaimRequestRecord,
   id: string | undefined,
   current: { type: string; taskStatus?: string | null; takenAt?: string | null; takenBy?: string | null } | null,
+  landed: boolean = record.landed === 1,
 ): "held" | "unlanded" {
   if (id !== undefined && id !== record.task) {
     throw new Error(`this requestId already claimed "${record.task}"; use a new one to take "${id}"`);
   }
   const at = current?.type === "task" && current.taskStatus === "taken" && current.takenAt ? Date.parse(current.takenAt) : Number.NaN;
-  const claims = JSON.parse(record.claims) as { at: string; by: string }[];
-  if (claims.some((c) => Date.parse(c.at) === at && c.by === current?.takenBy)) return "held";
-  if (!record.landed) return "unlanded";
+  if (requestClaims(record).some((c) => Date.parse(c.at) === at && c.by === current?.takenBy)) return "held";
+  if (!landed) return "unlanded";
   throw new Error(`this requestId already claimed "${record.task}", and that claim is no longer held; use a new one to take another task`);
 }

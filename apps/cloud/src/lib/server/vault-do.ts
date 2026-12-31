@@ -73,6 +73,7 @@ import {
   SCOPE_SUGGESTION_TYPES,
   addClaim,
   claimRequestCutoff,
+  claimTime,
   type ClaimRequestRecord,
   CLAIM_REQUEST_TABLE_SQL,
   capDecisions,
@@ -2077,8 +2078,11 @@ export class VaultDO {
       row = claimable[0];
     }
 
-    const takenAt = new Date(now).toISOString();
     const target = row;
+    const lastClaim = this.#sql
+      .exec<{ last: string | null }>(`SELECT max(taken_at) AS last FROM task_claim_request WHERE task = ?`, target.id)
+      .toArray()[0]?.last;
+    const takenAt = claimTime(now, lastClaim);
     // "New since" for this take is measured from the previous claim or
     // acknowledgement (a reclaimed stale claim, a re-take); a first take has
     // none. A request renewing its own claim keeps the mark it began with.
@@ -2108,7 +2112,7 @@ export class VaultDO {
           requestId,
           target.id,
           takenAt,
-          addClaim(record, takenAt, takenBy),
+          addClaim(record, { at: takenAt, by: takenBy }),
           priorMark ?? null,
         );
       }
@@ -4687,9 +4691,10 @@ export class VaultDO {
     return {
       task: this.#atomic(() => {
         const task = this.#writeLaneNow(row, kept ?? null, laneStateTags(meta.tags, null));
-        // The lane was a heartbeat already (`set_lane` with only a state), so
-        // nothing changed; a feed that last showed a lane still learns it is gone.
-        if (kept && this.#lastLaneShown(row.id)) {
+        // The lane was only a heartbeat (`set_lane` with only a state), or went
+        // with its claim, so nothing changed here; a feed that last showed a
+        // lane still learns it is gone.
+        if (this.#lastLaneShown(row.id)) {
           this.#insertTaskEvent({ at: new Date().toISOString(), task: row.id, kind: "lane", lane: null });
         }
         return task;

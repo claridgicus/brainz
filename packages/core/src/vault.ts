@@ -5,6 +5,7 @@ import {
   SCOPE_SUGGESTION_TYPES,
   capDecisions,
   checkClaimRetry,
+  requestClaims,
   clearedLane,
   inheritedByMoveEvents,
   laneAsRead,
@@ -207,7 +208,7 @@ import { acquireLock } from "./git/fs-refs.js";
 import { type IndexEntry, parseIndex } from "./git/index-file.js";
 import { GitRepo, type StageChange, damagedGitError, ignoredPaths, inspectGitDir, stagedSha } from "./git/repo.js";
 import { openMetaDb, readLaneMeta, stateGet, stateSet, writeLaneMeta, type LaneMeta } from "./meta-db.js";
-import { markClaimLanded, readClaimRequest, reserveClaim } from "./claim-requests.js";
+import { markClaimLanded, nextClaimTime, readClaimRequest, reserveClaim } from "./claim-requests.js";
 import { dropStaleClaim } from "./claim.js";
 import { serializeDreamConcept, type LocalDreamOp, type LocalDreamRecord } from "./dream.js";
 import { createEmbedder, type Embedder, type EmbeddingConfig } from "./embeddings.js";
@@ -276,6 +277,11 @@ interface CommitPlan<R> {
 /** A plan that writes nothing (a refusal or a no-op): its result as is. */
 interface NoCommit<R> {
   result: R;
+}
+
+/** A plan made against a head that has moved since: plan again. */
+interface Replan {
+  replan: true;
 }
 
 /** The full state of one node the event derivation diffs (SPEC.md "Task event feed"). */
@@ -906,7 +912,7 @@ export class Vault {
   #rowLane(row: ConceptRow): TaskLane | undefined {
     const committed = this.#committedLane(row);
     if (!this.#git) return committed;
-    const meta = readLaneMeta(this.#git.meta, row.id);
+    const meta = this.#laneMeta(row.id, row.taken_at, committed);
     if (!meta) return committed;
     return normalizeLane({
       ...(committed ?? {}),
@@ -915,6 +921,23 @@ export class Vault {
       ...(meta.terminal ? { terminal: meta.terminal } : {}),
       ...(meta.heartbeatAt ? { updatedAt: meta.heartbeatAt } : {}),
     });
+  }
+
+  /**
+   * A task's meta.db lane fields. A bare heartbeat (engine clearedLane) counts
+   * only for the claim it was made for: it is ignored, not deleted, once the
+   * task has another, because meta.db is shared by every branch.
+   */
+  #laneMeta(id: string, takenAt: string | null | undefined, committed: TaskLane | undefined): LaneMeta | undefined {
+    const meta = readLaneMeta(this.#git!.meta, id);
+    const bare = !committed && !meta?.machine && !meta?.worktree && !meta?.terminal;
+    return bare && meta?.claim !== undefined && meta.claim !== (takenAt ?? "") ? undefined : meta;
+  }
+
+  /** The claim a heartbeat written now belongs to (LaneMeta.claim). */
+  #claimOf(id: string): { claim?: string } {
+    const meta = this.#getMeta(id);
+    return meta?.taskStatus === "taken" ? { claim: meta.takenAt ?? "" } : {};
   }
 
   #accessMap(): Map<string, { at: string; by: string }> {
@@ -1942,23 +1965,22 @@ export class Vault {
       const to = effectiveTaskState(task, next);
       return from === to ? [] : [{ at, task: t.id, kind: "transition", from, to, note: "workflow changed" }];
     });
-    // History first, taken back if the settings can't be saved: saved the other
-    // way round, a failed append would lose the moves (a retry starts from the new states).
+    // History first: saved the other way round, a failed append would lose the
+    // moves (a retry starts from the new states). If the settings then can't be
+    // saved, the moves are logged back; the shared log is only ever appended to.
+    const append = (events: object[]): void => {
+      if (events.length === 0) return;
+      fs.mkdirSync(path.dirname(this.taskEventsPath), { recursive: true });
+      fs.appendFileSync(this.taskEventsPath, events.map((e) => `${JSON.stringify(e)}\n`).join(""));
+    };
     const before = this.#config.taskWorkflow;
-    const size = fs.existsSync(this.taskEventsPath) ? fs.statSync(this.taskEventsPath).size : null;
+    append(moved);
     try {
-      if (moved.length > 0) {
-        fs.mkdirSync(path.dirname(this.taskEventsPath), { recursive: true });
-        fs.appendFileSync(this.taskEventsPath, moved.map((e) => `${JSON.stringify(e)}\n`).join(""));
-      }
       await save();
     } catch (err) {
       if (before === undefined) delete this.#config.taskWorkflow;
       else this.#config.taskWorkflow = before;
-      if (moved.length > 0 && fs.existsSync(this.taskEventsPath)) {
-        if (size === null) fs.rmSync(this.taskEventsPath, { force: true });
-        else if (fs.statSync(this.taskEventsPath).size > size) fs.truncateSync(this.taskEventsPath, size);
-      }
+      append(moved.map((e) => ({ ...e, from: e.to, to: e.from, note: "workflow change not saved" })));
       throw err;
     }
     return this.taskWorkflow();
@@ -3016,10 +3038,7 @@ export class Vault {
       const head = g.repo.refs.readSync(g.branch);
       const indexed = this.#gitStateGet("indexed_commit");
       if (head !== null) this.#loadCommittedConfig(head);
-      if (head === indexed) {
-        if (round > 0) this.#dropEndedHeartbeats();
-        return head;
-      }
+      if (head === indexed) return head;
       const chain: { sha: string; commit: Commit }[] = [];
       let found = indexed === null;
       if (head !== null) {
@@ -3072,21 +3091,6 @@ export class Vault {
       }
     }
     throw new Error("the vault index kept moving while it was being brought up to date; retry");
-  }
-
-  /**
-   * Forget the bare heartbeats (engine clearedLane) of claims that have ended,
-   * so a later `taken` never starts with an old one. Against the head only: a
-   * replay passes through states the task left long ago.
-   */
-  #dropEndedHeartbeats(): void {
-    const bare = this.#git!.meta
-      .prepare("SELECT id FROM lane_meta WHERE machine IS NULL AND worktree IS NULL AND terminal IS NULL")
-      .all() as { id: string }[];
-    for (const { id } of bare) {
-      const row = this.#db.prepare("SELECT * FROM concepts WHERE id = ?").get(id) as ConceptRow | undefined;
-      if (row && row.task_status !== "taken" && !this.#committedLane(row)) writeLaneMeta(this.#git!.meta, id, null);
-    }
   }
 
   /** Apply one commit's node changes to the index and record the events they make. */
@@ -3353,7 +3357,7 @@ export class Vault {
    * against the new head, so no write is lost and no check goes stale. A
    * crash mid-write leaves only unreachable objects.
    */
-  async #commit<R>(plan: (ctx: PlanCtx) => Promise<CommitPlan<R> | NoCommit<R>>): Promise<R> {
+  async #commit<R>(plan: (ctx: PlanCtx) => Promise<CommitPlan<R> | NoCommit<R> | Replan>): Promise<R> {
     const g = this.#git!;
     this.#assertWritable();
     const objects = g.repo.objects;
@@ -3367,6 +3371,7 @@ export class Vault {
         readText: (rel) => this.#readTextAt(tree, rel),
       };
       const p = await plan(ctx);
+      if ("replan" in p) continue;
       if ("result" in p) return p.result;
       const changes: PathChange[] = p.writes.map((w) => ({
         path: w.path,
@@ -4170,8 +4175,46 @@ export class Vault {
    * nothing (SPEC.md "take_task retries").
    */
   async takeTask(args: { id?: string; takenBy?: string; requestId?: string } = {}): Promise<{ task: Concept; priorMark: string | undefined }> {
-    const takenBy = args.takenBy?.trim() || "an agent";
     const requestId = args.requestId?.trim() || undefined;
+    if (!requestId) return this.#claimTask(args, undefined);
+    // Calls with one id made here run one after the other: the later ones find the first one's claim.
+    const earlier = this.#claimsRunning.get(requestId);
+    const run = (earlier ?? Promise.resolve()).catch(() => undefined).then(() => this.#claimTask(args, requestId));
+    this.#claimsRunning.set(requestId, run);
+    try {
+      return await run;
+    } finally {
+      if (this.#claimsRunning.get(requestId) === run) this.#claimsRunning.delete(requestId);
+    }
+  }
+
+  /** The take_task calls in progress here, by requestId (the last one of each). */
+  #claimsRunning = new Map<string, Promise<unknown>>();
+
+  /**
+   * Whether a request's claim was stored though its record doesn't say so (the
+   * call died first): the history shows the task taken since the claim was
+   * reserved. Someone else's take counts too, which only makes the retry
+   * refuse rather than reclaim a task that was released.
+   */
+  #claimLanded(record: ClaimRequestRecord): boolean {
+    if (record.landed) return true;
+    const { at, base } = requestClaims(record)[0];
+    if (!this.#git) {
+      return this.taskEvents().some((e) => e.task === record.task && e.kind === "taken" && Date.parse(e.at) >= Date.parse(at));
+    }
+    return !!this.#db
+      .prepare(
+        `SELECT 1 FROM git_event WHERE task = ? AND kind = 'taken' AND pos > COALESCE((SELECT pos FROM git_commit WHERE sha = ?), 0) LIMIT 1`,
+      )
+      .get(record.task, base ?? null);
+  }
+
+  async #claimTask(
+    args: { id?: string; takenBy?: string },
+    requestId: string | undefined,
+  ): Promise<{ task: Concept; priorMark: string | undefined }> {
+    const takenBy = args.takenBy?.trim() || "an agent";
     if (!this.#git) return this.#legacyTake(args.id, takenBy, requestId);
     let undoReservation: (() => void) | null = null;
     return this.#commit<{ task: Concept; priorMark: string | undefined }>(async (ctx) => {
@@ -4180,8 +4223,8 @@ export class Vault {
       undoReservation = null;
       for (;;) {
         const now = Date.now();
-        const heartbeatOf = (task: string): TaskLane | undefined => {
-          const at = readLaneMeta(this.#git!.meta, task)?.heartbeatAt;
+        const heartbeatOf = (task: string, takenAt: string | undefined, lane: unknown): TaskLane | undefined => {
+          const at = this.#laneMeta(task, takenAt, normalizeLane(lane))?.heartbeatAt;
           return at ? { updatedAt: at } : undefined;
         };
         const record = requestId ? readClaimRequest(this.#side, requestId, now) : undefined;
@@ -4189,10 +4232,17 @@ export class Vault {
         if (record) {
           const held = await ctx.readNode(record.task);
           const meta = held ? parseNote(held.raw, { fallbackId: record.task }).meta : null;
-          const claim = checkClaimRetry(record, args.id, meta);
+          let claim: "held" | "unlanded";
+          try {
+            claim = checkClaimRetry(record, args.id, meta, this.#claimLanded(record));
+          } catch (err) {
+            // The record may be newer than this plan's tree: judge it against the head it belongs to.
+            if (this.#git!.repo.refs.readSync(this.#git!.branch) !== ctx.head) return { replan: true };
+            throw err;
+          }
           if (claim === "held") {
             markClaimLanded(this.#side, requestId!);
-            if (isClaimFresh(meta!.takenAt, heartbeatOf(record.task), now)) {
+            if (isClaimFresh(meta!.takenAt, heartbeatOf(record.task, meta!.takenAt, held!.doc.frontmatter.lane), now)) {
               return { result: { task: this.#savedConcept(record.task), priorMark: record.prior_mark ?? undefined } };
             }
             record.landed = 1; // gone stale: renewed below
@@ -4214,7 +4264,7 @@ export class Vault {
         const note = parseNote(cur.raw, { fallbackId: target });
         if (note.meta.type !== "task") throw new Error(`concept "${target}" is not a task`);
         const status = note.meta.taskStatus ?? "open";
-        const stale = status === "taken" && !isClaimFresh(note.meta.takenAt, heartbeatOf(target), now);
+        const stale = status === "taken" && !isClaimFresh(note.meta.takenAt, heartbeatOf(target, note.meta.takenAt, cur.doc.frontmatter.lane), now);
         if (status !== "open" && !stale) {
           throw new Error(`task "${target}" is already ${status}` + (note.meta.takenBy ? ` (by ${note.meta.takenBy})` : ""));
         }
@@ -4224,14 +4274,14 @@ export class Vault {
               { taskStatus: status, ...(note.meta.takenAt ? { takenAt: note.meta.takenAt } : {}) },
               this.decisionAck(target)?.at,
             );
-        const at = new Date(now).toISOString();
+        const at = nextClaimTime(this.#side, target, now);
         // Through the upsert field rules, so a workflow `state` follows the bucket (SPEC.md "Task workflows").
         const data: Record<string, unknown> = { ...cur.doc.frontmatter };
         this.#applyUpsertFields(data, { title: note.meta.title, body: cur.doc.body, taskStatus: "taken", takenBy, takenAt: at }, target, note.meta.title);
         data.updatedAt = at;
         const id = target;
         if (requestId) {
-          undoReservation = reserveClaim(this.#side, requestId, record, { task: id, at, by: takenBy, priorMark });
+          undoReservation = reserveClaim(this.#side, requestId, record, id, { at, by: takenBy, base: ctx.head }, priorMark);
           if (!undoReservation) continue;
         }
         return {
@@ -4261,7 +4311,7 @@ export class Vault {
       if (record) {
         const held = this.getConcept(record.task);
         // Folder vaults have no lease: a claim there stands until it is released.
-        if (checkClaimRetry(record, id, held) === "held") {
+        if (checkClaimRetry(record, id, held, this.#claimLanded(record)) === "held") {
           markClaimLanded(this.#side, requestId!);
           return { task: held!, priorMark: record.prior_mark ?? undefined };
         }
@@ -4285,8 +4335,8 @@ export class Vault {
         target = open[0];
       }
       const priorMark = record ? (record.prior_mark ?? undefined) : decisionsMark(target, this.decisionAck(target.id)?.at);
-      const at = new Date(now).toISOString();
-      if (requestId && !reserveClaim(this.#side, requestId, record, { task: target.id, at, by: takenBy, priorMark })) continue;
+      const at = nextClaimTime(this.#side, target.id, now);
+      if (requestId && !reserveClaim(this.#side, requestId, record, target.id, { at, by: takenBy }, priorMark)) continue;
       const task = await this.upsertConcept({
         id: target.id,
         title: target.title,
@@ -4373,7 +4423,8 @@ export class Vault {
     // Host-private fields and the heartbeat: merged into the row as stored now.
     g.meta.transaction(() => {
       const cur = readLaneMeta(g.meta, args.id) ?? {};
-      const merged: LaneMeta = { ...cur, heartbeatAt: now };
+      const { claim: _old, ...kept } = cur;
+      const merged: LaneMeta = { ...kept, heartbeatAt: now, ...this.#claimOf(args.id) };
       for (const k of ["machine", "worktree", "terminal"] as const) {
         const v = args.lane?.[k];
         if (v === null) delete merged[k];
@@ -4410,8 +4461,9 @@ export class Vault {
       };
     });
     g.meta.transaction(() => {
-      const beat = clearedLane(this.#getMeta(id)?.taskStatus, { updatedAt: readLaneMeta(g.meta, id)?.heartbeatAt });
-      writeLaneMeta(g.meta, id, beat ? { heartbeatAt: beat.updatedAt } : null);
+      const meta = this.#getMeta(id);
+      const beat = clearedLane(meta?.taskStatus, meta?.lane);
+      writeLaneMeta(g.meta, id, beat ? { heartbeatAt: beat.updatedAt, ...this.#claimOf(id) } : null);
     })();
     return this.#savedConcept(id);
   }
