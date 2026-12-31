@@ -1,10 +1,17 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "2dd469077d567e2922a1d464a85119fb6f8a8eaf",
+  "mchangelog": "ba620a86a47f678f2d2d8c012dbc2d566bc73c12",
   "days": [
     {
       "date": "2027-01-01",
-      "added": [],
+      "added": [
+        {
+          "text": "Give the Gource sphere one shell per hierarchy level",
+          "pr": 87,
+          "breaking": false,
+          "sha": "ba620a86a47f678f2d2d8c012dbc2d566bc73c12"
+        }
+      ],
       "fixed": [
         {
           "text": "Keep links below an answer and stop loading history",
