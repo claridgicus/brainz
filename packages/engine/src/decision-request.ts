@@ -17,6 +17,7 @@
  *
  * Pure and Workers-safe: no clock reads, no fs, no node-only APIs.
  */
+import { escapeFences, escapeOpenFences, extractWikiLinks } from "./note.js";
 import type { LinkSuggestion } from "./orphans.js";
 import { slugify } from "./slugify.js";
 import type { TaskFeedEvent } from "./task-feed.js";
@@ -346,8 +347,11 @@ function questionKey(r: { key?: string; question: string }): string {
   return r.key !== undefined ? `k:${r.key.trim()}` : `q:${r.question.replace(/\s+/g, " ").trim().toLowerCase()}`;
 }
 
+/** What tells one ask from another. */
+export type DecisionAskIdentity = Pick<DecisionRequest, "askedBy" | "key" | "question">;
+
 /** Whether `stored` is the request an ask with `planned` repeats. */
-export function isSameAsk(stored: DecisionRequest, planned: DecisionRequest): boolean {
+export function isSameAsk(stored: DecisionAskIdentity, planned: DecisionAskIdentity): boolean {
   return stored.askedBy === planned.askedBy && questionKey(stored) === questionKey(planned);
 }
 
@@ -465,19 +469,32 @@ export interface DecisionAnswerPlan {
   request: DecisionRequest;
 }
 
-function answerSection(request: DecisionRequest, answer: DecisionAnswer): string {
+/** `contain` makes the answerer's markdown safe to stand above the rest of the note. */
+function answerSection(request: DecisionRequest, answer: DecisionAnswer, contain: (text: string) => string): string {
   const option = request.options.find((o) => o.id === answer.option);
-  const said = option ? `**${oneLine(option.label, 500)}** (\`${option.id}\`)` : (answer.text ?? "");
-  const lines = [said, ...(answer.note ? [answer.note] : []), `Answered by ${oneLine(answer.by, 200)}, ${answer.at.slice(0, 10)}.`];
+  const said = option ? `**${oneLine(option.label, 500)}** (\`${option.id}\`)` : contain(answer.text ?? "");
+  const lines = [said, ...(answer.note ? [contain(answer.note)] : []), `Answered by ${oneLine(answer.by, 200)}, ${answer.at.slice(0, 10)}.`];
   return `## Answer\n\n${lines.join("\n\n")}`;
 }
 
 /** The body with the answer where the pending section stood (the rest untouched), or at the end when an edit removed that. */
-function answeredBody(body: string, section: string): string {
+function withSection(body: string, section: string): string {
   const pending = [...body.matchAll(/## Answer(\r?\n)\r?\n_Pending\._/g)].at(-1);
   if (!pending) return body.trim() ? `${body.trimEnd()}\n\n${section}\n` : `${section}\n`;
   const text = section.replace(/\n/g, pending[1]!);
   return body.slice(0, pending.index) + text + body.slice(pending.index + pending[0].length);
+}
+
+/**
+ * The body with the answer in it. A code fence the answer leaves open is
+ * escaped, so it can't swallow what follows. Should a link of the note still be
+ * lost (the section itself stands inside a code block), every fence in the answer is.
+ */
+function answeredBody(body: string, request: DecisionRequest, answer: DecisionAnswer): string {
+  const next = withSection(body, answerSection(request, answer, escapeOpenFences));
+  const links = new Set(extractWikiLinks(next));
+  if (extractWikiLinks(body).every((id) => links.has(id))) return next;
+  return withSection(body, answerSection(request, answer, escapeFences));
 }
 
 /**
@@ -524,7 +541,7 @@ export function planDecisionAnswer(
   return {
     // Briefings list a decision by its title alone, so the title says what was decided.
     title: `${current.title} → ${oneLine(option?.label ?? free!, 80)}`,
-    body: answeredBody(current.body, answerSection(request, answer)),
+    body: answeredBody(current.body, request, answer),
     request: { ...request, answer },
   };
 }
@@ -565,28 +582,14 @@ function isIsoTime(v: string): boolean {
   return new Date(day).toISOString().startsWith(day);
 }
 
-/** Pending requests oldest first, then answered ones newest first. */
-export function selectDecisionRequests(
-  all: readonly DecisionRequestView[],
-  filter: ListDecisionsInput = {},
-): ListDecisionsResult {
-  const since = filter.since === undefined ? undefined : Date.parse(filter.since);
-  if (since !== undefined && !isIsoTime(filter.since!)) {
+/** The filter with its `since` in the stored form (UTC, so times compare as text) and its limit in range. Throws `invalid`. */
+export function normalizeDecisionFilter(filter: ListDecisionsInput): ListDecisionsInput & { limit: number } {
+  if (filter.since !== undefined && !isIsoTime(filter.since)) {
     throw new DecisionRequestError("invalid", "`since` must be an ISO date or date-time");
   }
-  const when = (d: DecisionRequestView): string => d.answer?.at ?? d.askedAt;
-  const matching = all.filter(
-    (d) =>
-      (filter.state === undefined || d.state === filter.state) &&
-      (filter.askedBy === undefined || d.askedBy === filter.askedBy) &&
-      (filter.lane === undefined || d.lane === filter.lane) &&
-      (since === undefined || Date.parse(when(d)) > since),
-  );
-  matching.sort((a, b) => {
-    if (a.state !== b.state) return a.state === "pending" ? -1 : 1;
-    const order = Date.parse(when(a)) - Date.parse(when(b)) || a.id.localeCompare(b.id);
-    return a.state === "pending" ? order : -order;
-  });
-  const limit = Math.min(DECISION_LIST_MAX_LIMIT, Math.max(1, Math.floor(filter.limit ?? DECISION_LIST_DEFAULT_LIMIT)));
-  return { total: matching.length, decisions: matching.slice(0, limit) };
+  return {
+    ...filter,
+    ...(filter.since !== undefined ? { since: new Date(filter.since).toISOString() } : {}),
+    limit: Math.min(DECISION_LIST_MAX_LIMIT, Math.max(1, Math.floor(filter.limit ?? DECISION_LIST_DEFAULT_LIMIT))),
+  };
 }

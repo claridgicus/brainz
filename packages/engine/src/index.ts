@@ -455,7 +455,7 @@ export {
   planDecisionAnswer,
   planDecisionAsk,
   requireDecisionRequest,
-  selectDecisionRequests,
+  normalizeDecisionFilter,
   withoutRequest,
 } from "./decision-request.js";
 export type {

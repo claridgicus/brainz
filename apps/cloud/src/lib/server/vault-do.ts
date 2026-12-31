@@ -72,20 +72,19 @@ import {
   SCOPE_SUGGESTION_TYPES,
   capDecisions,
   decisionScopeLinks,
-  DECISION_REQUEST_FIELD,
   DecisionRequestError,
   requestFields,
   checkAskTargets,
   decisionAnsweredEvents,
+  PENDING_DECISION_TYPE,
   decisionFlowType,
   decisionRequestOf,
-  decisionRequestView,
   guardRequestFields,
   isSameAsk,
   planDecisionAnswer,
   planDecisionAsk,
   requireDecisionRequest,
-  selectDecisionRequests,
+  normalizeDecisionFilter,
   withoutRequest,
   type AnswerDecisionInput,
   type AskDecisionInput,
@@ -231,6 +230,13 @@ import {
   tokenize,
   VAULT_ID_HEADER,
 } from "./do-helpers";
+import {
+  IS_PENDING_REQUEST,
+  MAY_BE_SAME_QUESTION,
+  REQUESTS,
+  REQUEST_ORDER,
+  squashedQuestion,
+} from "./decision-request-sql";
 import {
   chooseDreamProvider,
   type D1Like,
@@ -2144,7 +2150,7 @@ export class VaultDO {
 
   // ----------------------------------------------------------- decision flow
 
-  /** Every concept's decision-flow fields, in one query (SPEC.md "Decision flow"). */
+  /** Every concept's decision-flow fields, in one query (SPEC.md "Decision flow"). Runs on every board poll, so typed fields stay in SQLite. */
   #flowMetas(): Map<string, DecisionFlowConcept> {
     const map = new Map<string, DecisionFlowConcept>();
     const rows = this.#sql
@@ -2157,17 +2163,17 @@ export class VaultDO {
         taken_at: string | null;
         created_at: string | null;
         updated_at: string | null;
-        fields_json: string | null;
+        pending_request: number;
       }>(
         `SELECT id, title, type, status, task_status, taken_at, created_at, updated_at,
-                CASE WHEN type = 'decision' THEN fields_json END AS fields_json FROM concept`,
+                ${IS_PENDING_REQUEST} AS pending_request FROM concept`,
       )
       .toArray();
     for (const r of rows) {
       map.set(r.id, {
         id: r.id,
         title: r.title,
-        type: decisionFlowType(r.type, r.fields_json),
+        type: r.pending_request ? PENDING_DECISION_TYPE : r.type,
         status: r.status,
         ...(r.type === "task" ? { taskStatus: r.task_status ?? "open" } : {}),
         ...(r.taken_at ? { takenAt: r.taken_at } : {}),
@@ -2260,23 +2266,48 @@ export class VaultDO {
 
   // ------------------------------------------------------ decision requests
 
-  /** Every decision request in the vault (SPEC.md "Decision requests"). */
-  #decisionRequests(): DecisionRequestView[] {
-    return this.#sql
-      .exec<{ id: string; title: string; type: string; fields_json: string }>(
-        `SELECT id, title, type, fields_json FROM concept WHERE type = 'decision' AND instr(fields_json, ?) > 0 ORDER BY id`,
-        `"${DECISION_REQUEST_FIELD}"`,
-      )
+  /** list_decisions. Filtered, counted and cut in SQLite: only the returned requests' fields are read. */
+  listDecisions(filter: ListDecisionsInput = {}): ListDecisionsResult {
+    const { state, since, askedBy, lane, limit } = normalizeDecisionFilter(filter);
+    const conds: string[] = [];
+    const binds: string[] = [];
+    if (state !== undefined) conds.push(state === "answered" ? "answered" : "NOT answered");
+    for (const [cond, value] of [["at > ?", since], ["asked_by = ?", askedBy], ["lane = ?", lane]] as const) {
+      if (value === undefined) continue;
+      conds.push(cond);
+      binds.push(value);
+    }
+    const matching = `${REQUESTS} ${conds.length > 0 ? `WHERE ${conds.join(" AND ")}` : ""}`;
+    const total = this.#sql.exec<{ n: number }>(`SELECT count(*) AS n FROM ${matching}`, ...binds).one().n;
+    const decisions = this.#sql
+      .exec<{ id: string }>(`SELECT id FROM ${matching} ORDER BY ${REQUEST_ORDER} LIMIT ?`, ...binds, limit)
       .toArray()
-      .flatMap((r) => {
-        const request = decisionRequestOf(r.type, r.fields_json);
-        return request ? [decisionRequestView(r, request)] : [];
-      });
+      .map(({ id }) => this.#requestById(id));
+    return { total, decisions };
   }
 
-  /** list_decisions. */
-  listDecisions(filter: ListDecisionsInput = {}): ListDecisionsResult {
-    return selectDecisionRequests(this.#decisionRequests(), filter);
+  /** The request this asker already filed for the same question, if any. */
+  #repeatedAsk(ask: DecisionRequest): DecisionRequestView | undefined {
+    const same = this.#sql
+      .exec<{ id: string; ask_key: string | null; question: string }>(
+        `SELECT id, ask_key, question FROM ${REQUESTS}
+         WHERE asked_by = ? AND ${ask.key !== undefined ? "ask_key = ?" : `ask_key IS NULL AND ${MAY_BE_SAME_QUESTION}`} ORDER BY id`,
+        ask.askedBy,
+        ask.key ?? squashedQuestion(ask.question),
+      )
+      .toArray()
+      .find((r) => isSameAsk({ askedBy: ask.askedBy, question: r.question, ...(r.ask_key !== null ? { key: r.ask_key } : {}) }, ask));
+    return same && this.#requestById(same.id);
+  }
+
+  #requestById(id: string): DecisionRequestView {
+    const row = this.#sql
+      .exec<{ id: string; title: string; type: string; fields_json: string | null }>(
+        `SELECT id, title, type, fields_json FROM concept WHERE id = ?`,
+        id,
+      )
+      .toArray()[0];
+    return requireDecisionRequest(id, row ? { ...row, fields: row.fields_json } : null);
   }
 
   /** get_decision; anything but a decision request ⇒ 404. */
@@ -2299,8 +2330,7 @@ export class VaultDO {
   ): Promise<{ decision: DecisionRequestView; existing: boolean; autoLinked?: { id: string; relation: string } }> {
     const askedBy = args.askedBy?.trim() || "an agent";
     const plan = planDecisionAsk(args, askedBy, new Date().toISOString(), crypto.randomUUID().replaceAll("-", "").slice(0, 16));
-    const repeated = (): DecisionRequestView | undefined => this.#decisionRequests().find((d) => isSameAsk(d, plan.request));
-    const early = repeated();
+    const early = this.#repeatedAsk(plan.request);
     if (early) return { decision: early, existing: true };
     checkAskTargets(plan, (id) => this.#getRow(id)?.type);
 
@@ -2321,7 +2351,7 @@ export class VaultDO {
     }
     const hash = await sha256Hex(`${title}\n\n${body}`);
     const outcome = this.#atomic((): { decision: DecisionRequestView; existing: boolean } => {
-      const found = repeated();
+      const found = this.#repeatedAsk(plan.request);
       if (found) return { decision: found, existing: true };
       checkAskTargets(plan, (id) => this.#getRow(id)?.type);
       if (unlinked()) throw refusal([]); // its link target went meanwhile
