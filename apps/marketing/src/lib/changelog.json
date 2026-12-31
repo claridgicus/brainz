@@ -1,7 +1,21 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "1e2532c809d5fdaf2bfa438e35203070005b65e5",
+  "mchangelog": "b28afc26131963b4abb11f51e0caf054de802c67",
   "days": [
+    {
+      "date": "2026-12-31",
+      "added": [],
+      "fixed": [
+        {
+          "text": "Refuse workspace claims once the account is permanent",
+          "pr": 78,
+          "breaking": false,
+          "sha": "b28afc26131963b4abb11f51e0caf054de802c67"
+        }
+      ],
+      "improved": [],
+      "changed": []
+    },
     {
       "date": "2026-12-23",
       "added": [
