@@ -49,22 +49,27 @@ WHEN NEW.`archived_at` IS NOT NULL
 BEGIN
   SELECT RAISE(ABORT, 'the vault account does not own this vault');
 END;--> statement-breakpoint
--- A key written with no minter: refused once anyone else joined the vault (it
--- could be from an owner removed a moment ago), else it is the creator's.
+-- No key is minted on an archived vault: it would work once the archive ends.
+CREATE TRIGGER `api_key_vault_active` BEFORE INSERT ON `api_key`
+WHEN EXISTS (SELECT 1 FROM `vault` v WHERE v.`id` = NEW.`vault_id` AND v.`archived_at` IS NOT NULL)
+BEGIN
+  SELECT RAISE(ABORT, 'this vault is archived');
+END;--> statement-breakpoint
+-- A key written with no minter is the creator's only when it was made together
+-- with its vault (signup and create_vault give both rows one timestamp). Any
+-- other is refused: it could be from an owner removed a moment ago, and nothing
+-- in the database proves that nobody else ever joined.
 CREATE TRIGGER `api_key_minter_known` BEFORE INSERT ON `api_key`
 WHEN NEW.`created_by` IS NULL AND NEW.`minted_by` IS NULL
- AND (EXISTS (SELECT 1 FROM `vault_invite` i WHERE i.`vault_id` = NEW.`vault_id` AND i.`accepted_at` IS NOT NULL)
-   OR EXISTS (SELECT 1 FROM `vault_member` m JOIN `vault` v ON v.`id` = m.`vault_id`
-               WHERE m.`vault_id` = NEW.`vault_id` AND m.`user_id` <> v.`owner_id`))
+ AND NOT EXISTS (SELECT 1 FROM `vault` v JOIN `vault_member` m ON m.`vault_id` = v.`id` AND m.`user_id` = v.`owner_id` AND m.`role` = 'owner'
+                  WHERE v.`id` = NEW.`vault_id` AND v.`created_at` = NEW.`created_at`)
 BEGIN
-  SELECT RAISE(ABORT, 'a key on a shared vault must name its minter');
+  SELECT RAISE(ABORT, 'a key must name its minter');
 END;--> statement-breakpoint
 CREATE TRIGGER `api_key_minter_filled` AFTER INSERT ON `api_key`
 WHEN NEW.`created_by` IS NULL AND NEW.`minted_by` IS NULL
 BEGIN
-  UPDATE `api_key` SET `created_by` = (SELECT m.`user_id` FROM `vault_member` m JOIN `vault` v ON v.`id` = m.`vault_id`
-                                        WHERE m.`vault_id` = NEW.`vault_id` AND m.`user_id` = v.`owner_id` AND m.`role` = 'owner')
-   WHERE `id` = NEW.`id`;
+  UPDATE `api_key` SET `created_by` = (SELECT v.`owner_id` FROM `vault` v WHERE v.`id` = NEW.`vault_id`) WHERE `id` = NEW.`id`;
 END;--> statement-breakpoint
 -- Only an owner can mint, so in a vault nobody ever joined the minter of a key
 -- no service key minted is its creator. Where someone did join it is unknown: left NULL.

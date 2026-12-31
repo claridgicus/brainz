@@ -37,7 +37,7 @@ beforeEach(() => {
     .prepare(`UPDATE user SET email = ?, expires_at = ? WHERE id = 'agent'`)
     .run(placeholderEmail("agent"), NOW.getTime() + 7 * 24 * HOUR);
   d1.db
-    .prepare(`INSERT INTO api_key (id, vault_id, name, key_hash, key_prefix, created_at) VALUES ('k', 'notes', 'agent-signup', 'h', 'bz_a', 1)`)
+    .prepare(`INSERT INTO api_key (id, vault_id, name, key_hash, key_prefix, created_at, created_by) VALUES ('k', 'notes', 'agent-signup', 'h', 'bz_a', 1, 'agent')`)
     .run();
 });
 

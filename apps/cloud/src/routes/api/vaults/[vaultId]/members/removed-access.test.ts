@@ -404,14 +404,15 @@ describe("migration 0021", () => {
 
 /** Raw SQL as the Worker from before migration 0021 writes it, mid-deploy or after a rollback. */
 describe("writes from an older Worker follow the same rules", () => {
-  const insert = (id: string, vaultId: string, hash: string) =>
+  const insert = (id: string, vaultId: string, hash: string, createdAt: number) =>
     d1.db
-      .prepare(`INSERT INTO api_key (id, vault_id, name, key_hash, key_prefix, created_at) VALUES (?, ?, 'k', ?, 'bz_', 1)`)
-      .run(id, vaultId, hash);
+      .prepare(`INSERT INTO api_key (id, vault_id, name, key_hash, key_prefix, created_at) VALUES (?, ?, 'k', ?, 'bz_', ?)`)
+      .run(id, vaultId, hash, createdAt);
+  const madeAt = (vaultId: string) => (d1.db.prepare(`SELECT created_at FROM vault WHERE id = ?`).get(vaultId) as { created_at: number }).created_at;
 
-  it("a dashboard key with no minter is the creator's while nobody joined, and goes when they do", async () => {
+  it("a key made with its vault (signup, create_vault) is the creator's, and goes when they do", async () => {
     const token = generateApiKey();
-    insert("k", "bobs", await hashApiKey(token));
+    insert("k", "bobs", await hashApiKey(token), madeAt("bobs"));
     expect(d1.db.prepare(`SELECT created_by FROM api_key`).all()).toEqual([{ created_by: "bob" }]);
     expect(await keyStatus(token)).toBe(200);
     seedMember(d1, "bobs", "alice", "owner");
@@ -419,20 +420,53 @@ describe("writes from an older Worker follow the same rules", () => {
     expect(await keyStatus(token)).toBe(401);
   });
 
-  it("a dashboard key with no minter is refused on a vault others joined, also once they left", () => {
-    expect(() => insert("two", "v1", "h1")).toThrow("must name its minter");
-    // The creator was removed with their mint in flight: bob is the only owner, not its minter.
+  it("any other key with no minter is refused, on a vault nobody joined too", () => {
+    for (const v of ["bobs", "v1"]) expect(() => insert(v, v, v, madeAt(v) + 1)).toThrow("must name its minter");
+    // The creator was removed with their mint in flight: not even a matching time makes it bob's.
     d1.db.prepare(`DELETE FROM vault_member WHERE vault_id = 'v1' AND user_id = 'alice'`).run();
-    expect(() => insert("creator-left", "v1", "h2")).toThrow("must name its minter");
-    // A co-owner was: only the accepted invite tells.
+    expect(() => insert("left", "v1", "h", madeAt("v1"))).toThrow("must name its minter");
+    expect(keyCount("v1") + keyCount("bobs")).toBe(0);
+  });
+
+  it("a co-owner whose invite was cancelled as they accepted it, removed while minting, gets no key", async () => {
+    // As a Worker from before #84 did it: the cancellation read the invite as
+    // pending, the accept committed, then the cancellation deleted the row.
     d1.db
       .prepare(
-        `INSERT INTO vault_invite (id, vault_id, email, role, token_hash, invited_by, created_at, expires_at, accepted_at)
-         VALUES ('i', 'bobs', 'a@example.com', 'owner', 'h', 'bob', 1, 1, 1)`,
+        `INSERT INTO vault_invite (id, vault_id, email, role, token_hash, invited_by, created_at, expires_at)
+         VALUES ('i', 'bobs', 'alice@example.com', 'owner', 'h', 'bob', 1, 2)`,
       )
       .run();
-    expect(() => insert("co-owner-left", "bobs", "h3")).toThrow("must name its minter");
-    expect(d1.db.prepare(`SELECT count(*) AS n FROM api_key`).get()).toEqual({ n: 0 });
+    seedMember(d1, "bobs", "alice", "owner");
+    d1.db.prepare(`UPDATE vault_invite SET accepted_at = 2 WHERE id = 'i'`).run();
+    d1.db.prepare(`DELETE FROM vault_invite WHERE id = 'i'`).run();
+    expect(d1.db.prepare(`SELECT count(*) AS n FROM vault_invite`).get()).toEqual({ n: 0 }); // no trace of alice joining
+    expect((await remove("bob", "bobs", "alice")).status).toBe(204);
+    expect(() => insert("k", "bobs", "h", Date.now() + 1)).toThrow("must name its minter");
+    expect(keyCount("bobs")).toBe(0);
+  });
+
+  it("no key lands on an archived vault; making, archiving and unarchiving one still work", () => {
+    const at = madeAt("bobs");
+    const archive = (value: number | null) => d1.db.prepare(`UPDATE vault SET archived_at = ? WHERE id = 'bobs'`).run(value).changes;
+    d1.db
+      .prepare(
+        `INSERT INTO service_key (id, user_id, name, key_hash, key_prefix, scopes_json, created_at, vault_prefix)
+         VALUES ('sk', 'bob', 'svc', 'h', 'bzs_', '[]', 1, 'bobs')`,
+      )
+      .run();
+    const mint = (id: string, createdBy: string | null, mintedBy: string | null) =>
+      d1.db
+        .prepare(`INSERT INTO api_key (id, vault_id, name, key_hash, key_prefix, created_at, created_by, minted_by) VALUES (?, 'bobs', 'k', ?, 'bz_', ?, ?, ?)`)
+        .run(id, id, at, createdBy, mintedBy);
+    expect(archive(1)).toBe(1);
+    for (const [by, sk] of [["bob", null], [null, "sk"], [null, null]] as const) {
+      expect(() => mint("no", by, sk)).toThrow("archived");
+    }
+    expect(archive(null)).toBe(1);
+    mint("dashboard", "bob", null);
+    mint("service", null, "sk");
+    expect(keyCount("bobs")).toBe(2);
   });
 
   it("a removed account's service key can neither mint nor archive", () => {
