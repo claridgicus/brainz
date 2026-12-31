@@ -247,6 +247,17 @@ describe("an invite lasts only while its inviter is an owner", () => {
     expect(danasRole()).toBeUndefined();
   });
 
+  it("the accept's own write checks the inviter, even with the invite still there", async () => {
+    const { id, token } = await invite("owner", "bob");
+    // Straight in the database: changeMemberRole would delete the invite too.
+    beforeNextBatch(async () => {
+      d1.db.prepare(`UPDATE vault_member SET role = 'editor' WHERE vault_id = ? AND user_id = 'bob'`).run(V);
+    });
+    expect(await accept(token)).toMatchObject(INVALID);
+    expect(danasRole()).toBeUndefined();
+    expect(d1.db.prepare(`SELECT accepted_at FROM vault_invite WHERE id = ?`).get(id)).toEqual({ accepted_at: null });
+  });
+
   it("a refused demotion or removal of the last owner keeps their invites", async () => {
     await removeBy("alice", "bob");
     const { token } = await invite("editor", "alice");
