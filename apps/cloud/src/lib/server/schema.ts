@@ -312,24 +312,35 @@ export const publicReadEvent = sqliteTable(
  * Per-vault API keys. Token format `bz_<32 rand>`; only the SHA-256 hash is
  * stored — the plaintext is shown exactly once at creation.
  */
-export const apiKey = sqliteTable("api_key", {
-  id: text("id").primaryKey(),
-  vaultId: text("vault_id")
-    .notNull()
-    .references(() => vault.id, { onDelete: "cascade" }),
-  name: text("name").notNull(),
-  keyHash: text("key_hash").notNull().unique(),
-  keyPrefix: text("key_prefix").notNull(),
-  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
-  lastUsedAt: integer("last_used_at", { mode: "timestamp_ms" }),
-  /**
-   * Data-plane role: `editor` (every key before service provisioning, and
-   * every dashboard key) or `viewer` (read tools only; minted by a service key).
-   */
-  role: text("role").notNull().default("editor"),
-  /** The service key that minted it, or null for a dashboard / MCP key. */
-  mintedBy: text("minted_by"),
-});
+export const apiKey = sqliteTable(
+  "api_key",
+  {
+    id: text("id").primaryKey(),
+    vaultId: text("vault_id")
+      .notNull()
+      .references(() => vault.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    keyHash: text("key_hash").notNull().unique(),
+    keyPrefix: text("key_prefix").notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    lastUsedAt: integer("last_used_at", { mode: "timestamp_ms" }),
+    /**
+     * Data-plane role: `editor` (every key before service provisioning, and
+     * every dashboard key) or `viewer` (read tools only; minted by a service key).
+     */
+    role: text("role").notNull().default("editor"),
+    /** The service key that minted it, or null for a dashboard / MCP key. */
+    mintedBy: text("minted_by"),
+    /**
+     * The account that minted it: the signed-in owner, the service key's account,
+     * or the workspace's account for a key minted over MCP. The key works only
+     * while that account is an OWNER member of the vault (vault-access.ts). Null
+     * only on keys from before this column whose minter can't be known.
+     */
+    createdBy: text("created_by").references(() => user.id, { onDelete: "cascade" }),
+  },
+  (t) => [index("api_key_created_by").on(t.createdBy)],
+);
 
 // ------------------------------------------------------------ service keys
 

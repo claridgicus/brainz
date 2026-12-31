@@ -135,10 +135,10 @@ export function handleAgentCreateVault(
         also: (newVaultId) => [
           deps.db
             .prepare(
-              `INSERT INTO api_key (id, vault_id, name, key_hash, key_prefix, created_at)
-               SELECT ?, ?, ?, ?, ?, ? ${IF_VAULT_CREATED}`,
+              `INSERT INTO api_key (id, vault_id, name, key_hash, key_prefix, created_at, created_by)
+               SELECT ?, ?, ?, ?, ?, ?, ? ${IF_VAULT_CREATED}`,
             )
-            .bind(crypto.randomUUID(), newVaultId, AGENT_CREATED_KEY_NAME, keyHash, keyPrefixOf(key), now.getTime(), newVaultId),
+            .bind(crypto.randomUUID(), newVaultId, AGENT_CREATED_KEY_NAME, keyHash, keyPrefixOf(key), now.getTime(), conn.vault.ownerId, newVaultId),
         ],
       }),
     );

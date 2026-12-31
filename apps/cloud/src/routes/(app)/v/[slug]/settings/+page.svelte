@@ -719,6 +719,9 @@
 					</tbody>
 				</table>
 			</div>
+			{#if isOwner}
+				<p class="muted note">When an owner leaves, is removed or is demoted, the API keys they created for this vault stop working for good.</p>
+			{/if}
 		{/if}
 	</section>
 
@@ -1461,11 +1464,11 @@
 	>
 		<p>
 			{#if removeMemberTarget.userId === me}
-				Leave <strong>{vault.name}</strong>? You lose access immediately — an owner would have to
-				invite you back.
+				Leave <strong>{vault.name}</strong>? You lose access immediately, and API keys you created
+				for this vault stop working. An owner would have to invite you back.
 			{:else}
 				Remove <strong>{removeMemberTarget.name}</strong> ({removeMemberTarget.email})? They lose
-				access immediately.
+				access immediately, and API keys they created for this vault stop working.
 			{/if}
 		</p>
 		{#if removeMemberError}<p class="error-text" role="alert">{removeMemberError}</p>{/if}

@@ -239,6 +239,8 @@ import {
 } from "./decision-request-sql";
 import {
   chooseDreamProvider,
+  dreamAccount,
+  type DreamAccount,
   type D1Like,
   type DreamMeter,
   type DreamProviderChoice,
@@ -3389,16 +3391,12 @@ export class VaultDO {
   /** Test seam: the fetch BYOK providers use. */
   dreamFetch: typeof fetch | undefined = undefined;
 
-  /** The account this vault's dreams bill to (its owner), or null when unknown. */
-  async #dreamOwner(): Promise<string | null> {
+  /** The account this vault's dreams bill to (its creator), or null when unknown. */
+  async #dreamAccount(): Promise<DreamAccount | null> {
     const db = this.#env.DB;
     const vaultId = this.#metaGet("vault_id") ?? (this.#state.id as { name?: string } | undefined)?.name;
     if (!db || !vaultId) return null;
-    const row = await db
-      .prepare(`SELECT owner_id FROM vault WHERE id = ?`)
-      .bind(vaultId)
-      .first<{ owner_id: string }>();
-    return row?.owner_id ?? null;
+    return dreamAccount(db, vaultId);
   }
 
   /**
@@ -3411,7 +3409,7 @@ export class VaultDO {
         db: this.#env.DB,
         env: this.#env,
         ai: this.#env.AI,
-        ownerId: await this.#dreamOwner(),
+        account: await this.#dreamAccount(),
         fetchFn: this.dreamFetch,
         preference: settings.llm,
       });

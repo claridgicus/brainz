@@ -105,3 +105,15 @@ export function seedOwner(d1: { db: Database.Database }, userId = "u1", vaultId 
     .prepare(`INSERT INTO vault (id, owner_id, slug, name, created_at) VALUES (?, ?, ?, ?, ?)`)
     .run(vaultId, userId, vaultId, vaultId, now);
 }
+
+/** Give `userId` a membership row on `vaultId` (seedOwner sets only `vault.owner_id`). */
+export function seedMember(
+  d1: { db: Database.Database },
+  vaultId: string,
+  userId: string,
+  role: "owner" | "editor" | "viewer",
+): void {
+  d1.db
+    .prepare(`INSERT INTO vault_member (id, vault_id, user_id, role, created_at) VALUES (?, ?, ?, ?, ?)`)
+    .run(crypto.randomUUID(), vaultId, userId, role, Date.now());
+}

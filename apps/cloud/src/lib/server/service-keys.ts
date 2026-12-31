@@ -314,23 +314,39 @@ export async function purgeServiceKeyEvents(db: D1Database, now: Date): Promise<
 type VaultRow = typeof schema.vault.$inferSelect;
 
 /**
- * A vault this service key may manage: owned by its account, created through a
- * service key (`provisioned_by` set), inside its prefix. Anything else is a
- * 404, indistinguishable from a missing vault.
+ * The vaults an account's service keys may manage: created by the account
+ * through a service key (`provisioned_by` set), and the account is STILL an
+ * owner member. `vault.owner_id` never changes, so it alone would let a removed
+ * creator back in (SPEC-CLOUD.md "Reach").
  */
-export async function requireServiceVault(call: ServiceCall, vaultId: string): Promise<VaultRow> {
-  const rows = await call.db
-    .select()
+function serviceVaultRows(call: ServiceCall, vaultId?: string) {
+  return call.db
+    .select({ vault: schema.vault })
     .from(schema.vault)
-    .where(
+    .innerJoin(
+      schema.vaultMember,
       and(
-        eq(schema.vault.id, vaultId),
-        eq(schema.vault.ownerId, call.userId),
-        isNotNull(schema.vault.provisionedBy),
+        eq(schema.vaultMember.vaultId, schema.vault.id),
+        eq(schema.vaultMember.userId, call.userId),
+        eq(schema.vaultMember.role, "owner"),
       ),
     )
-    .limit(1);
-  const vault = rows[0];
+    .where(
+      and(
+        eq(schema.vault.ownerId, call.userId),
+        isNotNull(schema.vault.provisionedBy),
+        vaultId === undefined ? undefined : eq(schema.vault.id, vaultId),
+      ),
+    )
+    .orderBy(schema.vault.createdAt);
+}
+
+/**
+ * A vault this service key may manage (serviceVaultRows), inside its prefix.
+ * Anything else is a 404, indistinguishable from a missing vault.
+ */
+export async function requireServiceVault(call: ServiceCall, vaultId: string): Promise<VaultRow> {
+  const vault = (await serviceVaultRows(call, vaultId))[0]?.vault;
   if (!vault || !slugMatchesPrefix(vault.slug, call.key.vaultPrefix ?? null)) {
     throw new HttpError(404, "vault not found");
   }
@@ -340,12 +356,8 @@ export async function requireServiceVault(call: ServiceCall, vaultId: string): P
 
 /** Every vault this service key may manage (see requireServiceVault), oldest first. */
 export async function listServiceVaults(call: ServiceCall): Promise<VaultRow[]> {
-  const rows = await call.db
-    .select()
-    .from(schema.vault)
-    .where(and(eq(schema.vault.ownerId, call.userId), isNotNull(schema.vault.provisionedBy)))
-    .orderBy(schema.vault.createdAt);
-  return rows.filter((v) => slugMatchesPrefix(v.slug, call.key.vaultPrefix ?? null));
+  const rows = await serviceVaultRows(call);
+  return rows.map((r) => r.vault).filter((v) => slugMatchesPrefix(v.slug, call.key.vaultPrefix ?? null));
 }
 
 function parseMetadata(json: string | null): Record<string, string> {

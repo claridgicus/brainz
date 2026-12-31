@@ -22,7 +22,7 @@ let vaultRows: unknown[] = [];
 vi.mock("#lib/server/db.ts", () => {
   // drizzle query builder is a thenable chain: select().from().where().limit()
   const chain: Record<string, unknown> = {};
-  for (const m of ["select", "from", "where", "limit", "innerJoin", "update", "set"]) {
+  for (const m of ["select", "from", "where", "limit", "innerJoin", "leftJoin", "update", "set"]) {
     chain[m] = () => chain;
   }
   (chain as { then: unknown }).then = (resolve: (rows: unknown[]) => unknown) =>

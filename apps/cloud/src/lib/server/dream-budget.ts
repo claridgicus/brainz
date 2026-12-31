@@ -188,12 +188,28 @@ export function spendSummary(day: string, usd: number, capUsd: number): DreamSpe
   return { day, usd: round(usd), capUsd, remainingUsd: round(Math.max(0, capUsd - usd)) };
 }
 
-export async function vaultOwner(db: D1Like, vaultId: string): Promise<string | null> {
+/** The account a vault's dreams bill to, and whether its own LLM key may be used there. */
+export interface DreamAccount {
+  userId: string;
+  /**
+   * May REM run on this account's stored key? Only while the account is an
+   * OWNER member of the vault: the key's endpoint receives vault content, so a
+   * removed or demoted creator's must not.
+   */
+  mayUseKey: boolean;
+}
+
+/** The account of a vault (`vault.owner_id`), or null for an unknown vault. */
+export async function dreamAccount(db: D1Like, vaultId: string): Promise<DreamAccount | null> {
   const row = await db
-    .prepare(`SELECT owner_id FROM vault WHERE id = ?`)
+    .prepare(
+      `SELECT v.owner_id, m.role FROM vault v
+         LEFT JOIN vault_member m ON m.vault_id = v.id AND m.user_id = v.owner_id
+        WHERE v.id = ?`,
+    )
     .bind(vaultId)
-    .first<{ owner_id: string }>();
-  return row?.owner_id ?? null;
+    .first<{ owner_id: string; role: string | null }>();
+  return row ? { userId: row.owner_id, mayUseKey: row.role === "owner" } : null;
 }
 
 // --------------------------------------------------------------------- BYOK
@@ -378,7 +394,7 @@ const fmtUsd = (n: number) => `$${n.toFixed(2)}`;
 
 /**
  * Decide which provider (if any) the next REM step may use — SPEC order:
- * kill switch `all` → owner's BYOK key → kill switch `workers-ai` → no AI
+ * kill switch `all` → owner's BYOK key (while they still own the vault) → kill switch `workers-ai` → no AI
  * binding → daily cap spent → metered Workers AI. The vault's `preference`
  * narrows it: `workers-ai` skips the key, `byok` stops at the key (no key ⇒
  * no REM, never Workers AI); `model` overrides the key's model.
@@ -387,7 +403,7 @@ export async function chooseDreamProvider(args: {
   db: D1Like | undefined;
   env: DreamSpendEnv;
   ai: AiRunner | undefined;
-  ownerId: string | null;
+  account: DreamAccount | null;
   now?: Date;
   fetchFn?: typeof fetch;
   preference?: { provider: DreamLlmProvider; model: string | null };
@@ -403,7 +419,7 @@ export async function chooseDreamProvider(args: {
       skipReason: KILLED.all,
     };
   }
-  if (!args.db || !args.ownerId) {
+  if (!args.db || !args.account) {
     return {
       llm: null,
       provider: null,
@@ -414,13 +430,13 @@ export async function chooseDreamProvider(args: {
     };
   }
   const db = args.db;
-  const ownerId = args.ownerId;
+  const { userId: ownerId, mayUseKey } = args.account;
   const day = utcDay(now);
   const cap = dailyCapUsd(args.env);
   const spent = await spentUsd(db, ownerId, day);
   const spend = spendSummary(day, spent, cap);
 
-  const key = preferred === "workers-ai" ? null : await loadLlmKey(db, ownerId);
+  const key = preferred === "workers-ai" || !mayUseKey ? null : await loadLlmKey(db, ownerId);
   if (key) {
     const llm = await byokDreamLlm(key, args.env.BYOK_ENCRYPTION_KEY, args.fetchFn, args.preference?.model);
     // Read last: the operator may have thrown the switch during the awaits above.
@@ -439,7 +455,9 @@ export async function chooseDreamProvider(args: {
       provider: null,
       killSwitch,
       spend,
-      skipReason: "no LLM provider available: this vault dreams only on the owner's own LLM key, and none is stored",
+      skipReason: mayUseKey
+        ? "no LLM provider available: this vault dreams only on the owner's own LLM key, and none is stored"
+        : "no LLM provider available: this vault dreams only on its creator's own LLM key, and the creator is no longer an owner",
     };
   }
   if (killSwitch === "workers-ai") {

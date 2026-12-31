@@ -12,7 +12,7 @@ let lastArgs: Record<string, unknown> | null = null;
 
 vi.mock("#lib/server/db.ts", () => {
   const chain: Record<string, unknown> = {};
-  for (const m of ["select", "from", "where", "limit", "innerJoin", "update", "set"]) chain[m] = () => chain;
+  for (const m of ["select", "from", "where", "limit", "innerJoin", "leftJoin", "update", "set"]) chain[m] = () => chain;
   (chain as { then: unknown }).then = (resolve: (rows: unknown[]) => unknown) => resolve(vaultRows);
   return {
     createDb: () => chain,

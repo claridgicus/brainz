@@ -24,7 +24,7 @@ let vaultRows: unknown[] = [];
 
 vi.mock("#lib/server/db.ts", () => {
   const chain: Record<string, unknown> = {};
-  for (const m of ["select", "from", "where", "limit", "innerJoin", "update", "set"]) chain[m] = () => chain;
+  for (const m of ["select", "from", "where", "limit", "innerJoin", "leftJoin", "update", "set"]) chain[m] = () => chain;
   (chain as { then: unknown }).then = (resolve: (rows: unknown[]) => unknown) => resolve(vaultRows);
   return {
     createDb: () => chain,
@@ -51,7 +51,7 @@ function asMember(role: "owner" | "editor" | "viewer"): void {
 /** Call with a vault API key (null role = a dashboard key, an editor). */
 function asKey(role: "viewer" | null = null, vaultId = "vault-1"): void {
   caller = { user: null, bearer: BEARER };
-  vaultRows = [{ key: { id: "k1", name: "orch-key", role }, vault: { id: vaultId, archivedAt: null }, ownerExpiresAt: null }];
+  vaultRows = [{ key: { id: "k1", name: "orch-key", role }, vault: { id: vaultId, archivedAt: null }, ownerExpiresAt: null, minterRole: "owner" }];
 }
 
 function event(method: string, path: string, body?: unknown, id?: string): RequestEvent {

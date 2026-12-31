@@ -33,7 +33,7 @@ import {
   type ConnectedApp,
   type VaultRole,
 } from "@brainz/contracts";
-import { hashApiKey as sha256Hex } from "./api-keys";
+import { hashApiKey as sha256Hex, revokeKeysUnlessOwnerStatement } from "./api-keys";
 import { OPENAI_EGRESS_IPV4, OPENAI_EGRESS_IPV6 } from "./openai-egress";
 import { expandIpv6, rateLimitBucket } from "./rate-limit";
 import { readCapped } from "./read-capped";
@@ -1580,7 +1580,9 @@ export const NOT_LAST_OWNER_SQL = `NOT EXISTS (
  * 2. drop the vault from the user's remaining grants' join rows ("selected"),
  *    so a re-add does not silently restore a connection's access. "all"
  *    grants follow membership by definition;
- * 3. delete the membership (last, so the caller reads its change count).
+ * 3. delete the membership (the caller reads this one's change count);
+ * 4. delete the vault's `bz_` keys the user minted, so a re-add does not bring
+ *    those back either. Last: it reads whether they are still an owner.
  * None of them does anything when the user is the vault's last owner.
  * Generic over the statement type so members.ts passes real D1 and the tests
  * pass the migrated better-sqlite3 schema.
@@ -1588,7 +1590,7 @@ export const NOT_LAST_OWNER_SQL = `NOT EXISTS (
 export function memberRemovalStatements<S>(
   db: { prepare(query: string): { bind(...values: unknown[]): S } },
   args: { vaultId: string; userId: string; now: Date },
-): [S, S, S] {
+): [S, S, S, S] {
   const { vaultId, userId, now } = args;
   return [
     db
@@ -1609,6 +1611,7 @@ export function memberRemovalStatements<S>(
     db
       .prepare(`DELETE FROM vault_member WHERE vault_id = ? AND user_id = ? AND ${NOT_LAST_OWNER_SQL}`)
       .bind(vaultId, userId, vaultId, userId),
+    revokeKeysUnlessOwnerStatement(db, { vaultId, userId }),
   ];
 }
 

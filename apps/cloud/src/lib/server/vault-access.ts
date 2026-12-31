@@ -20,7 +20,9 @@
  * through these routes stays owner-only and session-only ("keys can't mint
  * keys"); service keys mint through /api/service/** and are never `bz_`
  * keys, so they authenticate nothing here. A key on an ARCHIVED vault is
- * refused (401), like an expired workspace.
+ * refused (401), like an expired workspace. So is a key whose minter
+ * (`created_by`) is no longer an OWNER member of the vault: minting is
+ * owner-only, and a key never outlives its minter's ownership.
  * =========================================================================
  *
  * Role gates (enforced via `requireVaultAccess({ role })` at every route):
@@ -111,6 +113,11 @@ export function isOwnerExpired(ownerExpiresAt: Date | null, now: Date): boolean 
  * vault owner is past `expires_at` throws a 401 HttpError with
  * WORKSPACE_EXPIRED_MESSAGE (a message-carrying rejection, unlike the silent
  * null for unknown keys).
+ *
+ * A key whose minter is no longer an owner member of its vault is null, like a
+ * revoked one. Removal and demotion also delete such keys; this check is what
+ * holds for any other way the row can go. `created_by` is null only on keys
+ * from before the column whose minter can't be known: those keep working.
  */
 export async function resolveApiKey(
   event: RequestEvent,
@@ -121,13 +128,26 @@ export async function resolveApiKey(
   const db = createDb(platform.env.DB);
   const keyHash = await hashApiKey(token);
   const rows = await db
-    .select({ key: schema.apiKey, vault: schema.vault, ownerExpiresAt: schema.user.expiresAt })
+    .select({
+      key: schema.apiKey,
+      vault: schema.vault,
+      ownerExpiresAt: schema.user.expiresAt,
+      minterRole: schema.vaultMember.role,
+    })
     .from(schema.apiKey)
     .innerJoin(schema.vault, eq(schema.apiKey.vaultId, schema.vault.id))
     .innerJoin(schema.user, eq(schema.vault.ownerId, schema.user.id))
+    .leftJoin(
+      schema.vaultMember,
+      and(
+        eq(schema.vaultMember.vaultId, schema.apiKey.vaultId),
+        eq(schema.vaultMember.userId, schema.apiKey.createdBy),
+      ),
+    )
     .where(eq(schema.apiKey.keyHash, keyHash))
     .limit(1);
   if (rows.length === 0) return null;
+  if (rows[0].key.createdBy !== null && rows[0].minterRole !== "owner") return null;
   if (isOwnerExpired(rows[0].ownerExpiresAt, new Date())) {
     throw new HttpError(401, WORKSPACE_EXPIRED_MESSAGE);
   }

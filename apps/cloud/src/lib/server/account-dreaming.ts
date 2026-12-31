@@ -22,7 +22,7 @@ export function controlPlane(env: CloudEnv): D1Like {
 export async function accountDreaming(env: CloudEnv, userId: string): Promise<AccountDreaming> {
   const db = controlPlane(env);
   const [choice, row] = await Promise.all([
-    chooseDreamProvider({ db, env, ai: env.AI as never, ownerId: userId }),
+    chooseDreamProvider({ db, env, ai: env.AI as never, account: { userId, mayUseKey: true } }),
     loadLlmKey(db, userId),
   ]);
   const key: LlmKeyInfo | null = row

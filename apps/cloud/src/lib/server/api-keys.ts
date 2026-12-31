@@ -33,6 +33,26 @@ export async function hashApiKey(key: string): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/**
+ * Delete the keys `userId` minted on a vault unless they are an owner member of
+ * it (SPEC-CLOUD.md "Keys follow their minter"). Runs in the D1 batch that
+ * removes or demotes them, AFTER the membership statement: it reads the
+ * outcome, so a refused change deletes nothing.
+ */
+export function revokeKeysUnlessOwnerStatement<S>(
+  db: { prepare(query: string): { bind(...values: unknown[]): S } },
+  args: { vaultId: string; userId: string },
+): S {
+  return db
+    .prepare(
+      `DELETE FROM api_key
+        WHERE vault_id = ? AND created_by = ?
+          AND NOT EXISTS (SELECT 1 FROM vault_member m
+                           WHERE m.vault_id = api_key.vault_id AND m.user_id = api_key.created_by AND m.role = 'owner')`,
+    )
+    .bind(args.vaultId, args.userId);
+}
+
 /** Extract a bearer token from an Authorization header (null if absent/malformed). */
 export function parseBearer(header: string | null): string | null {
   if (!header) return null;
