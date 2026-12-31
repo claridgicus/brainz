@@ -755,6 +755,17 @@ describe("VaultDO dreaming: one step at a time", () => {
     expect(vault.getConcept("session-refreshing").concept?.title).toBe("Session audit");
   });
 
+  it("a concept deleted while a call reserves its budget isn't sent", async () => {
+    const ai = gatedAi();
+    const { d1, env } = billed({ AI: ai });
+    let remove = async (): Promise<unknown> => undefined;
+    const { vault } = await seededVault({ ...env, DB: whileReserving(d1, () => remove()) });
+    remove = async () => vault.deleteConcept("task-rate-limit");
+    expect((await vault.dreamRun()).entry?.rem).toMatchObject({ status: "ok", calls: 1 });
+    expect(ai.prompts[0]).not.toContain("capped");
+    expect(d1.db.prepare(`SELECT calls FROM dream_spend`).get()).toEqual({ calls: 1 });
+  });
+
   it("the kill switch thrown while a call reserves its budget stops that call and refunds it", async () => {
     const ai = gatedAi();
     const { d1, env } = billed({ AI: ai });

@@ -218,6 +218,8 @@ export interface DreamSweepState {
     changed: string[];
     cursor: number;
     duplicates: DuplicateCandidate[];
+    /** Mark of each staged duplicate's text ({@link textMark}); absent on older sweeps. */
+    marks?: Record<string, string>;
     outcomes: OutcomeCandidate[];
     orphans: number;
     pendingLinks: number;
@@ -505,7 +507,8 @@ export function startSweep(args: {
   const outcomes: OutcomeCandidate[] = [];
   for (const c of concepts) {
     if (c.type !== "task" || c.taskStatus !== "done" || derived.has(c.id)) continue;
-    if (!isAfter(c.doneAt ?? c.updatedAt, args.since)) continue;
+    // Finished since, or edited since (a corrected outcome is judged again).
+    if (!isAfter(c.doneAt, args.since) && !isAfter(c.updatedAt, args.since)) continue;
     const outcome = extractOutcome(c.body);
     if (outcome) outcomes.push({ task: c.id, title: c.title, outcome });
   }
@@ -589,6 +592,24 @@ export function isEmptySweep(state: DreamSweepState): boolean {
   return state.light.changed.length === 0 && state.light.outcomes.length === 0 && !hasAttachProposals(state);
 }
 
+/** Short mark of a concept's title and body: tells whether its text changed since it was staged. */
+function textMark(c: DreamConcept): string {
+  const text = `${c.title}\n${c.body.trimEnd()}`;
+  let a = 0xdeadbeef;
+  let b = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    a = Math.imul(a ^ ch, 2654435761);
+    b = Math.imul(b ^ ch, 1597334677);
+  }
+  return `${text.length}-${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`;
+}
+
+/** The outcome a staged task states right now; null when it is gone or no longer done. */
+function liveOutcome(task: DreamConcept | undefined): string | null {
+  return task?.type === "task" && task.taskStatus === "done" ? extractOutcome(task.body) : null;
+}
+
 function scanDuplicates(state: DreamSweepState, snapshot: DreamSnapshot, o: DreamOptions): void {
   const eligible = snapshot.concepts.filter(isMergeable);
   const byId = new Map(eligible.map((c) => [c.id, c]));
@@ -634,6 +655,13 @@ function scanDuplicates(state: DreamSweepState, snapshot: DreamSnapshot, o: Drea
   state.light.duplicates = [...found.values()]
     .sort((p, q) => q.score - p.score || p.a.localeCompare(q.a) || p.b.localeCompare(q.b))
     .slice(0, o.maxDuplicateCandidates);
+  const marks: Record<string, string> = {};
+  for (const id of state.light.duplicates.flatMap((d) => [d.a, d.b])) {
+    const c = byId.get(id);
+    const mark = state.light.marks?.[id] ?? (c ? textMark(c) : undefined);
+    if (mark !== undefined) marks[id] = mark;
+  }
+  state.light.marks = marks;
   state.light.cursor += batch.length;
 }
 
@@ -662,7 +690,11 @@ export const DREAM_REM_SYSTEM = [
   'If the material has an "off" list, return [] for every key named in it.',
 ].join("\n");
 
-/** The REM user message for one chunk of staged material (JSON for the model). */
+/**
+ * The REM user message for one chunk of staged material (JSON for the model).
+ * Every text comes from `snapshot`, not from the staged state: a sweep may
+ * have waited, and what was deleted or rewritten meanwhile must not be sent.
+ */
 export function remChunkPrompt(
   state: DreamSweepState,
   snapshot: DreamSnapshot,
@@ -672,8 +704,8 @@ export function remChunkPrompt(
   const o = opts(options);
   const byId = new Map(snapshot.concepts.map((c) => [c.id, c]));
   const brief = (id: string) => {
-    const c = byId.get(id);
-    return c ? { id, title: c.title, type: c.type, excerpt: excerpt(c.body) } : { id };
+    const c = byId.get(id)!;
+    return { id, title: c.title, type: c.type, excerpt: excerpt(c.body) };
   };
   const dups = o.phases.merges
     ? state.light.duplicates.slice(chunk * o.remPairsPerCall, (chunk + 1) * o.remPairsPerCall)
@@ -688,9 +720,13 @@ export function remChunkPrompt(
   );
   return JSON.stringify(
     {
-      duplicates: dups.map((d) => ({ a: brief(d.a), b: brief(d.b), similarity: d.score })),
-      outcomes: outs.map((x) => ({ task: x.task, title: x.title, outcome: x.outcome })),
-      changed: changed.map(brief),
+      duplicates: dups.filter((d) => byId.has(d.a) && byId.has(d.b)).map((d) => ({ a: brief(d.a), b: brief(d.b), similarity: d.score })),
+      outcomes: outs.flatMap((x) => {
+        const task = byId.get(x.task);
+        const outcome = liveOutcome(task);
+        return task && outcome ? [{ task: x.task, title: task.title, outcome }] : [];
+      }),
+      changed: changed.filter((id) => byId.has(id)).map(brief),
       ...(off.length > 0 ? { off } : {}),
     },
     null,
@@ -855,6 +891,11 @@ export async function advanceSweep(
     let calls = 0;
     while (state.rem.cursor < state.rem.chunks && calls < o.maxLlmCallsPerStep) {
       const request = remRequest(state, snapshot, state.rem.cursor, o);
+      // Deep compares a promotion's outcome with the one the model is sent.
+      const first = state.rem.cursor * o.remOutcomesPerCall;
+      for (const x of state.light.outcomes.slice(first, first + o.remOutcomesPerCall)) {
+        x.outcome = liveOutcome(snapshot.concepts.find((c) => c.id === x.task)) ?? x.outcome;
+      }
       let text: string;
       try {
         calls++;
@@ -941,7 +982,7 @@ export function planDeep(
     /**
      * The sweep itself is finishing, unattended (not a person approving its
      * proposals later): a skipped REM's proposals are dropped, and so is a
-     * merge of a concept edited since the sweep started (the next sweep
+     * merge of a concept rewritten since it was staged (the next sweep
      * stages it again) and a promotion of an outcome rewritten since.
      */
     finishing?: boolean;
@@ -970,8 +1011,13 @@ export function planDeep(
     args.finishing && state.rem.status === "skipped"
       ? { ...emptyProposals(), attach: state.rem.proposals.attach }
       : state.rem.proposals;
-  /** Edited since the sweep staged it (a paused sweep may finish days later). */
-  const edited = (id: string) => args.finishing === true && isAfter(before.get(id)?.updatedAt, state.startedAt);
+  /** Rewritten since the sweep staged it (a paused sweep may finish days later). */
+  const edited = (id: string) => {
+    const c = before.get(id);
+    if (!args.finishing || !c) return false;
+    const mark = state.light.marks?.[id];
+    return mark === undefined ? isAfter(c.updatedAt, state.startedAt) : mark !== textMark(c);
+  };
   const accepted = emptyProposals();
   accepted.themes = [...p.themes];
 
@@ -1151,7 +1197,7 @@ export function planDeep(
     }
     const source = stagedOutcomes.get(pr.task);
     // Finishing: the outcome the model read must still be the task's outcome.
-    if (!source || (args.finishing && extractOutcome(before.get(pr.task)?.body ?? "") !== source.outcome)) {
+    if (!source || (args.finishing && liveOutcome(before.get(pr.task)) !== source.outcome)) {
       reject("not-staged");
       continue;
     }

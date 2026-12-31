@@ -422,11 +422,12 @@ export async function chooseDreamProvider(args: {
 
   const key = preferred === "workers-ai" ? null : await loadLlmKey(db, ownerId);
   if (key) {
-    // The operator may have thrown the switch during the lookups above.
+    const llm = await byokDreamLlm(key, args.env.BYOK_ENCRYPTION_KEY, args.fetchFn, args.preference?.model);
+    // Read last: the operator may have thrown the switch during the awaits above.
     const latest = await readKillSwitch(db, args.env);
     if (latest === "all") return { llm: null, provider: null, killSwitch: latest, spend, skipReason: KILLED.all };
     return {
-      llm: await byokDreamLlm(key, args.env.BYOK_ENCRYPTION_KEY, args.fetchFn, args.preference?.model),
+      llm,
       provider: `byok:${key.provider}`,
       killSwitch,
       spend,

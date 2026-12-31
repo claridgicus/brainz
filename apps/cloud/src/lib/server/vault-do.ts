@@ -3328,11 +3328,13 @@ export class VaultDO {
     };
   }
 
-  #dreamSnapshot(): DreamSnapshot {
+  /** The vault as it is now. `texts`: without embedding vectors, which only light and orphan links need. */
+  #dreamSnapshot(texts?: "texts"): DreamSnapshot {
     const concepts: DreamConcept[] = this.#sql
       .exec<ConceptRow>(`SELECT * FROM concept ORDER BY id`)
       .toArray()
       .map((row) => this.#rowToDreamConcept(row));
+    if (texts) return { concepts };
     const vectors = new Map<string, Float32Array>();
     for (const row of this.#sql
       .exec<{ concept_id: string; vector: ArrayBuffer }>(`SELECT concept_id, vector FROM embedding`)
@@ -3409,13 +3411,18 @@ export class VaultDO {
       if (call > 0) pickedAt = Date.now();
       if (call > 0 && settings.mode !== "light-only") choice = await this.#dreamChoice(settings);
       const { llm, meter } = choice;
-      const refused = llm ? await this.#reserveDreamCall(meter, remStepRequests(state, snapshot, options)) : null;
+      // Prompts hold the vault's text as it is now, not as the step found it.
+      const requests = remStepRequests(state, this.#dreamSnapshot("texts"), options);
+      const refused = llm ? await this.#reserveDreamCall(meter, requests) : null;
+      const live = this.#dreamSnapshot("texts");
       const skipReason = refused ?? choice.skipReason;
       try {
         if (stopped()) break;
+        // Edited or deleted while reserving: never send the old text.
+        if (llm && JSON.stringify(remStepRequests(state, live, options)) !== JSON.stringify(requests)) continue;
         if (refused && DREAM_NEVER_FITS.test(refused)) {
           // Only this chunk is too big for a whole day's cap: go on with the rest.
-          state = await advanceSweep(state, snapshot, { llm, options, skipChunk: refused });
+          state = await advanceSweep(state, live, { llm, options, skipChunk: refused });
           if (!lease.abandoned) this.#saveDreamCheckpoint(state);
           continue;
         }
@@ -3424,7 +3431,7 @@ export class VaultDO {
           resumeAt = nextUtcDay(pickedAt);
           break;
         }
-        state = await advanceSweep(state, snapshot, { llm: refused ? null : llm, skipReason, options });
+        state = await advanceSweep(state, live, { llm: refused ? null : llm, skipReason, options });
         // Keep each paid answer: whoever continues the sweep doesn't buy it again.
         if (!lease.abandoned) this.#saveDreamCheckpoint(state);
       } finally {
