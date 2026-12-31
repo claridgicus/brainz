@@ -300,7 +300,8 @@ describe("requestClaim", () => {
 
     // Counted in magic_link_events (shared abuse surface).
     expect(state.magicLinkEvents).toEqual([
-      { email: "human@example.com", ip: "203.0.113.7", at: NOW },
+      { email: "", ip: "203.0.113.7", at: NOW },
+      { email: "human@example.com", ip: "", at: NOW },
     ]);
   });
 
@@ -368,7 +369,8 @@ describe("requestClaim", () => {
     expect(state.claims).toHaveLength(1);
     // The rate-limit event is keyed on the normalized form (shared bucket).
     expect(state.magicLinkEvents).toEqual([
-      { email: "human@example.com", ip: "203.0.113.7", at: NOW },
+      { email: "", ip: "203.0.113.7", at: NOW },
+      { email: "human@example.com", ip: "", at: NOW },
     ]);
   });
 
@@ -387,7 +389,7 @@ describe("requestClaim", () => {
     expect(sent).toHaveLength(0);
     expect(state.claims).toHaveLength(0);
     // Recorded first (TOCTOU-safe order) — the attempt counts toward the window.
-    expect(state.magicLinkEvents).toHaveLength(1);
+    expect(state.magicLinkEvents.map((e) => e.email)).toContain("human@example.com");
   });
 
   it("throttled by the IP window too", async () => {

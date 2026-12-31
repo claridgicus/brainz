@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { fakeD1 } from "./fake-d1.testutil";
-import type { GuardDeps } from "./magic-link-guard";
+import { guardMagicLinkRequest, type GuardDeps } from "./magic-link-guard";
 import { gatePasswordSignIn, hasCredentialAccount, recordPasswordFailure } from "./reviewer-login";
 
 function seed(d1: ReturnType<typeof fakeD1>) {
@@ -96,5 +96,19 @@ describe("reviewer password sign-in gate", () => {
     const guard = memoryGuard();
     await gatePasswordSignIn({ db: d1, guard }, { email: "Human@Example.com", ip: "1.1.1.1" });
     expect(guard.events).toEqual([{ email: "password:human@example.com", ip: "password:1.1.1.1" }]);
+  });
+
+  it("keeps magic-link requests out of the password buckets, whatever address they name", async () => {
+    const d1 = fakeD1();
+    seed(d1);
+    const guard = memoryGuard();
+    for (const email of ["password:reviewer@example.com", " PASSWORD:Reviewer@Example.com "]) {
+      for (let i = 0; i < 5; i++) await guardMagicLinkRequest(guard, { email, ip: `10.0.0.${i}` });
+    }
+    expect(await gatePasswordSignIn({ db: d1, guard }, { email: "reviewer@example.com", ip: "10.9.9.9" })).toBeNull();
+    // Such requests are still limited, in a bucket of their own.
+    expect(await guardMagicLinkRequest(guard, { email: "password:reviewer@example.com", ip: "10.9.9.9" })).toEqual({
+      throttled: true,
+    });
   });
 });

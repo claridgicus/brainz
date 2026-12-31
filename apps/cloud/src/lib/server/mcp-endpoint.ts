@@ -159,7 +159,12 @@ function oauthAccessor(db: ReturnType<typeof createDb>, userId: string): () => P
 export async function handleMcpRequest(event: RequestEvent, surface: McpSurface): Promise<Response> {
   const platform = requirePlatform(event);
   const db = createDb(platform.env.DB);
-  const ip = event.request.headers.get("cf-connecting-ip") ?? "local";
+  // The key of every per-IP limit below (IPv6 by /64). Not ok = production saw
+  // no client IP: whatever is limited per IP refuses, the rest still works.
+  const resolvedIp = resolveRateLimitIp(
+    event.request.headers.get("cf-connecting-ip"),
+    isProductionEnv(platform.env),
+  );
   const issuer = issuerFor(platform.env.BETTER_AUTH_URL, event.url.origin);
   // Claim deps shared by both surfaces: approval links are EMAILED via the
   // env-selected mailer and built on the request origin (production pins
@@ -168,7 +173,7 @@ export async function handleMcpRequest(event: RequestEvent, surface: McpSurface)
     db: claimDbFrom(db),
     mailer: createMailer(platform.env),
     origin: platform.env.BETTER_AUTH_URL || event.url.origin,
-    ip,
+    ip: resolvedIp.ok ? resolvedIp.ip : null,
     now: () => new Date(),
   };
   // create_vault (OAuth on /mcp, bz_ keys on /mcp/agent): the shared create
@@ -190,10 +195,6 @@ export async function handleMcpRequest(event: RequestEvent, surface: McpSurface)
     // signup rate limit is keyed on this IP, so header-less traffic must not
     // pool into one shared "local" bucket a single actor could exhaust to block
     // every other header-less signup. In dev the shared bucket is fine.
-    const resolvedIp = resolveRateLimitIp(
-      event.request.headers.get("cf-connecting-ip"),
-      isProductionEnv(platform.env),
-    );
     if (!resolvedIp.ok) {
       return new Response(
         JSON.stringify({ error: "rate limited: missing client IP; retry through the edge" }),
@@ -312,10 +313,6 @@ export async function handleMcpRequest(event: RequestEvent, surface: McpSurface)
       // per-IP rate-limited (a public token is not a secret credential).
       const publicVault = bearerToken ? await resolvePublicVault(db, bearerToken) : null;
       if (publicVault) {
-        const resolvedIp = resolveRateLimitIp(
-          event.request.headers.get("cf-connecting-ip"),
-          isProductionEnv(platform.env),
-        );
         if (!resolvedIp.ok) {
           return new Response(
             JSON.stringify({ error: "rate limited: missing client IP; retry through the edge" }),

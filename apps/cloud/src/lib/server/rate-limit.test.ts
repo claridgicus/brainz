@@ -8,7 +8,6 @@ import {
   LOCAL_IP_BUCKET,
   MAGIC_LINK_EMAIL_LIMIT,
   MAGIC_LINK_IP_LIMIT,
-  magicLinkThrottled,
   RATE_WINDOW_MS,
   rateWindowStart,
   rateLimitBucket,
@@ -58,31 +57,10 @@ describe("generic + signup limiter", () => {
   });
 });
 
-describe("magic-link limiter (per-email + per-IP, inclusive counts)", () => {
-  it("limits are 5/email/hour and 20/IP/hour", () => {
+describe("magic-link limits", () => {
+  it("are 5/email/hour and 20/IP/hour", () => {
     expect(MAGIC_LINK_EMAIL_LIMIT).toBe(5);
     expect(MAGIC_LINK_IP_LIMIT).toBe(20);
-  });
-
-  it("does not throttle at or below both limits (counts include this attempt)", () => {
-    // The 5th email attempt / 20th IP attempt sees counts of exactly 5 / 20 and
-    // is still allowed — the cap admits exactly that many per window.
-    expect(magicLinkThrottled({ emailInWindow: 5, ipInWindow: 20 })).toBe(false);
-    expect(magicLinkThrottled({ emailInWindow: 4, ipInWindow: 19 })).toBe(false);
-    expect(magicLinkThrottled({ emailInWindow: 1, ipInWindow: 1 })).toBe(false);
-  });
-
-  it("throttles once the per-email count passes its limit (6th to the address)", () => {
-    expect(magicLinkThrottled({ emailInWindow: 6, ipInWindow: 1 })).toBe(true);
-    // 6 requests to the same address trips even though the IP is nowhere near 20.
-    expect(magicLinkThrottled({ emailInWindow: 6, ipInWindow: 2 })).toBe(true);
-  });
-
-  it("throttles once the per-IP count passes its limit (21st from the IP)", () => {
-    // A single IP mail-bombing 21 different addresses trips even though each
-    // address is under its own 5/hour cap.
-    expect(magicLinkThrottled({ emailInWindow: 1, ipInWindow: 21 })).toBe(true);
-    expect(magicLinkThrottled({ emailInWindow: 0, ipInWindow: 22 })).toBe(true);
   });
 });
 

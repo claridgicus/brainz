@@ -11,7 +11,8 @@
  *
  * On a trip it returns a friendly 429 and NEVER reveals whether the email
  * exists (the normal success response is a generic "check your inbox" anyway).
- * On pass it records the attempt so the window count is accurate.
+ * Every attempt counts against its IP; only one within the IP cap counts
+ * against the email.
  *
  * The decision logic runs against a small port (`GuardDeps`) so it is
  * unit-testable without a Workers/D1 runtime; `guardDepsFromDb` wires it to
@@ -22,9 +23,9 @@ import type { Db } from "./db";
 import { schema } from "./db";
 import { normalizeEmail } from "./email";
 import {
+  exceedsRateLimitInclusive,
   MAGIC_LINK_EMAIL_LIMIT,
   MAGIC_LINK_IP_LIMIT,
-  magicLinkThrottled,
   rateWindowStart,
 } from "./rate-limit";
 
@@ -33,7 +34,7 @@ export const MAGIC_LINK_REQUEST_PATH = "/api/auth/sign-in/magic-link";
 
 export interface GuardDeps {
   now(): Date;
-  /** Record this attempt FIRST — before counting (see guardMagicLinkRequest). */
+  /** Record an attempt BEFORE counting it (see guardMagicLinkRequest). */
   record(event: { email: string; ip: string; at: Date }): Promise<void>;
   countRecentByEmail(email: string, since: Date): Promise<number>;
   countRecentByIp(ip: string, since: Date): Promise<number>;
@@ -43,23 +44,36 @@ export interface GuardResult {
   throttled: boolean;
 }
 
+/** Namespaces password-failure rows in magic_link_events (see reviewer-login.ts). */
+export const PASSWORD_BUCKET_PREFIX = "password:";
+
+/** The unused key of a row that counts against only one of the two buckets. */
+const NO_KEY = "";
+
+/**
+ * The email bucket of a magic-link request. The address is caller-supplied and
+ * not validated yet, so one that spells a password-failure key is moved out of
+ * that namespace: a sign-in request must never spend a reviewer's allowance.
+ */
+function emailBucket(email: string): string {
+  const key = normalizeEmail(email);
+  return key.startsWith(PASSWORD_BUCKET_PREFIX) ? `magic:${key}` : key;
+}
+
 /**
  * Enforce the magic-link request limit for (email, ip). Returns whether the
  * request should be throttled.
  *
- * TOCTOU FIX (audit HIGH): the previous order — COUNT the window, decide, THEN
- * INSERT — was a time-of-check/time-of-use race. Concurrent requests all read
- * the SAME pre-insert count, all passed the cap check, and all inserted, so the
- * per-email/per-IP caps were bypassable under parallelism. We now RECORD the
- * attempt FIRST and only THEN count the window (which now includes this
- * attempt), rejecting if the inclusive count is over the cap. Because every
- * concurrent request commits its own row before any of them counts, at most
- * `cap` requests can observe a count at or below the cap — the check is atomic
- * with respect to the durable D1 counter. Counting this attempt makes the count
- * 1-based (the Nth attempt sees N), so magicLinkThrottled uses the inclusive
- * (count > limit) test and a cap of 5 still admits exactly 5 attempts. The
- * recorded rows are self-healing: as the rolling window slides they fall out of
- * the count and the address/IP recovers with no cleanup.
+ * Each bucket is RECORDED first and only THEN counted (audit HIGH, TOCTOU):
+ * every concurrent request commits its own row before any of them counts, so
+ * at most `cap` requests can observe a count at or below the cap. The count
+ * includes this attempt (the Nth attempt sees N), hence the inclusive
+ * (count > limit) test. Rows fall out of the count as the window slides.
+ *
+ * The IP bucket goes first, in a row of its own. A request over the IP cap
+ * stops there and never reaches the email bucket: otherwise one client could
+ * keep any number of addresses locked out of sign-in with requests that were
+ * all refused. Refused requests still count against the IP.
  */
 export async function guardMagicLinkRequest(
   deps: GuardDeps,
@@ -67,20 +81,19 @@ export async function guardMagicLinkRequest(
 ): Promise<GuardResult> {
   const now = deps.now();
   const since = rateWindowStart(now);
-  // Canonicalize once: the SAME normalized email keys BOTH the record (write)
-  // and the count (read), so case-variants land in one bucket (mixed-case can
-  // never open a second bucket that dodges the cap).
-  const email = normalizeEmail(args.email);
 
-  // Record first, then count the window (now inclusive of this attempt).
-  await deps.record({ email, ip: args.ip, at: now });
+  await deps.record({ email: NO_KEY, ip: args.ip, at: now });
+  if (exceedsRateLimitInclusive(await deps.countRecentByIp(args.ip, since), MAGIC_LINK_IP_LIMIT)) {
+    return { throttled: true };
+  }
 
-  const [emailInWindow, ipInWindow] = await Promise.all([
-    deps.countRecentByEmail(email, since),
-    deps.countRecentByIp(args.ip, since),
-  ]);
-
-  return { throttled: magicLinkThrottled({ emailInWindow, ipInWindow }) };
+  // The SAME canonical key for the record and the count, so case-variants of
+  // one address share a bucket.
+  const email = emailBucket(args.email);
+  await deps.record({ email, ip: NO_KEY, at: now });
+  return {
+    throttled: exceedsRateLimitInclusive(await deps.countRecentByEmail(email, since), MAGIC_LINK_EMAIL_LIMIT),
+  };
 }
 
 /** Wire the guard to the D1 control plane. */
