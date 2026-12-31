@@ -1,11 +1,17 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "6dd721b54dd3c2929c2327d423fa0483368ec0be",
+  "mchangelog": "ee5bfc58b249bd5937cc33c858cf7e55257ae786",
   "days": [
     {
       "date": "2026-12-31",
       "added": [],
       "fixed": [
+        {
+          "text": "Stop sign-in rate limits being dodged or misused",
+          "pr": 83,
+          "breaking": false,
+          "sha": "ee5bfc58b249bd5937cc33c858cf7e55257ae786"
+        },
         {
           "text": "Keep every claimed vault and hold claims to the vault cap",
           "pr": 81,
