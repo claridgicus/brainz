@@ -663,7 +663,7 @@ The Claude Connectors Directory and the ChatGPT plugin directory both require OA
   3. deletes the membership;
   4. deletes the `bz_` keys the user minted on that vault ("Keys follow their minter", Wave M).
 
-  Each statement carries the last-owner condition, so a refused removal (409) changes nothing: the last owner keeps their membership and their grants. Re-adding the user later does not restore a connection's access; they connect again. `all` grants follow membership by definition.
+  The first three carry the last-owner condition, and the fourth runs only if the user is no longer an owner after them, so a refused removal (409) changes nothing: the last owner keeps their membership, their grants and their keys. Re-adding the user later does not restore a connection's access; they connect again. `all` grants follow membership by definition.
 - **Deleting a vault** (`DELETE /api/vaults/:id`) first calls `prepareGrantsForVaultDelete`, one batch that handles the grants anchored on that vault:
   - a `selected` grant moves to another ticked vault, and an `all` grant to another vault the user belongs to;
   - a `single` or `selected` grant with nowhere to go is deleted, and its tokens cascade. Its DCR client is stamped with the day the connection ended (see "Purge");

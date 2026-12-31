@@ -133,6 +133,21 @@ describe("bz_ keys follow their minter", () => {
     }
   });
 
+  it("a refused removal or demotion of the last owner keeps their keys", async () => {
+    const key = await mintKey("bob", "bobs");
+    expect((await remove("bob", "bobs", "bob")).status).toBe(409);
+    expect((await setRole("bob", "bobs", "bob", "viewer")).status).toBe(409);
+    expect(await keyStatus(key)).toBe(200);
+  });
+
+  it("two owners leaving at once: only the one who left loses their key", async () => {
+    const keys = { alice: await mintKey("alice", "v1"), bob: await mintKey("bob", "v1") };
+    const [a, b] = await Promise.all([remove("alice", "v1", "alice"), remove("bob", "v1", "bob")]);
+    expect([a.status, b.status].sort()).toEqual([204, 409]);
+    expect(await keyStatus(keys.alice)).toBe(a.status === 204 ? 401 : 200);
+    expect(await keyStatus(keys.bob)).toBe(b.status === 204 ? 401 : 200);
+  });
+
   it("the check is live: a key whose minter's owner row is gone is refused even if it was not deleted", async () => {
     const bobs = await mintKey("bob", "v1");
     d1.db.prepare(`UPDATE vault_member SET role = 'editor' WHERE vault_id = 'v1' AND user_id = 'bob'`).run();
