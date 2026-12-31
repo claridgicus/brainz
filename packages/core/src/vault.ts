@@ -215,6 +215,7 @@ import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { configDistance, mergeConfig, parseConfigText } from "./config.js";
+import { writeFileAtomic } from "./atomic-write.js";
 import { openDb, withFileLock } from "./db.js";
 import { blobSha } from "./git/fs-objects.js";
 import { acquireLock } from "./git/fs-refs.js";
@@ -526,7 +527,7 @@ export class Vault {
       };
     } else {
       config = { name: path.basename(abs), embedding: { provider: "cloudflare" } };
-      await fsp.writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`);
+      writeFileAtomic(configPath, `${JSON.stringify(config, null, 2)}\n`);
     }
 
     // A git vault has one spelling: a symlink and the real path index the
@@ -900,10 +901,15 @@ export class Vault {
   // ------------------------------------------------------------------- reads
 
   getConcept(id: string): Concept | null {
-    const row = this.#db
-      .prepare("SELECT * FROM concepts WHERE id = ?")
-      .get(id) as ConceptRow | undefined;
-    if (!row) return null;
+    const row = this.#conceptRow(id);
+    return row && this.#rowToConcept(row);
+  }
+
+  #conceptRow(id: string): ConceptRow | null {
+    return (this.#db.prepare("SELECT * FROM concepts WHERE id = ?").get(id) as ConceptRow | undefined) ?? null;
+  }
+
+  #rowToConcept(row: ConceptRow): Concept {
     const fields = row.fields ? (JSON.parse(row.fields) as Record<string, unknown>) : null;
     return { ...this.#rowToMeta(row), body: row.body, ...(fields ? { fields } : {}) };
   }
@@ -1209,7 +1215,7 @@ export class Vault {
     const askedBy = input.askedBy?.trim() || "local";
     const plan = planDecisionAsk(input, askedBy, new Date().toISOString());
     const repeated = (): DecisionRequestView | undefined => this.#decisionRequests().find((d) => isSameAsk(d, plan.request));
-    // `fileTaken`: a note with another id can sit in the file an id would get.
+    // `fileTaken`: something else (a note with another id, a folder) can sit where an id's file would go.
     const write = async (fileTaken: (id: string) => Promise<boolean> | boolean): Promise<UpsertInput & { id: string }> => {
       checkAskTargets(plan, (id) => this.#getMeta(id)?.type);
       let n = 1;
@@ -1234,7 +1240,7 @@ export class Vault {
       return askRefusal(this.#commit<{ decision: DecisionRequestView; existing: boolean; autoLinked?: { id: string; relation: string } }>(async (ctx) => {
         const found = repeated();
         if (found) return { result: { decision: found, existing: true } };
-        const next = await write(async (id) => (await ctx.readText(nodePath({ id, type: "decision" }))) !== null);
+        const next = await write((id) => this.#gitPathTaken(ctx.tree, nodePath({ id, type: "decision" })));
         const commit = await this.#gitUpsertPlan(ctx, next, next.id, plan.title, opts);
         return { ...commit, done: async (rev: string | null) => result(await commit.done(rev)) };
       }));
@@ -1242,9 +1248,35 @@ export class Vault {
     return askRefusal(this.#requestStep(async () => {
       const found = repeated();
       if (found) return { decision: found, existing: true };
-      const next = await write((id) => fs.existsSync(path.join(this.dir, "concepts", `${id}.md`)));
+      const next = await write((id) => fs.lstatSync(path.join(this.dir, "concepts", `${id}.md`), { throwIfNoEntry: false }) !== undefined);
       return result(await this.#upsertConceptLocked(next, { ...opts, createOnly: true }));
     }));
+  }
+
+  /**
+   * Whether anything holds `rel`, a file or a folder, in the commit's tree, in
+   * git's index or on disk: a commit or checkout writing it would remove that.
+   * Throws `conflict` when something other than a folder sits where one of its
+   * folders goes, since no other file name gets past it.
+   */
+  async #gitPathTaken(tree: string | null, rel: string): Promise<boolean> {
+    const { repo } = this.#git!;
+    const inTree = async (p: string) => (tree ? await readPath(repo.objects, tree, p) : undefined);
+    const onDisk = (p: string) => fs.lstatSync(path.join(this.dir, p), { throwIfNoEntry: false });
+    // Null for an index format brainz can't read, and so never changes either.
+    const index = this.#readGitIndex() ?? new Map<string, IndexEntry>();
+    const parts = rel.split("/");
+    for (let n = 1; n < parts.length; n++) {
+      const folder = parts.slice(0, n).join("/");
+      const entry = await inTree(folder);
+      const file = onDisk(folder);
+      if ((entry && !/^0?40000$/.test(entry.mode)) || index.has(folder) || (file && !file.isDirectory())) {
+        throw new DecisionRequestError("conflict", `"${folder}" is a file, and requests are kept in a folder of that name; move it and ask again`);
+      }
+    }
+    if ((await inTree(rel)) || onDisk(rel) || index.has(rel)) return true;
+    for (const p of index.keys()) if (p.startsWith(`${rel}/`)) return true;
+    return false;
   }
 
   /**
@@ -1286,8 +1318,11 @@ export class Vault {
     let first: DecisionRequest | undefined;
     // `answered` is what the write records: read back by id later, it could be another request.
     const plan = () => {
-      const { decision: current, body } = this.getDecision(input.id);
-      const stored = this.getConcept(input.id)!.fields;
+      // One read: a body, fields and hash read apart can be of different versions.
+      const row = this.#conceptRow(input.id);
+      const concept = row && this.#rowToConcept(row);
+      const current = requireDecisionRequest(input.id, concept);
+      const { body, fields: stored } = concept!;
       const request = decisionRequestOf("decision", stored)!;
       assertSameRequest(input.id, (first ??= request), request);
       const next = planDecisionAnswer({ id: current.id, title: current.title, body, request }, input, by, new Date().toISOString());
@@ -1301,7 +1336,7 @@ export class Vault {
           status: "active" as const,
           fields: { ...stored, [DECISION_REQUEST_FIELD]: next.request },
         },
-        planned: this.#indexedHash(current.id),
+        planned: row!.hash,
       };
     };
     const opts = { by, lifecycle: true, ownsRequest: true };
@@ -1423,11 +1458,13 @@ export class Vault {
 
     const existing = this.getConcept(id);
     let filePath: string;
+    let planned: string | undefined;
     let data: Record<string, unknown>;
     if (existing) {
       filePath = existing.filePath;
       const raw = await fsp.readFile(filePath, "utf8");
       if (opts.onlyOver !== undefined && sha256(raw) !== opts.onlyOver) throw new NoteChanged();
+      planned = raw;
       data = readFrontmatter(raw).frontmatter; // preserve unknown keys
     } else {
       filePath = path.join(this.dir, "concepts", `${id}.md`);
@@ -1472,15 +1509,10 @@ export class Vault {
     }
     const before = this.#taskState(id);
     await fsp.mkdir(path.dirname(filePath), { recursive: true });
-    if (opts.onlyOver !== undefined) {
-      // Only over the content (its hash) the caller planned from. Checked again
-      // because of the awaits since the read above; none between this and the write.
-      if (sha256(fs.readFileSync(filePath, "utf8")) !== opts.onlyOver) throw new NoteChanged();
-      fs.writeFileSync(filePath, serializeNote(data, body));
-    } else {
-      // `createOnly`: never over a file that appeared since the id was picked.
-      await fsp.writeFile(filePath, serializeNote(data, body), { flag: opts.createOnly ? "wx" : "w" });
-    }
+    // `onlyOver`: only over the content the caller planned from. `createOnly`:
+    // never over a file that appeared since the id was picked.
+    const over = opts.createOnly ? null : opts.onlyOver !== undefined ? planned : undefined;
+    if (!writeFileAtomic(filePath, serializeNote(data, body), over)) throw new NoteChanged();
     await this.#reindexFile(filePath);
     this.#recordTaskDiff(before, this.#taskState(id), { ...(opts.by ? { by: opts.by } : {}), ...(opts.note ? { note: opts.note } : {}) });
 
@@ -1698,7 +1730,7 @@ export class Vault {
     data.relations = relations;
 
     const before = this.#taskState(from);
-    await fsp.writeFile(source.filePath, serializeNote(data, parsed.content));
+    writeFileAtomic(source.filePath, serializeNote(data, parsed.content));
     await this.#reindexFile(source.filePath);
     this.#recordTaskDiff(before, this.#taskState(from));
   }
@@ -2404,8 +2436,8 @@ export class Vault {
   }
 
   /**
-   * Insert a new task note with an exclusive create (`wx`), so it never
-   * truncates a file: a taken filename, or an indexed concept with the id,
+   * Insert a new task note with an exclusive create, so it never replaces a
+   * file: a taken filename, or an indexed concept with the id,
    * refuses (or, with `unique`, moves on to the next `-N` suffix).
    */
   async #commitTaskCreate(
@@ -2435,10 +2467,7 @@ export class Vault {
         const verdict = checkOrphanWrite(this.orphanView(), { kind: "upsert", id, targets: linkTargetsOf(fields.relations, body) });
         if (!verdict.ok) return { unlinked: true };
       }
-      try {
-        await fsp.writeFile(filePath, serializeNote(data, body), { flag: "wx" });
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      if (!writeFileAtomic(filePath, serializeNote(data, body), null)) {
         if (!unique) return { existing: await this.#fileClaimant(filePath, id) };
         continue;
       }
@@ -2504,9 +2533,8 @@ export class Vault {
       }
       const body = write.body.endsWith("\n") ? write.body : `${write.body}\n`;
       // Another process may have written the file meanwhile: compare, then write.
-      if ((await fsp.readFile(c.filePath, "utf8")) !== raw) continue;
       const before = this.#taskState(id);
-      await fsp.writeFile(c.filePath, serializeNote(data, body));
+      if (!writeFileAtomic(c.filePath, serializeNote(data, body), raw)) continue;
       await this.#reindexFile(c.filePath);
       this.#recordTaskDiff(before, this.#taskState(id));
       const saved = this.getConcept(id);
@@ -2577,7 +2605,7 @@ export class Vault {
 
   async #writeConfig(): Promise<void> {
     const configPath = path.join(this.dir, "brainz.config.json");
-    await fsp.writeFile(configPath, `${JSON.stringify(this.#config, null, 2)}\n`);
+    writeFileAtomic(configPath, `${JSON.stringify(this.#config, null, 2)}\n`);
   }
 
   #dreamsDir(): string {
@@ -2740,7 +2768,7 @@ export class Vault {
       ...(proposing && plan ? { pending: { ...state, rem: { ...state.rem, proposals: plan.accepted } } } : {}),
     };
     await fsp.mkdir(this.#dreamsDir(), { recursive: true });
-    await fsp.writeFile(
+    writeFileAtomic(
       path.join(this.#dreamsDir(), `${id}.json`),
       `${JSON.stringify(record, null, 2)}\n`,
     );
@@ -2864,7 +2892,7 @@ export class Vault {
     }
     const entry = decideEntry(record.entry, plan, selected, now);
     const next: LocalDreamRecord = { entry, ops };
-    await fsp.writeFile(path.join(this.#dreamsDir(), `${id}.json`), `${JSON.stringify(next, null, 2)}\n`);
+    writeFileAtomic(path.join(this.#dreamsDir(), `${id}.json`), `${JSON.stringify(next, null, 2)}\n`);
     const applied = plan?.status === "apply" ? plan.applied.length : 0;
     return {
       id,
@@ -2880,7 +2908,7 @@ export class Vault {
       if (w.raw === null) await fsp.rm(w.filePath, { force: true });
       else {
         await fsp.mkdir(path.dirname(w.filePath), { recursive: true });
-        await fsp.writeFile(w.filePath, w.raw);
+        writeFileAtomic(w.filePath, w.raw);
       }
     }
     for (const w of writes) await this.#reindexFile(w.filePath);
@@ -2969,7 +2997,7 @@ export class Vault {
       revertedAt: new Date().toISOString(),
     };
     entry.markdown = renderDiaryEntry(entry);
-    await fsp.writeFile(
+    writeFileAtomic(
       path.join(this.#dreamsDir(), `${id}.json`),
       `${JSON.stringify({ ...record, entry }, null, 2)}\n`,
     );
@@ -3537,7 +3565,7 @@ export class Vault {
   async #syncWorktreeLocked(): Promise<void> {
     const g = this.#git!;
     if (g.repo.headBranch() !== g.branch || g.repo.operationInProgress()) return;
-    for (let round = 0; round < 8; round++) {
+    rounds: for (let round = 0; round < 8; round++) {
       const recorded = stateGet(g.meta, "store_state", "worktree_commit");
       const base = recorded && g.repo.objects.hasSync(recorded) ? recorded : null;
       const head = g.repo.refs.readSync(g.branch);
@@ -3628,7 +3656,8 @@ export class Vault {
             this.#pruneEmptyDirs(path.dirname(file));
           } else {
             fs.mkdirSync(path.dirname(file), { recursive: true });
-            fs.writeFileSync(file, g.repo.objects.getSync(c.newSha)!.data);
+            // Changed since it was read: look at everything again.
+            if (!writeFileAtomic(file, g.repo.objects.getSync(c.newSha)!.data, current)) continue rounds;
             if (c.newMode === "100755") fs.chmodSync(file, 0o755);
           }
         }
@@ -3813,7 +3842,7 @@ export class Vault {
       if (want === null) fs.rmSync(file, { force: true });
       else {
         fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.writeFileSync(file, g.repo.objects.getSync(want)!.data);
+        writeFileAtomic(file, g.repo.objects.getSync(want)!.data);
       }
       // The sync that follows brings the index entry along.
       g.meta.prepare("INSERT OR IGNORE INTO worktree_unstaged (path, index_sha) VALUES (?, ?)").run(rel, pins.get(rel) ?? "");
@@ -3875,7 +3904,7 @@ export class Vault {
       }
       if (now !== edit.content) continue;
       if (content === null) fs.rmSync(file, { force: true });
-      else fs.writeFileSync(file, content);
+      else writeFileAtomic(file, content, now);
     }
   }
 
