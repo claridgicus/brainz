@@ -283,11 +283,16 @@ export async function supportReply(
     .prepare(`UPDATE support_message SET disposition = 'sent' WHERE task_id = ? AND direction = 'draft' AND disposition = 'draft'`)
     .bind(concept.id)
     .run();
-  await logOnTask(vault, {
-    id: concept.id,
-    tags: { remove: ["draft"] },
-    section: `## Reply sent ${at} by ${actor.label} to ${thread.to}${delivered ? "" : " (dev: not delivered)"}\n\n_Message-ID <${messageId}>_\n\n${quoteUntrusted(text!)}`,
-  });
+  try {
+    await logOnTask(vault, {
+      id: concept.id,
+      tags: { remove: ["draft"] },
+      section: `## Reply sent ${at} by ${actor.label} to ${thread.to}${delivered ? "" : " (dev: not delivered)"}\n\n_Message-ID <${messageId}>_\n\n${quoteUntrusted(text!)}`,
+    });
+  } catch (err) {
+    // The mail is out and recorded in support_message: an error here would only make the caller send it twice.
+    console.error(`[support] reply ${messageId} was sent but not logged on task ${concept.id}`, err);
+  }
   return { taskId: concept.id, mode: "send", to: thread.to, subject: thread.subject, messageId, inReplyTo: thread.inReplyTo, delivered, at };
 }
 
