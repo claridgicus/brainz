@@ -1,11 +1,17 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "ee5bfc58b249bd5937cc33c858cf7e55257ae786",
+  "mchangelog": "51d433572b5cb3ac00ecea0a14344ea1b92a1a17",
   "days": [
     {
       "date": "2026-12-31",
       "added": [],
       "fixed": [
+        {
+          "text": "Run one sweep step at a time, within the cap",
+          "pr": 82,
+          "breaking": false,
+          "sha": "51d433572b5cb3ac00ecea0a14344ea1b92a1a17"
+        },
         {
           "text": "Stop sign-in rate limits being dodged or misused",
           "pr": 83,
