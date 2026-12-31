@@ -1521,6 +1521,18 @@ export async function prepareGrantsForVaultDelete(
 }
 
 /**
+ * SQL condition: the user is not the vault's last owner. Binds (vaultId,
+ * userId). Every write that takes the owner role away carries it, because a
+ * count read before the write can be stale: two owners demoting or removing
+ * each other at once would both pass it.
+ */
+export const NOT_LAST_OWNER_SQL = `NOT EXISTS (
+  SELECT 1 FROM vault_member t
+  WHERE t.vault_id = ? AND t.user_id = ? AND t.role = 'owner' AND NOT EXISTS (
+    SELECT 1 FROM vault_member o
+    WHERE o.vault_id = t.vault_id AND o.role = 'owner' AND o.user_id <> t.user_id))`;
+
+/**
  * The statements that remove a user from a vault, for ONE D1 batch (one
  * implicit transaction, so a failure never leaves a member gone but a grant
  * still pointing at the vault, or the reverse):
@@ -1530,7 +1542,8 @@ export async function prepareGrantsForVaultDelete(
  * 2. drop the vault from the user's remaining grants' join rows ("selected"),
  *    so a re-add does not silently restore a connection's access. "all"
  *    grants follow membership by definition;
- * 3. delete the membership.
+ * 3. delete the membership (last, so the caller reads its change count).
+ * None of them does anything when the user is the vault's last owner.
  * Generic over the statement type so members.ts passes real D1 and the tests
  * pass the migrated better-sqlite3 schema.
  */
@@ -1544,16 +1557,20 @@ export function memberRemovalStatements<S>(
       .prepare(
         `UPDATE oauth_grant SET revoked_at = ?
          WHERE user_id = ? AND vault_scope = 'single' AND revoked_at IS NULL
-           AND (vault_id = ? OR id IN (SELECT grant_id FROM oauth_grant_vault WHERE vault_id = ?))`,
+           AND (vault_id = ? OR id IN (SELECT grant_id FROM oauth_grant_vault WHERE vault_id = ?))
+           AND ${NOT_LAST_OWNER_SQL}`,
       )
-      .bind(now.getTime(), userId, vaultId, vaultId),
+      .bind(now.getTime(), userId, vaultId, vaultId, vaultId, userId),
     db
       .prepare(
         `DELETE FROM oauth_grant_vault
-         WHERE vault_id = ? AND grant_id IN (SELECT id FROM oauth_grant WHERE user_id = ?)`,
+         WHERE vault_id = ? AND grant_id IN (SELECT id FROM oauth_grant WHERE user_id = ?)
+           AND ${NOT_LAST_OWNER_SQL}`,
       )
-      .bind(vaultId, userId),
-    db.prepare(`DELETE FROM vault_member WHERE vault_id = ? AND user_id = ?`).bind(vaultId, userId),
+      .bind(vaultId, userId, vaultId, userId),
+    db
+      .prepare(`DELETE FROM vault_member WHERE vault_id = ? AND user_id = ? AND ${NOT_LAST_OWNER_SQL}`)
+      .bind(vaultId, userId, vaultId, userId),
   ];
 }
 

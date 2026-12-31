@@ -2,6 +2,8 @@
  * Vault member management (Wave M): list, change role, remove/leave — with
  * the LAST-OWNER invariant enforced in one place: a vault must always have at
  * least one owner, so the last owner can never be demoted, removed, or leave.
+ * The check is part of the write itself (oauth.NOT_LAST_OWNER_SQL), so two
+ * owners acting on each other at once cannot both succeed.
  *
  * Ports-and-fakes like #lib/server/claim: the decision logic runs against the
  * small `MembersDb` port so it is unit-testable without a Workers/D1 runtime;
@@ -14,10 +16,10 @@
  */
 import type { VaultRole } from "@brainz/contracts";
 import type { D1Database } from "@cloudflare/workers-types";
-import { and, count, eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { Db } from "./db";
 import { schema } from "./db";
-import { memberRemovalStatements } from "./oauth";
+import { memberRemovalStatements, NOT_LAST_OWNER_SQL } from "./oauth";
 
 export interface MemberRecord {
   userId: string;
@@ -31,14 +33,18 @@ export interface MemberRecord {
 export interface MembersDb {
   listMembers(vaultId: string): Promise<MemberRecord[]>;
   getMember(vaultId: string, userId: string): Promise<MemberRecord | null>;
-  countOwners(vaultId: string): Promise<number>;
-  updateRole(vaultId: string, userId: string, role: VaultRole): Promise<void>;
-  deleteMember(vaultId: string, userId: string): Promise<void>;
+  /**
+   * Set the role, unless that would demote the vault's last owner. The check
+   * and the write are one atomic step. False when nothing was written.
+   */
+  updateRole(vaultId: string, userId: string, role: VaultRole): Promise<boolean>;
+  /** Remove the member, unless they are the vault's last owner; atomic like updateRole. */
+  deleteMember(vaultId: string, userId: string): Promise<boolean>;
 }
 
 /**
  * Wire the members domain to the D1 control plane. `d1` is the raw binding
- * `db` wraps: member removal runs as one raw D1 batch.
+ * `db` wraps: the guarded writes are raw SQL.
  */
 export function membersDbFrom(db: Db, d1: D1Database): MembersDb {
   const memberSelect = {
@@ -74,24 +80,22 @@ export function membersDbFrom(db: Db, d1: D1Database): MembersDb {
         .limit(1);
       return rows.length > 0 ? toRecord(rows[0]) : null;
     },
-    countOwners: async (vaultId) => {
-      const rows = await db
-        .select({ n: count() })
-        .from(schema.vaultMember)
-        .where(and(eq(schema.vaultMember.vaultId, vaultId), eq(schema.vaultMember.role, "owner")));
-      return rows[0]?.n ?? 0;
-    },
     updateRole: async (vaultId, userId, role) => {
-      await db
-        .update(schema.vaultMember)
-        .set({ role })
-        .where(and(eq(schema.vaultMember.vaultId, vaultId), eq(schema.vaultMember.userId, userId)));
+      const result = await d1
+        .prepare(
+          `UPDATE vault_member SET role = ?
+           WHERE vault_id = ? AND user_id = ? AND (? = 'owner' OR ${NOT_LAST_OWNER_SQL})`,
+        )
+        .bind(role, vaultId, userId, role, vaultId, userId)
+        .run();
+      return result.meta.changes > 0;
     },
     deleteMember: async (vaultId, userId) => {
       // One D1 batch (one transaction): the membership AND that vault's place
       // in the user's OAuth grants go together (SPEC-CLOUD.md "Multi-vault
       // grants"; oauth.memberRemovalStatements).
-      await d1.batch(memberRemovalStatements(d1, { vaultId, userId, now: new Date() }));
+      const results = await d1.batch(memberRemovalStatements(d1, { vaultId, userId, now: new Date() }));
+      return results[2].meta.changes > 0;
     },
   };
 }
@@ -107,6 +111,17 @@ export type MemberRemoveResult =
   | { ok: true }
   | { ok: false; status: number; message: string };
 
+/** Why a guarded write changed nothing: the member is gone, or is the last owner. */
+async function refusal(
+  db: MembersDb,
+  vaultId: string,
+  userId: string,
+): Promise<{ ok: false; status: number; message: string }> {
+  return (await db.getMember(vaultId, userId))
+    ? { ok: false, status: 409, message: LAST_OWNER_MESSAGE }
+    : { ok: false, status: 404, message: "member not found" };
+}
+
 /**
  * Change a member's role (caller must already be verified as an OWNER).
  * Demoting the last owner is refused (409).
@@ -118,10 +133,9 @@ export async function changeMemberRole(
   const target = await db.getMember(args.vaultId, args.targetUserId);
   if (!target) return { ok: false, status: 404, message: "member not found" };
   if (target.role === args.role) return { ok: true, member: target };
-  if (target.role === "owner" && (await db.countOwners(args.vaultId)) <= 1) {
-    return { ok: false, status: 409, message: LAST_OWNER_MESSAGE };
+  if (!(await db.updateRole(args.vaultId, args.targetUserId, args.role))) {
+    return refusal(db, args.vaultId, args.targetUserId);
   }
-  await db.updateRole(args.vaultId, args.targetUserId, args.role);
   return { ok: true, member: { ...target, role: args.role } };
 }
 
@@ -144,9 +158,8 @@ export async function removeMember(
   }
   const target = await db.getMember(args.vaultId, args.targetUserId);
   if (!target) return { ok: false, status: 404, message: "member not found" };
-  if (target.role === "owner" && (await db.countOwners(args.vaultId)) <= 1) {
-    return { ok: false, status: 409, message: LAST_OWNER_MESSAGE };
+  if (!(await db.deleteMember(args.vaultId, args.targetUserId))) {
+    return refusal(db, args.vaultId, args.targetUserId);
   }
-  await db.deleteMember(args.vaultId, args.targetUserId);
   return { ok: true };
 }
