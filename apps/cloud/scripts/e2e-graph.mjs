@@ -742,7 +742,7 @@ try {
 	console.log("gource: the clicked concept and its label stay on screen while a filter change reshapes the sphere (2500 concepts)");
 	await page.navigate(`${server.url}/?n=2500&view=gource&shape=product`);
 	await until(() => page.evaluate(`(() => { const d = ${G}?.dataset; return d ? d.loaded === "true" && d.intro === "false" : false; })()`), (v) => v === true, 200);
-	await page.evaluate(`(() => { const el = ${G}, r = el.gourceRenderer;
+	const watchSetup = `(() => { const el = ${G}, r = el.gourceRenderer;
 		window.__outer = (type) => { const top = r.live.at(-1); return r.points.filter((p) => p.type === type && p.level === top).map((p) => p.id); };
 		// Where the concept's dot and label box (18px tall, centred 16px above it) are, in canvas px.
 		window.__spot = (id) => { const i = r.index.get(id); if (i === undefined) return null; const p = r.toScreen(r.worldPos(id)); const z = r.camera.position.z - r.worldPos(id).z;
@@ -752,10 +752,11 @@ try {
 		// Focus a concept, then change the view and watch it every frame until everything rests.
 		window.__watch = async (id, change, zoom = 0) => { window.__bench.focus(id); await new Promise((f) => setTimeout(f, 100)); await __idle(); if (zoom) (r.zoomBy(zoom), await __idle());
 			const before = __spot(id), d0 = r.distance, shells = r.live.length; let top = Infinity, off = 0, frames = 0, on = true;
-			const tick = () => { const s = __spot(id); frames++; if (!s || !s.ok) off++; if (s) top = Math.min(top, s.top); if (on) requestAnimationFrame(tick); }; change(); await new Promise((f) => setTimeout(f, 100)); tick(); await __idle(); on = false;
+			const tick = () => { const s = __spot(id); frames++; if (!s || !s.ok) off++; if (s) top = Math.min(top, s.top); if (on) requestAnimationFrame(tick); }; tick(); change(); await new Promise((f) => setTimeout(f, 100)); await __idle(); on = false;
 			const px = (s) => s && Math.round(s.y); return { shells: [shells, r.live.length], y: [px(before), px(__spot(id))], top: Math.round(top), off, frames, d: [d0, r.distance], framed: r.framed }; };
-		window.__pickEpic = (v) => { const s = el.querySelector('[data-testid="gource-epic"]'); s.value = v; s.dispatchEvent(new Event('change', { bubbles: true })); }; })()`);
-	const onScreen = (rs) => rs.length > 0 && rs.every((r) => r.off === 0 && r.frames > 5 && r.shells[1] > r.shells[0]);
+		window.__pickEpic = (v) => { const s = el.querySelector('[data-testid="gource-epic"]'); s.value = v; s.dispatchEvent(new Event('change', { bubbles: true })); }; })()`;
+	await page.evaluate(watchSetup);
+	const onScreen = (rs, grows = true) => rs.length > 0 && rs.every((r) => r.off === 0 && r.frames > 5 && (grows ? r.shells[1] > r.shells[0] : r.shells[1] < r.shells[0]));
 	const brief = (rs) => JSON.stringify(rs.map(({ shells, y, top, off, frames }) => ({ shells: shells.join("→"), y: y.join("→"), top, off, frames })));
 	// An epic whose own view ends on its sub-tasks, then every epic again.
 	const bySubTask = await page.evaluate(`(async () => { const out = []; const opts = [...document.querySelectorAll('[data-testid="gource-epic"] option')].map((o) => o.value).filter(Boolean);
@@ -770,6 +771,17 @@ try {
 	await page.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
 	const escaped = await until(() => page.evaluate(`(() => { const r = ${G}.gourceRenderer; return { focus: ${G}.dataset.focus, off: Math.abs(r.distance / r.fitDistance() - 1) }; })()`), (v) => v.focus === "" && v.off < 0.01, 80);
 	step("Esc then frames the whole sphere", escaped !== null, JSON.stringify(escaped));
+	// The other way: the sphere shrinks under the camera.
+	const intoEpic = await page.evaluate(`(async () => { window.__bench.types(null); await new Promise((f) => setTimeout(f, 100)); await __idle(); const out = []; const opts = [...document.querySelectorAll('[data-testid="gource-epic"] option')].filter((o) => o.value);
+		for (const o of opts.filter((o, i) => i < 2 || o.textContent.includes("Epic 36"))) { __pickEpic(o.value); await new Promise((f) => setTimeout(f, 100)); await __idle(); const ts = ${G}.gourceRenderer.points.filter((p) => p.type === "task"); const id = (ts.find((p) => p.title === "Task 23") ?? ts[0]).id;
+			__pickEpic(""); await new Promise((f) => setTimeout(f, 100)); await __idle(); out.push(await __watch(id, () => __pickEpic(o.value))); window.__bench.focus(null); __pickEpic(""); await new Promise((f) => setTimeout(f, 100)); await __idle(); } return out; })()`);
+	step("picking an epic keeps a clicked task on screen in every frame", onScreen(intoEpic, false), brief(intoEpic));
+	await page.navigate(`${server.url}/?n=70&view=gource&shape=flat`);
+	await until(() => page.evaluate(`(() => { const d = ${G}?.dataset; return d ? d.loaded === "true" && d.intro === "false" : false; })()`), (v) => v === true, 200);
+	await page.evaluate(watchSetup);
+	const toOne = await page.evaluate(`(async () => { const out = []; for (const types of [["feature", "spec", "task"], ["epic", "feature", "spec", "task"]]) { window.__bench.types(types); await new Promise((f) => setTimeout(f, 100)); await __idle();
+		out.push(await __watch(__outer("task")[5], () => window.__bench.types(["task"]))); window.__bench.focus(null); await __idle(); } return out; })()`);
+	step("folding three or four shells into one keeps a clicked task on screen in every frame", onScreen(toOne, false) && toOne.map((r) => r.shells.join()).join(" ") === "3,1 4,1", brief(toOne));
 
 	console.log("gource: exporting a replay shorter than a recording's minimum (60 days at 1000× ≈ 1.4s) still produces a video");
 	await page.navigate(`${server.url}/?n=300&view=gource&mode=replay&speed=1000`);

@@ -302,6 +302,8 @@ export class SphereRenderer {
 	private keptId: string | null = null;
 	private readonly keptAt = new THREE.Vector3();
 	private keptAim = 0;
+	/** Camera distance over that concept's radius after the last frame. */
+	private keptRatio = Number.POSITIVE_INFINITY;
 	/** The click view's own distance for the current sphere: the target over it is the user's zoom. */
 	private framed = 1;
 	private readonly turn = new THREE.Quaternion();
@@ -660,7 +662,7 @@ export class SphereRenderer {
 		if (k !== undefined) {
 			const zoom = this.targetDistance / this.framed;
 			// Back in the view after being hidden: start from where it is now.
-			if (entering[k]) this.localPos(k, this.keptAt);
+			if (entering[k]) this.keptRatio = this.distance / this.localPos(k, this.keptAt).length();
 			if (entering[k] && this.faced === this.keptId) this.aim(this.keptAt);
 			this.frame(k, zoom);
 		}
@@ -739,7 +741,7 @@ export class SphereRenderer {
 			if (kept !== undefined) {
 				// A replay growing the shell backs the camera off with it; a new layout was framed in setScene().
 				const aim = this.targetRadii[this.points[kept]!.level]!;
-				if (!relaid) this.targetDistance = this.clear(this.targetDistance, this.keptAim, aim);
+				if (!relaid && this.keptAim > 0) this.targetDistance = Math.max(this.targetDistance, Math.min(this.targetDistance / this.keptAim, CLEAR_RATIO) * aim);
 				this.keptAim = aim;
 			}
 		}
@@ -762,20 +764,15 @@ export class SphereRenderer {
 		this.pointMat.uniforms["morph"]!.value = this.lineMat.uniforms["morph"]!.value = this.morph;
 		if (moving) this.shape++;
 		if (kept === undefined) return;
-		// The click view's concept holds its place on screen: the camera backs off as its shell grows,
-		// and the sphere turns against the glide that carries it to its new direction.
+		// The click view's concept holds its place on screen: the sphere turns against the glide that
+		// carries it to its new direction (and step() keeps the camera clear of its shell).
 		const now = this.localPos(kept, this.arcA);
-		this.distance = this.clear(this.distance, this.keptAt.length(), now.length());
 		const was = this.arcB.copy(this.keptAt).normalize();
 		this.keptAt.copy(now);
 		if (was.dot(now.normalize()) > 1 - 1e-9 || was.lengthSq() === 0) return;
 		const q = this.world.quaternion;
 		q.premultiply(this.turn.setFromUnitVectors(this.arcLift.copy(now).applyQuaternion(q), was.applyQuaternion(q)));
 		if (this.faced === this.keptId) this.turnTo(now);
-	}
-	/** `distance` once a concept's radius goes from `was` to `r`: no nearer for its size than it was, up to what keeps it on screen. */
-	private clear(distance: number, was: number, r: number): number {
-		return was > 0 && r > was ? Math.max(distance, Math.min(distance / was, CLEAR_RATIO) * r) : distance;
 	}
 
 	/** The live shells, core → surface, and what is born on each (the same array until that changes). */
@@ -921,6 +918,7 @@ export class SphereRenderer {
 		// Before the first frame every radius is still 0: aim by its direction (a `?focus=` entry).
 		const { x, y, z } = this.points[i]!;
 		this.aim(this.localPos(i, this.keptAt).lengthSq() > 0 ? this.keptAt : this.arcA.set(x, y, z));
+		this.keptRatio = this.distance / this.keptAt.length();
 		this.frame(i, 1);
 		this.faced = this.keptId = id;
 		this.atFit = false;
@@ -971,6 +969,13 @@ export class SphereRenderer {
 	private step(dt: number): void {
 		const f = 1 - Math.pow(0.5, dt / 260);
 		this.distance += (this.targetDistance - this.distance) * f;
+		if (this.keptId !== null) {
+			// The shells ease at their own pace: whichever way they move, the camera never gets nearer
+			// the click view's concept, for its radius, than it was, than it is going, or than CLEAR_RATIO.
+			const r = this.keptAt.length();
+			this.distance = Math.max(this.distance, Math.min(CLEAR_RATIO, this.keptRatio, this.targetDistance / this.keptAim) * r);
+			this.keptRatio = this.distance / r;
+		}
 		// The pan eases by the same factor, so a zoom about the pointer stays a homothety.
 		this.pan.lerp(this.targetPan, f);
 		if (this.targetQuat) {

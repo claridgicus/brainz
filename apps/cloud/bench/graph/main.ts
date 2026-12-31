@@ -11,7 +11,7 @@
 // the LOD/cluster e2e drives the force layout; the radial checks pass radial),
 // shape=pairs (n features in linked pairs, no domains) | single (one domain,
 // 4 features) | fan (one domain, n tasks) | chain (a part_of chain n deep) |
-// product (every hierarchy level: epics, nested features, sub-tasks), isolated=k (k edge-less glossary concepts appended).
+// product (every hierarchy level: epics, nested features, sub-tasks), flat (epics, features, specs, tasks; no domains, no nesting), isolated=k (k edge-less glossary concepts appended).
 // view=gource mounts the Gource scene over the graph plus a synthetic history
 // (actors=k agents, default 24; the share params mode/from/to/t/speed/follow
 // apply). ego=<id> opens that concept's ego view over the graph (ego=hub: the
@@ -30,7 +30,7 @@ import BenchBurndown from "./BenchBurndown.svelte";
 import BenchGource from "./BenchGource.svelte";
 import type { BurndownResultWire, GraphPayload, TaskFeedResultWire } from "@brainz/contracts";
 import { parseShare } from "../../src/lib/gource/share.js";
-import { chainGraph, fanGraph, pairsGraph, productGraph, singleDomainGraph, syntheticGraph, withHistory, withIsolated } from "./synthetic.js";
+import { chainGraph, fanGraph, flatGraph, pairsGraph, productGraph, singleDomainGraph, syntheticGraph, withHistory, withIsolated } from "./synthetic.js";
 
 const params = new URLSearchParams(location.search);
 const n = Number(params.get("n") ?? 2000);
@@ -50,6 +50,8 @@ const base =
 					? chainGraph(n)
 					: shape === "product"
 						? productGraph(n)
+						: shape === "flat"
+							? flatGraph(n)
 			: syntheticGraph(n, 42, params.has("dsize") ? Number(params.get("dsize")) : undefined, Number(params.get("orphans") ?? 0));
 const graph = params.has("isolated") ? withIsolated(base, Number(params.get("isolated"))) : base;
 const bundling = params.get("bundle") !== "0";

@@ -191,6 +191,15 @@ export function chainGraph(n: number): GraphPayload {
 /** Task-feed events in the wire shape (contracts `taskFeedEventSchema`). */
 export type SyntheticFeedEvent = { at: string; task: string; kind: "created" | "taken" | "done" | "edited" | "decision"; by?: string; concept?: string; change?: "edited" };
 
+/** No domains and no nesting: one shell each for epics, features, specs and tasks. */
+export function flatGraph(n: number): GraphPayload {
+	const types = ["epic", "feature", "spec", "task", "task", "task", "task"];
+	const nodes = Array.from({ length: n }, (_, i) => ({ id: `flat-${i}`, title: `Concept ${i}`, type: types[i % 7]!, tags: [], degree: 1 }));
+	// Each feature in its epic, each spec and task in its feature.
+	const edges = nodes.flatMap((x, i) => (i % 7 === 0 ? [] : [{ from: x.id, to: `flat-${i - (i % 7) + (i % 7 === 1 ? 0 : 1)}`, relation: "part_of" }]));
+	return { nodes, edges };
+}
+
 /**
  * A history for the Gource bench: every concept gets a `createdAt` spread over
  * `days` (domains first, then by index), and `actors` agents (`herdr:lane-<k>`)
