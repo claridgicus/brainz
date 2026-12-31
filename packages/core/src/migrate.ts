@@ -41,6 +41,7 @@ import { blobSha } from "./git/fs-objects.js";
 import { parseIndex, statFields } from "./git/index-file.js";
 import { GitRepo, damagedGitError, enclosingRepo, ignoredPaths, initRepo, inspectGitDir } from "./git/repo.js";
 import { openMetaDb, stateSet } from "./meta-db.js";
+import { claimsImported } from "./claim-requests.js";
 import { Vault, fileBirth, isNodePath } from "./vault.js";
 
 export interface MigrateOptions {
@@ -436,6 +437,7 @@ export async function migrateVault(dir: string, opts: MigrateOptions = {}): Prom
         } finally {
           meta.exec("DETACH DATABASE legacy");
         }
+        claimsImported(meta, importSha);
       }
     } finally {
       meta.close();

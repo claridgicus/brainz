@@ -146,7 +146,7 @@ describe("a reply that was sent", () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const sent = await supportReply(flaky, broken, actor, { taskId: first.taskId!, text: "Hi.", mode: "send" }, async () => true, at(4));
     expect(sent).toMatchObject({ mode: "send", delivered: true });
-    expect(logged).toHaveBeenCalledTimes(3);
+    expect(logged).toHaveBeenCalledTimes(2); // the row and the task; there is no draft to settle
     logged.mockRestore();
   });
 });
@@ -258,12 +258,49 @@ describe("take_task retried with a requestId", () => {
     }
   });
 
+  it("never reads as held once released, even retaken under the same label in the same millisecond", async () => {
+    const { vault } = await pile();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const first = await vault.takeTask({ id: "t1", takenBy: "runner", requestId: "r1", actor: "key:1" });
+      vault.reopenTask({ id: "t1" });
+      vault.transitionTask({ id: "t1", to: "taken", by: "runner", actor: "key:2" });
+      expect(taskOf(vault, "t1")).toMatchObject({ takenBy: "runner", takenAt: first.task.takenAt });
+      await expect(vault.takeTask({ takenBy: "runner", requestId: "r1", actor: "key:1" })).rejects.toThrow(/no longer held/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["released", { taskStatus: "open" as const }],
+    ["passed on", { takenBy: "B" }],
+  ])("nor once %s and written back with the same holder and time", async (_how, change) => {
+    const { vault } = await pile();
+    const { task } = await vault.takeTask({ takenBy: "A", requestId: "r1" });
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "", ...change });
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "", taskStatus: "taken", takenBy: "A", takenAt: task.takenAt });
+    expect(taskOf(vault, "t1")).toMatchObject({ takenBy: "A", takenAt: task.takenAt });
+    await expect(vault.takeTask({ takenBy: "A", requestId: "r1" })).rejects.toThrow(/no longer held/);
+  });
+
   it("forgets the id after a day", async () => {
     const { vault, fake } = await pile();
     await vault.takeTask({ requestId: "r1" });
     age(fake, "an agent", minutesAgo(25 * 60));
     await vault.completeTask({ id: "t1", outcome: "done" });
     expect((await vault.takeTask({ requestId: "r1" })).task.id).toBe("t2");
+  });
+});
+
+describe("a task whose stored lane is mangled", () => {
+  it("can still be released", async () => {
+    const { vault, fake } = await freshVault();
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task" });
+    await vault.takeTask({ id: "t1", takenBy: "A" });
+    fake.db.prepare(`UPDATE concept SET lane_json = '{' WHERE id = 't1'`).run();
+    vault.reopenTask({ id: "t1" });
+    expect(taskOf(vault, "t1")).toMatchObject({ state: "open" });
   });
 });
 

@@ -16,6 +16,23 @@ export function readClaimRequest(db: Database.Database, requestId: string, now: 
     .get(requestId) as ClaimRequestRecord | undefined;
 }
 
+/**
+ * After `brainz migrate`: the claims that stand are in the import commit, so
+ * they are judged by what follows it (Vault's claim history).
+ */
+export function claimsImported(db: Database.Database, commit: string): void {
+  const rows = db.prepare("SELECT caller, request_id, claims FROM task_claim_request WHERE landed = 1").all() as {
+    caller: string;
+    request_id: string;
+    claims: string;
+  }[];
+  const save = db.prepare("UPDATE task_claim_request SET claims = ? WHERE caller = ? AND request_id = ?");
+  for (const r of rows) {
+    const claims = (JSON.parse(r.claims) as RequestClaim[]).map((c) => ({ commit, ...c }));
+    save.run(JSON.stringify(claims), r.caller, r.request_id);
+  }
+}
+
 /** The time a claim on `task` made at `now` records (engine claimTime). */
 export function nextClaimTime(db: Database.Database, task: string, now: number): string {
   const row = db.prepare("SELECT max(taken_at) AS last FROM task_claim_request WHERE task = ?").get(task) as { last: string | null };

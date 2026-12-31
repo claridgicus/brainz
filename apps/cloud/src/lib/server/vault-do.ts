@@ -73,7 +73,9 @@ import {
   SCOPE_SUGGESTION_TYPES,
   addClaim,
   claimRequestCutoff,
+  claimEnded,
   claimTime,
+  END_CLAIM_REQUESTS_SQL,
   type ClaimRequestRecord,
   CLAIM_REQUEST_TABLE_SQL,
   capDecisions,
@@ -2112,7 +2114,7 @@ export class VaultDO {
           requestId,
           target.id,
           takenAt,
-          addClaim(record, { at: takenAt, by: takenBy }),
+          addClaim(undefined, { at: takenAt, by: takenBy }),
           priorMark ?? null,
         );
       }
@@ -4511,13 +4513,21 @@ export class VaultDO {
     for (const e of fanned) this.#insertTaskEvent(e);
     for (const e of this.#inheritedByMove(before, after, at, [...feed, ...fanned])) this.#insertTaskEvent(e);
     this.#dropEndedHeartbeat(before, after);
+    if (claimEnded(before?.meta, after?.meta)) this.#sql.exec(END_CLAIM_REQUESTS_SQL, before!.meta.id);
   }
 
   /** A claim that ended takes its bare heartbeat with it, so a later `taken` never starts with an old one. */
   #dropEndedHeartbeat(before: TaskState | null, after: TaskState | null): void {
     if (!after || before?.meta.taskStatus !== "taken" || after.meta.taskStatus === "taken") return;
     const raw = this.#getRow(after.meta.id)?.lane_json;
-    if (raw && isHeartbeatOnlyLane(normalizeLane(JSON.parse(raw)))) {
+    if (!raw) return;
+    let lane: TaskLane | undefined;
+    try {
+      lane = normalizeLane(JSON.parse(raw));
+    } catch {
+      return; // a mangled lane reads as none: nothing to drop
+    }
+    if (isHeartbeatOnlyLane(lane)) {
       this.#sql.exec(`UPDATE concept SET lane_json = NULL WHERE id = ?`, after.meta.id);
     }
   }

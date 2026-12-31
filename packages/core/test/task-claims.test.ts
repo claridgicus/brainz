@@ -8,8 +8,8 @@ import { mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from "node:fs
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, describe, expect, it } from "vitest";
-import { migrateVault, Vault } from "../src/index.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { FsObjectStore, migrateVault, Vault } from "../src/index.js";
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
@@ -96,6 +96,19 @@ describe.each([
     expect(taken(vault)).toEqual([]);
   });
 
+  it.each([
+    ["released", { taskStatus: "open" as const }],
+    ["passed on", { takenBy: "B" }],
+  ])("a claim %s and written back with the same holder and time is not held", async (_how, change) => {
+    const vault = await pile();
+    const { task } = await vault.takeTask({ takenBy: "A", requestId: "r1" });
+    const { id, title, takenAt } = task;
+    await vault.upsertConcept({ id, title, body: "b", ...change });
+    await vault.upsertConcept({ id, title, body: "b", taskStatus: "taken", takenBy: "A", takenAt });
+    expect(vault.getConcept(id)).toMatchObject({ takenBy: "A", takenAt });
+    await expect(vault.takeTask({ takenBy: "A", requestId: "r1" })).rejects.toThrow(/no longer held/);
+  });
+
   it("racing requests with different ids get different tasks", async () => {
     const vault = await pile();
     if (!git) return; // a folder vault's claims aren't atomic (SPEC.md "Known limitations")
@@ -137,6 +150,29 @@ describe("brainz migrate", () => {
 });
 
 describe("git vault lanes and moves", () => {
+  it("a retry plans again when the task changes hands between its check and its answer", async () => {
+    const vault = await makeVault(true);
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "b", type: "task" });
+    const other = await Vault.open(vault.dir);
+    cleanups.push(() => other.close());
+    await vault.takeTask({ takenBy: "A", requestId: "r1" });
+    // Once the retry has its head and starts reading it, B gets the task.
+    const get = FsObjectStore.prototype.get;
+    let fired = false;
+    const spy = vi.spyOn(FsObjectStore.prototype, "get").mockImplementation(async function (this: FsObjectStore, sha) {
+      if (!fired) {
+        fired = true;
+        await other.upsertConcept({ id: "t1", title: "T1", body: "b", taskStatus: "open" });
+        await other.takeTask({ id: "t1", takenBy: "B" });
+      }
+      return get.call(this, sha);
+    });
+    const retry = vault.takeTask({ takenBy: "A", requestId: "r1" });
+    await expect(retry).rejects.toThrow(/no longer held/);
+    spy.mockRestore();
+    expect(fired).toBe(true);
+  });
+
   it("clear_lane on a taken task keeps the heartbeat until the claim ends", async () => {
     const vault = await makeVault(true);
     await vault.upsertConcept({ id: "t1", title: "T1", body: "b", type: "task" });
