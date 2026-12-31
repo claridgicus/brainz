@@ -260,7 +260,7 @@ const DREAM_BUSY_MS = 60_000;
 
 /** The right to advance this vault's sweep, held by one run or alarm at a time. */
 interface DreamLease {
-  /** Set when dreaming is turned off or the lease lapsed: the holder stops and writes nothing. */
+  /** Set when dreaming is turned off or a lapsed lease is taken over: the holder stops and writes nothing. */
   abandoned: boolean;
   expiresAt: number;
   /** The sweep the holder is advancing, for a run that finds the lease held. */
@@ -3364,9 +3364,18 @@ export class VaultDO {
     // call reserves its own cost, and a settings change stops the next one.
     const oneCall = { ...options, maxLlmCallsPerStep: 1 };
     const maxCalls = options.maxLlmCallsPerStep ?? DREAM_DEFAULTS.maxLlmCallsPerStep;
-    const stopped = () => lease.abandoned || (llm !== null && this.#dreamSettings().mode === "light-only");
+    const stopped = () => {
+      if (lease.abandoned) return true;
+      const current = this.#dreamSettings();
+      // The next step picks the provider for the new settings.
+      return (
+        (settings.mode !== "light-only" && current.mode === "light-only") ||
+        JSON.stringify(current.llm) !== JSON.stringify(settings.llm)
+      );
+    };
     for (let call = 0; call < maxCalls && state.phase === "rem" && !stopped(); call++) {
       lease.expiresAt = Date.now() + DREAM_LEASE_MS;
+      lease.sweep = { id: state.id, phase: state.phase };
       const refused = await this.#reserveDreamCall(meter, remStepRequests(state, snapshot, oneCall));
       try {
         if (stopped()) break;
@@ -3375,6 +3384,8 @@ export class VaultDO {
           snapshot,
           refused ? { llm: null, skipReason: refused, options: oneCall } : { llm, skipReason, options: oneCall },
         );
+        // Keep each paid answer: whoever continues the sweep doesn't buy it again.
+        if (!lease.abandoned) this.#metaSet("dream_checkpoint", JSON.stringify(state));
       } finally {
         // Settle the reservation to the real spend; the ledger never fails a sweep.
         await meter?.flush().catch((err) => console.error("dream spend not settled:", err));

@@ -78,6 +78,21 @@ function seeded(): DreamSnapshot {
   };
 }
 
+describe("planDeep after a skipped REM", () => {
+  it("applies only light's orphan links, never the proposals answered before the skip", async () => {
+    const snap: DreamSnapshot = { concepts: [...seeded().concepts, concept("lonely")] };
+    const state = await runToDeep(snap, fakeLlm(PROPOSALS));
+    const attach = [{ from: "lonely", to: "auth", relation: "part_of", confidence: 0.9 }];
+    const partial: DreamSweepState = {
+      ...state,
+      rem: { ...state.rem, status: "skipped", reason: "budget: spent", proposals: { ...state.rem.proposals, attach } },
+    };
+    const plan = planDeep(partial, snap, { now: NOW });
+    expect(plan.applied.map((a) => a.kind)).toEqual(["attach"]);
+    expect(plan.ops.filter((op) => op.after === null)).toEqual([]);
+  });
+});
+
 describe("remStepRequests", () => {
   it("lists exactly the requests the next step sends, at most maxLlmCallsPerStep, and none outside REM", async () => {
     const snap = seeded();

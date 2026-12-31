@@ -353,7 +353,7 @@ export interface DreamProviderChoice {
 
 /** Bills a REM step's Workers AI calls to the owner's daily ledger. */
 export interface DreamMeter {
-  /** Usage of the calls made since the last flush. */
+  /** Usage of the calls answered since the last flush. */
   usd: number;
   calls: number;
   /**
@@ -363,7 +363,8 @@ export interface DreamMeter {
    */
   reserve(requests: readonly DreamLlmRequest[]): Promise<string | null>;
   /**
-   * Replace the reservation by what the calls really cost. A call that dies
+   * Replace the reservation by what the call really cost; one that failed
+   * without reporting usage keeps it. A call that dies
    * before this leaves its reservation spent: the ledger only over-counts.
    */
   flush(): Promise<void>;
@@ -453,35 +454,49 @@ export async function chooseDreamProvider(args: {
     };
   }
   let reserved = 0;
+  let sent = 0;
   let billDay = day;
+  const clock = () => args.now ?? new Date();
   const meter: DreamMeter = {
     usd: 0,
     calls: 0,
     async reserve(requests) {
       const usd = worstCaseCostUsd(requests);
-      const at = args.now ?? new Date();
+      const at = clock();
       billDay = utcDay(at);
-      if (await reserveDreamSpend(db, ownerId, billDay, usd, cap, at)) {
-        reserved += usd;
-        return null;
+      if (!(await reserveDreamSpend(db, ownerId, billDay, usd, cap, at))) {
+        return `budget: what is left of today's dream budget (${fmtUsd(cap)}) doesn't cover another call; REM retries tomorrow`;
       }
-      return `budget: what is left of today's dream budget (${fmtUsd(cap)}) doesn't cover another call; REM retries tomorrow`;
+      reserved = usd;
+      if (utcDay(clock()) === billDay) return null;
+      // Midnight passed while reserving: move the reservation to the new day.
+      await meter.flush();
+      return meter.reserve(requests);
     },
     async flush() {
-      if (meter.calls === 0 && reserved === 0) return;
-      const { usd, calls } = meter;
-      const unused = reserved;
+      if (sent === 0 && reserved === 0) return;
+      // A call that got no answer may still be billed: it keeps its reservation.
+      const usd = sent > meter.calls ? Math.max(meter.usd, reserved) : meter.usd;
+      // Rounded apart, as the reservation was, so settling is exact to the micro-dollar.
+      const delta = fromMicros(toMicros(usd) - toMicros(reserved));
+      const calls = sent;
       meter.usd = 0;
       meter.calls = 0;
       reserved = 0;
-      // Rounded apart, as the reservation was, so settling is exact to the micro-dollar.
-      const delta = fromMicros(toMicros(usd) - toMicros(unused));
-      await recordDreamSpend(db, ownerId, billDay, delta, calls, args.now ?? new Date());
+      sent = 0;
+      await recordDreamSpend(db, ownerId, billDay, delta, calls, clock());
     },
   };
-  const llm = workersAiDreamLlm(args.ai, undefined, (usage) => {
+  const workersAi = workersAiDreamLlm(args.ai, undefined, (usage) => {
     meter.usd += dreamCostUsd(usage);
     meter.calls++;
   });
+  const llm: DreamLlm = {
+    name: workersAi.name,
+    complete(request) {
+      sent++;
+      return workersAi.complete(request);
+    },
+  };
   return { llm, provider: "workers-ai", killSwitch, spend, meter };
 }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   byokDreamLlm,
   chooseDreamProvider,
@@ -215,6 +215,38 @@ describe("chooseDreamProvider", () => {
     await expect(choice.llm!.complete(request)).rejects.toThrow(/no completion/);
     await choice.meter!.flush();
     expect(await spentUsd(d1, "u1", utcDay(NOW))).toBeCloseTo(dreamCostUsd({ inputTokens: 500, outputTokens: 1 }), 6);
+  });
+
+  it("a call that fails without an answer keeps its reservation; one never sent is refunded", async () => {
+    const d1 = await setup();
+    const ai = { run: async () => Promise.reject(new Error("connection lost")) };
+    const choice = await chooseDreamProvider({ db: d1, env, ai, ownerId: "u1", now: NOW });
+    const request = { system: "s", user: "u", maxTokens: 1500 };
+    await choice.meter!.reserve([request]);
+    await choice.meter!.flush();
+    expect(await spentUsd(d1, "u1", utcDay(NOW))).toBe(0);
+    await choice.meter!.reserve([request]);
+    await expect(choice.llm!.complete(request)).rejects.toThrow(/connection lost/);
+    await choice.meter!.flush();
+    expect(await spentUsd(d1, "u1", utcDay(NOW))).toBeCloseTo(worstCaseCostUsd([request]), 6);
+    expect(d1.db.prepare(`SELECT calls FROM dream_spend`).get()).toEqual({ calls: 1 });
+  });
+
+  it("a reservation that midnight overtakes moves to the new day", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-10-28T23:59:59.990Z"));
+      const d1 = await setup();
+      const choice = await chooseDreamProvider({ db: d1, env, ai: chatAi(), ownerId: "u1" });
+      const request = { system: "s", user: "u", maxTokens: 1500 };
+      const reserving = choice.meter!.reserve([request]);
+      vi.setSystemTime(new Date("2026-10-29T00:00:00.010Z"));
+      expect(await reserving).toBeNull();
+      expect(await spentUsd(d1, "u1", "2026-10-28")).toBe(0);
+      expect(await spentUsd(d1, "u1", "2026-10-29")).toBeCloseTo(worstCaseCostUsd([request]), 6);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("the worst case counts every prompt byte, so text in any script is covered", () => {

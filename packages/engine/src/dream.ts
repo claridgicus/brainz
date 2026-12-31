@@ -936,7 +936,10 @@ export function planDeep(
 
   const staged = new Set(state.light.duplicates.map((d) => pairKey(d.a, d.b)));
   const stagedOutcomes = new Map(state.light.outcomes.map((x) => [x.task, x]));
-  const p = state.rem.proposals;
+  // A skipped REM may have answered some calls first: only light's orphan
+  // links (no LLM) still count.
+  const p: RemProposals =
+    state.rem.status === "skipped" ? { ...emptyProposals(), attach: state.rem.proposals.attach } : state.rem.proposals;
   const accepted = emptyProposals();
   accepted.themes = [...p.themes];
 

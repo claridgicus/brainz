@@ -591,6 +591,39 @@ describe("VaultDO dreaming: one step at a time", () => {
     ai.release();
     expect(retry.id).toBe((await run).id);
     expect(retry.id).not.toBeNull();
+    expect(retry.phase).toBe("rem");
+  });
+
+  it("a run that takes over a hung one doesn't pay for its answered chunks again", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-06-15T12:00:00.000Z"));
+    const ai = gatedAi();
+    const { vault } = await seededVault(billed({ AI: ai }).env);
+    vault.dreamOptions = { remChangedPerCall: 1 };
+    ai.onCall = async () => {
+      if (ai.prompts.length === 2) ai.held = true;
+    };
+    const hung = vault.dreamRun();
+    await settle();
+    expect(ai.prompts).toHaveLength(2);
+    ai.held = false;
+    ai.onCall = null;
+    vi.setSystemTime(new Date("2026-06-15T12:16:00.000Z"));
+    expect((await vault.dreamRun()).status).toBe("done");
+    expect(ai.prompts.filter((p) => p === ai.prompts[0])).toHaveLength(1);
+    expect(ai.prompts).toHaveLength(5);
+    ai.release();
+    expect((await hung).status).toBe("idle");
+  });
+
+  it("switching to the owner's own key during a call stops the Workers AI calls", async () => {
+    const ai = gatedAi();
+    const { vault } = await seededVault(billed({ AI: ai }).env);
+    vault.dreamOptions = { remChangedPerCall: 1 };
+    ai.onCall = () => vault.dreamConfigure({ llm: { provider: "byok" } });
+    const run = await vault.dreamRun();
+    expect(ai.prompts).toHaveLength(1);
+    expect(run.entry?.rem.reason).toMatch(/^no LLM provider available: /);
   });
 
   it("calls made after midnight are billed to the new day", async () => {
