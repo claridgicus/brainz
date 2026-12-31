@@ -6,8 +6,8 @@
  */
 import type { D1Database } from "@cloudflare/workers-types";
 import { describe, expect, it } from "vitest";
-import { createDb } from "./db";
-import { fakeD1, seedOwner } from "./fake-d1.testutil";
+import { createDb } from "./db.js";
+import { fakeD1, seedOwner } from "./fake-d1.testutil.js";
 import {
   changeMemberRole,
   LAST_OWNER_MESSAGE,
