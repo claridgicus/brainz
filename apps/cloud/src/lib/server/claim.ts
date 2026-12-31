@@ -376,12 +376,13 @@ export function claimDbFrom(db: Db): ClaimDb {
       //     session-access source of truth). Upsert: if they were somehow already a member (e.g. via a
       //     prior invite), promote that row to owner instead of failing the
       //     (vault_id, user_id) unique index,
-      //  2b. reassign those same vaults to the existing user,
+      //  2b. reassign those same vaults to the existing user. The
+      //     `vault_owner_takes_keys` trigger (migration 0021) makes them the
+      //     minter of the provisional user's keys there: a key works only
+      //     while its minter is an owner,
       //  3. stamp the claim approved (audit trail; survives the user delete
       //     because account_claims.user_id points at the provisional row —
       //     which we delete last, cascading the claim away),
-      //  3b. hand the keys it minted to the existing user: a key works only
-      //     while its minter is an owner of the vault,
       //  4. DELETE the provisional user. Vaults were already moved off it, so
       //     the cascade only removes its leftover rows (sessions, its own
       //     member rows, its own pending claims). api_key rows are
@@ -420,10 +421,6 @@ export function claimDbFrom(db: Db): ClaimDb {
           .set({ ownerId: existingUserId })
           .where(eq(schema.vault.ownerId, provisionalUserId)),
         db.update(schema.accountClaim).set({ approvedAt: at }).where(eq(schema.accountClaim.id, claimId)),
-        db
-          .update(schema.apiKey)
-          .set({ createdBy: existingUserId })
-          .where(eq(schema.apiKey.createdBy, provisionalUserId)),
         db.delete(schema.user).where(eq(schema.user.id, provisionalUserId)),
       ];
       // db.batch requires a non-empty tuple; the last two statements always run.

@@ -1,5 +1,12 @@
 ALTER TABLE `api_key` ADD `created_by` text REFERENCES user(id) ON DELETE set null;--> statement-breakpoint
+CREATE INDEX `api_key_vault_id` ON `api_key` (`vault_id`);--> statement-breakpoint
 CREATE INDEX `api_key_created_by` ON `api_key` (`created_by`);--> statement-breakpoint
+-- A vault that changes hands (a claim) takes the keys its old owner minted along,
+-- also when a Worker from before this column does it.
+CREATE TRIGGER `vault_owner_takes_keys` AFTER UPDATE OF `owner_id` ON `vault`
+BEGIN
+  UPDATE `api_key` SET `created_by` = NEW.`owner_id` WHERE `vault_id` = NEW.`id` AND `created_by` = OLD.`owner_id`;
+END;--> statement-breakpoint
 -- Only an owner can mint, so in a vault nobody ever joined the minter of a key
 -- no service key minted is its creator. Where someone did join it is unknown: left NULL.
 UPDATE `api_key` SET `created_by` = (SELECT v.`owner_id` FROM `vault` v WHERE v.`id` = `api_key`.`vault_id`)

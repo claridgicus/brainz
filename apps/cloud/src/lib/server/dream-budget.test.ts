@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   byokDreamLlm,
   chooseDreamProvider,
+  dreamAccount,
   dailyCapUsd,
   decryptSecret,
   dreamCostUsd,
@@ -21,7 +22,7 @@ import {
   worstCaseCostUsd,
 } from "./dream-budget";
 import { DREAM_LLM_PRICE_USD_PER_M, workersAiDreamLlm } from "./dream-llm";
-import { fakeD1, seedOwner } from "./fake-d1.testutil";
+import { fakeD1, seedMember, seedOwner } from "./fake-d1.testutil";
 
 const U1 = { userId: "u1", mayUseKey: true };
 const SECRET = "test-byok-secret";
@@ -147,6 +148,26 @@ describe("BYOK encryption", () => {
 });
 
 describe("chooseDreamProvider", () => {
+  it("a BYOK request after its account lost the vault is refused, even within one step", async () => {
+    const d1 = await setup({ byok: "openai" });
+    seedMember(d1, "v1", "u1", "owner");
+    let sent = 0;
+    const fetchFn = (async () => {
+      sent++;
+      return new Response(JSON.stringify({ choices: [{ message: { content: "{}" } }] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+    const account = await dreamAccount(d1, "v1");
+    const { llm } = await chooseDreamProvider({ db: d1, env, ai: chatAi(), account, now: NOW, fetchFn });
+    const request = { system: "s", user: "vault excerpt", maxTokens: 10 };
+    await llm!.complete(request);
+    expect(sent).toBe(1);
+    d1.db.prepare(`DELETE FROM vault_member WHERE vault_id = 'v1' AND user_id = 'u1'`).run();
+    await expect(llm!.complete(request)).rejects.toThrow("no longer an owner");
+    expect(sent).toBe(1);
+  });
+
   async function setup(opts: { spent?: number; kill?: string; byok?: "anthropic" | "openai" } = {}) {
     const d1 = fakeD1();
     seedOwner(d1);

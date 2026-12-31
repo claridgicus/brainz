@@ -197,6 +197,8 @@ export interface DreamAccount {
    * removed or demoted creator's must not.
    */
   mayUseKey: boolean;
+  /** The vault dreaming, so `mayUseKey` is re-checked before each request; absent on the account page. */
+  vaultId?: string;
 }
 
 /** The account of a vault (`vault.owner_id`), or null for an unknown vault. */
@@ -209,7 +211,7 @@ export async function dreamAccount(db: D1Like, vaultId: string): Promise<DreamAc
     )
     .bind(vaultId)
     .first<{ owner_id: string; role: string | null }>();
-  return row ? { userId: row.owner_id, mayUseKey: row.role === "owner" } : null;
+  return row ? { userId: row.owner_id, mayUseKey: row.role === "owner", vaultId } : null;
 }
 
 // --------------------------------------------------------------------- BYOK
@@ -350,6 +352,23 @@ export async function byokDreamLlm(
   return failingDreamLlm(name, `stored LLM key has an unusable provider configuration (${row.provider})`);
 }
 
+/**
+ * `llm`, refusing any request once the vault's account no longer owns it. One
+ * REM step makes several requests, so checking when the step starts would let
+ * the later ones send vault content to an owner removed meanwhile.
+ */
+function whileOwner(db: D1Like, vaultId: string, llm: DreamLlm): DreamLlm {
+  return {
+    name: llm.name,
+    complete: async (request) => {
+      if (!(await dreamAccount(db, vaultId))?.mayUseKey) {
+        throw new Error("the LLM key's account is no longer an owner of this vault");
+      }
+      return llm.complete(request);
+    },
+  };
+}
+
 // ---------------------------------------------------------------- selection
 
 export interface DreamProviderChoice {
@@ -430,7 +449,7 @@ export async function chooseDreamProvider(args: {
     };
   }
   const db = args.db;
-  const { userId: ownerId, mayUseKey } = args.account;
+  const { userId: ownerId, mayUseKey, vaultId } = args.account;
   const day = utcDay(now);
   const cap = dailyCapUsd(args.env);
   const spent = await spentUsd(db, ownerId, day);
@@ -443,7 +462,7 @@ export async function chooseDreamProvider(args: {
     const latest = await readKillSwitch(db, args.env);
     if (latest === "all") return { llm: null, provider: null, killSwitch: latest, spend, skipReason: KILLED.all };
     return {
-      llm,
+      llm: vaultId === undefined ? llm : whileOwner(db, vaultId, llm),
       provider: `byok:${key.provider}`,
       killSwitch,
       spend,

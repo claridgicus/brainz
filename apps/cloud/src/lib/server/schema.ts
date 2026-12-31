@@ -338,11 +338,12 @@ export const apiKey = sqliteTable(
      * key minted (its minter is that service key's account) and on keys from
      * before this column whose minter can't be known. SET NULL, not cascade: a
      * Worker from before the column (mid-deploy, or after a rollback) deletes a
-     * claimed workspace's user without handing its keys over first.
+     * claimed workspace's user. (Its keys on the vaults it hands over were already
+     * re-attributed by the `vault_owner_takes_keys` trigger, migration 0021.)
      */
     createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
   },
-  (t) => [index("api_key_created_by").on(t.createdBy)],
+  (t) => [index("api_key_vault_id").on(t.vaultId), index("api_key_created_by").on(t.createdBy)],
 );
 
 // ------------------------------------------------------------ service keys

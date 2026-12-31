@@ -16,14 +16,14 @@ import { generateApiKey, hashApiKey } from "#lib/server/api-keys.ts";
 import { createDb } from "#lib/server/db.ts";
 import { applyMigration, fakeD1, seedMember, seedOwner } from "#lib/server/fake-d1.testutil.ts";
 import { handleMcpRequest } from "#lib/server/mcp-endpoint.ts";
-import * as accountKeys from "../../../account/service-keys/+server";
-import * as keySelf from "../../../keys/self/+server";
-import * as serviceVaults from "../../../service/vaults/+server";
-import * as serviceVault from "../../../service/vaults/[vaultId]/+server";
-import * as serviceArchive from "../../../service/vaults/[vaultId]/archive/+server";
-import * as serviceKeys from "../../../service/vaults/[vaultId]/keys/+server";
-import * as vaultKeys from "../keys/+server";
-import * as member from "./[userId]/+server";
+import * as accountKeys from "../../../account/service-keys/+server.js";
+import * as keySelf from "../../../keys/self/+server.js";
+import * as serviceVaults from "../../../service/vaults/+server.js";
+import * as serviceVault from "../../../service/vaults/[vaultId]/+server.js";
+import * as serviceArchive from "../../../service/vaults/[vaultId]/archive/+server.js";
+import * as serviceKeys from "../../../service/vaults/[vaultId]/keys/+server.js";
+import * as vaultKeys from "../keys/+server.js";
+import * as member from "./[userId]/+server.js";
 
 type Handler = (event: RequestEvent) => Promise<Response>;
 
@@ -293,9 +293,14 @@ describe("migration 0021", () => {
     expect((await remove("left-owner", "svc", "svc-owner")).status).toBe(204);
     for (const id of ["svc", "svc-late"]) expect(await keyStatus(tokens[id])).toBe(401);
     expect(keyCount("svc")).toBe(0);
-    // An old Worker's claim moves the vault and deletes the user: the key lives on.
+    // An old Worker's claim moves the vault and deletes the user: the key lives
+    // on as the claimant's, and still goes when they do.
+    seedMember(d1, "solo", "left-owner", "owner");
     d1.db.prepare(`UPDATE vault SET owner_id = 'left-owner' WHERE owner_id = 'solo-owner'`).run();
     d1.db.prepare(`DELETE FROM user WHERE id = 'solo-owner'`).run();
     expect(await keyStatus(tokens.solo)).toBe(200);
+    seedMember(d1, "solo", "shared-owner", "owner");
+    expect((await remove("shared-owner", "solo", "left-owner")).status).toBe(204);
+    expect(await keyStatus(tokens.solo)).toBe(401);
   });
 });
