@@ -595,7 +595,7 @@
 
 <main class="page" data-hydrated={hydrated ? "true" : "false"}>
 	<nav class="crumbs">
-		<a href="/v/{vault.slug}">← {vault.name}</a>
+		<a href="/v/{data.vaultRef}">← {vault.name}</a>
 	</nav>
 	<h1>Vault settings</h1>
 	{#if !isOwner}

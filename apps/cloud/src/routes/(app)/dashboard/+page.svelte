@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { goto } from "$app/navigation";
-	import { createApi, autoSlug, roleOf, ApiError } from "#lib/api.ts";
+	import { createApi, autoSlug, roleOf, vaultRefOf, ApiError } from "#lib/api.ts";
 	import Mark from "#lib/components/Mark.svelte";
 	import { colorForType, typeColorsFromRegistry } from "#lib/graph-data.ts";
 
@@ -26,7 +26,7 @@
 		error = null;
 		try {
 			const vault = await api.createVault({ name: name.trim(), ...(slug ? { slug } : {}) });
-			await goto(`/v/${vault.slug}`);
+			await goto(`/v/${vaultRefOf([...vaults, vault], vault)}`);
 		} catch (err) {
 			error = err instanceof ApiError ? err.message : "Failed to create vault.";
 			creating = false;
@@ -66,8 +66,9 @@
 		<div class="grid">
 			{#each vaults as v (v.id)}
 				{@const card = data.cards?.[v.id]}
+				{@const href = `/v/${vaultRefOf(vaults, v)}`}
 				<div class="card vault">
-					<a class="vault-link" href="/v/{v.slug}">
+					<a class="vault-link" {href}>
 						<h2>{v.name}</h2>
 						<p class="slug"><code>{v.slug}</code></p>
 					</a>
@@ -94,7 +95,7 @@
 								<dd>
 									<a
 										class="count-link"
-										href="/v/{v.slug}/board"
+										href="{href}/board"
 										title="Open tasks: view the board"
 										data-testid="open-tasks"
 										data-count={card.openTasks}>{card.openTasks}</a
@@ -103,7 +104,7 @@
 							</div>
 						</dl>
 						{#if card.lanes.length > 0}
-							<a class="lanes" href="/v/{v.slug}/board" title={card.lanes.join(", ")}>
+							<a class="lanes" href="{href}/board" title={card.lanes.join(", ")}>
 								<span class="live-dot"></span>
 								{card.lanes.length} {card.lanes.length === 1 ? "lane" : "lanes"} live
 							</a>

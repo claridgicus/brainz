@@ -29,9 +29,9 @@ export const VAULT_TABS = [
 ] as const;
 export type VaultTab = (typeof VAULT_TABS)[number]["id"];
 
-/** Which workspace view a pathname is on (null outside /v/<slug>). */
-export function vaultTabOf(pathname: string, slug: string): VaultTab | null {
-  const base = `/v/${slug}`;
+/** Which workspace view a pathname is on (null outside /v/<ref>; `ref` is the URL's slug or id). */
+export function vaultTabOf(pathname: string, ref: string): VaultTab | null {
+  const base = `/v/${ref}`;
   if (pathname !== base && !pathname.startsWith(`${base}/`)) return null;
   const rest = pathname.slice(base.length).replace(/\/$/, "");
   return VAULT_TABS.find((t) => t.path === rest)?.id ?? null;

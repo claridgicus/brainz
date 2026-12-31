@@ -646,7 +646,7 @@
 					<h2>An empty brain</h2>
 					<p class="muted">
 						Create your first concept here, or point your orchestrator at this vault's MCP URL
-						(see <a href="/v/{vault.slug}/settings">settings</a>) and let your agents fill it.
+						(see <a href="/v/{data.vaultRef}/settings">settings</a>) and let your agents fill it.
 					</p>
 					{#if canEdit}
 						<button type="button" class="btn btn-primary" onclick={() => (editing = "new")}>

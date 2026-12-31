@@ -490,5 +490,5 @@ export function linkPath(
 export const clip = (s: string, max: number): string => (s.length <= max ? s : `${s.slice(0, max - 1)}…`);
 
 /** The board, grouped by epic and filtered to a node's subtree (its closure). */
-export const boardHrefFor = (slug: string, id: string): string =>
-	`/v/${slug}/board?group=epic&scope=${encodeURIComponent(id)}`;
+export const boardHrefFor = (vaultRef: string, id: string): string =>
+	`/v/${vaultRef}/board?group=epic&scope=${encodeURIComponent(id)}`;

@@ -6,7 +6,16 @@
  * and EMAIL `<origin>/invite/<token>` via the Mailer. The create/resend
  * responses ALSO return that one-time URL (copyable in the UI) — but the LIST
  * endpoint can never reproduce it, because only the hash is stored. A new
- * invite for the same (vault, email) supersedes the pending one.
+ * invite for the same (vault, email) supersedes the pending one, so an address
+ * has at most one live invite per vault.
+ *
+ * An invite carries its inviter's authority, so it is live only while the
+ * inviter is still an owner of the vault. Once they are demoted or removed it
+ * can't be accepted or resent, and it is off the pending list.
+ *
+ * Requests overlap, so what must hold is part of each write, never only a read
+ * before it: accept re-checks that the invite is live, create that the address
+ * is not a member, and revoke/resend that the invite is still pending.
  *
  * Accepting requires a session whose email matches the invite's
  * (case-insensitively, via the shared normalizeEmail choke-point); mismatch,
@@ -77,33 +86,46 @@ export interface InviteDb {
   /** Existing user for this (normalized) email, case-insensitively, or null. */
   findUserByEmail(email: string): Promise<{ id: string } | null>;
   getMemberRole(vaultId: string, userId: string): Promise<VaultRole | null>;
-  insertMember(row: {
-    id: string;
-    vaultId: string;
-    userId: string;
-    role: VaultRole;
-    createdAt: Date;
-  }): Promise<void>;
-  /** Supersede: delete pending (unaccepted) invites for (vault, email). */
-  deletePendingInvites(vaultId: string, email: string): Promise<void>;
-  insertInvite(row: InviteRow): Promise<void>;
+  /**
+   * Store the invite in place of any pending one for its (vault, email), as
+   * one atomic step. False when nothing was stored because the address is a
+   * member by now.
+   */
+  replacePendingInvite(row: InviteRow): Promise<boolean>;
+  // The three reads below only see invites whose inviter is still an owner.
   /** Pending = unaccepted; expiry is filtered by the caller against `now`. */
   listPendingInvites(vaultId: string): Promise<InviteJoined[]>;
   getInviteById(vaultId: string, inviteId: string): Promise<InviteJoined | null>;
   getInviteByHash(tokenHash: string): Promise<InviteJoined | null>;
-  deleteInvite(inviteId: string): Promise<void>;
-  /** Resend: swap in a fresh token hash + expiry (single stored token). */
-  refreshInviteToken(inviteId: string, tokenHash: string, expiresAt: Date): Promise<void>;
-  /** Stamp consumption (single-use). */
-  stampAccepted(inviteId: string, at: Date): Promise<void>;
-  /** Atomic accept: create the membership AND stamp the invite consumed. */
-  acceptAtomically(args: {
+  /** Delete the invite if it is still unaccepted; false when nothing was deleted. */
+  deletePendingInvite(vaultId: string, inviteId: string): Promise<boolean>;
+  /**
+   * Resend: swap in a fresh token hash + expiry (single stored token), if the
+   * invite is still unaccepted; false when nothing was changed.
+   */
+  refreshInviteToken(inviteId: string, tokenHash: string, expiresAt: Date): Promise<boolean>;
+  /**
+   * Create the membership (with the invite's role) and stamp the invite
+   * consumed, as one atomic step that does nothing unless the invite is live:
+   * it still has this token, is unaccepted and unexpired, and its inviter is
+   * still an owner. A user who is already a member keeps their role; the
+   * invite is still consumed. True when a membership was created.
+   */
+  acceptLive(args: {
     inviteId: string;
-    member: { id: string; vaultId: string; userId: string; role: VaultRole; createdAt: Date };
-  }): Promise<void>;
+    tokenHash: string;
+    memberId: string;
+    userId: string;
+    at: Date;
+  }): Promise<boolean>;
   /** Rate-limit counters over magic_link_events (shared with the sign-in guard). */
   guard: GuardDeps;
 }
+
+/** SQL condition on a `vault_invite` row: its inviter is still an owner of the vault. */
+const INVITER_IS_OWNER = sql`EXISTS (
+  SELECT 1 FROM vault_member o
+   WHERE o.vault_id = vault_invite.vault_id AND o.user_id = vault_invite.invited_by AND o.role = 'owner')`;
 
 /** Wire the invite domain to the D1 control plane. */
 export function inviteDbFrom(db: Db): InviteDb {
@@ -151,29 +173,35 @@ export function inviteDbFrom(db: Db): InviteDb {
         .limit(1);
       return rows.length > 0 ? (rows[0].role as VaultRole) : null;
     },
-    insertMember: async (row) => {
-      await db.insert(schema.vaultMember).values(row);
-    },
-    deletePendingInvites: async (vaultId, email) => {
-      await db
-        .delete(schema.vaultInvite)
-        .where(
-          and(
-            eq(schema.vaultInvite.vaultId, vaultId),
-            eq(schema.vaultInvite.email, normalizeEmail(email)),
-            isNull(schema.vaultInvite.acceptedAt),
+    replacePendingInvite: async (row) => {
+      const [, inserted] = await db.batch([
+        db
+          .delete(schema.vaultInvite)
+          .where(
+            and(
+              eq(schema.vaultInvite.vaultId, row.vaultId),
+              eq(schema.vaultInvite.email, row.email),
+              isNull(schema.vaultInvite.acceptedAt),
+            ),
           ),
-        );
-    },
-    insertInvite: async (row) => {
-      await db.insert(schema.vaultInvite).values(row);
+        db
+          .insert(schema.vaultInvite)
+          .select(sql`
+            SELECT ${row.id}, ${row.vaultId}, ${row.email}, ${row.role}, ${row.tokenHash}, ${row.invitedBy},
+                   ${row.createdAt.getTime()}, ${row.expiresAt.getTime()}, NULL
+             WHERE NOT EXISTS (
+               SELECT 1 FROM vault_member m JOIN user u ON u.id = m.user_id
+                WHERE m.vault_id = ${row.vaultId} AND lower(u.email) = ${row.email})`)
+          .returning({ id: schema.vaultInvite.id }),
+      ]);
+      return inserted.length > 0;
     },
     listPendingInvites: async (vaultId) => {
       const rows = await db
         .select(joined)
         .from(schema.vaultInvite)
         .innerJoin(schema.user, eq(schema.vaultInvite.invitedBy, schema.user.id))
-        .where(and(eq(schema.vaultInvite.vaultId, vaultId), isNull(schema.vaultInvite.acceptedAt)))
+        .where(and(eq(schema.vaultInvite.vaultId, vaultId), isNull(schema.vaultInvite.acceptedAt), INVITER_IS_OWNER))
         .orderBy(schema.vaultInvite.createdAt);
       return rows.map(toJoined);
     },
@@ -182,7 +210,7 @@ export function inviteDbFrom(db: Db): InviteDb {
         .select(joined)
         .from(schema.vaultInvite)
         .innerJoin(schema.user, eq(schema.vaultInvite.invitedBy, schema.user.id))
-        .where(and(eq(schema.vaultInvite.vaultId, vaultId), eq(schema.vaultInvite.id, inviteId)))
+        .where(and(eq(schema.vaultInvite.vaultId, vaultId), eq(schema.vaultInvite.id, inviteId), INVITER_IS_OWNER))
         .limit(1);
       return rows.length > 0 ? toJoined(rows[0]) : null;
     },
@@ -191,35 +219,46 @@ export function inviteDbFrom(db: Db): InviteDb {
         .select(joined)
         .from(schema.vaultInvite)
         .innerJoin(schema.user, eq(schema.vaultInvite.invitedBy, schema.user.id))
-        .where(eq(schema.vaultInvite.tokenHash, tokenHash))
+        .where(and(eq(schema.vaultInvite.tokenHash, tokenHash), INVITER_IS_OWNER))
         .limit(1);
       return rows.length > 0 ? toJoined(rows[0]) : null;
     },
-    deleteInvite: async (inviteId) => {
-      await db.delete(schema.vaultInvite).where(eq(schema.vaultInvite.id, inviteId));
+    deletePendingInvite: async (vaultId, inviteId) => {
+      const deleted = await db
+        .delete(schema.vaultInvite)
+        .where(
+          and(
+            eq(schema.vaultInvite.vaultId, vaultId),
+            eq(schema.vaultInvite.id, inviteId),
+            isNull(schema.vaultInvite.acceptedAt),
+          ),
+        )
+        .returning({ id: schema.vaultInvite.id });
+      return deleted.length > 0;
     },
     refreshInviteToken: async (inviteId, tokenHash, expiresAt) => {
-      await db
+      const updated = await db
         .update(schema.vaultInvite)
         .set({ tokenHash, expiresAt })
-        .where(eq(schema.vaultInvite.id, inviteId));
+        .where(and(eq(schema.vaultInvite.id, inviteId), isNull(schema.vaultInvite.acceptedAt)))
+        .returning({ id: schema.vaultInvite.id });
+      return updated.length > 0;
     },
-    stampAccepted: async (inviteId, at) => {
-      await db
-        .update(schema.vaultInvite)
-        .set({ acceptedAt: at })
-        .where(eq(schema.vaultInvite.id, inviteId));
-    },
-    acceptAtomically: async ({ inviteId, member }) => {
-      // One D1 batch = one implicit transaction: membership + consumption
-      // land together or not at all.
-      await db.batch([
-        db.insert(schema.vaultMember).values(member),
+    acceptLive: async ({ inviteId, tokenHash, memberId, userId, at }) => {
+      const live = sql`vault_invite.id = ${inviteId} AND vault_invite.token_hash = ${tokenHash}
+        AND vault_invite.accepted_at IS NULL AND vault_invite.expires_at > ${at.getTime()} AND ${INVITER_IS_OWNER}`;
+      // One D1 batch = one implicit transaction: nothing interleaves, so both
+      // statements see the same invite.
+      const [inserted] = await db.batch([
         db
-          .update(schema.vaultInvite)
-          .set({ acceptedAt: member.createdAt })
-          .where(eq(schema.vaultInvite.id, inviteId)),
+          .insert(schema.vaultMember)
+          .select(sql`
+            SELECT ${memberId}, vault_id, ${userId}, role, ${at.getTime()} FROM vault_invite WHERE ${live}`)
+          .onConflictDoNothing()
+          .returning({ id: schema.vaultMember.id }),
+        db.update(schema.vaultInvite).set({ acceptedAt: at }).where(live),
       ]);
+      return inserted.length > 0;
     },
     guard: guardDepsFromDb(db),
   };
@@ -300,18 +339,14 @@ export async function createInvite(
   if (!vault) return { ok: false, status: 404, message: "vault not found" };
 
   // Inviting an address that is ALREADY a member is a no-op worth surfacing.
+  const alreadyMember = { ok: false, status: 409, message: `${email} is already a member of this vault` } as const;
   const existing = await deps.db.findUserByEmail(email);
-  if (existing && (await deps.db.getMemberRole(args.vaultId, existing.id)) !== null) {
-    return { ok: false, status: 409, message: `${email} is already a member of this vault` };
-  }
+  if (existing && (await deps.db.getMemberRole(args.vaultId, existing.id)) !== null) return alreadyMember;
 
   // Same abuse surface as the magic-link request path (unsolicited email to
   // arbitrary addresses), so the same durable guard + event table apply.
   const { throttled } = await guardMagicLinkRequest(deps.db.guard, { email, ip: deps.ip });
   if (throttled) return { ok: false, status: 429, message: THROTTLE_MESSAGE };
-
-  // A new invite supersedes the pending one for this (vault, email).
-  await deps.db.deletePendingInvites(args.vaultId, email);
 
   const token = mintInviteToken();
   const row: InviteRow = {
@@ -325,7 +360,7 @@ export async function createInvite(
     expiresAt: new Date(now.getTime() + INVITE_TTL_MS),
     acceptedAt: null,
   };
-  await deps.db.insertInvite(row);
+  if (!(await deps.db.replacePendingInvite(row))) return alreadyMember;
 
   const url = `${deps.origin}/invite/${token}`;
   await sendQuietly(() =>
@@ -370,10 +405,7 @@ export async function revokeInvite(
   vaultId: string,
   inviteId: string,
 ): Promise<boolean> {
-  const invite = await db.getInviteById(vaultId, inviteId);
-  if (!invite || invite.acceptedAt !== null) return false;
-  await db.deleteInvite(inviteId);
-  return true;
+  return db.deletePendingInvite(vaultId, inviteId);
 }
 
 // ------------------------------------------------------------------- resend
@@ -403,7 +435,9 @@ export async function resendInvite(
 
   const token = mintInviteToken();
   const expiresAt = new Date(now.getTime() + INVITE_TTL_MS);
-  await deps.db.refreshInviteToken(invite.id, await hashInviteToken(token), expiresAt);
+  if (!(await deps.db.refreshInviteToken(invite.id, await hashInviteToken(token), expiresAt))) {
+    return { ok: false, status: 404, message: "invite not found" };
+  }
 
   const url = `${deps.origin}/invite/${token}`;
   await sendQuietly(() =>
@@ -422,7 +456,7 @@ export interface InviteSummary {
 
 /**
  * Resolve a raw invite token to its pending invite + vault, or null when the
- * token is unknown, expired, or already used.
+ * token is unknown, expired, already used, or its inviter is no longer an owner.
  */
 export async function validateInviteToken(
   db: InviteDb,
@@ -452,15 +486,17 @@ export const INVITE_INVALID_MESSAGE =
  * match between the session user and the invite (the shared normalizeEmail
  * choke-point on both sides); mismatch is a clear error, never a silent
  * grant. Single-use: acceptance stamps `accepted_at` atomically with the
- * membership insert. An acceptor who is already a member is an idempotent
- * success (their existing role wins; the invite is still consumed).
+ * membership insert, and only while the invite is still live, so a revoke,
+ * replacement or resend that lands first wins. An acceptor who is already a
+ * member is an idempotent success (their existing role wins).
  */
 export async function acceptInvite(
   db: InviteDb,
   args: { token: string; userId: string; userEmail: string },
   now: Date,
 ): Promise<AcceptInviteResult> {
-  const invite = await db.getInviteByHash(await hashInviteToken(args.token));
+  const tokenHash = await hashInviteToken(args.token);
+  const invite = await db.getInviteByHash(tokenHash);
   if (!invite || invite.acceptedAt !== null || invite.expiresAt.getTime() <= now.getTime()) {
     return { ok: false, reason: "invalid", message: INVITE_INVALID_MESSAGE };
   }
@@ -478,22 +514,18 @@ export async function acceptInvite(
     };
   }
 
-  const existingRole = await db.getMemberRole(invite.vaultId, args.userId);
-  if (existingRole !== null) {
-    // Idempotent: already a member — just consume the invite.
-    await db.stampAccepted(invite.id, now);
-    return { ok: true, vaultId: vault.id, slug: vault.slug, role: existingRole, alreadyMember: true };
-  }
-
-  await db.acceptAtomically({
+  const joined = await db.acceptLive({
     inviteId: invite.id,
-    member: {
-      id: crypto.randomUUID(),
-      vaultId: invite.vaultId,
-      userId: args.userId,
-      role: invite.role,
-      createdAt: now,
-    },
+    tokenHash,
+    memberId: crypto.randomUUID(),
+    userId: args.userId,
+    at: now,
   });
-  return { ok: true, vaultId: vault.id, slug: vault.slug, role: invite.role, alreadyMember: false };
+  if (joined) return { ok: true, vaultId: vault.id, slug: vault.slug, role: invite.role, alreadyMember: false };
+
+  // No membership created: they were already in (perhaps through a second click
+  // on this same link), or the invite died after it was read above.
+  const existingRole = await db.getMemberRole(invite.vaultId, args.userId);
+  if (existingRole === null) return { ok: false, reason: "invalid", message: INVITE_INVALID_MESSAGE };
+  return { ok: true, vaultId: vault.id, slug: vault.slug, role: existingRole, alreadyMember: true };
 }

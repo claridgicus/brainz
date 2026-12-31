@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ApiError, autoSlug, createApi, vaultBySlug, type Fetch } from "./api";
+import { ApiError, autoSlug, createApi, vaultByRef, vaultRefOf, type Fetch } from "./api";
 
 const jsonResponse = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), {
@@ -83,10 +83,21 @@ describe("createApi", () => {
   });
 });
 
-describe("vaultBySlug", () => {
-  it("maps a slug to its vault (REST wants the id)", () => {
-    expect(vaultBySlug([vault], "acme-crm")?.id).toBe("v-1");
-    expect(vaultBySlug([vault], "nope")).toBeNull();
+describe("vault refs in URLs", () => {
+  const other = { ...vault, id: "v-2" };
+  it("maps a slug or an id to its vault (REST wants the id)", () => {
+    expect(vaultByRef([vault], "acme-crm")?.id).toBe("v-1");
+    expect(vaultByRef([vault, other], "v-2")?.id).toBe("v-2");
+    expect(vaultByRef([vault], "nope")).toBeNull();
+  });
+  it("an id wins over another vault's slug", () => {
+    expect(vaultByRef([{ ...other, slug: "v-1" }, vault], "v-1")?.id).toBe("v-1");
+  });
+  it("links by slug, and by id when another vault would answer to it", () => {
+    expect(vaultRefOf([vault, { ...other, slug: "other" }], vault)).toBe("acme-crm");
+    expect(vaultRefOf([vault, other], vault)).toBe("v-1");
+    expect(vaultRefOf([vault, other], other)).toBe("v-2");
+    expect(vaultRefOf([vault, { ...other, slug: "v-1" }], { ...other, slug: "v-1" })).toBe("v-2");
   });
 });
 

@@ -341,7 +341,7 @@
 						<tbody>
 							{#each result.stale as s (s.id)}
 								<tr>
-									<td><a href="/v/{vault.slug}?focus={encodeURIComponent(s.id)}">{s.title}</a></td>
+									<td><a href="/v/{data.vaultRef}?focus={encodeURIComponent(s.id)}">{s.title}</a></td>
 									<td>{s.takenBy ?? "unassigned"}</td>
 									<td class="num">{fmtHours(s.ageHours)}</td>
 								</tr>

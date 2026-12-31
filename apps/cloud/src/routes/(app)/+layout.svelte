@@ -48,9 +48,10 @@
 		};
 	});
 
-	/** Inside /v/<slug>: the vault (from that route's layout load) and its current view. */
-	const vault = $derived((page.data as { vault?: { name: string; slug: string } }).vault ?? null);
-	const current = $derived(vault ? vaultTabOf(page.url.pathname, vault.slug) : null);
+	/** Inside /v/<slug or id>: the vault and its ref for links (from that route's layout load), and its current view. */
+	const inVault = $derived(page.data as { vault?: { name: string }; vaultRef?: string });
+	const vault = $derived(inVault.vault ?? null);
+	const current = $derived(vault ? vaultTabOf(page.url.pathname, page.params.slug ?? "") : null);
 
 	async function signOut() {
 		signingOut = true;
@@ -66,11 +67,11 @@
 	<header>
 		<a href="/dashboard" class="home" aria-label="Brainz dashboard"><Wordmark /></a>
 		{#if vault}
-			<a class="crumb" href="/v/{vault.slug}" title={vault.name}>{vault.name}</a>
+			<a class="crumb" href="/v/{inVault.vaultRef}" title={vault.name}>{vault.name}</a>
 			<nav class="vnav" aria-label="Vault views">
 				{#each VAULT_TABS as t (t.id)}
 					<a
-						href="/v/{vault.slug}{t.path}"
+						href="/v/{inVault.vaultRef}{t.path}"
 						class:on={current === t.id}
 						aria-current={current === t.id ? "page" : undefined}>{t.label}</a
 					>

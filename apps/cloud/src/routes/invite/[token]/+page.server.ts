@@ -14,7 +14,8 @@
  *   signed out); `emailMismatch` is true when both exist and differ
  *   (case-insensitively — the shared normalizeEmail choke-point).
  * - action `accept` — requires a session whose email matches the invite's;
- *   on success redirect(303) to `/v/<slug>`; on failure
+ *   on success redirect(303) to `/v/<vault id>` (the invitee may
+ *   have another vault with the same slug); on failure
  *   fail(401 | 403 | 410, { error: string }) (401 signed out, 403 mismatch,
  *   410 invalid/expired/used token).
  * - action `sendLink` — emails a magic sign-in link to the INVITE's address
@@ -73,7 +74,7 @@ export const actions: Actions = {
     if (!result.ok) {
       return fail(result.reason === "invalid" ? 410 : 403, { error: result.message });
     }
-    redirect(303, `/v/${result.slug}`);
+    redirect(303, `/v/${result.vaultId}`);
   },
 
   sendLink: async (event) => {

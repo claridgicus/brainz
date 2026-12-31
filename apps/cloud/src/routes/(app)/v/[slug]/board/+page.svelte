@@ -455,7 +455,7 @@
 		tasks = tasks.map((t) => (t.id === id ? { ...t, newDecisionCount: undefined } : t));
 	}
 	function gotoGraph(id: string) {
-		window.location.href = `/v/${vault.slug}?focus=${encodeURIComponent(id)}`;
+		window.location.href = `/v/${data.vaultRef}?focus=${encodeURIComponent(id)}`;
 	}
 
 	const nextStatus: Record<Status, Status | null> = { open: "taken", taken: "done", done: null };
@@ -623,7 +623,7 @@
 		{#if scope}
 			<span class="scope-chip" data-scope={scope}>
 				Showing <strong>{titleFor(scope)}</strong>
-				<a href="/v/{vault.slug}/board?group={groupBy}" aria-label="Show the whole board"><Icon name="close" size={12} /></a>
+				<a href="/v/{data.vaultRef}/board?group={groupBy}" aria-label="Show the whole board"><Icon name="close" size={12} /></a>
 			</span>
 		{/if}
 		<div class="group-control" role="group" aria-label="Group by">

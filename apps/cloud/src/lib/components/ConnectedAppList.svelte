@@ -6,7 +6,8 @@
 	 * The user's OAuth connections (SPEC-CLOUD "Connected apps"), one row per
 	 * grant: who, which vaults, when approved, when last refreshed. The caller
 	 * renders the Revoke control (a form action on /account, a REST call in
-	 * vault settings) through `action`.
+	 * vault settings) through `action`. Vaults are linked by id: a grant's list
+	 * can't show that another of the user's vaults shares a slug.
 	 */
 	let { apps, action }: { apps: ConnectedApp[]; action: Snippet<[ConnectedApp]> } = $props();
 
@@ -27,7 +28,7 @@
 					{:else}
 						{app.vaults.length === 1 ? "Vault:" : "Vaults:"}
 					{/if}
-					{#each app.vaults as v, i (v.id)}{i ? ", " : " "}<a href="/v/{v.slug}">{v.name}</a>{/each}
+					{#each app.vaults as v, i (v.id)}{i ? ", " : " "}<a href="/v/{v.id}">{v.name}</a>{/each}
 				</p>
 				<p class="muted meta">
 					Connected {fmtDate(app.createdAt)} · last refreshed {app.lastRefreshAt

@@ -76,48 +76,53 @@ function fakeDb(overrides: Partial<FakeState> = {}) {
   };
   const inviterName = (invitedBy: string) => (invitedBy === OWNER.id ? OWNER.name : invitedBy);
   const join = (row: InviteRow) => ({ ...row, invitedByName: inviterName(row.invitedBy) });
+  const live = (i: InviteRow) => state.members.get(i.invitedBy) === "owner";
   const db: InviteDb = {
     getVault: async (vaultId) => (vaultId === VAULT.id ? VAULT : null),
     findUserByEmail: async (email) => state.usersByEmail.get(email.toLowerCase()) ?? null,
     getMemberRole: async (vaultId, userId) =>
       vaultId === VAULT.id ? (state.members.get(userId) ?? null) : null,
-    insertMember: async (row) => {
-      state.members.set(row.userId, row.role);
-    },
-    deletePendingInvites: async (vaultId, email) => {
+    replacePendingInvite: async (row) => {
       state.invites = state.invites.filter(
-        (i) => i.vaultId !== vaultId || i.email !== email || i.acceptedAt !== null,
+        (i) => i.vaultId !== row.vaultId || i.email !== row.email || i.acceptedAt !== null,
       );
-    },
-    insertInvite: async (row) => {
+      const user = state.usersByEmail.get(row.email);
+      if (user && state.members.has(user.id)) return false;
       state.invites.push({ ...row });
+      return true;
     },
     listPendingInvites: async (vaultId) =>
-      state.invites.filter((i) => i.vaultId === vaultId && i.acceptedAt === null).map(join),
+      state.invites.filter((i) => i.vaultId === vaultId && i.acceptedAt === null && live(i)).map(join),
     getInviteById: async (vaultId, inviteId) => {
-      const row = state.invites.find((i) => i.vaultId === vaultId && i.id === inviteId);
+      const row = state.invites.find((i) => i.vaultId === vaultId && i.id === inviteId && live(i));
       return row ? join(row) : null;
     },
     getInviteByHash: async (tokenHash) => {
-      const row = state.invites.find((i) => i.tokenHash === tokenHash);
+      const row = state.invites.find((i) => i.tokenHash === tokenHash && live(i));
       return row ? join(row) : null;
     },
-    deleteInvite: async (inviteId) => {
-      state.invites = state.invites.filter((i) => i.id !== inviteId);
+    deletePendingInvite: async (vaultId, inviteId) => {
+      const before = state.invites.length;
+      state.invites = state.invites.filter(
+        (i) => i.vaultId !== vaultId || i.id !== inviteId || i.acceptedAt !== null,
+      );
+      return state.invites.length < before;
     },
     refreshInviteToken: async (inviteId, tokenHash, expiresAt) => {
-      state.invites = state.invites.map((i) =>
-        i.id === inviteId ? { ...i, tokenHash, expiresAt } : i,
-      );
+      const row = state.invites.find((i) => i.id === inviteId && i.acceptedAt === null);
+      if (!row) return false;
+      Object.assign(row, { tokenHash, expiresAt });
+      return true;
     },
-    stampAccepted: async (inviteId, at) => {
-      state.invites = state.invites.map((i) => (i.id === inviteId ? { ...i, acceptedAt: at } : i));
-    },
-    acceptAtomically: async ({ inviteId, member }) => {
-      state.members.set(member.userId, member.role);
-      state.invites = state.invites.map((i) =>
-        i.id === inviteId ? { ...i, acceptedAt: member.createdAt } : i,
+    acceptLive: async ({ inviteId, tokenHash, userId, at }) => {
+      const row = state.invites.find(
+        (i) => i.id === inviteId && i.tokenHash === tokenHash && i.acceptedAt === null && i.expiresAt > at && live(i),
       );
+      if (!row) return false;
+      row.acceptedAt = at;
+      if (state.members.has(userId)) return false;
+      state.members.set(userId, row.role);
+      return true;
     },
     guard: {
       now: () => NOW,
