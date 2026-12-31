@@ -238,8 +238,8 @@ describe("service keys follow their account's membership", () => {
 
   it.each(["removed", "demoted"])("an archive ends when the account that set it is %s, so no owner is stranded", async (how) => {
     const { bearer, vaultId } = await provisioned();
-    expect((await call(serviceArchive.POST, { bearer, method: "POST", params: { vaultId } })).status).toBe(200);
     const bobs = await mintKey("bob", vaultId);
+    expect((await call(serviceArchive.POST, { bearer, method: "POST", params: { vaultId } })).status).toBe(200);
     expect(await keyStatus(bobs)).toBe(401);
     if (how === "removed") await remove("bob", vaultId, "alice");
     else await setRole("bob", vaultId, "alice", "editor");
@@ -263,6 +263,36 @@ describe("service keys follow their account's membership", () => {
     });
     expect((await mint()).status).toBe(409);
     expect(keyCount(vaultId)).toBe(0);
+  });
+
+  it("an owner can't mint on an archived vault either, also not in flight", async () => {
+    const { bearer, vaultId } = await provisioned();
+    const mint = () => call(vaultKeys.POST, { user: "bob", method: "POST", params: { vaultId }, body: { name: "ci" } });
+    beforeStatement(/INSERT INTO api_key/i, () => {
+      d1.db.prepare(`UPDATE vault SET archived_at = 1 WHERE id = ?`).run(vaultId);
+    });
+    expect((await mint()).status).toBe(409);
+    expect((await mint()).status).toBe(409);
+    expect(keyCount(vaultId)).toBe(0);
+    expect((await call(serviceArchive.DELETE, { bearer, method: "DELETE", params: { vaultId } })).status).toBe(200);
+    expect((await mint()).status).toBe(201);
+  });
+
+  it.each([
+    ["out of the key's prefix", "internal-t1", 404],
+    ["inside it", "acme-t2", 409],
+  ])("a mint or archive in flight while the vault is renamed %s changes nothing", async (_where, slug, status) => {
+    const { bearer, vaultId, mint } = await provisioned();
+    const rename = (to: string) => () => {
+      d1.db.prepare(`UPDATE vault SET slug = ? WHERE id = ?`).run(to, vaultId);
+    };
+    beforeStatement(/INSERT INTO api_key/i, rename(slug));
+    expect((await mint()).status).toBe(status);
+    rename("acme-t1")();
+    beforeStatement(/update "vault" set/i, rename(slug));
+    expect((await call(serviceArchive.POST, { bearer, method: "POST", params: { vaultId } })).status).toBe(status);
+    expect(keyCount(vaultId)).toBe(0);
+    expect(d1.db.prepare(`SELECT archived_at FROM vault WHERE id = ?`).get(vaultId)).toEqual({ archived_at: null });
   });
 
   it("a service mint in flight while its account is removed leaves no key", async () => {
@@ -345,22 +375,35 @@ describe("migration 0021", () => {
 
 /** Raw SQL as the Worker from before migration 0021 writes it, mid-deploy or after a rollback. */
 describe("writes from an older Worker follow the same rules", () => {
-  it("a dashboard key with no minter is the sole owner's, and goes when they do", async () => {
-    d1.db.prepare(`DELETE FROM vault_member WHERE vault_id = 'v1' AND user_id = 'bob'`).run();
-    const insert = d1.db.prepare(
-      `INSERT INTO api_key (id, vault_id, name, key_hash, key_prefix, created_at) VALUES (?, 'v1', 'k', ?, 'bz_', 1)`,
-    );
+  const insert = (id: string, vaultId: string, hash: string) =>
+    d1.db
+      .prepare(`INSERT INTO api_key (id, vault_id, name, key_hash, key_prefix, created_at) VALUES (?, ?, 'k', ?, 'bz_', 1)`)
+      .run(id, vaultId, hash);
+
+  it("a dashboard key with no minter is the creator's while nobody joined, and goes when they do", async () => {
     const token = generateApiKey();
-    insert.run("sole", await hashApiKey(token));
-    seedMember(d1, "v1", "bob", "owner");
-    insert.run("either", "h"); // two owners: can't be known
-    expect(d1.db.prepare(`SELECT id, created_by FROM api_key ORDER BY id`).all()).toEqual([
-      { id: "either", created_by: null },
-      { id: "sole", created_by: "alice" },
-    ]);
+    insert("k", "bobs", await hashApiKey(token));
+    expect(d1.db.prepare(`SELECT created_by FROM api_key`).all()).toEqual([{ created_by: "bob" }]);
     expect(await keyStatus(token)).toBe(200);
-    expect((await remove("bob", "v1", "alice")).status).toBe(204);
+    seedMember(d1, "bobs", "alice", "owner");
+    expect((await remove("alice", "bobs", "bob")).status).toBe(204);
     expect(await keyStatus(token)).toBe(401);
+  });
+
+  it("a dashboard key with no minter is refused on a vault others joined, also once they left", () => {
+    expect(() => insert("two", "v1", "h1")).toThrow("must name its minter");
+    // The creator was removed with their mint in flight: bob is the only owner, not its minter.
+    d1.db.prepare(`DELETE FROM vault_member WHERE vault_id = 'v1' AND user_id = 'alice'`).run();
+    expect(() => insert("creator-left", "v1", "h2")).toThrow("must name its minter");
+    // A co-owner was: only the accepted invite tells.
+    d1.db
+      .prepare(
+        `INSERT INTO vault_invite (id, vault_id, email, role, token_hash, invited_by, created_at, expires_at, accepted_at)
+         VALUES ('i', 'bobs', 'a@example.com', 'owner', 'h', 'bob', 1, 1, 1)`,
+      )
+      .run();
+    expect(() => insert("co-owner-left", "bobs", "h3")).toThrow("must name its minter");
+    expect(d1.db.prepare(`SELECT count(*) AS n FROM api_key`).get()).toEqual({ n: 0 });
   });
 
   it("a removed account's service key can neither mint nor archive", () => {
@@ -377,8 +420,8 @@ describe("writes from an older Worker follow the same rules", () => {
     expect(mint.all("before", "h1")).toHaveLength(1);
     expect(archive.run().changes).toBe(1);
     d1.db.prepare(`DELETE FROM vault_member WHERE vault_id = 'v1' AND user_id = 'alice'`).run();
-    expect(mint.all("after", "h2")).toEqual([]);
-    expect(archive.run().changes).toBe(0);
+    expect(() => mint.all("after", "h2")).toThrow("does not own this vault");
+    expect(() => archive.run()).toThrow("does not own this vault");
     expect(keyCount("v1")).toBe(0);
     expect(d1.db.prepare(`SELECT archived_at FROM vault WHERE id = 'v1'`).get()).toEqual({ archived_at: null });
   });

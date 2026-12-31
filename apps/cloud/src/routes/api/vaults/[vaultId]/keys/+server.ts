@@ -11,6 +11,8 @@ import { guarded, HttpError, parseBody, requirePlatform } from "#lib/server/api-
 import { createDb, schema } from "#lib/server/db.ts";
 import { requireAccount, requireVaultAccess } from "#lib/server/vault-access.ts";
 
+const ARCHIVED_MESSAGE = "this vault is archived; unarchive it to mint keys";
+
 function toWire(k: typeof schema.apiKey.$inferSelect) {
   return {
     id: k.id,
@@ -44,6 +46,7 @@ export const POST = guarded(async (event) => {
   const user = await requireAccount(event);
   const body = await parseBody(event, apiKeyCreateRequestSchema);
 
+  if (vault.archivedAt) throw new HttpError(409, ARCHIVED_MESSAGE);
   const key = generateApiKey();
   const row: typeof schema.apiKey.$inferSelect = {
     id: crypto.randomUUID(),
@@ -57,20 +60,22 @@ export const POST = guarded(async (event) => {
     mintedBy: null,
     createdBy: user.id,
   };
-  // The insert re-checks ownership, so a mint in flight can't outlive the
-  // batch that removes or demotes its minter.
+  // The insert re-checks ownership and the archive, so a mint in flight can't
+  // outlive the batch that removes or demotes its minter.
   const saved = await requirePlatform(event)
     .env.DB.prepare(
       `INSERT INTO api_key (id, vault_id, name, key_hash, key_prefix, created_at, role, created_by)
        SELECT ?, ?, ?, ?, ?, ?, ?, ?
         WHERE EXISTS (SELECT 1 FROM vault_member WHERE vault_id = ? AND user_id = ? AND role = 'owner')
+          AND EXISTS (SELECT 1 FROM vault WHERE id = ? AND archived_at IS NULL)
        RETURNING id`,
     )
-    .bind(row.id, row.vaultId, row.name, row.keyHash, row.keyPrefix, row.createdAt.getTime(), row.role, user.id, vault.id, user.id)
+    .bind(row.id, row.vaultId, row.name, row.keyHash, row.keyPrefix, row.createdAt.getTime(), row.role, user.id, vault.id, user.id, vault.id)
     .first();
   if (!saved) {
-    await requireVaultAccess(event, vault.id, access); // 404 when removed, 403 when demoted
-    throw new HttpError(409, "your role on this vault changed while the key was being created; try again");
+    const now = await requireVaultAccess(event, vault.id, access); // 404 when removed, 403 when demoted
+    if (now.vault.archivedAt) throw new HttpError(409, ARCHIVED_MESSAGE);
+    throw new HttpError(409, "this vault changed while the key was being created; try again");
   }
   return json({ ...toWire(row), key }, { status: 201 });
 });

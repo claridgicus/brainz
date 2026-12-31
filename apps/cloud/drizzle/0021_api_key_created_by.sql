@@ -25,29 +25,38 @@ BEGIN
   UPDATE `vault` SET `archived_at` = NULL WHERE `id` = OLD.`vault_id` AND `owner_id` = OLD.`user_id` AND `archived_at` IS NOT NULL;
 END;--> statement-breakpoint
 -- The same rules for writes, so one from a Worker before this migration can not
--- slip past the clean-up below. A service key mints and archives only where its
--- account is an owner (else the write is ignored), and a key written with no
--- minter gets the vault owner when there is only one: only an owner can mint.
+-- slip past the clean-up below. They abort: that Worker must not report success.
+-- A service key mints and archives only where its account is an owner.
 CREATE TRIGGER `api_key_service_mint` BEFORE INSERT ON `api_key`
 WHEN EXISTS (SELECT 1 FROM `service_key` k WHERE k.`id` = NEW.`minted_by`
               AND NOT EXISTS (SELECT 1 FROM `vault_member` m
                                WHERE m.`vault_id` = NEW.`vault_id` AND m.`user_id` = k.`user_id` AND m.`role` = 'owner'))
 BEGIN
-  SELECT RAISE(IGNORE);
-END;--> statement-breakpoint
-CREATE TRIGGER `api_key_sole_owner` AFTER INSERT ON `api_key`
-WHEN NEW.`created_by` IS NULL AND NEW.`minted_by` IS NULL
- AND (SELECT count(*) FROM `vault_member` m WHERE m.`vault_id` = NEW.`vault_id` AND m.`role` = 'owner') = 1
-BEGIN
-  UPDATE `api_key` SET `created_by` = (SELECT m.`user_id` FROM `vault_member` m WHERE m.`vault_id` = NEW.`vault_id` AND m.`role` = 'owner')
-   WHERE `id` = NEW.`id`;
+  SELECT RAISE(ABORT, 'the service key account does not own this vault');
 END;--> statement-breakpoint
 CREATE TRIGGER `vault_archive_by_owner` BEFORE UPDATE OF `archived_at` ON `vault`
 WHEN NEW.`archived_at` IS NOT NULL
  AND NOT EXISTS (SELECT 1 FROM `vault_member` m
                   WHERE m.`vault_id` = NEW.`id` AND m.`user_id` = NEW.`owner_id` AND m.`role` = 'owner')
 BEGIN
-  SELECT RAISE(IGNORE);
+  SELECT RAISE(ABORT, 'the vault account does not own this vault');
+END;--> statement-breakpoint
+-- A key written with no minter: refused once anyone else joined the vault (it
+-- could be from an owner removed a moment ago), else it is the creator's.
+CREATE TRIGGER `api_key_minter_known` BEFORE INSERT ON `api_key`
+WHEN NEW.`created_by` IS NULL AND NEW.`minted_by` IS NULL
+ AND (EXISTS (SELECT 1 FROM `vault_invite` i WHERE i.`vault_id` = NEW.`vault_id` AND i.`accepted_at` IS NOT NULL)
+   OR EXISTS (SELECT 1 FROM `vault_member` m JOIN `vault` v ON v.`id` = m.`vault_id`
+               WHERE m.`vault_id` = NEW.`vault_id` AND m.`user_id` <> v.`owner_id`))
+BEGIN
+  SELECT RAISE(ABORT, 'a key on a shared vault must name its minter');
+END;--> statement-breakpoint
+CREATE TRIGGER `api_key_minter_filled` AFTER INSERT ON `api_key`
+WHEN NEW.`created_by` IS NULL AND NEW.`minted_by` IS NULL
+BEGIN
+  UPDATE `api_key` SET `created_by` = (SELECT m.`user_id` FROM `vault_member` m JOIN `vault` v ON v.`id` = m.`vault_id`
+                                        WHERE m.`vault_id` = NEW.`vault_id` AND m.`user_id` = v.`owner_id` AND m.`role` = 'owner')
+   WHERE `id` = NEW.`id`;
 END;--> statement-breakpoint
 -- Only an owner can mint, so in a vault nobody ever joined the minter of a key
 -- no service key minted is its creator. Where someone did join it is unknown: left NULL.

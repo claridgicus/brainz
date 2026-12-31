@@ -15,20 +15,25 @@ function setArchived(archived: boolean) {
   return serviceRoute(archived ? "vaults.archive" : "vaults.unarchive", "vaults:create", async (call, event) => {
     const vault = await requireServiceVault(call, event.params.vaultId!);
     const archivedAt = archived ? (vault.archivedAt ?? new Date()) : null;
-    // The write re-checks ownership: an archive in flight while its account is
-    // removed would otherwise lock out the owners who stay.
+    // The write re-checks ownership and the slug: an archive in flight while its
+    // account is removed, or the vault renamed out of the key's prefix, would
+    // otherwise lock out the owners who stay.
     const saved = await call.db
       .update(schema.vault)
       .set({ archivedAt })
       .where(
         and(
           eq(schema.vault.id, vault.id),
+          eq(schema.vault.slug, vault.slug),
           sql`EXISTS (SELECT 1 FROM vault_member m
                        WHERE m.vault_id = ${vault.id} AND m.user_id = ${call.userId} AND m.role = 'owner')`,
         ),
       )
       .returning({ id: schema.vault.id });
-    if (saved.length === 0) throw new HttpError(404, "vault not found");
+    if (saved.length === 0) {
+      await requireServiceVault(call, vault.id); // 404 when it may no longer manage the vault
+      throw new HttpError(409, "this vault changed meanwhile; try again");
+    }
     return json(serviceVaultToWire({ ...vault, archivedAt }));
   });
 }
