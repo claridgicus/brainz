@@ -1,11 +1,17 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "51d433572b5cb3ac00ecea0a14344ea1b92a1a17",
+  "mchangelog": "200a33094ab2025035a90ba2259962d5eda30450",
   "days": [
     {
       "date": "2026-12-31",
       "added": [],
       "fixed": [
+        {
+          "text": "Make revoked and replaced invites stay dead",
+          "pr": 84,
+          "breaking": false,
+          "sha": "200a33094ab2025035a90ba2259962d5eda30450"
+        },
         {
           "text": "Run one sweep step at a time, within the cap",
           "pr": 82,
