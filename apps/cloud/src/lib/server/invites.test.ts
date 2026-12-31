@@ -76,48 +76,54 @@ function fakeDb(overrides: Partial<FakeState> = {}) {
   };
   const inviterName = (invitedBy: string) => (invitedBy === OWNER.id ? OWNER.name : invitedBy);
   const join = (row: InviteRow) => ({ ...row, invitedByName: inviterName(row.invitedBy) });
+  const live = (i: InviteRow) => state.members.get(i.invitedBy) === "owner";
   const db: InviteDb = {
     getVault: async (vaultId) => (vaultId === VAULT.id ? VAULT : null),
     findUserByEmail: async (email) => state.usersByEmail.get(email.toLowerCase()) ?? null,
     getMemberRole: async (vaultId, userId) =>
       vaultId === VAULT.id ? (state.members.get(userId) ?? null) : null,
-    insertMember: async (row) => {
-      state.members.set(row.userId, row.role);
-    },
-    deletePendingInvites: async (vaultId, email) => {
+    replacePendingInvite: async (row) => {
+      if (!live(row)) return false;
       state.invites = state.invites.filter(
-        (i) => i.vaultId !== vaultId || i.email !== email || i.acceptedAt !== null,
+        (i) => i.vaultId !== row.vaultId || i.email !== row.email || i.acceptedAt !== null,
       );
-    },
-    insertInvite: async (row) => {
+      const user = state.usersByEmail.get(row.email);
+      if (user && state.members.has(user.id)) return false;
       state.invites.push({ ...row });
+      return true;
     },
     listPendingInvites: async (vaultId) =>
-      state.invites.filter((i) => i.vaultId === vaultId && i.acceptedAt === null).map(join),
+      state.invites.filter((i) => i.vaultId === vaultId && i.acceptedAt === null && live(i)).map(join),
     getInviteById: async (vaultId, inviteId) => {
-      const row = state.invites.find((i) => i.vaultId === vaultId && i.id === inviteId);
+      const row = state.invites.find((i) => i.vaultId === vaultId && i.id === inviteId && live(i));
       return row ? join(row) : null;
     },
     getInviteByHash: async (tokenHash) => {
-      const row = state.invites.find((i) => i.tokenHash === tokenHash);
+      const row = state.invites.find((i) => i.tokenHash === tokenHash && live(i));
       return row ? join(row) : null;
     },
-    deleteInvite: async (inviteId) => {
-      state.invites = state.invites.filter((i) => i.id !== inviteId);
-    },
-    refreshInviteToken: async (inviteId, tokenHash, expiresAt) => {
-      state.invites = state.invites.map((i) =>
-        i.id === inviteId ? { ...i, tokenHash, expiresAt } : i,
+    deletePendingInvite: async (vaultId, inviteId) => {
+      const before = state.invites.length;
+      state.invites = state.invites.filter(
+        (i) => i.vaultId !== vaultId || i.id !== inviteId || i.acceptedAt !== null,
       );
+      return state.invites.length < before;
     },
-    stampAccepted: async (inviteId, at) => {
-      state.invites = state.invites.map((i) => (i.id === inviteId ? { ...i, acceptedAt: at } : i));
+    refreshInviteToken: async (inviteId, resentBy, tokenHash, expiresAt) => {
+      const row = state.invites.find((i) => i.id === inviteId && i.acceptedAt === null && live(i));
+      if (!row || state.members.get(resentBy) !== "owner") return false;
+      Object.assign(row, { tokenHash, expiresAt });
+      return true;
     },
-    acceptAtomically: async ({ inviteId, member }) => {
-      state.members.set(member.userId, member.role);
-      state.invites = state.invites.map((i) =>
-        i.id === inviteId ? { ...i, acceptedAt: member.createdAt } : i,
+    acceptLive: async ({ inviteId, tokenHash, userId, at }) => {
+      const row = state.invites.find(
+        (i) => i.id === inviteId && i.tokenHash === tokenHash && i.acceptedAt === null && i.expiresAt > at && live(i),
       );
+      if (!row) return false;
+      row.acceptedAt = at;
+      if (state.members.has(userId)) return false;
+      state.members.set(userId, row.role);
+      return true;
     },
     guard: {
       now: () => NOW,
@@ -255,7 +261,7 @@ describe("resendInvite", () => {
     const later = new Date(NOW.getTime() + 1000);
     const resent = await resendInvite(
       { db, mailer, origin: "https://brainz.brownmatter.ai", ip: "203.0.113.7", now: () => later },
-      { vaultId: VAULT.id, inviteId: created.invite.id },
+      { vaultId: VAULT.id, inviteId: created.invite.id, resentByUserId: OWNER.id },
     );
     expect(resent.ok).toBe(true);
     if (!resent.ok) return;
@@ -276,13 +282,14 @@ describe("resendInvite", () => {
     if (!created.ok) throw new Error("setup failed");
 
     expect(
-      await resendInvite(deps(db, mailer), { vaultId: VAULT.id, inviteId: "nope" }),
+      await resendInvite(deps(db, mailer), { vaultId: VAULT.id, inviteId: "nope", resentByUserId: OWNER.id }),
     ).toMatchObject({ ok: false, status: 404 });
 
     state.emailCount = MAGIC_LINK_EMAIL_LIMIT;
     const throttled = await resendInvite(deps(db, mailer), {
       vaultId: VAULT.id,
       inviteId: created.invite.id,
+      resentByUserId: OWNER.id,
     });
     expect(throttled).toMatchObject({ ok: false, status: 429 });
     // The stored token was NOT rotated on the throttled attempt.

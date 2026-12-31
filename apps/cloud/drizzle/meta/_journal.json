@@ -148,6 +148,13 @@
       "when": 1797924064925,
       "tag": "0020_service_key_rotation",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "6",
+      "when": 1798691882815,
+      "tag": "0021_vault_invite_pending_unique",
+      "breakpoints": true
     }
   ]
 }

@@ -595,9 +595,19 @@ export function roleOf(vault: Vault): VaultRole {
   return vault.role ?? "owner";
 }
 
-/** slug → vault. REST routes take the vault *id*; slugs only exist in URLs. */
-export function vaultBySlug(vaults: Vault[], slug: string): Vault | null {
-  return vaults.find((v) => v.slug === slug) ?? null;
+/**
+ * The vault a `/v/<ref>` URL names: an id (which wins) or a slug. Slugs are
+ * unique per owner only, so a member of several owners' vaults can have two
+ * with one slug; the oldest answers to the slug and both to their id.
+ */
+export function vaultByRef(vaults: Vault[], ref: string): Vault | null {
+  return vaults.find((v) => v.id === ref) ?? vaults.find((v) => v.slug === ref) ?? null;
+}
+
+/** What to put in `/v/<ref>` links to `vault`: its slug, or its id when the slug would not name it alone. */
+export function vaultRefOf(vaults: Vault[], vault: Vault): string {
+  const shared = vaults.some((v) => v.id !== vault.id && (v.slug === vault.slug || v.id === vault.slug));
+  return shared ? vault.id : vault.slug;
 }
 
 /** Auto-slug for the create-vault form — same `slugify` the server applies. */

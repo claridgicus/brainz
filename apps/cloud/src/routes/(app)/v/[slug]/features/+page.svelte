@@ -268,7 +268,7 @@
 		concept = null;
 	}
 	function gotoGraph(id: string) {
-		window.location.href = `/v/${vault.slug}?focus=${encodeURIComponent(id)}`;
+		window.location.href = `/v/${data.vaultRef}?focus=${encodeURIComponent(id)}`;
 	}
 
 	// Ghost edges: the hovered (else selected) node's other parents.
@@ -486,8 +486,8 @@
 		<button class="panel-scrim" aria-label="Close" onclick={closePanel}></button>
 		<div class="panel-host">
 			<div class="panel-actions">
-				<a class="btn btn-sm" href={boardHrefFor(vault.slug, selectedNode.id)}>Show on board</a>
-				<a class="btn btn-ghost btn-sm" href="/v/{vault.slug}?focus={encodeURIComponent(selectedNode.id)}"
+				<a class="btn btn-sm" href={boardHrefFor(data.vaultRef, selectedNode.id)}>Show on board</a>
+				<a class="btn btn-ghost btn-sm" href="/v/{data.vaultRef}?focus={encodeURIComponent(selectedNode.id)}"
 					>Open in graph</a
 				>
 			</div>

@@ -5,6 +5,9 @@
  * The check is part of the write itself (oauth.NOT_LAST_OWNER_SQL), so two
  * owners acting on each other at once cannot both succeed.
  *
+ * Whoever stops being an owner also loses the pending invites they sent
+ * (SPEC-CLOUD.md Wave M), in the same transaction.
+ *
  * Ports-and-fakes like #lib/server/claim: the decision logic runs against the
  * small `MembersDb` port so it is unit-testable without a Workers/D1 runtime;
  * `membersDbFrom` wires it to drizzle/D1.
@@ -35,11 +38,29 @@ export interface MembersDb {
   getMember(vaultId: string, userId: string): Promise<MemberRecord | null>;
   /**
    * Set the role, unless that would demote the vault's last owner. The check
-   * and the write are one atomic step. False when nothing was written.
+   * and the write are one atomic step. False when nothing was written. A
+   * demoted owner's pending invites are deleted with it.
    */
   updateRole(vaultId: string, userId: string, role: VaultRole): Promise<boolean>;
-  /** Remove the member, unless they are the vault's last owner; atomic like updateRole. */
+  /** Remove the member and their pending invites, unless they are the vault's last owner; atomic like updateRole. */
   deleteMember(vaultId: string, userId: string): Promise<boolean>;
+}
+
+/**
+ * Last statement of a batch that may take the owner role from a user: deletes
+ * the pending invites they sent, unless they still are an owner (the write
+ * before it was refused, or was a promotion). Deleting them, rather than only
+ * refusing them while the inviter is no owner, keeps an old link dead if the
+ * inviter is made an owner again.
+ */
+function dropInvitesOfNonOwner(d1: D1Database, vaultId: string, userId: string) {
+  return d1
+    .prepare(
+      `DELETE FROM vault_invite
+       WHERE vault_id = ? AND invited_by = ? AND accepted_at IS NULL AND NOT EXISTS (
+         SELECT 1 FROM vault_member o WHERE o.vault_id = ? AND o.user_id = ? AND o.role = 'owner')`,
+    )
+    .bind(vaultId, userId, vaultId, userId);
 }
 
 /**
@@ -81,20 +102,25 @@ export function membersDbFrom(db: Db, d1: D1Database): MembersDb {
       return rows.length > 0 ? toRecord(rows[0]) : null;
     },
     updateRole: async (vaultId, userId, role) => {
-      const result = await d1
-        .prepare(
-          `UPDATE vault_member SET role = ?
-           WHERE vault_id = ? AND user_id = ? AND (? = 'owner' OR ${NOT_LAST_OWNER_SQL})`,
-        )
-        .bind(role, vaultId, userId, role, vaultId, userId)
-        .run();
-      return result.meta.changes > 0;
+      const [updated] = await d1.batch([
+        d1
+          .prepare(
+            `UPDATE vault_member SET role = ?
+             WHERE vault_id = ? AND user_id = ? AND (? = 'owner' OR ${NOT_LAST_OWNER_SQL})`,
+          )
+          .bind(role, vaultId, userId, role, vaultId, userId),
+        dropInvitesOfNonOwner(d1, vaultId, userId),
+      ]);
+      return updated.meta.changes > 0;
     },
     deleteMember: async (vaultId, userId) => {
       // One D1 batch (one transaction): the membership AND that vault's place
       // in the user's OAuth grants go together (SPEC-CLOUD.md "Multi-vault
       // grants"; oauth.memberRemovalStatements).
-      const results = await d1.batch(memberRemovalStatements(d1, { vaultId, userId, now: new Date() }));
+      const results = await d1.batch([
+        ...memberRemovalStatements(d1, { vaultId, userId, now: new Date() }),
+        dropInvitesOfNonOwner(d1, vaultId, userId),
+      ]);
       return results[2].meta.changes > 0;
     },
   };

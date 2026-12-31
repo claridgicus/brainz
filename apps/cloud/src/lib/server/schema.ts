@@ -6,6 +6,7 @@
  * The Better Auth tables follow the core schema from the Better Auth docs
  * (user / session / account / verification) for the drizzle sqlite adapter.
  */
+import { sql } from "drizzle-orm";
 import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 // ------------------------------------------------------------ Better Auth
@@ -187,7 +188,8 @@ export const vaultMember = sqliteTable(
  * shared normalizeEmail choke-point); only the SHA-256 hash of the 32-byte
  * token is stored (the one-time URL is shown at create/resend and emailed);
  * tokens live 14 days; `accepted_at` stamps consumption (single-use). A new
- * invite for the same (vault, email) supersedes the pending one.
+ * invite for the same (vault, email) supersedes the pending one; the partial
+ * unique index holds that to one.
  */
 export const vaultInvite = sqliteTable(
   "vault_invite",
@@ -209,6 +211,7 @@ export const vaultInvite = sqliteTable(
   (t) => [
     index("vault_invite_vault_id").on(t.vaultId),
     index("vault_invite_email").on(t.email),
+    uniqueIndex("vault_invite_pending_unique").on(t.vaultId, t.email).where(sql`accepted_at IS NULL`),
   ],
 );
 
