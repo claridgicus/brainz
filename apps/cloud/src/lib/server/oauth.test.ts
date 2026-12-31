@@ -1370,6 +1370,7 @@ describe("multi-vault grants", () => {
 
   it("removing the member revokes a single grant outright, so a re-add can't resurrect it via the fallback", async () => {
     const d1 = multiSetup();
+    addMember(d1, "v3", "u2", "owner"); // a last owner can't be removed
     const { client, tokens } = await connect(d1, new Date(), pick("v3"));
     await removeMember(d1, "v3", "u1");
     addMember(d1, "v3", "u1", "owner");

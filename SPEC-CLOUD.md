@@ -457,7 +457,7 @@ Keep the term **vault** (do NOT rename to project — that migration is out of s
   - `vault_member(id text pk, vault_id → vault, user_id → user, role text ["owner"|"editor"|"viewer"], created_at)` — unique (vault_id, user_id). Backfill: every existing `vault.owner_id` becomes an `owner` `vault_member` row (keep `vault.owner_id` as the canonical creator/last-owner marker; membership is the access source of truth going forward).
   - `vault_invite(id text pk, vault_id → vault, email text, role text, token_hash text, invited_by → user, created_at, expires_at [+14d], accepted_at nullable)` — email stored normalized-lowercase; token single-use, SHA-256 hashed at rest.
 - **Access model (replaces owner-only checks in `vault-access.ts`):** a session user may access a vault iff they have a `vault_member` row.
-  - `owner` — full control: rename/delete vault, manage API keys, invite/remove members, change roles, everything editors can do. Last owner cannot leave or be demoted.
+  - `owner` — full control: rename/delete vault, manage API keys, invite/remove members, change roles, everything editors can do. Last owner cannot leave, be removed or be demoted (409). The check is part of the write itself (`oauth.NOT_LAST_OWNER_SQL`), never a count read beforehand, so when a vault's final two owners demote or remove each other (or both leave) at the same time, one succeeds and the other gets the 409.
   - `editor` — read + write concepts/tasks, use all data-plane MCP tools + the write tools (upsert/link/create_task/take_task/complete_task), but CANNOT manage members/keys or delete the vault.
   - `viewer` — read-only: browse graph, search, get_context/get_related/list — NO upserts/task mutations; no member/key management. (MCP: viewers' bearer keys — if a viewer can mint keys, keys inherit viewer scope; but key management stays owner-only, so viewers get keys only if an owner makes one. Simplest: bearer keys carry the vault's data-plane scope; enforce role at the tool handler for write tools when the key's creator is a viewer — OR keep keys owner/editor-mintable only. Agent's call; document it.)
   - Enforce role at every REST route + MCP tool handler. Foreign-vault (non-member) access stays **404, not 403** (no tenancy-existence leak) — extend the existing cross-tenant probe tests to members-of-A-probing-B.
@@ -615,7 +615,7 @@ The Claude Connectors Directory and the ChatGPT plugin directory both require OA
   2. deletes that vault's `oauth_grant_vault` rows from the user's other grants;
   3. deletes the membership.
 
-  Re-adding the user later does not restore a connection's access; they connect again. `all` grants follow membership by definition.
+  Each statement carries the last-owner condition, so a refused removal (409) changes nothing: the last owner keeps their membership and their grants. Re-adding the user later does not restore a connection's access; they connect again. `all` grants follow membership by definition.
 - **Deleting a vault** (`DELETE /api/vaults/:id`) first calls `prepareGrantsForVaultDelete`, one batch that handles the grants anchored on that vault:
   - a `selected` grant moves to another ticked vault, and an `all` grant to another vault the user belongs to;
   - a `single` or `selected` grant with nowhere to go is deleted, and its tokens cascade;

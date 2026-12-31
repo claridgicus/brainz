@@ -34,6 +34,11 @@ export function applyMigration(d1: { db: Database.Database }, number: number): v
   d1.db.transaction(() => execMigration(d1.db, file))();
 }
 
+/** What D1 returns for a write: the change count sits under `meta`. */
+function writeResult(info: Database.RunResult) {
+  return { success: true, results: [], meta: { changes: info.changes, last_row_id: Number(info.lastInsertRowid) } };
+}
+
 /**
  * The migrated control plane. `through` stops after that migration number, so
  * a test can populate an older schema and then applyMigration() the next one.
@@ -65,7 +70,7 @@ export function fakeD1(opts: { through?: number } = {}): {
               return ((stmt.get(...values) as T | undefined) ?? null) as T | null;
             },
             async run() {
-              return stmt.run(...values);
+              return writeResult(stmt.run(...values));
             },
             async all<T>() {
               return { results: stmt.all(...values) as T[] };
@@ -75,7 +80,7 @@ export function fakeD1(opts: { through?: number } = {}): {
             },
             /** Synchronous run, for batch(): `results` holds a RETURNING clause's rows. */
             runSync() {
-              return stmt.reader ? { results: stmt.all(...values) } : stmt.run(...values);
+              return stmt.reader ? { results: stmt.all(...values) } : writeResult(stmt.run(...values));
             },
           };
         },
