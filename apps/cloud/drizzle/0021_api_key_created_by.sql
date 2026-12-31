@@ -7,6 +7,23 @@ CREATE TRIGGER `vault_owner_takes_keys` AFTER UPDATE OF `owner_id` ON `vault`
 BEGIN
   UPDATE `api_key` SET `created_by` = NEW.`owner_id` WHERE `vault_id` = NEW.`id` AND `created_by` = OLD.`owner_id`;
 END;--> statement-breakpoint
+-- Whoever stops owning a vault loses the keys they minted on it, in person or
+-- through a service key, and an archive only their service key could lift.
+-- Triggers, so no path (nor a Worker from before this migration) can skip it.
+CREATE TRIGGER `vault_owner_removed` AFTER DELETE ON `vault_member`
+WHEN OLD.`role` = 'owner'
+BEGIN
+  DELETE FROM `api_key` WHERE `vault_id` = OLD.`vault_id`
+     AND (`created_by` = OLD.`user_id` OR `minted_by` IN (SELECT `id` FROM `service_key` WHERE `user_id` = OLD.`user_id`));
+  UPDATE `vault` SET `archived_at` = NULL WHERE `id` = OLD.`vault_id` AND `owner_id` = OLD.`user_id` AND `archived_at` IS NOT NULL;
+END;--> statement-breakpoint
+CREATE TRIGGER `vault_owner_demoted` AFTER UPDATE OF `role` ON `vault_member`
+WHEN OLD.`role` = 'owner' AND NEW.`role` <> 'owner'
+BEGIN
+  DELETE FROM `api_key` WHERE `vault_id` = OLD.`vault_id`
+     AND (`created_by` = OLD.`user_id` OR `minted_by` IN (SELECT `id` FROM `service_key` WHERE `user_id` = OLD.`user_id`));
+  UPDATE `vault` SET `archived_at` = NULL WHERE `id` = OLD.`vault_id` AND `owner_id` = OLD.`user_id` AND `archived_at` IS NOT NULL;
+END;--> statement-breakpoint
 -- Only an owner can mint, so in a vault nobody ever joined the minter of a key
 -- no service key minted is its creator. Where someone did join it is unknown: left NULL.
 UPDATE `api_key` SET `created_by` = (SELECT v.`owner_id` FROM `vault` v WHERE v.`id` = `api_key`.`vault_id`)
@@ -21,4 +38,9 @@ UPDATE `api_key` SET `created_by` = (SELECT v.`owner_id` FROM `vault` v WHERE v.
 DELETE FROM `api_key`
  WHERE EXISTS (SELECT 1 FROM `service_key` k WHERE k.`id` = `api_key`.`minted_by`
                 AND NOT EXISTS (SELECT 1 FROM `vault_member` m
-                                 WHERE m.`vault_id` = `api_key`.`vault_id` AND m.`user_id` = k.`user_id` AND m.`role` = 'owner'));
+                                 WHERE m.`vault_id` = `api_key`.`vault_id` AND m.`user_id` = k.`user_id` AND m.`role` = 'owner'));--> statement-breakpoint
+-- And the archives they can no longer lift.
+UPDATE `vault` SET `archived_at` = NULL
+ WHERE `archived_at` IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM `vault_member` m
+                    WHERE m.`vault_id` = `vault`.`id` AND m.`user_id` = `vault`.`owner_id` AND m.`role` = 'owner');

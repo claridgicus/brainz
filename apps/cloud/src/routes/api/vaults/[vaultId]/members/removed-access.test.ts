@@ -148,7 +148,7 @@ describe("bz_ keys follow their minter", () => {
     expect(await keyStatus(keys.bob)).toBe(b.status === 204 ? 401 : 200);
   });
 
-  it("the check is live: a key whose minter's owner row is gone is refused even if it was not deleted", async () => {
+  it("any write that ends the ownership revokes the keys, not just the member routes", async () => {
     const bobs = await mintKey("bob", "v1");
     d1.db.prepare(`UPDATE vault_member SET role = 'editor' WHERE vault_id = 'v1' AND user_id = 'bob'`).run();
     expect(await keyStatus(bobs)).toBe(401);
@@ -236,6 +236,26 @@ describe("service keys follow their account's membership", () => {
     expect(keyCount(vaultId)).toBe(0);
   });
 
+  it.each(["removed", "demoted"])("an archive ends when the account that set it is %s, so no owner is stranded", async (how) => {
+    const { bearer, vaultId } = await provisioned();
+    expect((await call(serviceArchive.POST, { bearer, method: "POST", params: { vaultId } })).status).toBe(200);
+    const bobs = await mintKey("bob", vaultId);
+    expect(await keyStatus(bobs)).toBe(401);
+    if (how === "removed") await remove("bob", vaultId, "alice");
+    else await setRole("bob", vaultId, "alice", "editor");
+    expect(await keyStatus(bobs)).toBe(200);
+  });
+
+  it("an archive in flight while its account is removed changes nothing", async () => {
+    const { bearer, vaultId } = await provisioned();
+    const bobs = await mintKey("bob", vaultId);
+    beforeStatement(/update "vault" set/i, () => {
+      d1.db.prepare(`DELETE FROM vault_member WHERE vault_id = ? AND user_id = 'alice'`).run(vaultId);
+    });
+    expect((await call(serviceArchive.POST, { bearer, method: "POST", params: { vaultId } })).status).toBe(404);
+    expect(await keyStatus(bobs)).toBe(200);
+  });
+
   it("a service mint in flight while its account is removed leaves no key", async () => {
     const { vaultId, mint } = await provisioned();
     beforeStatement(/INSERT INTO api_key/i, () => {
@@ -274,7 +294,11 @@ describe("migration 0021", () => {
         .run(id, vaultId, await hashApiKey(tokens[id]), now, vaultId === "svc" || vaultId === "gone" ? `sk-${vaultId}` : null);
     };
     for (const v of vaults) await addKey(v, v);
+    d1.db.prepare(`UPDATE vault SET archived_at = ? WHERE id IN ('gone', 'svc')`).run(now);
     applyMigration(d1, 21);
+    // An archive nobody could lift any more is lifted; the other stands.
+    expect(d1.db.prepare(`SELECT id FROM vault WHERE archived_at IS NOT NULL`).all()).toEqual([{ id: "svc" }]);
+    d1.db.prepare(`UPDATE vault SET archived_at = NULL`).run();
     // The old Worker mints between the migration and the deploy: no created_by.
     await addKey("svc-late", "svc");
     expect(d1.db.prepare(`SELECT id, created_by FROM api_key ORDER BY id`).all()).toEqual([
@@ -288,6 +312,11 @@ describe("migration 0021", () => {
     // Inviting the removed service account back revives nothing.
     seedMember(d1, "gone", "gone-owner", "owner");
     expect(await keyStatus(tokens.gone)).toBe(401);
+    // The old Worker demotes without any cleanup of its own: still for good.
+    await addKey("gone-late", "gone");
+    d1.db.prepare(`UPDATE vault_member SET role = 'editor' WHERE vault_id = 'gone' AND user_id = 'gone-owner'`).run();
+    d1.db.prepare(`UPDATE vault_member SET role = 'owner' WHERE vault_id = 'gone' AND user_id = 'gone-owner'`).run();
+    expect(await keyStatus(tokens["gone-late"])).toBe(401);
     // A key a service key minted follows its account, whoever wrote the row.
     seedMember(d1, "svc", "left-owner", "owner");
     expect((await remove("left-owner", "svc", "svc-owner")).status).toBe(204);

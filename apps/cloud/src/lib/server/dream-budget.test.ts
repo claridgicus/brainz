@@ -148,25 +148,26 @@ describe("BYOK encryption", () => {
 });
 
 describe("chooseDreamProvider", () => {
-  it("a BYOK request after its account lost the vault is refused, even within one step", async () => {
-    const d1 = await setup({ byok: "openai" });
-    seedMember(d1, "v1", "u1", "owner");
-    let sent = 0;
-    const fetchFn = (async () => {
-      sent++;
-      return new Response(JSON.stringify({ choices: [{ message: { content: "{}" } }] }), {
-        headers: { "content-type": "application/json" },
-      });
-    }) as typeof fetch;
-    const account = await dreamAccount(d1, "v1");
-    const { llm } = await chooseDreamProvider({ db: d1, env, ai: chatAi(), account, now: NOW, fetchFn });
-    const request = { system: "s", user: "vault excerpt", maxTokens: 10 };
-    await llm!.complete(request);
-    expect(sent).toBe(1);
-    d1.db.prepare(`DELETE FROM vault_member WHERE vault_id = 'v1' AND user_id = 'u1'`).run();
-    await expect(llm!.complete(request)).rejects.toThrow("no longer an owner");
-    expect(sent).toBe(1);
-  });
+  it.each(["openai", "anthropic"] as const)(
+    "%s: no request leaves once the key's account lost the vault, not even a client's retry",
+    async (byok) => {
+      const d1 = await setup({ byok });
+      seedMember(d1, "v1", "u1", "owner");
+      let sent = 0;
+      // The account is removed while its first request is pending, which then fails retryably.
+      const fetchFn = (async () => {
+        sent++;
+        d1.db.prepare(`DELETE FROM vault_member WHERE vault_id = 'v1' AND user_id = 'u1'`).run();
+        return new Response("{}", { status: 429, headers: { "content-type": "application/json", "retry-after-ms": "1" } });
+      }) as typeof fetch;
+      const account = await dreamAccount(d1, "v1");
+      const { llm } = await chooseDreamProvider({ db: d1, env, ai: chatAi(), account, now: NOW, fetchFn });
+      const request = { system: "s", user: "vault excerpt", maxTokens: 10 };
+      await expect(llm!.complete(request)).rejects.toThrow();
+      await expect(llm!.complete(request)).rejects.toThrow();
+      expect(sent).toBe(1);
+    },
+  );
 
   async function setup(opts: { spent?: number; kill?: string; byok?: "anthropic" | "openai" } = {}) {
     const d1 = fakeD1();

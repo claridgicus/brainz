@@ -353,19 +353,16 @@ export async function byokDreamLlm(
 }
 
 /**
- * `llm`, refusing any request once the vault's account no longer owns it. One
- * REM step makes several requests, so checking when the step starts would let
- * the later ones send vault content to an owner removed meanwhile.
+ * A fetch that refuses once the vault's account no longer owns it. At the fetch
+ * boundary, so it covers every request of a REM step and a client's own
+ * retries: any of them would send vault content to an owner removed meanwhile.
  */
-function whileOwner(db: D1Like, vaultId: string, llm: DreamLlm): DreamLlm {
-  return {
-    name: llm.name,
-    complete: async (request) => {
-      if (!(await dreamAccount(db, vaultId))?.mayUseKey) {
-        throw new Error("the LLM key's account is no longer an owner of this vault");
-      }
-      return llm.complete(request);
-    },
+function fetchWhileOwner(db: D1Like, vaultId: string, fetchFn: typeof fetch = fetch): typeof fetch {
+  return async (input, init) => {
+    if (!(await dreamAccount(db, vaultId))?.mayUseKey) {
+      throw new Error("the LLM key's account is no longer an owner of this vault");
+    }
+    return fetchFn(input, init);
   };
 }
 
@@ -457,12 +454,13 @@ export async function chooseDreamProvider(args: {
 
   const key = preferred === "workers-ai" || !mayUseKey ? null : await loadLlmKey(db, ownerId);
   if (key) {
-    const llm = await byokDreamLlm(key, args.env.BYOK_ENCRYPTION_KEY, args.fetchFn, args.preference?.model);
+    const fetchFn = vaultId === undefined ? args.fetchFn : fetchWhileOwner(db, vaultId, args.fetchFn);
+    const llm = await byokDreamLlm(key, args.env.BYOK_ENCRYPTION_KEY, fetchFn, args.preference?.model);
     // Read last: the operator may have thrown the switch during the awaits above.
     const latest = await readKillSwitch(db, args.env);
     if (latest === "all") return { llm: null, provider: null, killSwitch: latest, spend, skipReason: KILLED.all };
     return {
-      llm: vaultId === undefined ? llm : whileOwner(db, vaultId, llm),
+      llm,
       provider: `byok:${key.provider}`,
       killSwitch,
       spend,
