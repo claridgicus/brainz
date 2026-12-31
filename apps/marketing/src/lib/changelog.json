@@ -1,11 +1,17 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "b28afc26131963b4abb11f51e0caf054de802c67",
+  "mchangelog": "24309861e59875a17b8c7c3cad653c4f964d6e7a",
   "days": [
     {
       "date": "2026-12-31",
       "added": [],
       "fixed": [
+        {
+          "text": "Keep an owner when owners leave at once",
+          "pr": 79,
+          "breaking": false,
+          "sha": "24309861e59875a17b8c7c3cad653c4f964d6e7a"
+        },
         {
           "text": "Refuse workspace claims once the account is permanent",
           "pr": 78,
