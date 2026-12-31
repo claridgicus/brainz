@@ -38,7 +38,7 @@ export interface AiRunner {
 /**
  * Workers AI chat completion as a DreamLlm. Throws on empty output (REM
  * records llm-error). `onUsage` sees the token usage of every call that got an
- * answer, an empty one included (it is billed too) —
+ * answer, and of an empty one that reports it (it is billed too) —
  * the binding's `usage` when present, else a chars/4 estimate.
  */
 export function workersAiDreamLlm(
@@ -66,7 +66,8 @@ export function workersAiDreamLlm(
       // JSON-mode responses may arrive already parsed.
       else if (response && typeof response === "object") text = JSON.stringify(response);
       const usage = result?.usage;
-      onUsage?.({
+      const reported = typeof usage?.prompt_tokens === "number" && typeof usage.completion_tokens === "number";
+      if (text !== null || reported) onUsage?.({
         inputTokens:
           typeof usage?.prompt_tokens === "number"
             ? usage.prompt_tokens

@@ -616,6 +616,85 @@ describe("VaultDO dreaming: one step at a time", () => {
     expect((await hung).status).toBe("idle");
   });
 
+  it("out of budget after paid calls: the sweep waits for the next day and goes on from the next chunk", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-06-15T12:00:00.000Z"));
+    const ai = gatedAi();
+    const { d1, env } = billed({ AI: ai });
+    const { vault, db, alarm } = await seededVault(env);
+    vault.dreamOptions = { remChangedPerCall: 1 };
+    // After the first answer another vault of the owner uses up the day.
+    ai.onCall = async () => {
+      if (ai.prompts.length === 1) await recordDreamSpend(d1, "u1", "2026-06-15", 0.9999, 1);
+    };
+    const midnight = Date.parse("2026-06-16T00:00:00.000Z");
+    const first = await vault.dreamRun();
+    expect(first).toMatchObject({ status: "in-progress", phase: "rem" });
+    expect(ai.prompts).toHaveLength(1);
+    expect(dreamRows(db)).toEqual([]);
+    expect(alarm()).toBe(midnight);
+    // Trying again the same day costs nothing and keeps waiting.
+    expect(await vault.dreamRun()).toMatchObject({ status: "in-progress", id: first.id });
+    await vault.dreamConfigure({ cadenceHours: 12 });
+    expect(ai.prompts).toHaveLength(1);
+    expect(alarm()).toBe(midnight);
+
+    vi.setSystemTime(new Date(midnight));
+    await vault.alarm();
+    for (let i = 0; i < 5 && (await vault.dreamStatus()).inFlight; i++) await vault.alarm();
+    expect(ai.prompts).toHaveLength(4);
+    expect(new Set(ai.prompts).size).toBe(4);
+    expect(dreamRows(db)).toMatchObject([{ id: first.id, status: "applied" }]);
+  });
+
+  it("the kill switch and a phase turned off during a call count from the next call", async () => {
+    const ai = gatedAi();
+    const { d1, env } = billed({ AI: ai });
+    const { vault } = await seededVault(env);
+    vault.dreamOptions = { remChangedPerCall: 1 };
+    ai.onCall = async () => {
+      if (ai.prompts.length === 1) await vault.dreamConfigure({ phases: { links: false } });
+      else d1.db.prepare(`INSERT INTO control_flag (key, value, updated_at) VALUES (?, 'all', 0)`).run(KILL_SWITCH_FLAG);
+    };
+    const run = await vault.dreamRun();
+    expect(ai.prompts).toHaveLength(2);
+    expect(JSON.parse(ai.prompts[0]).off).toBeUndefined();
+    expect(JSON.parse(ai.prompts[1]).off).toEqual(["links"]);
+
+    // Two answers are paid for: the sweep waits, and goes on once the switch is cleared.
+    expect(run.status).toBe("in-progress");
+    expect((await vault.dreamRun()).status).toBe("in-progress");
+    expect(ai.prompts).toHaveLength(2);
+    d1.db.prepare(`DELETE FROM control_flag`).run();
+    ai.onCall = null;
+    expect((await vault.dreamRun()).entry).toMatchObject({ id: run.id, rem: { status: "ok", calls: 4 } });
+    expect(new Set(ai.prompts).size).toBe(4);
+  });
+
+  it("a backlog bigger than a day's budget is finished over days: no chunk sent twice, every day under the cap", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const ai = gatedAi();
+    const cap = 0.0046;
+    const { d1, env } = billed({ AI: ai, DREAM_DAILY_USD_PER_ACCOUNT: String(cap) });
+    vi.setSystemTime(new Date("2026-06-15T12:00:00.000Z"));
+    const { vault, db } = await seededVault(env);
+    vault.dreamOptions = { remChangedPerCall: 1, maxLlmCallsPerStep: 1 };
+    const sentByDay: number[] = [];
+    for (let day = 15; day < 22 && dreamRows(db).length === 0; day++) {
+      vi.setSystemTime(new Date(`2026-06-${day}T12:00:00.000Z`));
+      await vault.dreamRun();
+      sentByDay.push(new Set(ai.prompts).size);
+    }
+    expect(sentByDay.length).toBeGreaterThan(1);
+    expect(sentByDay).toEqual([...new Set(sentByDay)]);
+    expect(ai.prompts).toHaveLength(4);
+    expect(new Set(ai.prompts).size).toBe(4);
+    expect(vault.dreamDiary(1).entries[0].rem.status).toBe("ok");
+    const days = d1.db.prepare(`SELECT usd_micros FROM dream_spend`).all() as { usd_micros: number }[];
+    expect(days).toHaveLength(sentByDay.length);
+    for (const d of days) expect(d.usd_micros).toBeLessThanOrEqual(cap * 1e6);
+  });
+
   it("switching to the owner's own key during a call stops the Workers AI calls", async () => {
     const ai = gatedAi();
     const { vault } = await seededVault(billed({ AI: ai }).env);

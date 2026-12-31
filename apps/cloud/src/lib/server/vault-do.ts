@@ -258,6 +258,21 @@ const DREAM_LEASE_MS = 15 * 60_000;
 /** When an alarm that found the lease held looks again (the holder normally re-arms sooner). */
 const DREAM_BUSY_MS = 60_000;
 
+/**
+ * Skip reasons that pass: a new UTC day's budget, the operator clearing the
+ * kill switch. (A vault with no account to bill has nothing to wait for.)
+ */
+const DREAM_PAUSE = /^(budget: (?!no account)|disabled: )/;
+
+/** The start of the next UTC day: the daily dream budget is fresh, and a paused sweep looks again. */
+function nextUtcDay(): string {
+  const d = new Date();
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1)).toISOString();
+}
+
+/** A stored sweep; `resumeAt` is set while it waits for budget or the kill switch. */
+type DreamCheckpoint = DreamSweepState & { resumeAt?: string };
+
 /** The right to advance this vault's sweep, held by one run or alarm at a time. */
 interface DreamLease {
   /** Set when dreaming is turned off or a lapsed lease is taken over: the holder stops and writes nothing. */
@@ -3202,11 +3217,16 @@ export class VaultDO {
     }
   }
 
-  #dreamCheckpoint(): DreamSweepState | null {
+  #saveDreamCheckpoint(state: DreamSweepState, resumeAt?: string): void {
+    const checkpoint: DreamCheckpoint = { ...state, resumeAt };
+    this.#metaSet("dream_checkpoint", JSON.stringify(checkpoint));
+  }
+
+  #dreamCheckpoint(): DreamCheckpoint | null {
     const raw = this.#metaGet("dream_checkpoint");
     if (!raw) return null;
     try {
-      return JSON.parse(raw) as DreamSweepState;
+      return JSON.parse(raw) as DreamCheckpoint;
     } catch {
       this.#metaDelete("dream_checkpoint");
       return null;
@@ -3244,15 +3264,16 @@ export class VaultDO {
     }
   }
 
-  /** Arm the alarm: soon while a sweep is in flight, else one cadence after the last dream (or failed try). */
+  /** Arm the alarm: soon while a sweep is in flight (the next day when it is paused), else one cadence after the last dream (or failed try). */
   async #scheduleDream(): Promise<void> {
     if (!this.#dreamEnabled()) {
       await this.#state.storage.deleteAlarm();
       return;
     }
     const now = Date.now();
-    if (this.#dreamCheckpoint()) {
-      await this.#state.storage.setAlarm(now + DREAM_CONTINUE_MS);
+    const flight = this.#dreamCheckpoint();
+    if (flight) {
+      await this.#state.storage.setAlarm(Math.max(now + DREAM_CONTINUE_MS, Date.parse(flight.resumeAt ?? "") || 0));
       return;
     }
     const tries = [this.#metaGet("last_dream_at"), this.#metaGet("dream_failed_at")]
@@ -3325,7 +3346,12 @@ export class VaultDO {
    */
   async #dreamStep(trigger: DreamTrigger, lease: DreamLease): Promise<DreamRunResult> {
     const snapshot = this.#dreamSnapshot();
-    let state = this.#dreamCheckpoint();
+    const checkpoint = this.#dreamCheckpoint();
+    let state: DreamSweepState | null = null;
+    if (checkpoint) {
+      const { resumeAt: _paused, ...stored } = checkpoint;
+      state = stored;
+    }
     if (!state) {
       const now = new Date().toISOString();
       let id = dreamId(now);
@@ -3352,40 +3378,50 @@ export class VaultDO {
     // Spend controls are checked before every step that could reach REM;
     // light-only mode never picks a provider at all.
     const settings = this.#dreamSettings();
-    const choice: Pick<DreamProviderChoice, "llm" | "skipReason" | "meter"> =
+    let choice: Pick<DreamProviderChoice, "llm" | "skipReason" | "meter"> =
       settings.mode === "light-only"
         ? { llm: null, skipReason: "light-only mode" }
         : await this.#dreamChoice(settings);
-    const { llm, skipReason, meter } = choice;
-    const options = this.#dreamEngineOptions(settings);
     // One light batch per step; light finishing hands straight to REM in the same step.
-    if (state.phase === "light") state = await advanceSweep(state, snapshot, { llm, skipReason, options });
+    if (state.phase === "light") {
+      state = await advanceSweep(state, snapshot, {
+        llm: choice.llm,
+        skipReason: choice.skipReason,
+        options: this.#dreamEngineOptions(settings),
+      });
+    }
     // One bounded round of REM calls per step, advanced a call at a time: each
-    // call reserves its own cost, and a settings change stops the next one.
-    const oneCall = { ...options, maxLlmCallsPerStep: 1 };
-    const maxCalls = options.maxLlmCallsPerStep ?? DREAM_DEFAULTS.maxLlmCallsPerStep;
+    // call picks its provider (kill switch, key, cap), reserves its own cost
+    // and asks for the phases on right now.
+    const maxCalls = this.#dreamEngineOptions(settings).maxLlmCallsPerStep ?? DREAM_DEFAULTS.maxLlmCallsPerStep;
     const stopped = () => {
       if (lease.abandoned) return true;
       const current = this.#dreamSettings();
-      // The next step picks the provider for the new settings.
+      // The next step starts from the new mode and provider settings.
       return (
         (settings.mode !== "light-only" && current.mode === "light-only") ||
         JSON.stringify(current.llm) !== JSON.stringify(settings.llm)
       );
     };
+    let resumeAt: string | undefined;
     for (let call = 0; call < maxCalls && state.phase === "rem" && !stopped(); call++) {
       lease.expiresAt = Date.now() + DREAM_LEASE_MS;
       lease.sweep = { id: state.id, phase: state.phase };
-      const refused = await this.#reserveDreamCall(meter, remStepRequests(state, snapshot, oneCall));
+      if (call > 0 && settings.mode !== "light-only") choice = await this.#dreamChoice(settings);
+      const { llm, meter } = choice;
+      const options = { ...this.#dreamEngineOptions(), maxLlmCallsPerStep: 1 };
+      const refused = llm ? await this.#reserveDreamCall(meter, remStepRequests(state, snapshot, options)) : null;
+      const skipReason = refused ?? choice.skipReason;
       try {
         if (stopped()) break;
-        state = await advanceSweep(
-          state,
-          snapshot,
-          refused ? { llm: null, skipReason: refused, options: oneCall } : { llm, skipReason, options: oneCall },
-        );
+        if ((refused || !llm) && state.rem.cursor > 0 && DREAM_PAUSE.test(skipReason ?? "")) {
+          // Answers are already paid for: wait and go on from here, don't start over.
+          resumeAt = nextUtcDay();
+          break;
+        }
+        state = await advanceSweep(state, snapshot, { llm: refused ? null : llm, skipReason, options });
         // Keep each paid answer: whoever continues the sweep doesn't buy it again.
-        if (!lease.abandoned) this.#metaSet("dream_checkpoint", JSON.stringify(state));
+        if (!lease.abandoned) this.#saveDreamCheckpoint(state);
       } finally {
         // Settle the reservation to the real spend; the ledger never fails a sweep.
         await meter?.flush().catch((err) => console.error("dream spend not settled:", err));
@@ -3395,7 +3431,7 @@ export class VaultDO {
     if (lease.abandoned) return { status: "idle", id: null };
     lease.expiresAt = Date.now() + DREAM_LEASE_MS;
     if (state.phase !== "deep") {
-      this.#metaSet("dream_checkpoint", JSON.stringify(state));
+      this.#saveDreamCheckpoint(state, resumeAt);
       return { status: "in-progress", id: state.id, phase: state.phase };
     }
     const current = this.#dreamSettings();
@@ -3717,15 +3753,14 @@ export class VaultDO {
       result = await this.#underDreamLease(lease, async () => {
         let step = await this.#dreamStep("manual", lease);
         // A small vault finishes in a few steps; bound the request regardless.
-        for (let i = 0; i < 4 && step.status === "in-progress"; i++) step = await this.#dreamStep("manual", lease);
+        for (let i = 0; i < 4 && step.status === "in-progress" && !this.#dreamCheckpoint()?.resumeAt; i++) step = await this.#dreamStep("manual", lease);
         return step;
       });
     } catch (err) {
       await this.#scheduleDream();
       throw err;
     }
-    if (result.status === "in-progress") await this.#state.storage.setAlarm(Date.now() + DREAM_CONTINUE_MS);
-    else await this.#scheduleDream();
+    await this.#scheduleDream();
     return result;
   }
 

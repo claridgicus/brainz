@@ -217,16 +217,19 @@ describe("chooseDreamProvider", () => {
     expect(await spentUsd(d1, "u1", utcDay(NOW))).toBeCloseTo(dreamCostUsd({ inputTokens: 500, outputTokens: 1 }), 6);
   });
 
-  it("a call that fails without an answer keeps its reservation; one never sent is refunded", async () => {
+  it.each([
+    ["the call throws", async () => Promise.reject(new Error("connection lost"))],
+    ["the answer is empty and reports no usage", async () => ({})],
+  ])("a sent call of unknown cost keeps its reservation, one never sent is refunded: %s", async (_name, run) => {
     const d1 = await setup();
-    const ai = { run: async () => Promise.reject(new Error("connection lost")) };
+    const ai = { run };
     const choice = await chooseDreamProvider({ db: d1, env, ai, ownerId: "u1", now: NOW });
     const request = { system: "s", user: "u", maxTokens: 1500 };
     await choice.meter!.reserve([request]);
     await choice.meter!.flush();
     expect(await spentUsd(d1, "u1", utcDay(NOW))).toBe(0);
     await choice.meter!.reserve([request]);
-    await expect(choice.llm!.complete(request)).rejects.toThrow(/connection lost/);
+    await expect(choice.llm!.complete(request)).rejects.toThrow();
     await choice.meter!.flush();
     expect(await spentUsd(d1, "u1", utcDay(NOW))).toBeCloseTo(worstCaseCostUsd([request]), 6);
     expect(d1.db.prepare(`SELECT calls FROM dream_spend`).get()).toEqual({ calls: 1 });
