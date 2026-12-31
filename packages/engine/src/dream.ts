@@ -232,6 +232,8 @@ export interface DreamSweepState {
     chunks: number;
     calls: number;
     unparseable: number;
+    /** Chunks passed over because their call can never be made (see `skipChunk`). */
+    unsent?: number;
     proposals: RemProposals;
   };
 }
@@ -804,7 +806,13 @@ export function parseRemResponse(text: string): RemProposals | null {
 export async function advanceSweep(
   input: DreamSweepState,
   snapshot: DreamSnapshot,
-  args: { llm: DreamLlm | null; options?: Partial<DreamOptions>; skipReason?: string },
+  args: {
+    llm: DreamLlm | null;
+    options?: Partial<DreamOptions>;
+    skipReason?: string;
+    /** REM only: pass over the next chunk, whose call can never be made, for this reason; the rest still run. */
+    skipChunk?: string;
+  },
 ): Promise<DreamSweepState> {
   const o = opts(args.options);
   const skipReason = args.skipReason ?? "no LLM provider available";
@@ -828,6 +836,16 @@ export async function advanceSweep(
     return state;
   }
   if (state.phase === "rem") {
+    if (args.skipChunk) {
+      state.rem.cursor++;
+      state.rem.unsent = (state.rem.unsent ?? 0) + 1;
+      state.rem.reason = args.skipChunk;
+      if (state.rem.cursor >= state.rem.chunks) {
+        state.rem.status = state.rem.calls > 0 ? "ok" : "skipped";
+        state.phase = "deep";
+      }
+      return state;
+    }
     if (!args.llm) {
       state.rem.status = "skipped";
       state.rem.reason = skipReason;
@@ -924,7 +942,7 @@ export function planDeep(
      * The sweep itself is finishing, unattended (not a person approving its
      * proposals later): a skipped REM's proposals are dropped, and so is a
      * merge of a concept edited since the sweep started (the next sweep
-     * stages it again).
+     * stages it again) and a promotion of an outcome rewritten since.
      */
     finishing?: boolean;
   },
@@ -1132,7 +1150,8 @@ export function planDeep(
       continue;
     }
     const source = stagedOutcomes.get(pr.task);
-    if (!source) {
+    // Finishing: the outcome the model read must still be the task's outcome.
+    if (!source || (args.finishing && extractOutcome(before.get(pr.task)?.body ?? "") !== source.outcome)) {
       reject("not-staged");
       continue;
     }
@@ -1474,6 +1493,7 @@ export function renderDiaryEntry(e: DreamDiaryEntry): string {
   lines.push(
     e.rem.status === "ok"
       ? `- **REM:** ${e.rem.calls} LLM call${e.rem.calls === 1 ? "" : "s"}, ${e.rem.proposals} proposal${e.rem.proposals === 1 ? "" : "s"}.` +
+        (e.rem.reason ? ` Part of the material was not sent: ${e.rem.reason}.` : "") +
           (e.rem.themes.length > 0 ? ` Themes: ${e.rem.themes.join("; ")}.` : "")
       : `- **REM:** skipped (${e.rem.reason ?? "unavailable"}).`,
   );

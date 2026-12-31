@@ -264,6 +264,8 @@ const DREAM_BUSY_MS = 60_000;
  * that costs more than a whole day's cap ("budget: one call …") don't pass.
  */
 const DREAM_PAUSE = /^(budget: (?!no |one call)|disabled: )/;
+/** The meter's refusal of a call that costs more than a whole day's cap. */
+const DREAM_NEVER_FITS = /^budget: one call /;
 /** Skip reasons that leave REM owed: all of the spend controls', but not a call that can never fit. */
 const DREAM_OWED = /^(budget: (?!one call)|disabled: )/;
 
@@ -3386,8 +3388,10 @@ export class VaultDO {
       settings.mode === "light-only"
         ? { llm: null, skipReason: "light-only mode" }
         : await this.#dreamChoice(settings);
+    // Changed settings end the step: the next one starts from them.
+    const stopped = () => lease.abandoned || JSON.stringify(this.#dreamSettings()) !== JSON.stringify(settings);
     // One light batch per step; light finishing hands straight to REM in the same step.
-    if (state.phase === "light") {
+    if (state.phase === "light" && !stopped()) {
       state = await advanceSweep(state, snapshot, {
         llm: choice.llm,
         skipReason: choice.skipReason,
@@ -3398,8 +3402,6 @@ export class VaultDO {
     // call picks its provider (kill switch, key, cap) and reserves its own cost.
     const maxCalls = this.#dreamEngineOptions(settings).maxLlmCallsPerStep ?? DREAM_DEFAULTS.maxLlmCallsPerStep;
     const options = { ...this.#dreamEngineOptions(settings), maxLlmCallsPerStep: 1 };
-    // Changed settings end the step: the next one starts from them.
-    const stopped = () => lease.abandoned || JSON.stringify(this.#dreamSettings()) !== JSON.stringify(settings);
     let resumeAt: string | undefined;
     for (let call = 0; call < maxCalls && state.phase === "rem" && !stopped(); call++) {
       lease.expiresAt = Date.now() + DREAM_LEASE_MS;
@@ -3411,7 +3413,13 @@ export class VaultDO {
       const skipReason = refused ?? choice.skipReason;
       try {
         if (stopped()) break;
-        if ((refused || !llm) && state.rem.cursor > 0 && DREAM_PAUSE.test(skipReason ?? "")) {
+        if (refused && DREAM_NEVER_FITS.test(refused)) {
+          // Only this chunk is too big for a whole day's cap: go on with the rest.
+          state = await advanceSweep(state, snapshot, { llm, options, skipChunk: refused });
+          if (!lease.abandoned) this.#saveDreamCheckpoint(state);
+          continue;
+        }
+        if ((refused || !llm) && state.rem.calls > 0 && DREAM_PAUSE.test(skipReason ?? "")) {
           // Answers are already paid for: wait and go on from here, don't start over.
           resumeAt = nextUtcDay(pickedAt);
           break;
@@ -3545,7 +3553,7 @@ export class VaultDO {
     this.#metaDelete("dream_failed_at");
     // REM skipped by the spend controls stays owed: the next sweep re-stages from the same point.
     // Not once answers were paid for: re-staging would buy them again.
-    if (state.rem.status === "skipped" && state.rem.cursor === 0 && DREAM_OWED.test(state.rem.reason ?? "")) {
+    if (state.rem.status === "skipped" && state.rem.calls === 0 && DREAM_OWED.test(state.rem.reason ?? "")) {
       this.#metaSet("dream_backlog_since", state.since ?? "*");
     } else {
       this.#metaDelete("dream_backlog_since");

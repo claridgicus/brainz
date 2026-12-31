@@ -422,6 +422,9 @@ export async function chooseDreamProvider(args: {
 
   const key = preferred === "workers-ai" ? null : await loadLlmKey(db, ownerId);
   if (key) {
+    // The operator may have thrown the switch during the lookups above.
+    const latest = await readKillSwitch(db, args.env);
+    if (latest === "all") return { llm: null, provider: null, killSwitch: latest, spend, skipReason: KILLED.all };
     return {
       llm: await byokDreamLlm(key, args.env.BYOK_ENCRYPTION_KEY, args.fetchFn, args.preference?.model),
       provider: `byok:${key.provider}`,
@@ -472,7 +475,7 @@ export async function chooseDreamProvider(args: {
       const at = clock();
       billDay = utcDay(at);
       if (toMicros(usd) > toMicros(cap)) {
-        return `budget: one call of this sweep can cost more than the whole daily dream budget (${fmtUsd(cap)})`;
+        return `budget: one call can cost more than the whole daily dream budget (${fmtUsd(cap)})`;
       }
       if (!(await reserveDreamSpend(db, ownerId, billDay, usd, cap, at))) {
         return `budget: what is left of today's dream budget (${fmtUsd(cap)}) doesn't cover another call; REM retries tomorrow`;

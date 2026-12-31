@@ -97,6 +97,17 @@ describe("planDeep after a skipped REM", () => {
 });
 
 describe("planDeep finishing a sweep that waited", () => {
+  it("drops a promotion when the task's outcome was rewritten since the model read it", async () => {
+    const snap = seeded();
+    const state = await runToDeep(snap, fakeLlm(PROPOSALS));
+    const later: DreamSnapshot = {
+      concepts: snap.concepts.map((c) => (c.id === "task-rate-limit" ? { ...c, body: c.body.replace("5 per IP", "50 per IP") } : c)),
+    };
+    const plan = planDeep(state, later, { now: NOW, finishing: true });
+    expect(plan.applied.map((a) => a.kind)).toEqual(["merge"]);
+    expect(plan.rejected).toMatchObject({ "not-staged": 1 });
+  });
+
   it("drops a merge when either concept was edited after the sweep started; an approval doesn't", async () => {
     const snap = seeded();
     const state = await runToDeep(snap, fakeLlm(PROPOSALS));

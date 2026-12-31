@@ -308,6 +308,27 @@ describe("chooseDreamProvider", () => {
     expect(viaVar).toMatchObject({ llm: null, killSwitch: "workers-ai" });
   });
 
+  it("kill switch all thrown during the key lookup stops BYOK too", async () => {
+    const d1 = await setup({ byok: "anthropic" });
+    const db = {
+      prepare: (query: string) => ({
+        bind: (...values: unknown[]) => {
+          const stmt = d1.prepare(query).bind(...values);
+          return {
+            ...stmt,
+            async first<T>() {
+              const row = await stmt.first<T>();
+              if (query.includes("FROM llm_key")) setKill(d1, "all");
+              return row;
+            },
+          };
+        },
+      }),
+    };
+    const choice = await chooseDreamProvider({ db, env, ai: chatAi(), ownerId: "u1", now: NOW });
+    expect(choice).toMatchObject({ llm: null, killSwitch: "all" });
+  });
+
   it("a BYOK key is used even over the cap, and is never metered", async () => {
     const d1 = await setup({ spent: 5, byok: "openai" });
     const ai = chatAi();

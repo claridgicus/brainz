@@ -695,46 +695,32 @@ describe("VaultDO dreaming: one step at a time", () => {
     for (const d of days) expect(d.usd_micros).toBeLessThanOrEqual(cap * 1e6);
   });
 
-  it("a chunk that can never fit the daily cap ends the sweep once: later changes are swept, nothing is paid twice", async () => {
+  it.each(["first", "last"])("a chunk that can never fit the daily cap (%s) is passed over; the others are sent, once", async (place) => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-06-15T12:00:00.000Z"));
     const ai = gatedAi();
     const { env } = billed({ AI: ai, DREAM_DAILY_USD_PER_ACCOUNT: "0.0055" });
     const { vault, db } = await seededVault(env);
-    for (let i = 0; i < 30; i++) {
-      await vault.upsertConcept({ id: `long-${i}`, title: `Long ${i}`, type: "glossary", body: `${i} ${"語".repeat(600)}`, relations: { part_of: ["auth"] } });
+    // 12 long notes fill the chunk before or after the seeded concepts' one.
+    const prefix = place === "first" ? "a-long" : "z-long";
+    for (let i = 0; place === "last" && i < 8; i++) {
+      await vault.upsertConcept({ id: `b-${i}`, title: `Short ${i}`, type: "glossary", body: `${i}`, relations: { part_of: ["auth"] } });
     }
-    vault.dreamOptions = { remChangedPerCall: 12, lightBatch: 500, duplicateLexical: 1.1 };
-    // The first chunk is small: only it is under the cap.
-    db.prepare(`UPDATE concept SET body = 'short' WHERE id IN (SELECT id FROM concept WHERE type != 'task' ORDER BY id LIMIT 12)`).run();
-    const run = await vault.dreamRun();
-    expect(ai.prompts).toHaveLength(1);
-    expect(run.entry).toMatchObject({ status: "light-only", rem: { status: "skipped" } });
-    expect(run.entry?.rem.reason).toMatch(/^budget: one call/);
-    vi.setSystemTime(new Date("2026-06-16T12:00:00.000Z"));
-    expect((await vault.dreamRun()).status).toBe("idle");
-    vi.setSystemTime(new Date("2026-06-16T13:00:00.000Z"));
-    await vault.upsertConcept({ id: "auth", title: "Auth", type: "domain", body: "Changed later." });
-    expect((await vault.dreamRun()).entry?.rem.status).toBe("ok");
-    expect(new Set(ai.prompts).size).toBe(ai.prompts.length);
-  });
-
-  it("a first chunk that can never fit doesn't hold back later work", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date("2026-06-15T12:00:00.000Z"));
-    const ai = gatedAi();
-    const { env } = billed({ AI: ai, DREAM_DAILY_USD_PER_ACCOUNT: "0.0055" });
-    const { vault, db } = await seededVault(env);
     for (let i = 0; i < 12; i++) {
-      await vault.upsertConcept({ id: `a-long-${i}`, title: `Long ${i}`, type: "glossary", body: `${i} ${"語".repeat(600)}`, relations: { part_of: ["auth"] } });
+      await vault.upsertConcept({ id: `${prefix}-${i}`, title: `Long ${i}`, type: "glossary", body: `${i} ${"語".repeat(600)}`, relations: { part_of: ["auth"] } });
     }
-    vault.dreamOptions = { duplicateLexical: 1.1 };
-    expect((await vault.dreamRun()).entry?.rem.reason).toMatch(/^budget: one call/);
+    vault.dreamOptions = { duplicateLexical: 1.1, remChangedPerCall: 12 };
+    let run = await vault.dreamRun();
+    for (let day = 16; day < 20 && run.status === "in-progress"; day++) {
+      vi.setSystemTime(new Date(`2026-06-${day}T12:00:00.000Z`));
+      run = await vault.dreamRun();
+    }
+    expect(run.entry?.rem).toMatchObject({ status: "ok", reason: expect.stringMatching(/^budget: one call/) });
+    expect(run.entry?.markdown).toContain("not sent");
+    expect(dreamOutputSchema.safeParse(run).success).toBe(true);
+    expect(ai.prompts.some((p) => p.includes('"auth"'))).toBe(true);
+    expect(new Set(ai.prompts).size).toBe(ai.prompts.length);
     expect(db.prepare(`SELECT value FROM meta WHERE key = 'dream_backlog_since'`).get()).toBeUndefined();
-    vi.setSystemTime(new Date("2026-06-15T13:00:00.000Z"));
-    await vault.upsertConcept({ id: "auth", title: "Auth", type: "domain", body: "Changed later." });
-    expect((await vault.dreamRun()).entry?.rem.status).toBe("ok");
-    expect(ai.prompts).toHaveLength(1);
   });
 
   it("a cap lowered to 0 ends a sweep in flight instead of pausing it for good", async () => {
@@ -811,6 +797,33 @@ describe("VaultDO dreaming: one step at a time", () => {
     configure = () => vault.dreamConfigure({ phases: { merges: false } });
     await vault.dreamRun();
     expect(ai.prompts.map((p) => JSON.parse(p).off)).toEqual([["merges"]]);
+  });
+
+  it("a provider changed during the first lookup is used, not the stale refusal", async () => {
+    const ai = gatedAi();
+    const { d1, env } = billed({ AI: ai });
+    let onLookup: (() => Promise<unknown>) | null = null;
+    const DB = {
+      ...d1,
+      prepare: (query: string) => ({
+        bind: (...values: unknown[]) => ({
+          ...d1.prepare(query).bind(...values),
+          async first<T>() {
+            const row = await d1.prepare(query).bind(...values).first<T>();
+            const hook = onLookup;
+            if (hook && query.includes("FROM llm_key")) {
+              onLookup = null;
+              await hook();
+            }
+            return row;
+          },
+        }),
+      }),
+    };
+    const { vault } = await seededVault({ ...env, DB });
+    await vault.dreamConfigure({ llm: { provider: "byok" } });
+    onLookup = () => vault.dreamConfigure({ llm: { provider: "workers-ai" } });
+    expect((await vault.dreamRun()).entry?.rem).toMatchObject({ status: "ok", calls: 1 });
   });
 
   it("a refusal that comes back after midnight doesn't wait another day", async () => {
