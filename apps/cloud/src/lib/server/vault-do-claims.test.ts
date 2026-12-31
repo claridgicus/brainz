@@ -376,6 +376,18 @@ describe("a task moved under a scope that already has decisions", () => {
     expect(decisions()).toHaveLength(2);
   });
 
+  it("a pending decision request there is not delivered, the answered one is", async () => {
+    const { vault, decisions } = await seeded();
+    const ask = (question: string) =>
+      vault.askDecision({ question, options: [{ id: "yes", label: "Yes" }, { id: "no", label: "No" }], blocks: [], governs: ["e1"], askedBy: "A" });
+    await ask("Still open?");
+    const { decision } = await ask("Which queue?");
+    await vault.answerDecision({ id: decision.id, option: "yes", by: "Jo" });
+    await vault.upsertConcept({ id: "f1", title: "F1", body: "", relations: { part_of: ["e1"], related_to: ["e1"] } });
+    const got = decisions().filter((e) => e.startsWith("t1:"));
+    expect(got.sort()).toEqual([`t1:${decision.id}:linked:e1`, "t1:d1:linked:e1"].sort());
+  });
+
   it("so does a membership swap or a link on the task itself, once", async () => {
     const { vault, decisions } = await seeded();
     vault.setMembership({ id: "t1", type: "epic", target: "e1" });
