@@ -8,13 +8,17 @@ BEGIN
   UPDATE `api_key` SET `created_by` = NEW.`owner_id` WHERE `vault_id` = NEW.`id` AND `created_by` = OLD.`owner_id`;
 END;--> statement-breakpoint
 -- Whoever stops owning a vault loses the keys they minted on it, in person or
--- through a service key, and an archive only their service key could lift.
+-- through a service key, and an archive only their service key could lift. A key
+-- whose minter is unknown goes with that archive: it could be theirs, and the
+-- archive was all that kept it off.
 -- Triggers, so no path (nor a Worker from before this migration) can skip it.
 CREATE TRIGGER `vault_owner_removed` AFTER DELETE ON `vault_member`
 WHEN OLD.`role` = 'owner'
 BEGIN
   DELETE FROM `api_key` WHERE `vault_id` = OLD.`vault_id`
      AND (`created_by` = OLD.`user_id` OR `minted_by` IN (SELECT `id` FROM `service_key` WHERE `user_id` = OLD.`user_id`));
+  DELETE FROM `api_key` WHERE `vault_id` = OLD.`vault_id` AND `created_by` IS NULL AND NOT EXISTS (SELECT 1 FROM `service_key` k WHERE k.`id` = `api_key`.`minted_by`)
+     AND EXISTS (SELECT 1 FROM `vault` v WHERE v.`id` = OLD.`vault_id` AND v.`owner_id` = OLD.`user_id` AND v.`archived_at` IS NOT NULL);
   UPDATE `vault` SET `archived_at` = NULL WHERE `id` = OLD.`vault_id` AND `owner_id` = OLD.`user_id` AND `archived_at` IS NOT NULL;
 END;--> statement-breakpoint
 CREATE TRIGGER `vault_owner_demoted` AFTER UPDATE OF `role` ON `vault_member`
@@ -22,17 +26,21 @@ WHEN OLD.`role` = 'owner' AND NEW.`role` <> 'owner'
 BEGIN
   DELETE FROM `api_key` WHERE `vault_id` = OLD.`vault_id`
      AND (`created_by` = OLD.`user_id` OR `minted_by` IN (SELECT `id` FROM `service_key` WHERE `user_id` = OLD.`user_id`));
+  DELETE FROM `api_key` WHERE `vault_id` = OLD.`vault_id` AND `created_by` IS NULL AND NOT EXISTS (SELECT 1 FROM `service_key` k WHERE k.`id` = `api_key`.`minted_by`)
+     AND EXISTS (SELECT 1 FROM `vault` v WHERE v.`id` = OLD.`vault_id` AND v.`owner_id` = OLD.`user_id` AND v.`archived_at` IS NOT NULL);
   UPDATE `vault` SET `archived_at` = NULL WHERE `id` = OLD.`vault_id` AND `owner_id` = OLD.`user_id` AND `archived_at` IS NOT NULL;
 END;--> statement-breakpoint
 -- The same rules for writes, so one from a Worker before this migration can not
 -- slip past the clean-up below. They abort: that Worker must not report success.
--- A service key mints and archives only where its account is an owner.
+-- A service key mints only inside its prefix, and mints and archives only where
+-- its account is an owner.
 CREATE TRIGGER `api_key_service_mint` BEFORE INSERT ON `api_key`
 WHEN EXISTS (SELECT 1 FROM `service_key` k WHERE k.`id` = NEW.`minted_by`
-              AND NOT EXISTS (SELECT 1 FROM `vault_member` m
-                               WHERE m.`vault_id` = NEW.`vault_id` AND m.`user_id` = k.`user_id` AND m.`role` = 'owner'))
+              AND NOT EXISTS (SELECT 1 FROM `vault_member` m JOIN `vault` v ON v.`id` = m.`vault_id`
+                               WHERE m.`vault_id` = NEW.`vault_id` AND m.`user_id` = k.`user_id` AND m.`role` = 'owner'
+                                 AND k.`vault_prefix` <> '' AND substr(v.`slug`, 1, length(k.`vault_prefix`)) = k.`vault_prefix`))
 BEGIN
-  SELECT RAISE(ABORT, 'the service key account does not own this vault');
+  SELECT RAISE(ABORT, 'this service key may not mint on this vault');
 END;--> statement-breakpoint
 CREATE TRIGGER `vault_archive_by_owner` BEFORE UPDATE OF `archived_at` ON `vault`
 WHEN NEW.`archived_at` IS NOT NULL
@@ -73,7 +81,13 @@ DELETE FROM `api_key`
  WHERE EXISTS (SELECT 1 FROM `service_key` k WHERE k.`id` = `api_key`.`minted_by`
                 AND NOT EXISTS (SELECT 1 FROM `vault_member` m
                                  WHERE m.`vault_id` = `api_key`.`vault_id` AND m.`user_id` = k.`user_id` AND m.`role` = 'owner'));--> statement-breakpoint
--- And the archives they can no longer lift.
+-- And the archives they can no longer lift, with the keys of unknown minter
+-- those kept off.
+DELETE FROM `api_key`
+ WHERE `created_by` IS NULL AND NOT EXISTS (SELECT 1 FROM `service_key` k WHERE k.`id` = `api_key`.`minted_by`)
+   AND EXISTS (SELECT 1 FROM `vault` v WHERE v.`id` = `api_key`.`vault_id` AND v.`archived_at` IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM `vault_member` m
+                                 WHERE m.`vault_id` = v.`id` AND m.`user_id` = v.`owner_id` AND m.`role` = 'owner'));--> statement-breakpoint
 UPDATE `vault` SET `archived_at` = NULL
  WHERE `archived_at` IS NOT NULL
    AND NOT EXISTS (SELECT 1 FROM `vault_member` m

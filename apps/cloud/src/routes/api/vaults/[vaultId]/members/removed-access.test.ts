@@ -246,6 +246,29 @@ describe("service keys follow their account's membership", () => {
     expect(await keyStatus(bobs)).toBe(200);
   });
 
+  it.each(["removed", "demoted"])("the archive of a %s account ends without reviving a key whose minter is unknown", async (how) => {
+    const { bearer, vaultId } = await provisioned();
+    const bobs = await mintKey("bob", vaultId);
+    const legacy = await mintKey("alice", vaultId);
+    // As migration 0021 leaves a dashboard key on a vault others had joined.
+    d1.db.prepare(`UPDATE api_key SET created_by = NULL WHERE key_hash = ?`).run(await hashApiKey(legacy));
+    expect((await call(serviceArchive.POST, { bearer, method: "POST", params: { vaultId } })).status).toBe(200);
+    if (how === "removed") await remove("bob", vaultId, "alice");
+    else await setRole("bob", vaultId, "alice", "editor");
+    expect(await keyStatus(legacy)).toBe(401);
+    expect(await keyStatus(bobs)).toBe(200);
+  });
+
+  it("a mint in flight while its key is revoked and the vault archived is a 401", async () => {
+    const { vaultId, mint } = await provisioned();
+    beforeStatement(/INSERT INTO api_key/i, () => {
+      d1.db.prepare(`UPDATE service_key SET revoked_at = 1`).run();
+      d1.db.prepare(`UPDATE vault SET archived_at = 1 WHERE id = ?`).run(vaultId);
+    });
+    expect((await mint()).status).toBe(401);
+    expect(keyCount(vaultId)).toBe(0);
+  });
+
   it("an archive in flight while its account is removed changes nothing", async () => {
     const { bearer, vaultId } = await provisioned();
     const bobs = await mintKey("bob", vaultId);
@@ -322,9 +345,9 @@ describe("migration 0021", () => {
       )
       .run(now, now, now);
     const serviceKey = d1.db.prepare(
-      `INSERT INTO service_key (id, user_id, name, key_hash, key_prefix, scopes_json, created_at) VALUES (?, ?, 'svc', ?, 'bzs_', '[]', ?)`,
+      `INSERT INTO service_key (id, user_id, name, key_hash, key_prefix, scopes_json, created_at, vault_prefix) VALUES (?, ?, 'svc', ?, 'bzs_', '[]', ?, ?)`,
     );
-    for (const v of ["svc", "gone"]) serviceKey.run(`sk-${v}`, `${v}-owner`, v, now);
+    for (const v of ["svc", "gone"]) serviceKey.run(`sk-${v}`, `${v}-owner`, v, now, v);
     const tokens: Record<string, string> = {};
     const addKey = async (id: string, vaultId: string) => {
       tokens[id] = generateApiKey();
@@ -333,11 +356,17 @@ describe("migration 0021", () => {
         .run(id, vaultId, await hashApiKey(tokens[id]), now, vaultId === "svc" || vaultId === "gone" ? `sk-${vaultId}` : null);
     };
     for (const v of vaults) await addKey(v, v);
+    // The removed creator's own dashboard key, off only because of their archive.
+    tokens.legacy = generateApiKey();
+    d1.db
+      .prepare(`INSERT INTO api_key (id, vault_id, name, key_hash, key_prefix, created_at) VALUES ('legacy', 'gone', 'k', ?, 'bz_', ?)`)
+      .run(await hashApiKey(tokens.legacy), now);
     d1.db.prepare(`UPDATE vault SET archived_at = ? WHERE id IN ('gone', 'svc')`).run(now);
     applyMigration(d1, 21);
     // An archive nobody could lift any more is lifted; the other stands.
     expect(d1.db.prepare(`SELECT id FROM vault WHERE archived_at IS NOT NULL`).all()).toEqual([{ id: "svc" }]);
     d1.db.prepare(`UPDATE vault SET archived_at = NULL`).run();
+    expect(await keyStatus(tokens.legacy)).toBe(401);
     // The old Worker mints between the migration and the deploy: no created_by.
     await addKey("svc-late", "svc");
     expect(d1.db.prepare(`SELECT id, created_by FROM api_key ORDER BY id`).all()).toEqual([
@@ -409,8 +438,8 @@ describe("writes from an older Worker follow the same rules", () => {
   it("a removed account's service key can neither mint nor archive", () => {
     d1.db
       .prepare(
-        `INSERT INTO service_key (id, user_id, name, key_hash, key_prefix, scopes_json, created_at)
-         VALUES ('sk', 'alice', 'svc', 'h', 'bzs_', '[]', 1)`,
+        `INSERT INTO service_key (id, user_id, name, key_hash, key_prefix, scopes_json, created_at, vault_prefix)
+         VALUES ('sk', 'alice', 'svc', 'h', 'bzs_', '[]', 1, 'v')`,
       )
       .run();
     const mint = d1.db.prepare(
@@ -418,9 +447,12 @@ describe("writes from an older Worker follow the same rules", () => {
     );
     const archive = d1.db.prepare(`UPDATE vault SET archived_at = 1 WHERE id = 'v1'`);
     expect(mint.all("before", "h1")).toHaveLength(1);
+    d1.db.prepare(`UPDATE vault SET slug = 'internal' WHERE id = 'v1'`).run();
+    expect(() => mint.all("renamed", "h3")).toThrow("may not mint on this vault");
+    d1.db.prepare(`UPDATE vault SET slug = 'v1' WHERE id = 'v1'`).run();
     expect(archive.run().changes).toBe(1);
     d1.db.prepare(`DELETE FROM vault_member WHERE vault_id = 'v1' AND user_id = 'alice'`).run();
-    expect(() => mint.all("after", "h2")).toThrow("does not own this vault");
+    expect(() => mint.all("after", "h2")).toThrow("may not mint on this vault");
     expect(() => archive.run()).toThrow("does not own this vault");
     expect(keyCount("v1")).toBe(0);
     expect(d1.db.prepare(`SELECT archived_at FROM vault WHERE id = 'v1'`).get()).toEqual({ archived_at: null });

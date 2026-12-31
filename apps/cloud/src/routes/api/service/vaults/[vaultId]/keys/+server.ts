@@ -60,13 +60,13 @@ export const POST = serviceRoute("keys.mint", "keys:mint", async (call, event) =
     .bind(row.id, row.vaultId, row.name, row.keyHash, row.keyPrefix, row.createdAt.getTime(), row.role, row.mintedBy, call.key.id, vault.id, call.userId, vault.id, vault.slug)
     .first();
   if (!saved) {
-    const now = await requireServiceVault(call, vault.id); // 404 when it may no longer manage the vault
-    if (now.archivedAt) throw new HttpError(409, ARCHIVED_MESSAGE);
     const [active] = await call.db
       .select({ id: schema.serviceKey.id })
       .from(schema.serviceKey)
       .where(and(eq(schema.serviceKey.id, call.key.id), isNull(schema.serviceKey.revokedAt)));
     if (!active) throw new HttpError(401, "this service key was revoked");
+    const now = await requireServiceVault(call, vault.id); // 404 when it may no longer manage the vault
+    if (now.archivedAt) throw new HttpError(409, ARCHIVED_MESSAGE);
     throw new HttpError(409, "this vault changed while the key was being created; try again");
   }
   call.apiKeyId = row.id;
