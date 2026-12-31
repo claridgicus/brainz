@@ -15,6 +15,9 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VaultDO } from "./vault-do";
 
+/** Every row the vault's queries returned to JS since a test last cleared it. */
+const read: Record<string, unknown>[] = [];
+
 function fakeState(db = new Database(":memory:")) {
   let ready: Promise<unknown> = Promise.resolve();
   const sql = {
@@ -22,6 +25,7 @@ function fakeState(db = new Database(":memory:")) {
       const binds = raw.map((b) => (b instanceof ArrayBuffer ? Buffer.from(b) : b));
       const stmt = db.prepare(query);
       const rows = stmt.reader ? (stmt.all(...binds) as Record<string, unknown>[]) : (stmt.run(...binds), []);
+      read.push(...rows);
       return {
         toArray: () => rows,
         one: () => {
@@ -297,5 +301,92 @@ describe("VaultDO decision requests", () => {
     expect(taken.status).toBe(free.status);
     if (free.status === 200) expect(taken.body.autoLinked).toEqual(free.body.autoLinked);
     else expect(taken.body.error).toContain("billing-rules");
+  });
+
+  it("keeps the links below an answer that opens a code fence and never closes it", async () => {
+    for (const said of [{ text: "Run:\n```sh\nmake" }, { text: "~~~\nmake" }, { option: "yes", note: "```\nmake" }]) {
+      const { vault, db } = await seeded();
+      const { decision } = await vault.askDecision({ ...ASK, blocks: [], governs: ["feat"] });
+      const { body } = vault.getDecision(decision);
+      // Its only link stands below the answer.
+      await vault.upsertConcept({ id: decision.id, title: decision.title, body: `${body}\nAbout [[feat]].\n`, relations: {} });
+      const edges = () => db.prepare(`SELECT to_id, relation FROM edge WHERE from_id = ?`).all(decision.id);
+      expect(edges()).toEqual([{ to_id: "feat", relation: "references" }]);
+      const after = await vault.answerDecision({ id: decision.id, ...said });
+      expect(edges()).toEqual([{ to_id: "feat", relation: "references" }]);
+      expect(after.decision.answer).toMatchObject(said); // recorded as given
+    }
+  });
+
+  describe("with a long history", () => {
+    /** 300 answered requests by one asker, two pending ones, and an ordinary decision, each with bulky fields. */
+    async function history() {
+      const { vault, db } = await seeded();
+      const { decision } = await vault.askDecision(ASK);
+      await vault.answerDecision({ id: decision.id, option: "yes" });
+      const row = db.prepare(`SELECT * FROM concept WHERE id = ?`).get(decision.id) as Record<string, unknown>;
+      const insert = db.prepare(`INSERT INTO concept (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row).map((k) => `@${k}`).join(", ")})`);
+      const stored = JSON.parse(row.fields_json as string);
+      for (let i = 0; i < 300; i++) {
+        const at = new Date(clock + i * 1000).toISOString();
+        const request = { ...stored.decisionRequest, question: `Old ${i}?`, lane: i % 2 ? "odd" : "even" };
+        if (i % 3 === 0) request.key = `key-${i}`;
+        request.answer = { ...request.answer, at };
+        const id = `old-${String(i).padStart(3, "0")}`;
+        insert.run({ ...row, id, fields_json: JSON.stringify({ decisionRequest: request, pad: `BULK ${id}` }) });
+      }
+      tick(3_600_000);
+      const first = await vault.askDecision({ ...ASK, question: "First?" });
+      tick();
+      const second = await vault.askDecision({ ...ASK, question: "Größe  ÄNDERN?", askedBy: "lane-b", lane: "even" });
+      await vault.upsertConcept({ id: "plain", title: "Plain", body: "x", type: "decision", relations: { governs: ["t1"] }, fields: { pad: "BULK plain" } });
+      read.length = 0;
+      return { vault, db, first: first.decision.id, second: second.decision.id };
+    }
+    const bulky = () => read.filter((r) => Object.values(r).some((v) => typeof v === "string" && v.includes("BULK"))).length;
+
+    it("filters, counts, orders and limits list_decisions without reading the rest", async () => {
+      const { vault, first, second } = await history();
+      const ids = (f: Parameters<VaultDO["listDecisions"]>[0]) => vault.listDecisions(f).decisions.map((d) => d.id);
+      expect(vault.listDecisions({ state: "pending" })).toMatchObject({ total: 2, decisions: [{ id: first }, { id: second }] });
+      expect(ids({ askedBy: "lane-b" })).toEqual([second]);
+      expect(bulky()).toBe(0);
+      const some = vault.listDecisions({ state: "answered", lane: "odd", limit: 2 });
+      expect(some.total).toBe(150);
+      expect(some.decisions.map((d) => d.id)).toEqual(["old-299", "old-297"]);
+      expect(bulky()).toBe(2);
+      expect(ids({ limit: 3 })).toEqual([first, second, "old-299"]);
+      // Strictly after, whatever offset it is given in.
+      const at = vault.getDecision({ id: "old-297" }).decision.answer!.at;
+      const offset = new Date(Date.parse(at) + 7_200_000).toISOString().replace("Z", "+02:00");
+      for (const since of [at, offset]) expect(ids({ state: "answered", since })).toEqual(["old-299", "old-298"]);
+      expect((await rpc(vault, "listDecisions", { since: "yesterday" })).status).toBe(400);
+      expect(vault.listDecisions().decisions).toHaveLength(50);
+    });
+
+    it("finds a repeated ask without reading the asker's other requests", async () => {
+      const { vault, second } = await history();
+      expect(await vault.askDecision({ ...ASK, question: " OLD\n 7? " })).toMatchObject({ existing: true, decision: { id: "old-007" } });
+      expect(bulky()).toBe(1);
+      expect(await vault.askDecision({ ...ASK, key: "key-9", question: "Reworded?" })).toMatchObject({ existing: true, decision: { id: "old-009" } });
+      expect(bulky()).toBe(2);
+      // A keyed request is not repeated by its text, and case folds beyond ASCII.
+      expect((await vault.askDecision({ ...ASK, question: "Old 9?" })).existing).toBe(false);
+      expect(await vault.askDecision({ ...ASK, question: "größe ändern?", askedBy: "lane-b" })).toMatchObject({ existing: true, decision: { id: second } });
+      expect(bulky()).toBe(2);
+      // Of 300 old questions, only the two repeated ones left SQLite.
+      expect(read.filter((r) => String(r.question ?? "").startsWith("Old ")).map((r) => r.id)).toEqual(["old-007", "old-009"]);
+    });
+
+    it("counts decisions on the board without reading any decision's fields", async () => {
+      const { vault, db, first } = await history();
+      db.prepare(`DELETE FROM concept WHERE id LIKE 'old-%'`).run();
+      const count = () => vault.listTasks({}).tasks.find((t) => t.id === "t1")!.decisionCount;
+      expect(count()).toBe(2); // the answered one and the plain one; not the pending ones
+      expect(bulky()).toBe(0);
+      expect(read.some((r) => "fields_json" in r && r.fields_json)).toBe(false);
+      await vault.answerDecision({ id: first, option: "yes" });
+      expect(count()).toBe(3);
+    });
   });
 });

@@ -323,6 +323,54 @@ export function extractWikiLinks(body: string): string[] {
   return ids;
 }
 
+/** A line that opens or closes a fenced code block, as {@link extractWikiLinks} reads it. */
+const FENCE_LINE = /^\s{0,3}(`{3,}|~{3,})/;
+
+/** `text` with a line that starts a fence made literal: every fence character escaped. */
+function literalFence(line: string): string {
+  return line.replace(/`{3,}|~{3,}/, (run) => run.replace(/./g, "\\$&"));
+}
+
+/** `text` with every code fence in it made literal, so inserting it can't open or close a block of the note around it. */
+export function escapeFences(text: string): string {
+  return text.replace(/[^\r\n]+/g, (line) => (FENCE_LINE.test(line) ? literalFence(line) : line));
+}
+
+/** The line of a fence still open at the end, or -1. `strict` pairs fences as CommonMark renders them, else as {@link stripCode} does. */
+function openFence(lines: readonly string[], strict: boolean): number {
+  let open = -1;
+  let mark = "";
+  lines.forEach((line, i) => {
+    const run = FENCE_LINE.exec(line)?.[1];
+    if (run === undefined || (strict && !/^ {0,3}[`~]/.test(line))) return;
+    const rest = line.trimStart().slice(run.length);
+    if (open < 0) {
+      if (strict && run[0] === "`" && rest.includes("`")) return; // inline code, not a fence
+      open = i;
+      mark = run;
+    } else if (run[0] === mark[0] && (!strict || (run.length >= mark.length && rest.trim() === ""))) {
+      open = -1;
+    }
+  });
+  return open;
+}
+
+/**
+ * `text` with each code fence it never closes made literal, so markdown that
+ * follows it is not swallowed by the block. Closed blocks stay as they are.
+ */
+export function escapeOpenFences(text: string): string {
+  const parts = text.split(/(\r\n?|\n)/); // lines at even indexes, their endings between
+  const lines = parts.filter((_, i) => i % 2 === 0);
+  for (;;) {
+    const strict = openFence(lines, true);
+    const open = strict >= 0 ? strict : openFence(lines, false);
+    if (open < 0) break;
+    lines[open] = literalFence(lines[open]!);
+  }
+  return parts.map((part, i) => (i % 2 === 0 ? lines[i / 2] : part)).join("");
+}
+
 /** Blank out fenced code blocks and inline code spans so links inside them are ignored. */
 function stripCode(body: string): string {
   const lines = body.split("\n");
@@ -330,7 +378,7 @@ function stripCode(body: string): string {
   let inFence = false;
   let fenceChar = "";
   for (const line of lines) {
-    const fence = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+    const fence = line.match(FENCE_LINE);
     if (fence) {
       const char = fence[1][0];
       if (!inFence) {

@@ -11,17 +11,16 @@ import {
   conceptWriteRefusal,
   decisionAnsweredEvents,
   decisionFlowType,
-  decisionRequestView,
   decisionScopeLinks,
+  extractWikiLinks,
   guardRequestFields,
   isSameAsk,
+  normalizeDecisionFilter,
   parseDecisionRequest,
   planDecisionAnswer,
   planDecisionAsk,
-  selectDecisionRequests,
   withoutRequest,
   type AskDecisionInput,
-  type DecisionRequestView,
 } from "../src/index.js";
 
 const NOW = "2026-12-31T00:00:00.000Z";
@@ -158,9 +157,42 @@ it("answers in place, keeping what was added after the pending section, or at th
   expect(at("Rewritten.\n")).toMatch(/^Rewritten\.\n\n## Answer\n/);
 });
 
-it("takes ISO times only in `since`", () => {
-  for (const since of ["1", "soon", "Dec 1 2026", "2026-02-31", "2026-02-31T00:00:00Z"]) expect(() => selectDecisionRequests([], { since })).toThrow(DecisionRequestError);
-  for (const since of ["2026-12-01", NOW]) expect(selectDecisionRequests([], { since }).total).toBe(0);
+it("takes ISO times only in `since`, and turns them into the stored form", () => {
+  for (const since of ["1", "soon", "Dec 1 2026", "2026-02-31", "2026-02-31T00:00:00Z"]) {
+    expect(codeOf(() => normalizeDecisionFilter({ since }))).toBe("invalid");
+  }
+  expect(normalizeDecisionFilter({ since: "2026-12-01" })).toEqual({ since: "2026-12-01T00:00:00.000Z", limit: 50 });
+  expect(normalizeDecisionFilter({ since: "2026-12-01T02:00:00+02:00", limit: 999 })).toEqual({ since: "2026-12-01T00:00:00.000Z", limit: 200 });
+});
+
+describe("a code fence in an answer", () => {
+  const below = (text: string, body = `${ask().body}\nSee [[feat]].\n`) =>
+    planDecisionAnswer({ id: "d", title: "T", body, request: ask().request }, { id: "d", text }, "Jo", LATER)!;
+
+  it("is made literal when it is never closed, so the links below stay links", () => {
+    const open = ["```\nmake", "~~~sh\nmake", "ok\r\n  ```\r\nmake", "````\nmake\n```", "```\na\n```\n~~~\nb", "```\na\n``` b", "\t```\nmake"];
+    for (const text of open) {
+      const next = below(text);
+      expect(extractWikiLinks(next.body)).toEqual(["feat"]);
+      expect(next.request.answer!.text).toBe(text.trim());
+    }
+    expect(below("```\na\n```\n~~~\nb").body).toContain("```\na\n```\n\\~\\~\\~\nb");
+    expect(answer(ask(), { option: "yes", note: "```\nmake" })!.body).toContain("\\`\\`\\`\nmake");
+  });
+
+  it("is kept when it is closed", () => {
+    for (const text of ["```sh\nmake [[x]]\n```", "~~~\n```\n~~~\nok", "````\n~~~\n````", "use ``` here"]) {
+      const next = below(text);
+      expect(next.body).toContain(`## Answer\n\n${text}\n\nAnswered by`);
+      expect(extractWikiLinks(next.body)).toEqual(["feat"]);
+    }
+  });
+
+  it("never closes a block the section stands in", () => {
+    // The tilde fence in the answer would stay open once its backticks closed the note's own block.
+    const body = `\`\`\`\n${ask().body}\`\`\`\nSee [[feat]].\n`;
+    expect(extractWikiLinks(below("~~~\n```\n~~~", body).body)).toEqual(["feat"]);
+  });
 });
 
 describe("the reserved field", () => {
@@ -268,29 +300,5 @@ describe("decision flow", () => {
     expect(decisionAnsweredEvents("d", after, after, LATER)).toEqual([]);
     expect(decisionAnsweredEvents("d", null, after, LATER)).toEqual([]);
     expect(decisionAnsweredEvents("d", before, null, LATER)).toEqual([]);
-  });
-});
-
-describe("selectDecisionRequests", () => {
-  const view = (id: string, askedAt: string, answeredAt?: string): DecisionRequestView =>
-    decisionRequestView(
-      { id, title: id },
-      { ...ask().request, askedAt, ...(answeredAt ? { answer: { option: "yes", by: "Jo", at: answeredAt } } : {}) },
-    );
-  const all = [
-    view("p2", "2026-12-02T00:00:00.000Z"),
-    view("a1", "2026-11-01T00:00:00.000Z", "2026-12-03T00:00:00.000Z"),
-    view("p1", "2026-12-01T00:00:00.000Z"),
-    view("a2", "2026-11-01T00:00:00.000Z", "2026-12-04T00:00:00.000Z"),
-  ];
-  const ids = (f = {}) => selectDecisionRequests(all, f).decisions.map((d) => d.id);
-
-  it("orders pending oldest first, then answered newest first, and filters", () => {
-    expect(ids()).toEqual(["p1", "p2", "a2", "a1"]);
-    expect(ids({ state: "pending" })).toEqual(["p1", "p2"]);
-    expect(ids({ since: "2026-12-03T00:00:00.000Z" })).toEqual(["a2"]);
-    expect(ids({ askedBy: "someone" })).toEqual([]);
-    expect(selectDecisionRequests(all, { limit: 1 })).toMatchObject({ total: 4, decisions: [{ id: "p1" }] });
-    expect(codeOf(() => selectDecisionRequests(all, { since: "yesterday" }))).toBe("invalid");
   });
 });
