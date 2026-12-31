@@ -745,7 +745,7 @@
 		<dl class="shellkey" aria-label="Shells, from the centre out" data-testid="gource-shellkey">
 			<div><dt>·</dt><dd>vault</dd></div>
 			{#each shells as s (s.key)}
-				<div><dt>{s.count}</dt><dd>{shellNames.get(s.key)?.holds ?? ""}</dd></div>
+				<div><dt>{s.count}</dt><dd>{shellNames.get(s.key)?.[s.count === 1 ? "one" : "holds"] ?? ""}</dd></div>
 			{/each}
 		</dl>
 		{#if historyError}<p class="note">{historyError}</p>{/if}

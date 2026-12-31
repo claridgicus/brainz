@@ -90,8 +90,8 @@ describe("shell names", () => {
 		const T = levelKey(4, 0);
 		const pts = [...Array(3).fill("task"), "story", "story", "glossary"].map((type: string) => ({ type, level: T }));
 		const info = shellInfo([...pts, { type: "task", level: T + 1 }]);
-		expect(info.get(T)).toEqual({ key: T, name: "Tasks", holds: "tasks · stories · glossaries" });
-		expect(info.get(T + 1)).toMatchObject({ name: "Sub-tasks", holds: "sub-tasks" });
+		expect(info.get(T)).toEqual({ key: T, name: "Tasks", holds: "tasks · stories · glossaries", one: "tasks · stories · glossaries" });
+		expect(info.get(T + 1)).toMatchObject({ name: "Sub-tasks", holds: "sub-tasks", one: "sub-task" });
 	});
 	it("cuts a long list short", () => {
 		const pts = ["a", "b", "c", "d", "e"].map((type) => ({ type, level: 16 }));

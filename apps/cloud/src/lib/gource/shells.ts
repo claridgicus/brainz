@@ -123,10 +123,13 @@ export interface ShellInfo {
 	name: string;
 	/** Every type on it, commonest first: "tasks · stories · 3 more". */
 	holds: string;
+	/** `holds` for a count of one: "task" (the same list when several types share the shell). */
+	one: string;
 }
 
+const spaced = (type: string): string => type.replace(/[-_]+/g, " ");
 function plural(type: string): string {
-	const t = type.replace(/[-_]+/g, " ");
+	const t = spaced(type);
 	if (/[^aeiou]y$/.test(t)) return `${t.slice(0, -1)}ies`;
 	return /(s|x|ch|sh)$/.test(t) ? `${t}es` : `${t}s`;
 }
@@ -146,7 +149,9 @@ export function shellInfo(points: readonly { type: string; level: number }[]): M
 		const prefix = "sub-".repeat(depth);
 		const top = `${prefix}${names[0]!}`;
 		const shown = names.length > 4 ? [...names.slice(0, 3), `${names.length - 3} more`] : names;
-		out.set(key, { key, name: top[0]!.toUpperCase() + top.slice(1), holds: prefix + shown.join(" · ") });
+		const holds = prefix + shown.join(" · ");
+		const one = m.size === 1 ? prefix + spaced([...m.keys()][0]!) : holds;
+		out.set(key, { key, name: top[0]!.toUpperCase() + top.slice(1), holds, one });
 	}
 	return out;
 }
