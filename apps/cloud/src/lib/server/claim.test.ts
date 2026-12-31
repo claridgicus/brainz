@@ -128,11 +128,10 @@ function fakeDb(overrides: Partial<FakeState> = {}) {
     vaultSlugsOwnedBy: async (userId) =>
       new Set([...state.vaults.values()].filter((v) => v.ownerId === userId).map((v) => v.slug)),
     activeServicePrefixesOf: async (userId) => state.servicePrefixes?.get(userId) ?? [],
-    deletePendingClaims: async (userId) => {
-      state.claims = state.claims.filter((c) => c.userId !== userId || c.approvedAt !== null);
-    },
-    insertClaim: async (row) => {
+    replacePendingClaims: async (row) => {
+      state.claims = state.claims.filter((c) => c.userId !== row.userId || c.approvedAt !== null);
       state.claims.push({ ...row });
+      return true;
     },
     getClaimByHash: async (tokenHash) =>
       state.claims.find((c) => c.tokenHash === tokenHash) ?? null,
@@ -152,6 +151,7 @@ function fakeDb(overrides: Partial<FakeState> = {}) {
         .map((c) => (c.id === args.claimId ? { ...c, approvedAt: args.at } : c));
       // The promoted account now owns this email.
       state.registeredUsers.set(args.email.toLowerCase(), { id: args.userId });
+      return true;
     },
     reconcile: async (args) => {
       state.reconciles.push(args);
@@ -173,7 +173,7 @@ function fakeDb(overrides: Partial<FakeState> = {}) {
       );
       state.users.delete(args.provisionalUserId);
       state.claims = state.claims.filter((c) => c.userId !== args.provisionalUserId);
-      return true;
+      return "moved";
     },
     deletePendingClaimByHash: async (tokenHash) => {
       state.claims = state.claims.filter(
