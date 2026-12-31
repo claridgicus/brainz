@@ -11,13 +11,13 @@ import * as THREE from "three";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
-import { glimmerOf, isSoftwareRenderer } from "./glimmer";
-import { DONE, introFrame, type IntroFrame } from "./intro";
-import { DARK, sceneColor, withAlpha } from "./palette";
+import { glimmerOf, isSoftwareRenderer } from "./glimmer.js";
+import { DONE, introFrame, type IntroFrame } from "./intro.js";
+import { DARK, sceneColor, withAlpha } from "./palette.js";
 import { LEVELS, levelNest, levelRadii, levelRank, liveLevels, outerRadius, shellsAt, type ShellInfo } from "./shells.js";
-import type { SpherePoint } from "./sphere-layout";
-import type { Playhead, SceneEvent } from "./timeline";
-import { discBottomY } from "./scene";
+import type { SpherePoint } from "./sphere-layout.js";
+import type { Playhead, SceneEvent } from "./timeline.js";
+import { discBottomY } from "./scene.js";
 
 /** An actor ready to draw: its world position is animated by the caller. */
 export interface SphereActor {
@@ -272,10 +272,13 @@ export class SphereRenderer {
 	/** The stream position `counts` was taken at (-1: recount). */
 	private countedAt = -1;
 	private countedAtTime = Number.NEGATIVE_INFINITY;
-	/** The radii have been placed once (the first frame snaps, later ones ease). */
+	/** A frame with concepts has been drawn (that first one snaps into place, later layouts glide and fade, also after an empty view). */
 	private placed = false;
 	/** The outermost radius once every concept of the view is born: what the camera frames. */
 	private fullOuter = outerRadius(3);
+	/** Every level's radius in that final sphere, and its outermost level. */
+	private readonly fullRadii = new Float32Array(LEVELS);
+	private fullLast = -1;
 	/** Progress of the glide from the last layout (0–1), and its eased value. */
 	private morphAt = 1;
 	private morph = 1;
@@ -294,6 +297,9 @@ export class SphereRenderer {
 	private arcEnds: [number[], number[]] = [[], []];
 	/** The click view's concept, until the user turns the sphere away. */
 	private faced: string | null = null;
+	/** The concept the camera keeps its distance to while the shells move, and the radius it was last at. */
+	private keptId: string | null = null;
+	private keptRadius = 0;
 	/** The camera frames the whole sphere (and keeps doing so when it is resized or reshaped). */
 	private atFit = true;
 	private discScale = 1;
@@ -533,7 +539,6 @@ export class SphereRenderer {
 	 */
 	setScene(points: readonly SpherePoint[], palette: Record<string, string>, inDegree: ReadonlyMap<string, number> = new Map()): void {
 		const n = points.length;
-		const first = this.points.length === 0;
 		const index = new Map(points.map((p, i) => [p.id, i]));
 		const from = new Float32Array(n * 3);
 		const entering = new Uint8Array(n);
@@ -551,7 +556,7 @@ export class SphereRenderer {
 			from[i * 3] = v.x, from[i * 3 + 1] = v.y, from[i * 3 + 2] = v.z;
 		}
 		// Nothing to glide from before the first frame, and the entry intro has its own motion.
-		const still = first || !this.placed || this.reducedMotion || this.introStart !== null;
+		const still = !this.placed || this.reducedMotion || this.introStart !== null;
 		this.leaveGhosts(index, still);
 		const glide = !still && (moved || this.ghosts.length > 0);
 
@@ -586,7 +591,10 @@ export class SphereRenderer {
 			else if (p.type === "epic") this.headIdx[1].push(i);
 		});
 		const levels = liveLevels(held);
-		this.fullOuter = outerRadius(levels.length);
+		levelRadii(held, this.fullRadii);
+		this.fullLast = levels.at(-1) ?? -1;
+		// An empty view keeps the last frame: there is nothing to fly in to.
+		if (levels.length > 0) this.fullOuter = outerRadius(levels.length);
 		for (const k of levels) {
 			if (this.shellWires.has(k)) continue;
 			const wire = new THREE.LineSegments(this.wireGeo, new THREE.LineBasicMaterial({ color: 0x2b2a28, transparent: true, opacity: 0, depthWrite: false }));
@@ -645,11 +653,14 @@ export class SphereRenderer {
 		if (this.atFit) this.targetDistance = this.fitDistance();
 		// The click view keeps facing its concept when the new layout turned it well away.
 		const f = this.faced === null ? undefined : this.index.get(this.faced);
-		if (f !== undefined && !entering[f]) {
+		if (f !== undefined) {
 			const p = this.points[f]!;
 			const was = v.fromArray(from, f * 3).normalize();
-			if (was.x * p.x + was.y * p.y + was.z * p.z < 0.98) this.face(p.id);
+			if (entering[f] || was.x * p.x + was.y * p.y + was.z * p.z < 0.98) this.aim(p);
 		}
+		// Back in the view: the sphere may have changed while it was hidden.
+		const k = this.keptId === null ? undefined : this.index.get(this.keptId);
+		if (k !== undefined && entering[k]) this.approach(k);
 	}
 
 	/**
@@ -722,7 +733,7 @@ export class SphereRenderer {
 			levelRadii(this.counts, this.targetRadii);
 		}
 		const f = this.placed && !this.reducedMotion ? 1 - Math.pow(0.5, dt / 200) : 1;
-		this.placed = true;
+		if (this.points.length > 0) this.placed = true;
 		let moving = false;
 		for (let k = 0; k < LEVELS; k++) {
 			const to = this.targetRadii[k]!;
@@ -739,6 +750,14 @@ export class SphereRenderer {
 		}
 		this.pointMat.uniforms["morph"]!.value = this.lineMat.uniforms["morph"]!.value = this.morph;
 		if (moving) this.shape++;
+		// The camera moves with the click view's concept, so a growing sphere never carries it past.
+		const kept = this.keptId === null ? undefined : this.index.get(this.keptId);
+		if (kept !== undefined) {
+			const r = this.localPos(kept, this.arcA).length();
+			this.distance = Math.max(0.6, this.distance + r - this.keptRadius);
+			this.targetDistance = Math.max(0.6, this.targetDistance + r - this.keptRadius);
+			this.keptRadius = r;
+		}
 	}
 
 	/** The live shells, core → surface, and what is born on each (the same array until that changes). */
@@ -869,6 +888,7 @@ export class SphereRenderer {
 		const i = this.live.indexOf(level);
 		if (i < 0) return;
 		this.targetPan.set(0, 0);
+		this.keptId = null;
 		this.atFit = i >= this.live.length - 1;
 		if (this.atFit) this.targetDistance = this.fitDistance();
 		else {
@@ -878,22 +898,30 @@ export class SphereRenderer {
 	}
 	/** Turn the sphere so `id` faces the camera, and fly in to its shell. */
 	face(id: string): void {
-		const p = this.point(id);
-		if (!p) return;
+		const i = this.index.get(id);
+		if (i === undefined) return;
+		this.aim(this.points[i]!);
+		this.approach(i);
+		this.faced = this.keptId = id;
+		this.atFit = false;
+	}
+	private aim(p: SpherePoint): void {
 		const dir = new THREE.Vector3(p.x, p.y, p.z).normalize();
 		// Face the camera, tipped up a little so the concept sits above the vault, not on it.
 		const facing = new THREE.Quaternion().setFromUnitVectors(dir, new THREE.Vector3(0, 0, 1));
 		this.targetQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -0.42).multiply(facing);
-		this.faced = id;
-		this.atFit = false;
-		// One shell in: closer than the whole-sphere fit (the outer shells fade in draw()).
-		this.targetDistance = this.fitDistance() * (p.level === this.live.at(-1) ? 0.8 : 0.66);
 		this.targetPan.set(0, 0);
+	}
+	/** One shell in from the whole-sphere fit (the outer shells fade in draw()), measured from where concept `i` is now: updateShells() adds the rest as its shell moves. */
+	private approach(i: number): void {
+		const { level } = this.points[i]!;
+		this.keptRadius = this.localPos(i, this.arcA).length();
+		this.targetDistance = this.fitDistance() * (level === this.fullLast ? 0.8 : 0.66) - this.fullRadii[level]! + this.keptRadius;
 	}
 	/** Back out to the whole sphere. */
 	unfocus(): void {
 		this.targetQuat = null;
-		this.faced = null;
+		this.faced = this.keptId = null;
 		this.atFit = true;
 		this.targetPan.set(0, 0);
 		this.targetDistance = this.fitDistance();

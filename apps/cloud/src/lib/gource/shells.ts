@@ -35,13 +35,12 @@ function containment(e: Edge): { parent: string; child: string } | null {
 /**
  * Each concept's level key. Nesting is the longest chain of same-rank
  * containers above it (`part_of`, `realizes`, `realized_by`), so a concept is
- * always outside every container of its rank or an inner one. A cycle is cut
- * at its own lowest id.
+ * always outside every container of its rank or an inner one. A cycle loses
+ * only the edge that closes it; its members keep every other container.
  */
 export function levelsOf(nodes: readonly GraphNode[], edges: readonly Edge[]): Map<string, number> {
 	const rank = new Map(nodes.map((n) => [n.id, rankOf(n.type)]));
 	const inside = new Map<string, string[]>();
-	const containers = new Map<string, string[]>();
 	const waiting = new Map<string, number>();
 	for (const e of edges) {
 		const c = containment(e);
@@ -52,12 +51,11 @@ export function levelsOf(nodes: readonly GraphNode[], edges: readonly Edge[]): M
 		if (kids) kids.push(c.child);
 		else inside.set(c.parent, [c.child]);
 		waiting.set(c.child, (waiting.get(c.child) ?? 0) + 1);
-		const up = containers.get(c.child);
-		if (up) up.push(c.parent);
-		else containers.set(c.child, [c.parent]);
 	}
 	const nest = new Map<string, number>();
 	const settled = new Set<string>();
+	/** Edges dropped to break a cycle, as `container\nconcept`. */
+	const cut = new Set<string>();
 	const settle = (first: string): void => {
 		const queue = [first];
 		settled.add(first);
@@ -65,7 +63,7 @@ export function levelsOf(nodes: readonly GraphNode[], edges: readonly Edge[]): M
 			const id = queue[q]!;
 			const next = (nest.get(id) ?? 0) + 1;
 			for (const kid of inside.get(id) ?? []) {
-				if (settled.has(kid)) continue;
+				if (cut.has(`${id}\n${kid}`)) continue;
 				nest.set(kid, Math.max(nest.get(kid) ?? 0, next));
 				const left = waiting.get(kid)! - 1;
 				waiting.set(kid, left);
@@ -74,19 +72,28 @@ export function levelsOf(nodes: readonly GraphNode[], edges: readonly Edge[]): M
 		}
 	};
 	for (const id of inside.keys()) if (!waiting.has(id)) settle(id);
-	// Whatever is left is on a cycle or below one: climb to the cycle, cut it at its lowest id, carry on.
-	for (const id of [...waiting.keys()].filter((x) => !settled.has(x)).sort())
-		while (!settled.has(id)) {
-			const path: string[] = [];
-			const seenAt = new Map<string, number>();
-			let at = id;
-			while (!seenAt.has(at)) {
-				seenAt.set(at, path.length);
-				path.push(at);
-				at = containers.get(at)!.filter((x) => !settled.has(x)).sort()[0]!;
+	// Whatever is left is on a cycle or below one. Walk it outward (in id order) and cut each edge
+	// that leads back into the walk's own path: always an edge of a cycle, so every other one holds.
+	const stuck = [...waiting.keys()].filter((id) => !settled.has(id)).sort();
+	const kidsOf = (id: string): string[] => (inside.get(id) ?? []).filter((kid) => !settled.has(kid)).sort();
+	const walked = new Set<string>();
+	const onPath = new Set<string>();
+	for (const start of stuck) {
+		if (walked.has(start)) continue;
+		const path = [{ id: start, kids: kidsOf(start), at: 0 }];
+		walked.add(start), onPath.add(start);
+		while (path.length > 0) {
+			const top = path.at(-1)!;
+			const kid = top.kids[top.at++];
+			if (kid === undefined) path.pop(), onPath.delete(top.id);
+			else if (onPath.has(kid)) waiting.set(kid, waiting.get(kid)! - 1), cut.add(`${top.id}\n${kid}`);
+			else if (!walked.has(kid)) {
+				walked.add(kid), onPath.add(kid);
+				path.push({ id: kid, kids: kidsOf(kid), at: 0 });
 			}
-			settle(path.slice(seenAt.get(at)!).sort()[0]!);
 		}
+	}
+	for (const id of stuck.filter((x) => waiting.get(x) === 0)) settle(id);
 
 	const keysAt = (cap: number): Map<string, number> => new Map(nodes.map((n) => [n.id, levelKey(rank.get(n.id)!, Math.min(cap, nest.get(n.id) ?? 0))]));
 	for (let cap = MAX_NEST; cap > 0; cap--) {

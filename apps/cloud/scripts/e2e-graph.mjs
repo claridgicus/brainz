@@ -700,7 +700,32 @@ try {
 	await pickFollow("herdr:lane-0");
 	const sh1 = await until(shellsNow, (v) => v.concepts > 0 && v.concepts < 1000 && v.rows.length === v.shells, 50);
 	step("Follow narrows the sphere to what the actor touched", sh1 !== null, JSON.stringify(sh1 ?? (await shellsNow())));
+	// A live event reshapes the followed view only when it brings in a concept the actor hadn't touched.
+	const fresh = await page.evaluate(`(() => { const r = ${G}.gourceRenderer; window.__loads = 0; const set = r.setScene; r.setScene = function (...a) { window.__loads++; return set.apply(this, a); };
+		return window.__bench.graph().nodes.find((n) => n.type === "task" && !r.point(n.id)); })()`);
+	const record = (kind) => page.evaluate(`window.__bench.record({ at: new Date().toISOString(), task: ${JSON.stringify(fresh.id)}, kind: ${JSON.stringify(kind)}, by: "herdr:lane-0" })`);
+	const followLoads = () => page.evaluate(`({ loads: window.__loads, has: !!${G}.gourceRenderer.point(${JSON.stringify(fresh.id)}), said: ${G}.querySelector('[aria-live]').textContent })`);
+	await record("edited");
+	const live1 = await until(followLoads, (v) => v.has && v.said.includes(fresh.title), 100);
+	step("a live event on a task new to the followed actor adds it to the sphere", live1 !== null && live1.loads > 0, JSON.stringify(live1 ?? (await followLoads())));
+	await record("done");
+	const live2 = await until(followLoads, (v) => v.said !== live1?.said && v.said.includes(fresh.title), 100);
+	step("another event on it plays without laying the sphere out again", live2 !== null && live2.loads === live1?.loads, JSON.stringify(live2 ?? (await followLoads())));
+	// The click view through a filter change, after the user turned the sphere: the camera keeps its distance to the concept.
+	const settled = `new Promise((res) => { const r = ${G}.gourceRenderer; let prev = -1, still = 0, n = 0;
+		const tick = () => { still = Math.abs(r.distance - prev) < 1e-4 ? still + 1 : 0; prev = r.distance; if (still >= 5 || ++n > 400) res(); else requestAnimationFrame(tick); }; tick(); })`;
+	const gap = `(() => { const r = ${G}.gourceRenderer; const at = r.worldPos(${JSON.stringify(fresh.id)}).length(); return { at, gap: r.distance - at }; })()`;
+	await page.evaluate(`window.__bench.focus(${JSON.stringify(fresh.id)})`);
+	await until(() => page.evaluate(`${G}.dataset.focus`), (v) => v === fresh.id, 50);
+	await page.evaluate(settled);
+	const near0 = await page.evaluate(gap);
+	await page.evaluate(`(() => { ${G}.gourceRenderer.rotateBy(20, 0); window.__minGap = Infinity; const tick = () => { if (window.__minGap === null) return; window.__minGap = Math.min(window.__minGap, ${gap}.gap); requestAnimationFrame(tick); }; tick(); })()`);
 	await pickFollow("");
+	await until(shellsNow, (v) => v.concepts === 5000, 50);
+	await page.evaluate(settled);
+	const near1 = await page.evaluate(`(() => { const min = window.__minGap; window.__minGap = null; return { ...${gap}, min }; })()`);
+	step("clearing a filter in the click view keeps the concept in front of the camera", near1.at !== near0.at && near1.min > near0.gap * 0.95 && Math.abs(near1.gap - near0.gap) < 0.05, JSON.stringify({ near0, near1 }));
+	await page.evaluate(`window.__bench.focus(null)`);
 	const sh2 = await until(shellsNow, (v) => v.concepts === 5000 && v.shells === sh0?.shells, 50);
 	step("clearing Follow brings the whole vault back", sh2 !== null, JSON.stringify(sh2 ?? (await shellsNow())));
 	// The click view: the sphere turns to face a concept and flies in a shell; Esc backs out.

@@ -50,6 +50,28 @@ describe("shell levels", () => {
 		expect(Object.fromEntries(l)).toEqual({ a: levelKey(4, 2), y: levelKey(4, 0), z: levelKey(4, 1) });
 	});
 
+	/** Every containment edge whose child is not outside its container. */
+	const broken = (ids: string[], edges: Edge[]) => {
+		const l = levelsOf(ids.map((id) => n(id, "task")), edges);
+		return edges.filter((x) => l.get(x.from)! <= l.get(x.to)!).map((x) => `${x.from} in ${x.to}`);
+	};
+
+	it("keeps a cycle member's container outside that cycle", () => {
+		// a and b contain each other, so do y and z, and a is part of z.
+		const edges = [e("a", "b"), e("b", "a"), e("y", "z"), e("z", "y"), e("a", "z")];
+		expect(Object.fromEntries(levelsOf(["a", "b", "y", "z"].map((id) => n(id, "task")), edges))).toEqual({ y: levelKey(4, 0), z: levelKey(4, 1), a: levelKey(4, 2), b: levelKey(4, 3) });
+		expect(broken(["a", "b", "y", "z"], edges)).toEqual(["a in b", "y in z"]);
+	});
+
+	it("cuts one edge per cycle along a chain of cycles, and survives a very deep one", () => {
+		// a0<->a1, each inside a member of b0<->b1.
+		const edges = [e("a0", "a1"), e("a1", "a0"), e("a0", "b1"), e("b0", "b1"), e("b1", "b0"), e("a1", "b0")];
+		expect(broken(["a0", "a1", "b0", "b1"], edges)).toEqual(["a0 in a1", "b0 in b1"]);
+		const ids = Array.from({ length: 5000 }, (_, i) => `t${String(i).padStart(4, "0")}`);
+		const ring = ids.map((id, i) => e(id, ids[(i + ids.length - 1) % ids.length]!));
+		expect(levelsOf(ids.map((id) => n(id, "task")), ring).get("t0001")).toBe(levelKey(4, 1));
+	});
+
 	it("folds deep nesting so a view never has more than MAX_SHELLS", () => {
 		const nodes: GraphNode[] = [];
 		const edges: Edge[] = [];

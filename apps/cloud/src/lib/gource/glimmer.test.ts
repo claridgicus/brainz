@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { GLIMMER_CAP, GLIMMER_MAX, glimmerOf, inDegrees, isSoftwareRenderer } from "./glimmer";
-import { DONE, INTRO_MS, introFrame } from "./intro";
+import { GLIMMER_CAP, GLIMMER_MAX, glimmerOf, inDegrees, isSoftwareRenderer } from "./glimmer.js";
+import { DONE, INTRO_MS, introFrame } from "./intro.js";
 
 const edge = (from: string, to: string, relation = "related_to") => ({ from, to, relation });
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ActorState } from "./timeline";
-import { actorAlpha, actorHome3, axisLabels, discBottomY, followedIds, isBeaming, isPerson, narrowTo, windows } from "./scene";
+import type { ActorState } from "./timeline.js";
+import { actorAlpha, actorHome3, axisLabels, discBottomY, followedIds, isBeaming, isPerson, narrowTo, windows } from "./scene.js";
 
 const actor = (over: Partial<ActorState> = {}): ActorState => ({ name: "herdr:x", target: "t", lastAt: 0, lastKind: "edited", holding: new Set(), ...over });
 

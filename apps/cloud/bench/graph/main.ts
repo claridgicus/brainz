@@ -29,8 +29,8 @@ import Bench from "./Bench.svelte";
 import BenchBurndown from "./BenchBurndown.svelte";
 import BenchGource from "./BenchGource.svelte";
 import type { BurndownResultWire, GraphPayload, TaskFeedResultWire } from "@brainz/contracts";
-import { parseShare } from "../../src/lib/gource/share";
-import { chainGraph, fanGraph, pairsGraph, productGraph, singleDomainGraph, syntheticGraph, withHistory, withIsolated } from "./synthetic";
+import { parseShare } from "../../src/lib/gource/share.js";
+import { chainGraph, fanGraph, pairsGraph, productGraph, singleDomainGraph, syntheticGraph, withHistory, withIsolated } from "./synthetic.js";
 
 const params = new URLSearchParams(location.search);
 const n = Number(params.get("n") ?? 2000);

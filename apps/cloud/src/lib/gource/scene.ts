@@ -20,7 +20,7 @@ export const VERB: Record<string, string> = {
 	lane: "is working on",
 	deleted: "deleted",
 };
-import type { ActorState, SceneEvent } from "./timeline";
+import type { ActorState, SceneEvent } from "./timeline.js";
 
 /** The scene's parent map for the timeline (concept → tree parent). */
 export function parentMap(layout: RadialLayout): Map<string, string> {
