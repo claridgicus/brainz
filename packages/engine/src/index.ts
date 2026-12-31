@@ -66,8 +66,17 @@ export {
 } from "./sync.js";
 export type { SyncPlaybookOptions } from "./sync.js";
 
-export { TASK_COMPLETE_NOTICE, TASK_COMPLETE_REMINDER, createTaskRelations, isDoneTask, showsDone } from "./tasks.js";
-export type { CreateTaskLinks } from "./tasks.js";
+export {
+  CLAIM_REQUEST_KEEP_MS,
+  CLAIM_REQUEST_TABLE_SQL,
+  TASK_COMPLETE_NOTICE,
+  TASK_COMPLETE_REMINDER,
+  checkClaimRetry,
+  createTaskRelations,
+  isDoneTask,
+  showsDone,
+} from "./tasks.js";
+export type { ClaimRequestRecord, CreateTaskLinks } from "./tasks.js";
 
 export {
   DEFAULT_LINK_SUGGEST_SETTINGS,
@@ -188,6 +197,9 @@ export {
   TASK_FEED_MAX_LIMIT,
   TASK_FEED_MAX_SCAN,
   TASK_CLAIM_TTL_MS,
+  clearedLane,
+  isHeartbeatOnlyLane,
+  laneAsRead,
   applyLanePatch,
   claimHeartbeat,
   isClaimFresh,
@@ -382,11 +394,13 @@ export {
   decisionsSection,
   fanOutDecisionEvents,
   fitDecisionsSections,
+  inheritedByMoveEvents,
   inheritedDecisions,
   isDecisionType,
   latestDeliveries,
   liveTasksInScope,
   markNewDecisions,
+  membershipGrew,
   outcomeDecisionWarning,
   taskScopeSuggestions,
   unlinkedDecisionWarning,
@@ -396,6 +410,7 @@ export type {
   DecisionFlow,
   DecisionFlowConcept,
   InheritedDecision,
+  MovedConcept,
   ScopeLinkState,
   ScopeSuggestion,
 } from "./decisions.js";

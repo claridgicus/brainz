@@ -42,6 +42,7 @@ import {
   feedSnapshot,
   applyLanePatch,
   isClaimStale,
+  isHeartbeatOnlyLane,
   TASK_CLAIM_TTL_MS,
   decodeFeedCursor,
   encodeFeedCursor,
@@ -70,7 +71,14 @@ import {
   DECISION_OUTCOME_RE,
   DecisionGraph,
   SCOPE_SUGGESTION_TYPES,
+  CLAIM_REQUEST_KEEP_MS,
+  CLAIM_REQUEST_TABLE_SQL,
   capDecisions,
+  checkClaimRetry,
+  clearedLane,
+  inheritedByMoveEvents,
+  laneAsRead,
+  membershipGrew,
   decisionScopeLinks,
   DecisionRequestError,
   requestFields,
@@ -217,6 +225,7 @@ import type {
   UpsertInput,
 } from "@brainz/engine";
 import type { ConceptTypeEntry, TypeSchemaViolations } from "@brainz/contracts";
+import { patchTags, type TaskSectionAppend } from "./task-section";
 import { BUILTIN_CONCEPT_TYPES, slugifyTypeKey } from "@brainz/contracts";
 import {
   buildGraphPayload,
@@ -273,6 +282,9 @@ type EmbeddingsMeta = "ready" | "unavailable" | "rate-limited";
  * (SPEC.md "Orchestration protocol", "Lease").
  */
 const CLAIM_TTL_MS = TASK_CLAIM_TTL_MS;
+
+/** The `note` on the transitions a workflow change makes. */
+const WORKFLOW_CHANGED_NOTE = "workflow changed";
 
 /** Dream Diary retention: newest N entries (older rows pruned with their preimages). */
 const DREAM_RETENTION = 50;
@@ -722,6 +734,9 @@ export class VaultDO {
         this.#addTypeSchemaColumns();
       }
     }
+    // take_task request ids (SPEC.md "take_task retries"): a new side table,
+    // created on any vault that lacks it, so it needs no version of its own.
+    this.#sql.exec(CLAIM_REQUEST_TABLE_SQL);
     // Idempotent seed: if the registry table exists but is empty (fresh vault or
     // just-backfilled), populate the built-ins. Safe to run every init.
     this.#seedBuiltinTypes();
@@ -1150,11 +1165,15 @@ export class VaultDO {
         case "taskWorkflow":
           return json(this.taskWorkflowResult());
         case "configureTaskWorkflow":
-          return json(this.configureTaskWorkflow(args.workflow ?? null));
+          return json(this.configureTaskWorkflow(args.workflow ?? null, actorOpt(args.actor)));
         case "takeTask":
-          return json(await this.takeTask(args as { id?: string; takenBy?: string; actor?: string }));
+          return json(
+            await this.takeTask(args as { id?: string; takenBy?: string; requestId?: string; actor?: string }),
+          );
         case "completeTask":
           return json(await this.completeTask(args as { id: string; outcome: string; actor?: string }));
+        case "appendTaskSection":
+          return json(await this.appendTaskSection(args as unknown as TaskSectionAppend));
         case "reopenTask":
           return json(this.reopenTask(args as { id: string; actor?: string }));
         case "createTask": {
@@ -1984,8 +2003,10 @@ export class VaultDO {
    * read-modify-write is race-free). With no id, claims THE next open task
    * (oldest open by createdAt then id). Returns the task plus a get_context-grade
    * bundle for its part_of domain + realizes / governed_by neighbors.
+   * A repeated `requestId` (per caller) answers with the task its first call
+   * claimed, claiming nothing (SPEC.md "take_task retries").
    */
-  async takeTask(args: { id?: string; takenBy?: string; actor?: string } = {}): Promise<{
+  async takeTask(args: { id?: string; takenBy?: string; requestId?: string; actor?: string } = {}): Promise<{
     task: ReturnType<typeof compactMeta> & { createdAt?: string; updatedAt?: string };
     body: string;
     context: {
@@ -1996,17 +2017,36 @@ export class VaultDO {
     };
   } & TaskDecisionFields> {
     const now = Date.now();
+    const takenBy = args.takenBy?.trim() || "an agent";
+    const requestId = args.requestId?.trim();
+    const caller = args.actor ?? "";
+    let id = args.id;
+    if (requestId) {
+      const record = this.#sql
+        .exec<{ task: string; taken_at: string; prior_mark: string | null }>(
+          `SELECT task, taken_at, prior_mark FROM task_claim_request WHERE caller = ? AND request_id = ?`,
+          caller,
+          requestId,
+        )
+        .toArray()[0];
+      if (record) {
+        const held = this.#getRow(record.task);
+        checkClaimRetry(record, id, held && { type: held.type, taskStatus: held.task_status, takenAt: held.taken_at });
+        if (!this.#claimStale(held!, now)) return this.#claimBriefing(held!, takenBy, record.prior_mark ?? undefined);
+        id = record.task; // its own claim went stale: renew it below
+      }
+    }
     let row: ConceptRow | null;
-    if (args.id) {
-      row = this.#getRow(args.id);
-      if (!row) throw new NotFoundError(`no task with id "${args.id}"`);
-      if (row.type !== "task") throw new Error(`concept "${args.id}" is not a task`);
+    if (id) {
+      row = this.#getRow(id);
+      if (!row) throw new NotFoundError(`no task with id "${id}"`);
+      if (row.type !== "task") throw new Error(`concept "${id}" is not a task`);
       const status = (row.task_status as TaskStatus | null) ?? "open";
       // Open is always claimable; a `taken` task past the claim TTL is a stale
       // claim (holder likely crashed) and may be reclaimed. `done` never is.
       const stale = status === "taken" && this.#claimStale(row, now);
       if (status !== "open" && !stale) {
-        throw new Error(`task "${args.id}" is already ${status}` + (row.taken_by ? ` (by ${row.taken_by})` : ""));
+        throw new Error(`task "${id}" is already ${status}` + (row.taken_by ? ` (by ${row.taken_by})` : ""));
       }
     } else {
       // Next claimable task: oldest by createdAt then id, where claimable =
@@ -2027,8 +2067,7 @@ export class VaultDO {
       row = claimable[0];
     }
 
-    const takenBy = args.takenBy?.trim() || "an agent";
-    const takenAt = new Date().toISOString();
+    const takenAt = new Date(now).toISOString();
     const target = row;
     // "New since" for this take is measured from the previous claim or
     // acknowledgement (a reclaimed stale claim, a re-take); a first take has none.
@@ -2039,21 +2078,43 @@ export class VaultDO {
     this.#atomic(() => {
       const before = this.#taskState(target.id);
       this.#sql.exec(
-        // A take puts the task in its bucket's first state (the stored state is cleared).
-        `UPDATE concept SET task_status = 'taken', workflow_state = NULL, taken_by = ?, taken_at = ?, done_at = NULL, updated_at = ? WHERE id = ?`,
+        // Entering `taken` puts the task in that bucket's first state (the stored
+        // state is cleared); reclaiming a stale claim changes no bucket, so the
+        // ticket stays in the state it was moved to.
+        `UPDATE concept SET workflow_state = CASE WHEN task_status = 'taken' THEN workflow_state END, task_status = 'taken', taken_by = ?, taken_at = ?, done_at = NULL, updated_at = ? WHERE id = ?`,
         takenBy,
         takenAt,
         takenAt,
         target.id,
       );
       this.#recordTaskDiff(before, this.#taskState(target.id), takenAt, actorOpt(args.actor));
+      if (requestId) {
+        this.#sql.exec(
+          `DELETE FROM task_claim_request WHERE taken_at < ?`,
+          new Date(now - CLAIM_REQUEST_KEEP_MS).toISOString(),
+        );
+        this.#sql.exec(
+          `INSERT OR REPLACE INTO task_claim_request (caller, request_id, task, taken_at, prior_mark) VALUES (?, ?, ?, ?, ?)`,
+          caller,
+          requestId,
+          target.id,
+          takenAt,
+          priorMark ?? null,
+        );
+      }
     });
 
     const claimed = this.#getRow(row.id);
     if (!claimed) throw new Error(`failed to claim task: ${row.id}`);
+    return this.#claimBriefing(claimed, takenBy, priorMark);
+  }
 
-    // Assemble a briefing: the task itself + its part_of domain + the concepts
-    // it realizes / is governed_by (their neighbors expand one hop).
+  /**
+   * take_task's answer for a claimed row: the task itself + its part_of domain
+   * + the concepts it realizes / is governed_by (their neighbors expand one
+   * hop), with the decisions new since `priorMark`.
+   */
+  #claimBriefing(claimed: ConceptRow, takenBy: string, priorMark: string | undefined) {
     const seedIds = [claimed.id];
     const relations = JSON.parse(claimed.relations_json) as Record<string, string[]>;
     for (const rel of ["part_of", "realizes", "governed_by"]) {
@@ -2089,6 +2150,40 @@ export class VaultDO {
       context,
       ...decisions,
     };
+  }
+
+  /**
+   * Append a section to a task's body, change its tags and reopen it if it is
+   * done, as one read-modify-write (support mail and replies, whose callers
+   * hold only an old copy). Hashing the new body is async, so it is computed
+   * first and the write goes through only if the title and body are still the
+   * ones hashed (else start over); tags and status are read at the write. So a
+   * completion, claim, lane or message that lands meanwhile is kept.
+   * `found: false` when there is no such concept (nothing written).
+   */
+  async appendTaskSection(args: TaskSectionAppend): Promise<{ found: boolean; reopened: boolean }> {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const row = this.#getRow(args.id);
+      if (!row) return { found: false, reopened: false };
+      const body = `${row.body.replace(/\n+$/, "")}\n\n${args.section.replace(/\n+$/, "")}\n`;
+      const hash = await sha256Hex(`${row.title}\n\n${body}`);
+      const result = this.#atomic((): "gone" | "changed" | { reopened: boolean } => {
+        const now = this.#getRow(args.id);
+        if (!now) return "gone";
+        if (now.title !== row.title || now.body !== row.body) return "changed";
+        const tags = patchTags(JSON.parse(now.tags_json) as string[], args.tags ?? {});
+        // Bookkeeping: never refused by a typed schema (no `validate`).
+        this.#writeConceptNow(now.id, now.title, body, hash, { id: now.id, title: now.title, body, type: "task", tags });
+        const reopened = args.reopenIfDone === true && now.task_status === "done";
+        if (reopened) this.#reopenTaskNow({ id: now.id });
+        return { reopened };
+      });
+      if (result === "gone") return { found: false, reopened: false };
+      if (result === "changed") continue;
+      await this.#embedIfChanged(args.id);
+      return { found: true, ...result };
+    }
+    throw new ConflictError(`task "${args.id}" kept changing while a section was appended to it; try again`);
   }
 
   /** Mark a task done: set task_status=done + done_at, append the outcome to the body. */
@@ -2634,14 +2729,45 @@ export class VaultDO {
    * PUT .../task-workflow: replace the workflow (validated; WorkflowConfigError
    * ⇒ 400 with fieldErrors), or with null go back to the default. Tasks keep
    * their stored state; one the new workflow lacks reads as its bucket's first.
+   * Every task whose effective state this changes gets a `transition` event in
+   * the same transaction, so the history has no gap.
    */
-  configureTaskWorkflow(raw: unknown): { workflow: TaskWorkflow; isDefault: boolean } {
-    if (raw === null || raw === undefined) {
-      this.#metaDelete("task_workflow");
-    } else {
-      this.#metaSet("task_workflow", JSON.stringify(parseWorkflow(raw)));
+  configureTaskWorkflow(raw: unknown, ctx: { actor?: string } = {}): { workflow: TaskWorkflow; isDefault: boolean } {
+    const next = raw === null || raw === undefined ? null : parseWorkflow(raw);
+    const states = () => {
+      const wf = this.taskWorkflow();
+      return this.#sql
+        .exec<{ id: string; task_status: string | null; workflow_state: string | null }>(
+          `SELECT id, task_status, workflow_state FROM concept WHERE type = 'task' ORDER BY created_at, id`,
+        )
+        .toArray()
+        .map((r) => ({
+          id: r.id,
+          state: effectiveTaskState(
+            {
+              ...(r.task_status ? { taskStatus: r.task_status as TaskStatus } : {}),
+              ...(r.workflow_state ? { state: r.workflow_state } : {}),
+            },
+            wf,
+          ),
+        }));
+    };
+    try {
+      this.#atomic(() => {
+        const before = new Map(states().map((t) => [t.id, t.state]));
+        if (next === null) this.#metaDelete("task_workflow");
+        else this.#metaSet("task_workflow", JSON.stringify(next));
+        this.#workflowCache = null;
+        const at = new Date().toISOString();
+        for (const { id, state } of states()) {
+          const from = before.get(id)!;
+          if (from === state) continue;
+          this.#insertTaskEvent({ at, task: id, kind: "transition", from, to: state, note: WORKFLOW_CHANGED_NOTE, ...actorOpt(ctx.actor) });
+        }
+      });
+    } finally {
+      this.#workflowCache = null; // a rolled-back write must not leave the new one cached
     }
-    this.#workflowCache = null;
     return this.taskWorkflowResult();
   }
 
@@ -4160,7 +4286,7 @@ export class VaultDO {
     if (row.estimate !== null && row.estimate !== undefined) meta.estimate = Number(row.estimate);
     if (row.lane_json) {
       try {
-        const lane = normalizeLane(JSON.parse(row.lane_json));
+        const lane = laneAsRead(meta.taskStatus, normalizeLane(JSON.parse(row.lane_json)));
         if (lane) meta.lane = lane;
       } catch {
         /* a mangled lane reads as none */
@@ -4366,7 +4492,26 @@ export class VaultDO {
       this.#insertTaskEvent(e);
     }
     for (const e of feed) this.#insertTaskEvent(e);
-    for (const e of this.#fanOutDecisions(before, after, at, feed)) this.#insertTaskEvent(e);
+    const fanned = this.#fanOutDecisions(before, after, at, feed);
+    for (const e of fanned) this.#insertTaskEvent(e);
+    for (const e of this.#inheritedByMove(before, after, at, [...feed, ...fanned])) this.#insertTaskEvent(e);
+  }
+
+  /** The decisions this write's new part_of / realizes edges bring to live tasks (engine inheritedByMoveEvents). */
+  #inheritedByMove(before: TaskState | null, after: TaskState | null, at: string, existing: TaskFeedEvent[]): TaskFeedEvent[] {
+    if (!after || !membershipGrew(before, after)) return [];
+    const { id, type } = after.meta;
+    // A new concept nothing is part of yet (the usual create) reaches no task: skip reading the graph.
+    const members = `SELECT 1 FROM edge WHERE to_id = ? AND relation IN ('part_of', 'realizes') LIMIT 1`;
+    if ((!before || type !== "task") && this.#sql.exec(members, id).toArray().length === 0) return [];
+    const metas = this.#flowMetas();
+    return inheritedByMoveEvents({
+      moved: new Map([[id, { before, after }]]),
+      edges: this.#edges(),
+      metaOf: (cid) => metas.get(cid),
+      at,
+      existing,
+    });
   }
 
   /**
@@ -4507,12 +4652,17 @@ export class VaultDO {
     return { task: this.#writeLane(row, lane, tags) };
   }
 
-  /** clear_lane: drop the task's lane and its job-* tags. */
+  /**
+   * clear_lane: drop the task's lane and its job-* tags. A taken task keeps
+   * the lane's heartbeat (engine clearedLane), so its claim stays as fresh as
+   * it was.
+   */
   clearLane(args: { id: string }): { task: WireConcept } {
     const row = this.#getRow(args.id);
     if (!row) throw new NotFoundError(`unknown task: ${args.id}`);
     if (row.type !== "task") throw new Error(`not a task: ${args.id} (type ${row.type})`);
-    return { task: this.#writeLane(row, null, laneStateTags(this.#rowToMeta(row).tags, null)) };
+    const meta = this.#rowToMeta(row);
+    return { task: this.#writeLane(row, clearedLane(meta.taskStatus, meta.lane) ?? null, laneStateTags(meta.tags, null)) };
   }
 
   /**
@@ -4538,7 +4688,7 @@ export class VaultDO {
     if (JSON.stringify(tags) !== row.tags_json) this.#updateFts(row.id, row.title, row.body, tags);
     this.#recordTaskDiff(before, this.#taskState(row.id), at);
     // Clearing a lane drops the host and path details its earlier lane events carried.
-    if (lane === null) this.#scrubLaneHistory(row.id);
+    if (lane === null || isHeartbeatOnlyLane(lane)) this.#scrubLaneHistory(row.id);
     const saved = this.#getRow(row.id);
     if (!saved) throw new Error(`failed to store lane: ${row.id}`);
     return this.#rowToWire(saved);

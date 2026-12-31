@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { ACCESS_TABLE_SQL, DECISION_ACK_TABLE_SQL } from "@brainz/engine";
+import { ACCESS_TABLE_SQL, CLAIM_REQUEST_TABLE_SQL, DECISION_ACK_TABLE_SQL } from "@brainz/engine";
 
 const BUSY_TIMEOUT_MS = 5000;
 
@@ -154,5 +154,6 @@ export function openDb(path: string): Database.Database {
   // Decision acknowledgements (SPEC.md "Decision flow"): read receipts, side
   // metadata like access. Forgotten with .brainz/, which only re-flags decisions new.
   db.exec(DECISION_ACK_TABLE_SQL);
+  db.exec(CLAIM_REQUEST_TABLE_SQL);
   return db;
 }

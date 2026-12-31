@@ -227,6 +227,29 @@ export function claimHeartbeat(takenAt: string | undefined, lane: TaskLane | und
   return b > a ? lane!.updatedAt : takenAt;
 }
 
+/** A lane that holds nothing but its heartbeat: what clear_lane leaves on a taken task. */
+export function isHeartbeatOnlyLane(lane: TaskLane | undefined): boolean {
+  const n = lane ? normalizeLane(lane) : undefined;
+  return n?.updatedAt !== undefined && Object.keys(n).length === 1;
+}
+
+/**
+ * The lane clear_lane leaves (SPEC.md "Lane fields"): nothing, except that a
+ * `taken` task keeps its last heartbeat, so clearing the lane never ends the
+ * holder's lease early.
+ */
+export function clearedLane(taskStatus: string | undefined, lane: TaskLane | undefined): TaskLane | undefined {
+  return taskStatus === "taken" && lane?.updatedAt ? { updatedAt: lane.updatedAt } : undefined;
+}
+
+/**
+ * A task's lane as read: a bare heartbeat belongs to a claim, so it reads as
+ * no lane once the task is not `taken`.
+ */
+export function laneAsRead(taskStatus: string | undefined, lane: TaskLane | undefined): TaskLane | undefined {
+  return taskStatus !== "taken" && isHeartbeatOnlyLane(lane) ? undefined : lane;
+}
+
 /** A task claim is reclaimable (stale) once its heartbeat is older than this. */
 export const TASK_CLAIM_TTL_MS = 30 * 60 * 1000;
 
@@ -426,7 +449,11 @@ export function diffFeedEvents(
       });
     }
     if (laneKey(prevTask?.lane) !== laneKey(nextTask.lane)) {
-      out.push({ at, task, kind: "lane", lane: nextTask.lane ?? null });
+      // A lane cut down to its heartbeat was cleared; dropping that heartbeat later is no news.
+      const bare = isHeartbeatOnlyLane(nextTask.lane);
+      const wasBare = isHeartbeatOnlyLane(prevTask?.lane);
+      const cleared = bare && prevTask?.lane !== undefined && !wasBare;
+      if (nextTask.lane || !wasBare) out.push({ at, task, kind: "lane", lane: cleared ? null : (nextTask.lane ?? null) });
     }
     const before = new Set(prevTask?.links ?? []);
     const after = new Set(nextTask.links);

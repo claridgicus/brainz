@@ -15,10 +15,11 @@ import {
   replySubject,
   senderAuthenticated,
   supportTaskId,
-  taskTags,
+  inboundTagPatch,
   type InboundRecord,
   type ParsedInbound,
 } from "./support-inbox";
+import { patchTags } from "./task-section";
 import { rawEmail } from "./support-fixtures.testutil";
 
 const PASS = "spf=pass smtp.mailfrom=example.com; dkim=pass header.d=example.com; dmarc=pass header.from=example.com";
@@ -26,6 +27,9 @@ const PASS = "spf=pass smtp.mailfrom=example.com; dkim=pass header.d=example.com
 async function parsed(opts: Parameters<typeof rawEmail>[0]): Promise<ParsedInbound> {
   return parseInbound(rawEmail(opts));
 }
+
+const taskTags = (existing: string[], c: Parameters<typeof inboundTagPatch>[0], escalated: boolean) =>
+  patchTags(existing, inboundTagPatch(c, escalated));
 
 describe("parseInbound", () => {
   it("extracts sender, subject, ids, text and thread headers", async () => {

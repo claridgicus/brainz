@@ -9,6 +9,7 @@
  * a Worker.
  */
 import PostalMime, { type Email } from "postal-mime";
+import type { TagPatch } from "./task-section";
 
 /** The address the inbox receives on and replies from. */
 export const SUPPORT_ADDRESS = "support@brownmatter.ai";
@@ -659,23 +660,15 @@ export function newTaskBody(
   ].join("\n");
 }
 
-/** Tags for a support task after a message lands on it. */
-export function taskTags(
-  existing: readonly string[],
-  classification: Classification,
-  escalated: boolean,
-): string[] {
-  const previous = existing.find((t) => t.startsWith("cat-"));
-  const tags = new Set(existing.filter((t) => !t.startsWith("cat-")));
-  tags.add("support");
-  tags.add("inbox");
-  // An auto-generated message (bounce, auto-reply) on an existing thread keeps
-  // the thread's category; otherwise the latest message's category wins.
-  const keepPrevious = classification.category === "auto" && previous !== undefined;
-  tags.add(keepPrevious ? previous : categoryTag(classification.category));
-  // `escalated` is sticky: once a thread went to a human, agents never auto-send on it.
-  if (escalated) tags.add("escalated");
-  return [...tags];
+/** How a message landing on a support task changes its tags (applied to the task as stored). */
+export function inboundTagPatch(classification: Classification, escalated: boolean): TagPatch {
+  return {
+    // `escalated` is sticky: once a thread went to a human, agents never auto-send on it.
+    add: ["support", "inbox", ...(escalated ? ["escalated"] : [])],
+    // An auto-generated message (bounce, auto-reply) on an existing thread keeps
+    // the thread's category; otherwise the latest message's category wins.
+    exclusive: { prefix: "cat-", tag: categoryTag(classification.category), keepExisting: classification.category === "auto" },
+  };
 }
 
 /** `Re: <subject>` unless it already starts with Re:. */

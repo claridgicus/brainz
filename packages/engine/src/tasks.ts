@@ -56,3 +56,53 @@ export function isDoneTask(c: { type: string; taskStatus?: string | null }): boo
 export function showsDone(args: { includeDone?: boolean; taskStatus?: string }): boolean {
   return args.includeDone === true || args.taskStatus === "done";
 }
+
+/**
+ * The take_task request side table both hosts create (SPEC.md "take_task
+ * retries"): the claim each `requestId` made, per caller. Read-side
+ * bookkeeping like `decision_ack`, never content.
+ */
+export const CLAIM_REQUEST_TABLE_SQL = `CREATE TABLE IF NOT EXISTS task_claim_request (
+  caller TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  task TEXT NOT NULL,
+  taken_at TEXT NOT NULL,
+  prior_mark TEXT,
+  PRIMARY KEY (caller, request_id)
+)`;
+
+/** How long a `requestId` is remembered. */
+export const CLAIM_REQUEST_KEEP_MS = 24 * 60 * 60 * 1000;
+
+/** The claim a `requestId` made. */
+export interface ClaimRequestRecord {
+  task: string;
+  taken_at: string;
+  /** The task's decisions mark before that claim (null = none). */
+  prior_mark: string | null;
+}
+
+/**
+ * A take_task repeating a `requestId` that already claimed `record.task`:
+ * returns when that claim still stands (the retry gets the same task), and
+ * throws when it doesn't (completed, released or taken by someone else since)
+ * or when the retry names another task. It never falls through to claiming a
+ * second task.
+ */
+export function checkClaimRetry(
+  record: ClaimRequestRecord,
+  id: string | undefined,
+  current: { type: string; taskStatus?: string | null; takenAt?: string | null } | null,
+): void {
+  if (id !== undefined && id !== record.task) {
+    throw new Error(`this requestId already claimed "${record.task}"; use a new one to take "${id}"`);
+  }
+  const held =
+    current?.type === "task" &&
+    current.taskStatus === "taken" &&
+    !!current.takenAt &&
+    Date.parse(current.takenAt) === Date.parse(record.taken_at);
+  if (!held) {
+    throw new Error(`this requestId already claimed "${record.task}", and that claim is no longer held; use a new one to take another task`);
+  }
+}

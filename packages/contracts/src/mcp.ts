@@ -548,6 +548,16 @@ export const takeTaskInputSchema = z.object({
     .string()
     .optional()
     .describe("Label for who's claiming it (agent/orchestrator name). Defaults to a generic label."),
+  requestId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe(
+      "Makes the call safe to retry: a unique string for this claim (e.g. a UUID). Repeating the call with " +
+        "the same requestId returns the task the first call claimed instead of claiming another. Remembered for a day.",
+    ),
 });
 
 export const completeTaskInputSchema = z.object({

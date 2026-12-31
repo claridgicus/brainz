@@ -3,13 +3,20 @@ import {
   DECISION_OUTCOME_RE,
   DecisionGraph,
   SCOPE_SUGGESTION_TYPES,
+  CLAIM_REQUEST_KEEP_MS,
   capDecisions,
+  checkClaimRetry,
+  clearedLane,
+  inheritedByMoveEvents,
+  laneAsRead,
+  membershipGrew,
   decisionsMark,
   isDecisionType,
   markNewDecisions,
   outcomeDecisionWarning,
   taskScopeSuggestions,
   unlinkedDecisionWarning,
+  type ClaimRequestRecord,
   type DecisionFlowConcept,
   type InheritedDecision,
   type ScopeSuggestion,
@@ -956,7 +963,7 @@ export class Vault {
     if (row.product !== null) meta.product = row.product;
     if (row.created_at !== null) meta.createdAt = row.created_at;
     if (row.updated_at !== null) meta.updatedAt = row.updated_at;
-    const lane = this.#rowLane(row);
+    const lane = laneAsRead(meta.taskStatus, this.#rowLane(row));
     if (lane) meta.lane = lane;
     const last = access
       ? access.get(row.id)
@@ -1904,14 +1911,27 @@ export class Vault {
    * Replace the task workflow in brainz.config.json (validated; throws
    * WorkflowConfigError), or with null go back to the default. Tasks keep
    * their stored state; one the new workflow lacks reads as its bucket's
-   * first state.
+   * first state. A folder vault logs a `transition` for every task whose
+   * effective state this changes (a git vault's history is its commits, and
+   * this one changes no task).
    */
   async configureTaskWorkflow(raw: unknown): Promise<TaskWorkflow> {
     const parsed = raw === null ? null : parseWorkflow(raw);
+    const before = new Map(this.listConcepts({ type: "task" }).map((t) => [t.id, t.state]));
     await this.#updateConfig((config) => {
       if (parsed === null) delete config.taskWorkflow;
       else config.taskWorkflow = parsed;
     });
+    if (!this.#git) {
+      const at = new Date().toISOString();
+      const moved = this.listConcepts({ type: "task" })
+        .filter((t) => before.has(t.id) && before.get(t.id) !== t.state)
+        .map((t) => ({ at, task: t.id, kind: "transition", from: before.get(t.id), to: t.state, note: "workflow changed" }));
+      if (moved.length > 0) {
+        fs.mkdirSync(path.dirname(this.taskEventsPath), { recursive: true });
+        fs.appendFileSync(this.taskEventsPath, moved.map((e) => `${JSON.stringify(e)}\n`).join(""));
+      }
+    }
     return this.taskWorkflow();
   }
 
@@ -3219,6 +3239,25 @@ export class Vault {
         }
       }
     }
+    const inbound = this.#db.prepare("SELECT 1 FROM edges WHERE to_id = ? AND relation IN ('part_of', 'realizes') LIMIT 1");
+    const grew = ids.some((id) => {
+      const b = before.get(id) ?? null;
+      const a = after.get(id) ?? null;
+      // A new concept nothing is part of yet reaches no task: skip reading the graph.
+      return membershipGrew(b, a) && ((b !== null && a!.meta.type === "task") || inbound.get(id) !== undefined);
+    });
+    if (grew) {
+      const metas = new Map(this.listConcepts().map((m) => [m.id, m]));
+      for (const e of inheritedByMoveEvents({
+        moved: new Map(ids.map((id) => [id, { before: before.get(id) ?? null, after: after.get(id) ?? null }])),
+        edges: edges ?? this.edges(),
+        metaOf: (id) => metas.get(id),
+        at,
+        existing: out.map((d) => d.event),
+      })) {
+        out.push({ event: e, hidden: false });
+      }
+    }
     // A commit that changes a decision and a task linked to it reports the link once.
     const seen = new Set<string>();
     return out.filter((d) => {
@@ -4080,8 +4119,34 @@ export class Vault {
    * are one commit planned against the head, so two processes racing for a
    * task can't both win: the loser re-plans, sees it taken and is refused.
    * Returns the claimed task and the decisions mark from before this claim.
+   * A repeated `requestId` returns the task its first call claimed, claiming
+   * nothing (SPEC.md "take_task retries").
    */
-  async takeTask(args: { id?: string; takenBy?: string } = {}): Promise<{ task: Concept; priorMark: string | undefined }> {
+  async takeTask(args: { id?: string; takenBy?: string; requestId?: string } = {}): Promise<{ task: Concept; priorMark: string | undefined }> {
+    const requestId = args.requestId?.trim();
+    if (!requestId) return this.#claimTask(args);
+    const record = this.#side
+      .prepare("SELECT task, taken_at, prior_mark FROM task_claim_request WHERE caller = '' AND request_id = ?")
+      .get(requestId) as ClaimRequestRecord | undefined;
+    if (record) {
+      const held = this.getConcept(record.task);
+      checkClaimRetry(record, args.id, held);
+      // Folder vaults have no lease: a claim there stands until it is released.
+      if (!this.#git || isClaimFresh(held!.takenAt, held!.lane, Date.now())) {
+        return { task: held!, priorMark: record.prior_mark ?? undefined };
+      }
+    }
+    const claimed = await this.#claimTask({ ...args, ...(record ? { id: record.task } : {}) });
+    this.#side
+      .prepare("DELETE FROM task_claim_request WHERE taken_at < ?")
+      .run(new Date(Date.now() - CLAIM_REQUEST_KEEP_MS).toISOString());
+    this.#side
+      .prepare("INSERT OR REPLACE INTO task_claim_request (caller, request_id, task, taken_at, prior_mark) VALUES ('', ?, ?, ?, ?)")
+      .run(requestId, claimed.task.id, claimed.task.takenAt, claimed.priorMark ?? null);
+    return claimed;
+  }
+
+  async #claimTask(args: { id?: string; takenBy?: string }): Promise<{ task: Concept; priorMark: string | undefined }> {
     const takenBy = args.takenBy?.trim() || "an agent";
     if (!this.#git) return this.#legacyTake(args.id, takenBy);
     return this.#commit<{ task: Concept; priorMark: string | undefined }>(async (ctx) => {
@@ -4245,7 +4310,11 @@ export class Vault {
     return this.#savedConcept(args.id);
   }
 
-  /** clear_lane: drop the task's lane (committed and private) and its `job-*` tags. Git vaults only. */
+  /**
+   * clear_lane: drop the task's lane (committed and private) and its `job-*`
+   * tags. A taken task keeps the heartbeat (engine clearedLane), so its claim
+   * stays as fresh as it was. Git vaults only.
+   */
   async clearLane(id: string): Promise<Concept> {
     const g = this.#requireGit("clear_lane");
     await this.#commit<void>(async (ctx) => {
@@ -4266,7 +4335,10 @@ export class Vault {
         done: () => undefined,
       };
     });
-    writeLaneMeta(g.meta, id, null);
+    g.meta.transaction(() => {
+      const beat = clearedLane(this.#getMeta(id)?.taskStatus, { updatedAt: readLaneMeta(g.meta, id)?.heartbeatAt });
+      writeLaneMeta(g.meta, id, beat ? { heartbeatAt: beat.updatedAt } : null);
+    })();
     return this.#savedConcept(id);
   }
 

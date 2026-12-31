@@ -4,7 +4,7 @@
  * and the moves allowed between them. GET: any member (viewer+) or bearer key.
  * PUT (taskWorkflowSchema body; an invalid workflow ⇒ 400 `{error,
  * fieldErrors}`) and DELETE (back to open/taken/done): editor+. All answer
- * `{workflow, isDefault}`.
+ * `{workflow, isDefault}`. The transitions a change causes record the caller as `actor`.
  */
 import { json } from "@sveltejs/kit";
 import { taskWorkflowSchema } from "@brainz/contracts";
@@ -18,12 +18,12 @@ export const GET = guarded(async (event) => {
 });
 
 export const PUT = guarded(async (event) => {
-  const { vault } = await requireVaultAccess(event, event.params.vaultId!, { role: "editor" });
+  const { vault, actor } = await requireVaultAccess(event, event.params.vaultId!, { role: "editor" });
   const workflow = await parseBody(event, taskWorkflowSchema);
-  return json(await vaultClient(requirePlatform(event).env.VAULT_DO, vault.id).configureTaskWorkflow(workflow));
+  return json(await vaultClient(requirePlatform(event).env.VAULT_DO, vault.id).configureTaskWorkflow(workflow, { actor }));
 });
 
 export const DELETE = guarded(async (event) => {
-  const { vault } = await requireVaultAccess(event, event.params.vaultId!, { role: "editor" });
-  return json(await vaultClient(requirePlatform(event).env.VAULT_DO, vault.id).configureTaskWorkflow(null));
+  const { vault, actor } = await requireVaultAccess(event, event.params.vaultId!, { role: "editor" });
+  return json(await vaultClient(requirePlatform(event).env.VAULT_DO, vault.id).configureTaskWorkflow(null, { actor }));
 });

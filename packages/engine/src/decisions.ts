@@ -17,7 +17,9 @@
  * - **Fan-out.** When a decision is linked to, unlinked from or edited on a
  *   scope concept (anything but a task or another decision), every open or
  *   taken task in that scope's closure gets a `decision` feed event naming
- *   the scope (`via`).
+ *   the scope (`via`). A concept that gains a part_of / realizes edge brings
+ *   the decisions above it to the live tasks below it the same way
+ *   ({@link inheritedByMoveEvents}).
  * - **Pending decision requests** decide nothing yet: hosts pass their type as
  *   `PENDING_DECISION_TYPE` (engine `decisionFlowType`), which is neither a
  *   decision nor a scope here. Answering one reads as a decision created.
@@ -71,10 +73,12 @@ export interface InheritedDecision {
 
 /** A task's inherited decisions. */
 export interface DecisionFlow {
-  /** Newest first, at most {@link DECISION_FLOW_MAX}. */
+  /** Newest first, at most {@link DECISION_FLOW_MAX} (more when more are new). */
   decisions: InheritedDecision[];
   /** How many there are in all (before the cap). */
   total: number;
+  /** How many are new in all, when `decisions` was cut below that. */
+  newTotal?: number;
 }
 
 export function isDecisionType(type: string | undefined): boolean {
@@ -295,12 +299,18 @@ export function markNewDecisions(
 
 /**
  * Cap a flagged list at `max` without losing a new decision: every `new` one
- * is kept (up to `max`), the rest fill the remaining places, order unchanged.
- * Callers mark the full list ({@link DecisionGraph.inherited} with no cap)
- * first, so a new decision that sorts low (an old decision linked late) is
- * still listed, flagged and acknowledged.
+ * is kept, even when there are more than `max` of them (ack_decisions marks
+ * them all read, so all must have been listed); the rest fill the remaining
+ * places, order unchanged. Callers mark the full list
+ * ({@link DecisionGraph.inherited} with no cap) first, so a new decision that
+ * sorts low (an old decision linked late) is still listed and flagged.
  */
 export function capDecisions<T extends { new?: true }>(decisions: readonly T[], max = DECISION_FLOW_MAX): T[] {
+  return trimDecisions(decisions, Math.max(max, decisions.filter((d) => d.new).length));
+}
+
+/** Exactly `max` decisions at most, new ones first in line, order unchanged (a token budget's hard cut). */
+function trimDecisions<T extends { new?: true }>(decisions: readonly T[], max: number): T[] {
   if (decisions.length <= max) return [...decisions];
   const keep = new Set<T>();
   for (const d of decisions) if (d.new && keep.size < max) keep.add(d);
@@ -346,8 +356,10 @@ export function decisionsSection(
     const folded = d.supersedes?.length ? `\n  - supersedes ${d.supersedes.map((s) => `\`${s}\``).join(", ")}` : "";
     return `- ${d.title} (\`${d.id}\`, ${d.type}${day}): ${where}${flag}${folded}`;
   });
-  const more = flow.total > flow.decisions.length ? `\n\n…and ${flow.total - flow.decisions.length} more.` : "";
-  const newCount = flow.decisions.filter((d) => d.new).length;
+  const shownNew = flow.decisions.filter((d) => d.new).length;
+  const newCount = Math.max(shownNew, flow.newTotal ?? 0);
+  const cutNew = newCount > shownNew ? ` (${newCount - shownNew} of them new)` : "";
+  const more = flow.total > flow.decisions.length ? `\n\n…and ${flow.total - flow.decisions.length} more${cutNew}.` : "";
   const ack =
     newCount > 0 ? `\n\n${newCount} new since this task was taken or last acknowledged (ack_decisions marks them read).` : "";
   return `## ${heading}\n\n${lines.join("\n")}${more}${ack}`;
@@ -362,7 +374,7 @@ function tokensOf(text: string): number {
  * Fit decisions sections into a briefing's token budget: together they get
  * at most half of `tokenBudget` (the rest is left for the briefing), each an
  * equal share. A section over its share drops decisions from the end, keeping
- * new ones first ({@link capDecisions}); its "…and N more" line counts what
+ * new ones first; its "…and N more" line counts what
  * was cut. Returns the joined sections, the tokens they use (separators
  * included), the budget left for the briefing, and whether anything was cut.
  */
@@ -377,10 +389,11 @@ export function fitDecisionsSections(
   let truncated = false;
   const parts: string[] = [];
   for (const { flow, heading } of live) {
+    const newTotal = flow.decisions.filter((d) => d.new).length;
     let section = decisionsSection(flow, titleOf, heading);
     // Measured with the separator that follows it, so the shares add up to the half.
     for (let k = flow.decisions.length - 1; tokensOf(`${section}\n\n`) > share && k >= 0; k--) {
-      section = k === 0 ? "" : decisionsSection({ decisions: capDecisions(flow.decisions, k), total: flow.total }, titleOf, heading);
+      section = k === 0 ? "" : decisionsSection({ decisions: trimDecisions(flow.decisions, k), total: flow.total, newTotal }, titleOf, heading);
       truncated = true;
     }
     if (section) parts.push(section);
@@ -482,6 +495,79 @@ export function fanOutDecisionEvents(
         via: scope,
         ...(change === "edited" ? { fields: [...opts.editedFields!] } : {}),
       });
+    }
+  }
+  return out;
+}
+
+/** A written concept before or after a write, as {@link inheritedByMoveEvents} reads it (null = it didn't exist). */
+export interface MovedConcept {
+  meta: DecisionFlowConcept;
+  /** Its outgoing edges. */
+  edges: readonly Edge[];
+}
+
+function membershipTargets(c: MovedConcept | null): Set<string> {
+  return new Set((c?.edges ?? []).filter((e) => MEMBERSHIP_RELATIONS.includes(e.relation)).map((e) => `${e.relation}>${e.to}`));
+}
+
+/**
+ * Could this write bring a task new inherited decisions through membership?
+ * The concept gained a part_of / realizes edge, or began to pass its own on
+ * (it was created, or stopped being a decision).
+ */
+export function membershipGrew(before: MovedConcept | null, after: MovedConcept | null): boolean {
+  if (!after || isDecisionType(after.meta.type)) return false;
+  const next = membershipTargets(after);
+  if (!before || isDecisionType(before.meta.type)) return next.size > 0;
+  const prev = membershipTargets(before);
+  return [...next].some((t) => !prev.has(t));
+}
+
+/**
+ * The `decision` events of a write that moved concepts in the part_of /
+ * realizes tree: one `linked` event, `via` the ancestor it comes through, for
+ * each decision an open or taken task inherits now and did not before. So a
+ * decision that starts governing a task because the task (or its feature)
+ * joined an epic is delivered like one linked to the epic afterwards. `moved`
+ * holds the concepts that changed; `edges` and `metaOf` are the graph after
+ * the write. A (task, decision) pair in `existing` (this write's other
+ * decision events) is skipped, and so is a task the write created: it was
+ * never without them. A decision no longer inherited makes no event.
+ */
+export function inheritedByMoveEvents(args: {
+  moved: ReadonlyMap<string, { before: MovedConcept | null; after: MovedConcept | null }>;
+  edges: readonly Edge[];
+  metaOf: (id: string) => DecisionFlowConcept | null | undefined;
+  at: string;
+  existing?: readonly TaskFeedEvent[];
+}): TaskFeedEvent[] {
+  const { moved, edges, metaOf, at } = args;
+  const grew = [...moved].filter(([, m]) => membershipGrew(m.before, m.after)).map(([id]) => id);
+  if (grew.length === 0) return [];
+  const tasks = new Set<string>();
+  for (const id of grew) {
+    for (const t of scopeClosure(id, edges)) {
+      const meta = metaOf(t);
+      if (meta?.type !== "task" || (meta.taskStatus ?? "open") === "done") continue;
+      const own = moved.get(t);
+      if (own && own.before?.meta.type !== "task") continue;
+      tasks.add(t);
+    }
+  }
+  if (tasks.size === 0) return [];
+  const now = new DecisionGraph(edges, metaOf);
+  const was = new DecisionGraph(
+    [...edges.filter((e) => !moved.has(e.from)), ...[...moved.values()].flatMap((m) => m.before?.edges ?? [])],
+    (id) => (moved.has(id) ? moved.get(id)!.before?.meta : metaOf(id)),
+  );
+  const seen = new Set((args.existing ?? []).filter((e) => e.kind === "decision").map((e) => `${e.task}|${e.concept}`));
+  const out: TaskFeedEvent[] = [];
+  for (const task of [...tasks].sort()) {
+    const had = new Set(was.inherited(task, Number.POSITIVE_INFINITY).decisions.map((d) => d.id));
+    for (const d of now.inherited(task, Number.POSITIVE_INFINITY).decisions) {
+      if (had.has(d.id) || seen.has(`${task}|${d.id}`)) continue;
+      out.push({ at, task, kind: "decision", concept: d.id, change: "linked", ...(d.from !== task ? { via: d.from } : {}) });
     }
   }
   return out;

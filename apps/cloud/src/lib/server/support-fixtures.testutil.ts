@@ -1,5 +1,7 @@
 /** Test-only: raw RFC 5322 fixtures and a fake support vault for the support-inbox tests. Not imported by app code. */
 import type { SupportVault } from "./support-email";
+import type { SupportTaskVault } from "./support-reply";
+import { patchTags, type TaskSectionAppend } from "./task-section";
 
 /** Build a raw RFC 5322 message. */
 export function rawEmail(opts: {
@@ -59,7 +61,7 @@ export function rawEmail(opts: {
 }
 
 /** In-memory stand-in for the support vault's DO. */
-export function fakeVault(): SupportVault & {
+export function fakeVault(): SupportVault & SupportTaskVault & {
   concepts: Map<string, { id: string; title: string; body: string; tags: string[]; taskStatus?: string }>;
   /** System concepts ensured (e.g. the support-inbox domain). */
   system: Set<string>;
@@ -85,10 +87,14 @@ export function fakeVault(): SupportVault & {
       v.system.add(input.id);
       return {};
     },
-    async reopenTask({ id }: { id: string }) {
-      const c = concepts.get(id)!;
-      c.taskStatus = "open";
-      return {};
+    async appendTaskSection({ id, section, tags, reopenIfDone }: TaskSectionAppend) {
+      if (v.fail) throw new Error("DO unavailable");
+      const c = concepts.get(id);
+      if (!c) return { found: false };
+      c.body = `${c.body.replace(/\n+$/, "")}\n\n${section}\n`;
+      c.tags = patchTags(c.tags, tags ?? {});
+      if (reopenIfDone && c.taskStatus === "done") c.taskStatus = "open";
+      return { found: true };
     },
   };
   return v;
