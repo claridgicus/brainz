@@ -271,28 +271,38 @@ export async function supportReply(
       .run();
     throw new HttpError(502, "the reply could not be sent");
   }
-  await db
-    .prepare(
-      `INSERT INTO support_message (id, direction, message_id, task_id, from_addr, to_addr, subject, disposition, note, body_text, actor, size, created_at)
-       VALUES (?, 'out', ?, ?, ?, ?, ?, 'sent', ?, ?, ?, ?, ?)`,
-    )
-    .bind(crypto.randomUUID(), messageId, concept.id, SUPPORT_ADDRESS, thread.to, thread.subject, delivered ? null : "dev: not delivered", text!, actor.label, raw.length, now.getTime())
-    .run();
+  // The mail is out: an error from here on would only make the caller send it
+  // twice, so each step is tried on its own and a failure is logged.
+  const record = async (what: string, step: () => Promise<unknown>): Promise<void> => {
+    try {
+      await step();
+    } catch (err) {
+      console.error(`[support] reply ${messageId} on task ${concept.id} was sent, but ${what} failed`, err);
+    }
+  };
+  await record("recording it", () =>
+    db
+      .prepare(
+        `INSERT INTO support_message (id, direction, message_id, task_id, from_addr, to_addr, subject, disposition, note, body_text, actor, size, created_at)
+         VALUES (?, 'out', ?, ?, ?, ?, ?, 'sent', ?, ?, ?, ?, ?)`,
+      )
+      .bind(crypto.randomUUID(), messageId, concept.id, SUPPORT_ADDRESS, thread.to, thread.subject, delivered ? null : "dev: not delivered", text!, actor.label, raw.length, now.getTime())
+      .run(),
+  );
   // A send settles every pending draft on the thread (approved as-is or superseded).
-  await db
-    .prepare(`UPDATE support_message SET disposition = 'sent' WHERE task_id = ? AND direction = 'draft' AND disposition = 'draft'`)
-    .bind(concept.id)
-    .run();
-  try {
-    await logOnTask(vault, {
+  await record("settling its drafts", () =>
+    db
+      .prepare(`UPDATE support_message SET disposition = 'sent' WHERE task_id = ? AND direction = 'draft' AND disposition = 'draft'`)
+      .bind(concept.id)
+      .run(),
+  );
+  await record("logging it on the task", () =>
+    logOnTask(vault, {
       id: concept.id,
       tags: { remove: ["draft"] },
       section: `## Reply sent ${at} by ${actor.label} to ${thread.to}${delivered ? "" : " (dev: not delivered)"}\n\n_Message-ID <${messageId}>_\n\n${quoteUntrusted(text!)}`,
-    });
-  } catch (err) {
-    // The mail is out and recorded in support_message: an error here would only make the caller send it twice.
-    console.error(`[support] reply ${messageId} was sent but not logged on task ${concept.id}`, err);
-  }
+    }),
+  );
   return { taskId: concept.id, mode: "send", to: thread.to, subject: thread.subject, messageId, inReplyTo: thread.inReplyTo, delivered, at };
 }
 
