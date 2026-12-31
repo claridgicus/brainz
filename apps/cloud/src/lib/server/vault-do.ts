@@ -74,7 +74,7 @@ import {
   decisionScopeLinks,
   DECISION_REQUEST_FIELD,
   DecisionRequestError,
-  assertSameRequest,
+  requestFields,
   checkAskTargets,
   decisionAnsweredEvents,
   decisionFlowType,
@@ -2250,34 +2250,30 @@ export class VaultDO {
   /**
    * ask_decision: file a pending decision request, or return the one this
    * asker already filed for the same question. The awaits (hashing, link
-   * suggestions) come first; the lookup, the orphan check, the free id and the
-   * insert are one synchronous section, so two asks at once can't both file it.
+   * suggestions) come first; the lookup, the orphan check and the insert are one synchronous section, so two asks at once can't both file it.
    */
   async askDecision(
     args: AskDecisionInput,
   ): Promise<{ decision: DecisionRequestView; existing: boolean; autoLinked?: { id: string; relation: string } }> {
     const askedBy = args.askedBy?.trim() || "an agent";
-    const plan = planDecisionAsk(args, askedBy, new Date().toISOString());
+    const plan = planDecisionAsk(args, askedBy, new Date().toISOString(), crypto.randomUUID().replaceAll("-", "").slice(0, 16));
     const repeated = (): DecisionRequestView | undefined => this.#decisionRequests().find((d) => isSameAsk(d, plan.request));
     const early = repeated();
     if (early) return { decision: early, existing: true };
     checkAskTargets(plan, (id) => this.#getRow(id)?.type);
 
-    const { baseId, title, body } = plan;
+    const { id, title, body } = plan;
     let relations = plan.relations;
     let autoLinked: { id: string; relation: string } | undefined;
-    // The id it would get now: under a taken one the check would read as an edit.
-    const freeId = (): string => firstFreeTaskId(baseId, (x) => this.#getRow(x) !== null);
-    const likelyId = freeId();
     // What the orphan guard refuses for a new concept: linking to nothing.
-    const unlinked = (id: string): boolean =>
+    const unlinked = (): boolean =>
       !checkOrphanWrite(this.#orphanView(), { kind: "upsert", id, targets: linkTargetsOf(relations, body) }).ok;
-    const refusal = (id: string, suggestions: LinkSuggestion[]): DecisionRequestError =>
+    const refusal = (suggestions: LinkSuggestion[]): DecisionRequestError =>
       new DecisionRequestError("unlinked", orphanConflict({ ok: false, conflict: "unlinked", id }, suggestions).error, { suggestions });
-    if (unlinked(likelyId)) {
-      const suggestions = await this.#linkSuggestions({ id: likelyId, title, type: "decision", body });
+    if (unlinked()) {
+      const suggestions = await this.#linkSuggestions({ id, title, type: "decision", body });
       const pick = pickAutoLink(suggestions, this.taskGuardSettings());
-      if (!pick) throw refusal(likelyId, suggestions);
+      if (!pick) throw refusal(suggestions);
       autoLinked = { id: pick.id, relation: pick.relation };
       relations = { ...relations, [pick.relation]: [...(relations[pick.relation] ?? []), pick.id] };
     }
@@ -2286,17 +2282,17 @@ export class VaultDO {
       const found = repeated();
       if (found) return { decision: found, existing: true };
       checkAskTargets(plan, (id) => this.#getRow(id)?.type);
-      const id = freeId();
-      if (unlinked(id)) throw refusal(id, []); // its link target went meanwhile
-      this.#writeConceptNow(
+      if (unlinked()) throw refusal([]); // its link target went meanwhile
+      const inserted = this.#writeConceptNow(
         id,
         title,
         body,
         hash,
-        { id, title, body, type: "decision", status: "draft", relations, fields: { [DECISION_REQUEST_FIELD]: plan.request } },
+        { id, title, body, type: "decision", status: "draft", relations, fields: requestFields(plan.request) },
         { insertOnly: true, ownsRequest: true },
       );
-      // Read here: by the time the embedding is done the id can be another request's.
+      if (!inserted) throw new DecisionRequestError("conflict", `the id "${id}" is taken; ask again`);
+      // Read here: it can be deleted by the time the embedding is done.
       return { decision: this.#requireRequest(id, this.#getRow(id)), existing: false };
     });
     if (outcome.existing) return outcome;
@@ -2313,12 +2309,10 @@ export class VaultDO {
    */
   async answerDecision(args: AnswerDecisionInput & { actor?: string }): Promise<{ decision: DecisionRequestView }> {
     const by = args.by?.trim() || "an agent";
-    let first: DecisionRequest | undefined;
     for (let attempt = 0; attempt < 6; attempt++) {
       const row = this.#getRow(args.id);
       const current = this.#requireRequest(args.id, row);
       const request = decisionRequestOf(row!.type, row!.fields_json)!;
-      assertSameRequest(args.id, (first ??= request), request);
       const plan = planDecisionAnswer(
         { id: row!.id, title: row!.title, body: row!.body, request },
         args,
@@ -2330,7 +2324,7 @@ export class VaultDO {
       const hash = await sha256Hex(`${title}\n\n${body}`);
       const written = this.#atomic(() => {
         if (JSON.stringify(this.#getRow(args.id)) !== JSON.stringify(row)) return null;
-        const fields = { ...parseFieldsJson(row!.fields_json), [DECISION_REQUEST_FIELD]: plan.request };
+        const fields = { ...parseFieldsJson(row!.fields_json), ...requestFields(plan.request) };
         this.#writeConceptNow(
           args.id,
           title,

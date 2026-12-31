@@ -9,9 +9,11 @@
  * a decision like any other. No storage of its own: both stores keep it in the
  * note's `fields`.
  *
- * Only ask_decision and answer_decision write the reserved key; every other
- * write keeps the stored value ({@link guardRequestFields}), so an edit can't
- * drop a question or forge an answer.
+ * The stored value carries {@link DECISION_REQUEST_KIND}, and only that marker
+ * makes it a request. Only ask_decision and answer_decision write it
+ * ({@link requestFields}); every other write keeps the stored value and can't
+ * bring the marker ({@link guardRequestFields}), so an edit can't drop a
+ * question or forge an answer.
  *
  * Pure and Workers-safe: no clock reads, no fs, no node-only APIs.
  */
@@ -22,6 +24,9 @@ import { TypeSchemaError } from "./type-schema.js";
 
 /** The reserved key in a decision's typed `fields`. */
 export const DECISION_REQUEST_FIELD = "decisionRequest";
+
+/** The reserved `kind` of a stored request. A value without it is the vault's own, whatever its shape. */
+export const DECISION_REQUEST_KIND = "brainz:decision-request";
 
 /** The type decision flow sees for a pending request: neither a decision nor a scope. */
 export const PENDING_DECISION_TYPE = "decision_request";
@@ -194,11 +199,21 @@ function parseAnswer(v: unknown): DecisionAnswer | undefined {
   };
 }
 
+/** Whether these typed fields carry the reserved marker. */
+function isMarked(fields: unknown): boolean {
+  const v = isMap(fields) ? fields[DECISION_REQUEST_FIELD] : undefined;
+  return isMap(v) && v.kind === DECISION_REQUEST_KIND;
+}
+
+/** A request as a concept's typed fields store it: with the reserved marker. For ask_decision and answer_decision only. */
+export function requestFields(request: DecisionRequest): Record<typeof DECISION_REQUEST_FIELD, Record<string, unknown>> {
+  return { [DECISION_REQUEST_FIELD]: { kind: DECISION_REQUEST_KIND, ...request } };
+}
+
 /** The request in a concept's typed fields, or null when there is none (or it is mangled beyond use). */
 export function parseDecisionRequest(fields: unknown): DecisionRequest | null {
   const v = isMap(fields) ? fields[DECISION_REQUEST_FIELD] : undefined;
-  if (!isMap(v)) return null;
-  // Every request is written with these; a vault's own field of this name rarely has them all.
+  if (!isMap(v) || !isMarked(fields)) return null;
   if (!Array.isArray(v.options) || !Array.isArray(v.blocks) || typeof v.allowFreeText !== "boolean") return null;
   const question = text(v.question);
   const askedBy = text(v.askedBy);
@@ -283,17 +298,16 @@ function reserved(path: string, message: string): TypeSchemaError {
  * concept) `to` another, with the stored request kept: absent input stays
  * absent, and null or a map without the key keeps the request. Changing the
  * request, forging one, or retyping a request (which would publish its open
- * question, or lose it for its asker) throws a {@link TypeSchemaError}. A
- * field of that name anywhere else is the vault's own and passes through.
+ * question, or lose it for its asker) throws a {@link TypeSchemaError}, and so
+ * does the marker on any other concept. A field of that name without the marker
+ * is the vault's own and passes through.
  */
 export function guardRequestFields(input: unknown, stored: unknown, from: string | undefined, to: string): unknown {
   const path = `fields.${DECISION_REQUEST_FIELD}`;
   const forged = () => reserved(path, "is written by ask_decision and answer_decision only");
   const held = decisionRequestOf(from, stored);
   if (!held) {
-    const next = input === undefined ? stored : input;
-    // A decision's own stored field that reads as a request would be `held`.
-    if (decisionRequestOf(to, next)) throw forged();
+    if (isMarked(input === undefined ? stored : input)) throw forged();
     return input;
   }
   if (to !== "decision") throw reserved("type", "a decision request stays a decision");
@@ -337,10 +351,10 @@ export function isSameAsk(stored: DecisionRequest, planned: DecisionRequest): bo
   return stored.askedBy === planned.askedBy && questionKey(stored) === questionKey(planned);
 }
 
-/** Everything ask_decision writes, before the store picks a free id. */
+/** Everything ask_decision writes. */
 export interface DecisionAskPlan {
-  /** The id when free, else the store suffixes it. */
-  baseId: string;
+  /** Ends in the ask's nonce, so no id is ever used for two requests. */
+  id: string;
   title: string;
   body: string;
   request: DecisionRequest;
@@ -370,8 +384,13 @@ function askBody(request: DecisionRequest, details: string | undefined): string 
   return `${parts.join("\n\n")}\n`;
 }
 
-/** Check an ask and lay out the concept it makes. Throws {@link DecisionRequestError} `invalid`. */
-export function planDecisionAsk(input: AskDecisionInput, askedBy: string, now: string): DecisionAskPlan {
+/**
+ * Check an ask and lay out the concept it makes. Throws {@link DecisionRequestError} `invalid`.
+ * `nonce` (lowercase alphanumerics) must be fresh and random for every ask: it
+ * ends the id, and an answer names its request by id alone, so an answer to a
+ * deleted request can never reach a later one.
+ */
+export function planDecisionAsk(input: AskDecisionInput, askedBy: string, now: string, nonce: string): DecisionAskPlan {
   const invalid = (message: string): never => {
     throw new DecisionRequestError("invalid", message);
   };
@@ -417,7 +436,7 @@ export function planDecisionAsk(input: AskDecisionInput, askedBy: string, now: s
   const title = oneLine(trimmed(input.title) ?? question, 120);
   const slug = slugify(title).slice(0, 80).replace(/-+$/, "");
   return {
-    baseId: slug.startsWith("decision-") ? slug : `decision-${slug || "request"}`,
+    id: `${slug.startsWith("decision-") ? slug : `decision-${slug || "request"}`}-${nonce}`,
     title,
     body: askBody(request, trimmed(input.details)),
     request,
@@ -438,16 +457,6 @@ export function checkAskTargets(plan: DecisionAskPlan, typeOf: (id: string) => s
 }
 
 // ---------------------------------------------------------------- answering
-
-/**
- * For an answer that is retried because its note changed: throws `conflict`
- * unless `now` is still the request the caller `first` answered. Its id can
- * have been deleted and taken by another question, which this answer isn't for.
- */
-export function assertSameRequest(id: string, first: DecisionRequest, now: DecisionRequest): void {
-  if (isSameAsk(first, now) && first.askedAt === now.askedAt && first.question === now.question) return;
-  throw new DecisionRequestError("conflict", `"${id}" became another request while answering it; read it again before answering`);
-}
 
 /** What an answer changes on the stored concept. */
 export interface DecisionAnswerPlan {

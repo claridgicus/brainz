@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DECISION_REQUEST_FIELD,
+  requestFields,
   DecisionGraph,
   DecisionRequestError,
   PENDING_DECISION_TYPE,
@@ -40,6 +41,7 @@ const ask = (over: Partial<AskDecisionInput> = {}) =>
     },
     "lane-a",
     NOW,
+    "n0nce",
   );
 const answer = (plan = ask(), input: { option?: string; text?: string; note?: string } = { option: "yes" }) =>
   planDecisionAnswer({ id: "d", title: plan.title, body: plan.body, request: plan.request }, { id: "d", ...input }, "Jo", LATER);
@@ -55,22 +57,23 @@ const codeOf = (fn: () => unknown): string | undefined => {
 describe("planDecisionAsk", () => {
   it("lays out a readable note linked to what it blocks and governs", () => {
     const plan = ask({ context: [{ label: "The [report]", url: "https://x.test/r" }], details: "See [[ledger]]." });
-    expect(plan.baseId).toBe("decision-split-the-bill");
+    expect(plan.id).toBe("decision-split-the-bill-n0nce");
     expect(plan.relations).toEqual({ governs: ["t1", "feat"] });
     expect(plan.request).toMatchObject({ askedBy: "lane-a", askedAt: NOW, blocks: ["t1"], urgency: "normal", allowFreeText: true });
     expect(plan.body).toContain("See [[ledger]].");
     expect(plan.body).toContain("- **Split it** (`yes`, recommended): One each.");
     expect(plan.body).toContain("- [The report](<https://x.test/r>)");
     expect(plan.body.endsWith("## Answer\n\n_Pending._\n")).toBe(true);
-    expect(parseDecisionRequest({ [DECISION_REQUEST_FIELD]: JSON.parse(JSON.stringify(plan.request)) })).toEqual(plan.request);
+    expect(parseDecisionRequest(JSON.parse(JSON.stringify(requestFields(plan.request))))).toEqual(plan.request);
   });
 
   it("bounds a long title and id, and handles a question with no latin letters", () => {
     const long = ask({ question: "word ".repeat(200) });
     expect(long.title.length).toBeLessThanOrEqual(120);
-    expect(long.baseId.length).toBeLessThanOrEqual(90);
-    expect(ask({ question: "どうする？" }).baseId).toBe("decision-request");
-    expect(ask({ title: "Decision: x" }).baseId).toBe("decision-x");
+    expect(long.id.length).toBeLessThanOrEqual(100);
+    expect(long.id.endsWith("-n0nce")).toBe(true);
+    expect(ask({ question: "どうする？" }).id).toBe("decision-request-n0nce");
+    expect(ask({ title: "Decision: x" }).id).toBe("decision-x-n0nce");
   });
 
   it("refuses what can't be answered", () => {
@@ -161,20 +164,20 @@ it("takes ISO times only in `since`", () => {
 });
 
 describe("the reserved field", () => {
-  const stored = { [DECISION_REQUEST_FIELD]: ask().request, owner: "x" };
+  const stored = { ...requestFields(ask().request), owner: "x" };
 
   const edit = (input: unknown, held: unknown = stored) => guardRequestFields(input, held, "decision", "decision");
 
   it("survives edits that omit, clear or echo it", () => {
     expect(edit(undefined)).toBeUndefined();
-    expect(edit(null)).toEqual({ [DECISION_REQUEST_FIELD]: ask().request });
+    expect(edit(null)).toEqual(requestFields(ask().request));
     expect(edit({ owner: "y" })).toEqual({ ...stored, owner: "y" });
     expect(edit(JSON.parse(JSON.stringify(stored)))).toEqual(stored);
     expect(edit({ owner: "y" }, {})).toEqual({ owner: "y" });
   });
 
   it("can't be forged, overwritten or retyped away", () => {
-    const forged = { [DECISION_REQUEST_FIELD]: answer()!.request };
+    const forged = requestFields(answer()!.request);
     expect(() => edit(forged)).toThrow(TypeSchemaError);
     expect(() => edit(forged, {})).toThrow(TypeSchemaError);
     expect(() => edit({ [DECISION_REQUEST_FIELD]: "junk" })).toThrow(TypeSchemaError);
@@ -195,6 +198,20 @@ describe("the reserved field", () => {
     expect(conceptWriteRefusal("decision", schema, withoutRequest("decision", own), "")).toBeNull();
   });
 
+  it("is told by its marker, never by its shape", () => {
+    const alike = { [DECISION_REQUEST_FIELD]: { ...ask().request, ticket: "R-17" } };
+    expect(parseDecisionRequest(alike)).toBeNull();
+    expect(guardRequestFields(alike, {}, undefined, "decision")).toBe(alike);
+    expect(guardRequestFields(undefined, alike, "decision", "decision")).toBeUndefined();
+    expect(withoutRequest("decision", alike)).toBe(alike);
+    // The marker is refused on any type, even on a value that isn't a whole request.
+    const { question: _question, ...partial } = requestFields(ask().request)[DECISION_REQUEST_FIELD];
+    for (const type of ["decision", "feature"]) {
+      expect(() => guardRequestFields({ [DECISION_REQUEST_FIELD]: partial }, {}, undefined, type)).toThrow(TypeSchemaError);
+      expect(() => guardRequestFields({ [DECISION_REQUEST_FIELD]: partial }, alike, type, type)).toThrow(TypeSchemaError);
+    }
+  });
+
   it("is not checked against the decision type's schema", () => {
     const schema = { version: 1, fields: { type: "object" as const, properties: { owner: { type: "string" as const } }, additionalProperties: false } };
     expect(conceptWriteRefusal("decision", schema, withoutRequest("decision", stored), "")).toBeNull();
@@ -205,8 +222,8 @@ describe("the reserved field", () => {
 });
 
 describe("decision flow", () => {
-  const pending = { [DECISION_REQUEST_FIELD]: ask().request };
-  const answered = { [DECISION_REQUEST_FIELD]: answer()!.request };
+  const pending = requestFields(ask().request);
+  const answered = requestFields(answer()!.request);
 
   it("sees a pending request as neither a decision nor a scope", () => {
     expect(decisionFlowType("decision", JSON.stringify(pending))).toBe(PENDING_DECISION_TYPE);

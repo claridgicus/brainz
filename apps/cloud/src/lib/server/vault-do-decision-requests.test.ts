@@ -177,19 +177,91 @@ describe("VaultDO decision requests", () => {
     expect(again.body).toMatchObject({ code: "already_answered", decision: { answer: { option: "yes" } } });
   });
 
-  it("keeps the request through ordinary edits and refuses a forged one", async () => {
+  it("keeps the request through ordinary edits", async () => {
     const { vault } = await seeded();
     const { decision } = await vault.askDecision(ASK);
     await vault.upsertConcept({ id: decision.id, title: "Renamed", body: "Edited.", fields: { owner: "x" } });
     expect(vault.getDecision({ id: decision.id }).decision).toMatchObject({ title: "Renamed", state: "pending" });
-    const { id: _id, title: _title, state: _state, ...request } = decision;
-    const fields = { decisionRequest: { ...request, question: "q" } };
-    const forged = await rpc(vault, "upsertConcept", { id: "d2", title: "D2", body: "[[feat]]", type: "decision", fields });
-    expect(forged.status).toBe(422);
-    expect(vault.getConcept("d2").concept).toBeNull();
   });
 
-  it("returns the request it answered even when the id is someone else's by the time it is embedded", async () => {
+  it("treats a vault's own look-alike field as an ordinary decision's, and refuses the reserved marker", async () => {
+    const { vault } = await seeded();
+    const own = {
+      decisionRequest: { question: "q", options: [], blocks: ["t1"], allowFreeText: true, askedBy: "x", askedAt: "2026-12-01T00:00:00.000Z", ticket: "R-17" },
+    };
+    const write = { id: "d1", title: "D1", body: "[[feat]]", type: "decision", relations: { governs: ["feat"] } };
+    expect((await rpc(vault, "upsertConcept", { ...write, fields: own })).status).toBe(200);
+    await vault.upsertConcept({ id: "d1", title: "D1", body: "Edited [[feat]]" });
+    expect(vault.getConcept("d1").concept).toMatchObject({ status: "active", fields: own });
+    expect(vault.taskDecisions({ id: "t1" }).decisionsTotal).toBe(1);
+    expect(vault.listDecisions().total).toBe(0);
+    expect((await rpc(vault, "answerDecision", { id: "d1", text: "Yes" })).status).toBe(404);
+    expect(vault.getConcept("d1").concept).toMatchObject({ title: "D1", fields: own });
+
+    // What a real request stores can't be copied, whole or in part, onto any type.
+    const { decision } = await vault.askDecision(ASK);
+    const stored = (vault.getConcept(decision.id).concept as unknown as { fields: { decisionRequest: Record<string, unknown> } }).fields;
+    const { question: _question, ...partial } = stored.decisionRequest;
+    for (const type of ["decision", "feature"]) {
+      for (const decisionRequest of [stored.decisionRequest, partial]) {
+        const forged = await rpc(vault, "upsertConcept", { ...write, id: "d2", type, fields: { decisionRequest } });
+        expect(forged.status).toBe(422);
+      }
+    }
+    expect((await rpc(vault, "upsertConcept", { ...write, fields: stored })).status).toBe(422);
+    // Echoing the request's own fields back changes nothing.
+    await vault.upsertConcept({ id: decision.id, title: decision.title, body: "Edited.", fields: stored });
+    expect(vault.getDecision({ id: decision.id }).decision).toEqual(decision);
+  });
+
+  it("never applies an old answer to a later request, though the title is the same", async () => {
+    const { vault } = await seeded();
+    // The same question asked again, and another one under the same title.
+    for (const [i, question] of ["Run a dry run?", "Release to production?"].entries()) {
+      const ask = { ...ASK, title: `Rollout ${i}`, question: "Run a dry run?" };
+      const { decision } = await vault.askDecision(ask);
+      const old = { id: decision.id, option: "yes" };
+      await vault.answerDecision(old);
+      const answered = vault.getDecision({ id: decision.id });
+      const { cursor } = vault.taskFeed({ since: "now" });
+      expect((await vault.answerDecision(old)).decision).toEqual(answered.decision); // an honest retry
+      expect(vault.taskFeed({ since: cursor }).events).toEqual([]);
+
+      vault.deleteConcept(decision.id);
+      const { decision: later, existing } = await vault.askDecision({ ...ask, question });
+      expect(existing).toBe(false);
+      const { cursor: after } = vault.taskFeed({ since: "now" });
+      expect((await rpc(vault, "answerDecision", old)).status).toBe(404);
+      expect(vault.getDecision({ id: later.id }).decision.state).toBe("pending");
+      expect(vault.taskFeed({ since: after }).events).toEqual([]);
+      expect(await vault.askDecision({ ...ask, question })).toMatchObject({ existing: true, decision: { id: later.id } });
+      vault.deleteConcept(later.id);
+    }
+  });
+
+  it("refuses an answer whose request is deleted and asked again while it is hashed", async () => {
+    const { vault } = await seeded();
+    const { decision } = await vault.askDecision(ASK);
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    const spy = vi.spyOn(crypto.subtle, "digest").mockImplementationOnce(async (alg, data) => {
+      await held;
+      return digest(alg, data);
+    });
+    try {
+      const answering = vault.answerDecision({ id: decision.id, option: "yes" });
+      vault.deleteConcept(decision.id);
+      const { decision: later } = await vault.askDecision(ASK);
+      release();
+      await expect(answering).rejects.toMatchObject({ code: "not_found" });
+      expect(vault.getDecision({ id: later.id }).decision.state).toBe("pending");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("returns the request it answered even when that is deleted before it is embedded", async () => {
     let release!: () => void;
     const held = new Promise<void>((r) => (release = r));
     const run = async (_model: string, input: { text: string[] }) => {
@@ -202,33 +274,8 @@ describe("VaultDO decision requests", () => {
     await new Promise((r) => setTimeout(r, 20)); // the answer lands; its embed is held
     expect(vault.listDecisions({ state: "answered" }).total).toBe(1);
     vault.deleteConcept(decision.id);
-    const { decision: other } = await vault.askDecision({ ...ASK, askedBy: "lane-b" });
-    expect(other.id).toBe(decision.id);
     release();
     expect((await answering).decision).toMatchObject({ state: "answered", askedBy: "lane-a" });
-  });
-
-  it("never applies an answer to another question that took the id meanwhile", async () => {
-    const { vault } = await seeded();
-    const { decision } = await vault.askDecision({ ...ASK, title: "Rollout", question: "Run a dry run?" });
-    let release!: () => void;
-    const held = new Promise<void>((r) => (release = r));
-    const digest = crypto.subtle.digest.bind(crypto.subtle);
-    const spy = vi.spyOn(crypto.subtle, "digest").mockImplementationOnce(async (alg, data) => {
-      await held;
-      return digest(alg, data);
-    });
-    try {
-      const answering = vault.answerDecision({ id: decision.id, option: "yes" });
-      vault.deleteConcept(decision.id);
-      const { decision: other } = await vault.askDecision({ ...ASK, title: "Rollout", question: "Release to production?" });
-      expect(other.id).toBe(decision.id);
-      release();
-      await expect(answering).rejects.toMatchObject({ code: "conflict" });
-      expect(vault.getDecision({ id: other.id }).decision.state).toBe("pending");
-    } finally {
-      spy.mockRestore();
-    }
   });
 
   it("refuses to retype a request", async () => {
@@ -240,7 +287,7 @@ describe("VaultDO decision requests", () => {
     expect(vault.listDecisions({ state: "pending" }).total).toBe(1);
   });
 
-  it("suggests or adds a link for an unlinked ask whose id is taken, as for a free one", async () => {
+  it("suggests or adds a link for an unlinked ask, whatever holds the plain title slug", async () => {
     const { vault } = await seeded();
     await vault.upsertConcept({ id: "billing-rules", title: "Billing rules", body: "[[feat]]", type: "feature" });
     const ask = { question: "Should billing rules change?", title: "Billing rules rollout", askedBy: "x" };

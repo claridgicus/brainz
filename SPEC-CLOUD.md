@@ -314,7 +314,7 @@ SPEC.md "Decision requests" is the contract. No table or migration of its own: a
 
 - **Who.** Owners and editors, and editor keys, may ask and answer. Viewers and viewer keys only read, over REST (session or bearer). None of the four tools is in `PUBLIC_VAULT_READ_TOOL_NAMES`, so read-only MCP connections don't have them, as with `list_tasks`.
 - **Labels.** `askedBy` and `by` default to the caller (the user's or key's name). The `decision_answered` event's `actor` (`user:<id>` / `key:<id>`) always comes from the authentication, never from the request, and is kept in the event log only, not in the note.
-- **Atomicity.** Hashing and link suggestions are awaited first. The repeated-ask lookup, orphan check, free id and insert are then one synchronous section. An answer re-reads the row after hashing and starts over if it changed, so one of two concurrent answers wins and the other gets 409.
+- **Atomicity.** Hashing and link suggestions are awaited first. The repeated-ask lookup, orphan check and insert are then one synchronous section. An answer re-reads the row after hashing and starts over if it changed, so one of two concurrent answers wins and the other gets 409.
 - The inbox UI, push notifications and the live socket are not part of this.
 
 ### Epics (cloud)
