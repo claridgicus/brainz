@@ -95,13 +95,13 @@ function fakeAi(proposals: unknown = PROPOSALS) {
   };
 }
 
-async function seededVault(env: unknown) {
+async function seededVault(env: unknown, vaultId = "v1") {
   const fake = fakeState();
   const vault = new VaultDO(fake.state as never, env);
   await fake.ready();
   // Worker → DO calls carry the vault id; the DO bills dreams to its owner.
   await vault.fetch(
-    new Request("https://vault-do/stats", { method: "POST", headers: { [VAULT_ID_HEADER]: "v1" }, body: "{}" }),
+    new Request("https://vault-do/stats", { method: "POST", headers: { [VAULT_ID_HEADER]: vaultId }, body: "{}" }),
   );
   await vault.upsertConcept({ id: "auth", title: "Auth", type: "domain", body: "Authentication domain." });
   await vault.upsertConcept({
@@ -450,6 +450,218 @@ describe("VaultDO dreaming spend controls", () => {
     expect(run.entry?.rem.reason).toMatch(/^llm-error: /);
     expect(ai.calls.filter((m) => !m.includes("bge"))).toEqual([]);
     expect(d1.db.prepare(`SELECT COUNT(*) AS n FROM dream_spend`).get()).toEqual({ n: 0 });
+  });
+});
+
+describe("VaultDO dreaming: one step at a time", () => {
+  afterEach(() => {
+    planHook.edit = null;
+    vi.useRealTimers();
+  });
+
+  /** Workers AI fake whose chat calls record their prompt and wait until released; `onCall` runs first. */
+  function gatedAi() {
+    const waiting: (() => void)[] = [];
+    const ai = {
+      prompts: [] as string[],
+      held: false,
+      onCall: null as (() => Promise<unknown>) | null,
+      async run(model: string, inputs: Record<string, unknown>) {
+        if (model.includes("bge")) throw new Error("no embeddings in tests");
+        ai.prompts.push((inputs.messages as { content: string }[])[1].content);
+        await ai.onCall?.();
+        if (ai.held) await new Promise<void>((resolve) => waiting.push(resolve));
+        return { response: JSON.stringify(PROPOSALS) };
+      },
+      release() {
+        ai.held = false;
+        for (const resolve of waiting.splice(0)) resolve();
+      },
+    };
+    return ai;
+  }
+
+  const settle = () => new Promise((r) => setTimeout(r, 20));
+  const HOUR = 3_600_000;
+  const dreamRows = (db: Database.Database) =>
+    db.prepare(`SELECT id, status, preimage_json FROM dream`).all() as { id: string; status: string; preimage_json: string }[];
+  const checkpoint = (db: Database.Database) => db.prepare(`SELECT value FROM meta WHERE key = 'dream_checkpoint'`).get();
+
+  /** One changed concept per REM chunk (4 chunks) and one call per step, so a sweep needs several REM steps. */
+  const CHUNKED = { remChangedPerCall: 1, maxLlmCallsPerStep: 1 };
+
+  it("a manual run, a retried run and the alarm overlapping never run a chunk twice, and every write has a preimage", async () => {
+    const ai = gatedAi();
+    const { vault, db, alarm } = await seededVault(billed({ AI: ai }).env);
+    vault.dreamOptions = CHUNKED;
+    await vault.alarm();
+    expect((await vault.dreamStatus()).inFlight?.phase).toBe("rem");
+    const before = dump(db);
+
+    ai.held = true;
+    const run = vault.dreamRun();
+    await settle();
+    const nightly = vault.alarm();
+    const retried = vault.dreamRun();
+    await settle();
+    ai.release();
+    const results = await Promise.all([run, retried, nightly]);
+    for (let i = 0; i < 10 && (await vault.dreamStatus()).inFlight; i++) await vault.alarm();
+
+    expect(ai.prompts).toHaveLength(4);
+    expect(new Set(ai.prompts).size).toBe(4);
+    expect(dreamOutputSchema.safeParse(results[1]).success).toBe(true);
+    expect(results[1]).toMatchObject({ status: "in-progress", id: results[0].id });
+    expect(checkpoint(db)).toBeUndefined();
+    expect(alarm()).not.toBeNull();
+    const rows = dreamRows(db);
+    expect(rows).toHaveLength(1);
+    expect(await vault.dreamRevert(rows[0].id)).toMatchObject({ reverted: true, conflicts: [] });
+    expect(dump(db)).toEqual(before);
+  });
+
+  it("two overlapping first steps start one sweep", async () => {
+    const ai = gatedAi();
+    const { vault, db } = await seededVault(billed({ AI: ai }).env);
+    ai.held = true;
+    const runs = [vault.dreamRun(), vault.dreamRun()];
+    await settle();
+    ai.release();
+    expect((await Promise.all(runs)).map((r) => r.status).sort()).toEqual(["done", "in-progress"]);
+    expect(ai.prompts).toHaveLength(1);
+    expect(dreamRows(db)).toHaveLength(1);
+  });
+
+  it("a step that never returns loses its lease after a while, and writes nothing if it comes back", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-06-15T12:00:00.000Z"));
+    const ai = gatedAi();
+    const { vault, db } = await seededVault(billed({ AI: ai }).env);
+    ai.held = true;
+    const hung = vault.dreamRun();
+    await settle();
+    expect((await vault.dreamRun()).status).toBe("in-progress");
+    vi.setSystemTime(new Date("2026-06-15T12:16:00.000Z"));
+    ai.held = false;
+    expect((await vault.dreamRun()).status).toBe("done");
+    const after = dump(db);
+    ai.release();
+    expect((await hung).status).toBe("idle");
+    expect(dreamRows(db)).toHaveLength(1);
+    expect(checkpoint(db)).toBeUndefined();
+    expect(dump(db)).toEqual(after);
+  });
+
+  it("a step that starts in REM makes at most maxLlmCallsPerStep calls", async () => {
+    const ai = gatedAi();
+    const { vault } = await seededVault(billed({ AI: ai }).env);
+    vault.dreamOptions = CHUNKED;
+    await vault.alarm();
+    expect(ai.prompts).toHaveLength(1);
+    await vault.alarm();
+    expect(ai.prompts).toHaveLength(2);
+  });
+
+  it("an owner's vaults stepping together stay under the daily cap", async () => {
+    const ai = gatedAi();
+    const { d1, env } = billed({ AI: ai });
+    d1.db.prepare(`INSERT INTO vault (id, owner_id, slug, name, created_at) VALUES ('v2', 'u1', 'v2', 'v2', 0)`).run();
+    // Room for one step's worst case, not for two.
+    await recordDreamSpend(d1, "u1", utcDay(new Date()), 0.994, 10);
+    const one = await seededVault(env, "v1");
+    const two = await seededVault(env, "v2");
+    ai.held = true;
+    const runs = [one.vault.dreamRun(), two.vault.dreamRun()];
+    await settle();
+    ai.release();
+    const [a, b] = await Promise.all(runs);
+    expect(ai.prompts).toHaveLength(1);
+    const skipped = [a, b].filter((r) => r.entry?.rem.status === "skipped");
+    expect(skipped).toHaveLength(1);
+    expect(skipped[0].entry?.rem.reason).toMatch(/^budget: /);
+    const row = d1.db.prepare(`SELECT usd_micros, calls FROM dream_spend`).get() as { usd_micros: number; calls: number };
+    expect(row.calls).toBe(11);
+    expect(row.usd_micros).toBeGreaterThan(994_000);
+    expect(row.usd_micros).toBeLessThanOrEqual(1_000_000);
+  });
+
+  it("a sweep that throws waits for the next cadence instead of retrying in a minute", async () => {
+    const ai = gatedAi();
+    const { vault, db, alarm } = await seededVault(billed({ AI: ai }).env);
+    const dayAgo = new Date(Date.now() - 24 * HOUR).toISOString();
+    db.prepare(`INSERT INTO meta (key, value) VALUES ('last_dream_at', ?)`).run(dayAgo);
+    planHook.edit = () => {
+      throw new Error("planner broke");
+    };
+    await vault.alarm();
+    expect(ai.prompts).toHaveLength(1);
+    expect(checkpoint(db)).toBeUndefined();
+    expect(alarm()!).toBeGreaterThan(Date.now() + 23 * HOUR);
+    // A restart or a settings change keeps the wait.
+    await vault.dreamConfigure({ mode: "apply" });
+    expect(alarm()!).toBeGreaterThan(Date.now() + 23 * HOUR);
+
+    // A manual run fails the same way, and tells its caller.
+    await expect(vault.dreamRun()).rejects.toThrow("planner broke");
+    expect(checkpoint(db)).toBeUndefined();
+    expect(alarm()!).toBeGreaterThan(Date.now() + 23 * HOUR);
+
+    // The material is still owed: the next sweep stages it and clears the wait.
+    planHook.edit = null;
+    expect((await vault.dreamRun()).entry?.status).toBe("applied");
+    expect(db.prepare(`SELECT value FROM meta WHERE key = 'dream_failed_at'`).get()).toBeUndefined();
+  });
+
+  it("disabling dreaming during a step's LLM call stops it: no more calls, no writes, nothing left to resume", async () => {
+    const ai = gatedAi();
+    const { vault, db, alarm } = await seededVault(billed({ AI: ai }).env);
+    vault.dreamOptions = { remChangedPerCall: 1 };
+    const before = dump(db);
+    ai.onCall = () => vault.dreamConfigure({ enabled: false });
+    await vault.alarm();
+    expect(ai.prompts).toHaveLength(1);
+    expect((await vault.dreamStatus()).inFlight).toBeNull();
+    expect(checkpoint(db)).toBeUndefined();
+    expect(dreamRows(db)).toEqual([]);
+    expect(dump(db)).toEqual(before);
+    expect(alarm()).toBeNull();
+    // Re-enabling starts afresh; it doesn't resume the abandoned sweep.
+    expect((await vault.dreamConfigure({ enabled: true })).inFlight).toBeNull();
+    expect(alarm()!).toBeGreaterThan(Date.now() + 23 * HOUR);
+  });
+
+  it("disabling and re-enabling during the call still abandons that sweep", async () => {
+    const ai = gatedAi();
+    const { vault, db } = await seededVault(billed({ AI: ai }).env);
+    const before = dump(db);
+    ai.onCall = async () => {
+      await vault.dreamConfigure({ enabled: false });
+      await vault.dreamConfigure({ enabled: true });
+    };
+    expect((await vault.dreamRun()).status).toBe("idle");
+    expect(dreamRows(db)).toEqual([]);
+    expect(dump(db)).toEqual(before);
+  });
+
+  it("switching to propose during a step's LLM call proposes instead of applying", async () => {
+    const ai = gatedAi();
+    const { vault, db } = await seededVault(billed({ AI: ai }).env);
+    const before = dump(db);
+    ai.onCall = () => vault.dreamConfigure({ mode: "propose" });
+    expect((await vault.dreamRun()).entry).toMatchObject({ status: "proposed", mode: "propose" });
+    expect(dump(db)).toEqual(before);
+  });
+
+  it("switching to light-only during a step's LLM call makes no further call and writes nothing", async () => {
+    const ai = gatedAi();
+    const { vault, db } = await seededVault(billed({ AI: ai }).env);
+    vault.dreamOptions = { remChangedPerCall: 1 };
+    const before = dump(db);
+    ai.onCall = () => vault.dreamConfigure({ mode: "light-only" });
+    const run = await vault.dreamRun();
+    expect(ai.prompts).toHaveLength(1);
+    expect(run.entry).toMatchObject({ status: "light-only", rem: { status: "skipped", reason: "light-only mode" } });
+    expect(dump(db)).toEqual(before);
   });
 });
 

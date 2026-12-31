@@ -147,7 +147,7 @@ export interface DreamSnapshot {
 /** The LLM seam: Workers AI in cloud, injectable locally, swappable for Anthropic later. */
 export interface DreamLlm {
   readonly name: string;
-  complete(req: { system: string; user: string; maxTokens: number }): Promise<string>;
+  complete(req: DreamLlmRequest): Promise<string>;
 }
 
 export type DreamTrigger = "alarm" | "manual";
@@ -696,6 +696,37 @@ export function remChunkPrompt(
   );
 }
 
+/** One LLM request, as {@link DreamLlm.complete} takes it. */
+export interface DreamLlmRequest {
+  system: string;
+  user: string;
+  maxTokens: number;
+}
+
+/** Most answer tokens one REM call may produce. */
+const REM_MAX_TOKENS = 1500;
+
+function remRequest(state: DreamSweepState, snapshot: DreamSnapshot, chunk: number, o: DreamOptions): DreamLlmRequest {
+  return { system: DREAM_REM_SYSTEM, user: remChunkPrompt(state, snapshot, chunk, o), maxTokens: REM_MAX_TOKENS };
+}
+
+/**
+ * The LLM requests the next {@link advanceSweep} makes at most (none outside
+ * REM), so a host can reserve their worst-case cost before the first call.
+ */
+export function remStepRequests(
+  state: DreamSweepState,
+  snapshot: DreamSnapshot,
+  options?: Partial<DreamOptions>,
+): DreamLlmRequest[] {
+  if (state.phase !== "rem") return [];
+  const o = opts(options);
+  const end = Math.min(state.rem.chunks, state.rem.cursor + o.maxLlmCallsPerStep);
+  const requests: DreamLlmRequest[] = [];
+  for (let chunk = state.rem.cursor; chunk < end; chunk++) requests.push(remRequest(state, snapshot, chunk, o));
+  return requests;
+}
+
 function num(v: unknown): number {
   const n = typeof v === "number" ? v : typeof v === "string" ? Number(v) : NaN;
   return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0;
@@ -805,12 +836,12 @@ export async function advanceSweep(
     }
     let calls = 0;
     while (state.rem.cursor < state.rem.chunks && calls < o.maxLlmCallsPerStep) {
-      const user = remChunkPrompt(state, snapshot, state.rem.cursor, o);
+      const request = remRequest(state, snapshot, state.rem.cursor, o);
       let text: string;
       try {
         calls++;
         state.rem.calls++;
-        text = await args.llm.complete({ system: DREAM_REM_SYSTEM, user, maxTokens: 1500 });
+        text = await args.llm.complete(request);
       } catch (err) {
         state.rem.status = "skipped";
         state.rem.reason = `llm-error: ${err instanceof Error ? err.message : String(err)}`.slice(0, 200);

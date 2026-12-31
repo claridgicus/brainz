@@ -11,6 +11,7 @@ import {
   normalizeDreamSettings,
   patchDreamSettings,
   remChunkPrompt,
+  remStepRequests,
   selectProposals,
   extractOutcome,
   isEmptySweep,
@@ -19,6 +20,7 @@ import {
   startSweep,
   type DreamConcept,
   type DreamLlm,
+  type DreamLlmRequest,
   type DreamSnapshot,
   type DreamSweepState,
   hasAttachProposals,
@@ -75,6 +77,34 @@ function seeded(): DreamSnapshot {
     ],
   };
 }
+
+describe("remStepRequests", () => {
+  it("lists exactly the requests the next step sends, at most maxLlmCallsPerStep, and none outside REM", async () => {
+    const snap = seeded();
+    const options = { remChangedPerCall: 1, maxLlmCallsPerStep: 3 };
+    const sent: DreamLlmRequest[] = [];
+    const llm: DreamLlm = {
+      name: "recorder",
+      async complete(request) {
+        sent.push(request);
+        return "{}";
+      },
+    };
+    let state = startSweep({ id: "dream-1", trigger: "manual", now: NOW, since: null, snapshot: snap, options });
+    expect(remStepRequests(state, snap, options)).toEqual([]);
+    state = await advanceSweep(state, snap, { llm, options });
+    const sizes: number[] = [];
+    while (state.phase === "rem") {
+      const expected = remStepRequests(state, snap, options);
+      sent.length = 0;
+      state = await advanceSweep(state, snap, { llm, options });
+      expect(sent).toEqual(expected);
+      sizes.push(expected.length);
+    }
+    expect(sizes).toEqual([3, 1]);
+    expect(remStepRequests(state, snap, options)).toEqual([]);
+  });
+});
 
 function fakeLlm(response: unknown): DreamLlm & { calls: number } {
   return {

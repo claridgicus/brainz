@@ -8,7 +8,7 @@
  * binding) and the REST routes share them, and tests can back them with
  * better-sqlite3.
  */
-import type { DreamLlm, DreamLlmProvider } from "@brainz/engine";
+import type { DreamLlm, DreamLlmProvider, DreamLlmRequest } from "@brainz/engine";
 import {
   anthropicDreamLlm,
   DREAM_LLM_PRICE_USD_PER_M,
@@ -106,7 +106,58 @@ export async function spentUsd(db: D1Like, userId: string, day: string): Promise
   return fromMicros(Number(row?.usd_micros ?? 0));
 }
 
-/** Add spend to the (user, day) ledger row. */
+/** Allowance per call for the tokens the chat template wraps around the messages. */
+const CHAT_TEMPLATE_TOKENS = 100;
+
+/**
+ * Most the given Workers AI requests can cost: every prompt byte counted as a
+ * token (a token is at least one byte), the chat template's few tokens, and
+ * every answer at its full length.
+ */
+export function worstCaseCostUsd(requests: readonly DreamLlmRequest[]): number {
+  const bytes = new TextEncoder();
+  return requests.reduce(
+    (usd, r) =>
+      usd +
+      dreamCostUsd({
+        inputTokens: bytes.encode(r.system).length + bytes.encode(r.user).length + CHAT_TEMPLATE_TOKENS,
+        outputTokens: r.maxTokens,
+      }),
+    0,
+  );
+}
+
+/**
+ * Set `usd` aside on the (user, day) ledger row, only if it fits under the
+ * cap. One conditional statement, so vaults of one owner stepping at the same
+ * time can never both take the last of the budget. Returns whether it fitted.
+ */
+export async function reserveDreamSpend(
+  db: D1Like,
+  userId: string,
+  day: string,
+  usd: number,
+  capUsd: number,
+  now = new Date(),
+): Promise<boolean> {
+  const micros = toMicros(usd);
+  const cap = toMicros(capUsd);
+  const row = await db
+    .prepare(
+      `INSERT INTO dream_spend (user_id, day, usd_micros, calls, updated_at)
+       SELECT ?, ?, ?, 0, ? WHERE ? <= ?
+       ON CONFLICT(user_id, day) DO UPDATE SET
+         usd_micros = usd_micros + excluded.usd_micros,
+         updated_at = excluded.updated_at
+       WHERE usd_micros + excluded.usd_micros <= ?
+       RETURNING usd_micros`,
+    )
+    .bind(userId, day, micros, now.getTime(), micros, cap, cap)
+    .first<{ usd_micros: number }>();
+  return row !== null;
+}
+
+/** Add spend to the (user, day) ledger row (negative: give back what a reservation didn't use). */
 export async function recordDreamSpend(
   db: D1Like,
   userId: string,
@@ -296,8 +347,25 @@ export interface DreamProviderChoice {
   killSwitch: KillSwitch;
   /** The owner's operator-paid spend today (absent when the owner is unknown). */
   spend?: DreamSpendSummary;
-  /** Set when the step runs on Workers AI: add usage here, then `flush()` once after the step. */
-  meter?: { usd: number; calls: number; flush(): Promise<void> };
+  /** Set when the step runs on Workers AI: `reserve()` before its calls, `flush()` once after them. */
+  meter?: DreamMeter;
+}
+
+/** Bills one REM step's Workers AI calls to the owner's daily ledger. */
+export interface DreamMeter {
+  /** Usage of the calls made since the last flush. */
+  usd: number;
+  calls: number;
+  /**
+   * Set the requests' worst-case cost aside on the ledger. Resolves to null,
+   * or to the skip reason when it doesn't fit under the cap (don't call then).
+   */
+  reserve(requests: readonly DreamLlmRequest[]): Promise<string | null>;
+  /**
+   * Replace the reservation by what the calls really cost. A step that dies
+   * before this leaves its reservation spent: the ledger only over-counts.
+   */
+  flush(): Promise<void>;
 }
 
 const fmtUsd = (n: number) => `$${n.toFixed(2)}`;
@@ -383,15 +451,26 @@ export async function chooseDreamProvider(args: {
       skipReason: `budget: today's dream budget is spent (${fmtUsd(spent)} of ${fmtUsd(cap)}); REM retries tomorrow`,
     };
   }
-  const meter = {
+  let reserved = 0;
+  const meter: DreamMeter = {
     usd: 0,
     calls: 0,
+    async reserve(requests) {
+      const usd = worstCaseCostUsd(requests);
+      if (await reserveDreamSpend(db, ownerId, day, usd, cap, now)) {
+        reserved += usd;
+        return null;
+      }
+      return `budget: what is left of today's dream budget (${fmtUsd(cap)}) doesn't cover another step; REM retries tomorrow`;
+    },
     async flush() {
-      if (meter.calls === 0) return;
+      if (meter.calls === 0 && reserved === 0) return;
       const { usd, calls } = meter;
+      const unused = reserved;
       meter.usd = 0;
       meter.calls = 0;
-      await recordDreamSpend(db, ownerId, day, usd, calls, now);
+      reserved = 0;
+      await recordDreamSpend(db, ownerId, day, usd - unused, calls, now);
     },
   };
   const llm = workersAiDreamLlm(args.ai, undefined, (usage) => {

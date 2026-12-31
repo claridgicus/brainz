@@ -12,11 +12,13 @@ import {
   parseKillSwitch,
   readKillSwitch,
   recordDreamSpend,
+  reserveDreamSpend,
   saveLlmKey,
   spendSummary,
   spentUsd,
   strongerKillSwitch,
   utcDay,
+  worstCaseCostUsd,
 } from "./dream-budget";
 import { DREAM_LLM_PRICE_USD_PER_M, estimateTokens, workersAiDreamLlm } from "./dream-llm";
 import { fakeD1, seedOwner } from "./fake-d1.testutil";
@@ -168,6 +170,45 @@ describe("chooseDreamProvider", () => {
     await choice.llm!.complete({ system: "s", user: "u", maxTokens: 10 });
     await choice.meter!.flush();
     expect(await spentUsd(d1, "u1", utcDay(NOW))).toBeCloseTo(0.5 + 2 * (1000 * 0.293 + 1000 * 2.253) / 1e6, 6);
+  });
+
+  it("reserves a step's worst case before it runs: a second vault of the owner can't take the same budget", async () => {
+    const step = [{ system: "s", user: "u".repeat(1000), maxTokens: 1500 }];
+    const worst = worstCaseCostUsd(step);
+    // Room for one step, not two.
+    const d1 = await setup({ spent: 1 - 1.5 * worst });
+    const ai = chatAi({ prompt_tokens: 100, completion_tokens: 50 });
+    const args = { db: d1, env, ai, ownerId: "u1", now: NOW };
+    const [a, b] = [await chooseDreamProvider(args), await chooseDreamProvider(args)];
+    expect(await a.meter!.reserve(step)).toBeNull();
+    const refused = await b.meter!.reserve(step);
+    expect(refused).toMatch(/^budget: /);
+    expect(refused).not.toMatch(/add your own|upgrade|subscri|plan\b/i);
+    await b.meter!.flush();
+    expect(await spentUsd(d1, "u1", utcDay(NOW))).toBeCloseTo(1 - 0.5 * worst, 5);
+
+    // Settling replaces the reservation by the real cost, once.
+    await a.llm!.complete(step[0]);
+    await a.meter!.flush();
+    await a.meter!.flush();
+    const actual = dreamCostUsd({ inputTokens: 100, outputTokens: 50 });
+    expect(await spentUsd(d1, "u1", utcDay(NOW))).toBeCloseTo(1 - 1.5 * worst + actual, 5);
+  });
+
+  it("a reservation fits exactly up to the cap, never over it, on a new or existing ledger row", async () => {
+    const d1 = await setup();
+    const day = utcDay(NOW);
+    expect(await reserveDreamSpend(d1, "u1", day, 1.01, 1, NOW)).toBe(false);
+    expect(await spentUsd(d1, "u1", day)).toBe(0);
+    expect(await reserveDreamSpend(d1, "u1", day, 0.6, 1, NOW)).toBe(true);
+    expect(await reserveDreamSpend(d1, "u1", day, 0.41, 1, NOW)).toBe(false);
+    expect(await reserveDreamSpend(d1, "u1", day, 0.4, 1, NOW)).toBe(true);
+    expect(await spentUsd(d1, "u1", day)).toBe(1);
+  });
+
+  it("the worst case counts every prompt byte, so text in any script is covered", () => {
+    const cost = (user: string) => worstCaseCostUsd([{ system: "", user, maxTokens: 0 }]);
+    expect(cost("語".repeat(100))).toBeCloseTo(cost("a".repeat(300)), 12);
   });
 
   it("skips REM with reason budget once today's cap is spent", async () => {
