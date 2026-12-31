@@ -4,8 +4,12 @@
  * fake GuardDeps so the boundary, atomicity, and record behaviour are verified
  * without a Workers runtime.
  */
+import type { D1Database } from "@cloudflare/workers-types";
 import { describe, expect, it } from "vitest";
+import { createDb } from "./db.js";
+import { fakeD1 } from "./fake-d1.testutil.js";
 import {
+  guardDepsFromDb,
   guardMagicLinkRequest,
   MAGIC_LINK_REQUEST_PATH,
   throttleResponse,
@@ -56,7 +60,10 @@ describe("guardMagicLinkRequest", () => {
     // normalized (lowercased + trimmed).
     const res = await guardMagicLinkRequest(deps, { email: "U@Example.com", ip: "1.2.3.4" });
     expect(res.throttled).toBe(false);
-    expect(rows).toEqual([{ email: "u@example.com", ip: "1.2.3.4", at: NOW }]);
+    expect(rows).toEqual([
+      { email: "", ip: "1.2.3.4", at: NOW },
+      { email: "u@example.com", ip: "", at: NOW },
+    ]);
   });
 
   it("allows exactly MAGIC_LINK_EMAIL_LIMIT requests to one email, throttles the next", async () => {
@@ -113,7 +120,7 @@ describe("guardMagicLinkRequest", () => {
     // Exactly the cap pass — never more (the TOCTOU acceptance), never fewer.
     expect(accepted).toBe(MAGIC_LINK_EMAIL_LIMIT);
     // Every attempt is recorded (rate limiting counts attempts, even throttled).
-    expect(rows).toHaveLength(N);
+    expect(rows.filter((r) => r.ip === "1.2.3.4")).toHaveLength(N);
   });
 
   it("treats case-variants of one email as the SAME rate-limit bucket", async () => {
@@ -145,7 +152,7 @@ describe("guardMagicLinkRequest", () => {
     const extra = await guardMagicLinkRequest(deps, { email: "James@X.COM", ip: "ip-x" });
     expect(extra.throttled).toBe(true);
     // Every recorded row landed under the ONE canonical key.
-    expect(rows.every((r) => r.email === "james@x.com")).toBe(true);
+    expect(new Set(rows.filter((r) => r.ip === "").map((r) => r.email))).toEqual(new Set(["james@x.com"]));
   });
 
   it("normalizes the email before counting", async () => {
@@ -161,6 +168,37 @@ describe("guardMagicLinkRequest", () => {
     };
     await guardMagicLinkRequest(deps, { email: "  MixedCase@Example.COM ", ip: "1.2.3.4" });
     expect(seen).toBe("mixedcase@example.com");
+  });
+});
+
+describe("a request refused by the per-IP cap", () => {
+  it("never spends the target address's email quota", async () => {
+    const { deps } = fakeStore();
+    for (let i = 0; i < MAGIC_LINK_IP_LIMIT; i++) {
+      const allowed = await guardMagicLinkRequest(deps, { email: `u${i}@example.com`, ip: "203.0.113.9" });
+      expect(allowed.throttled).toBe(false);
+    }
+    for (let i = 0; i < MAGIC_LINK_EMAIL_LIMIT + 1; i++) {
+      const refused = await guardMagicLinkRequest(deps, { email: "victim@example.com", ip: "203.0.113.9" });
+      expect(refused.throttled).toBe(true);
+    }
+    const own = await guardMagicLinkRequest(deps, { email: "victim@example.com", ip: "198.51.100.7" });
+    expect(own.throttled).toBe(false);
+  });
+
+  it("spends none of it in a concurrent burst either, and still counts against the IP (real SQL)", async () => {
+    const d1 = fakeD1();
+    const deps = guardDepsFromDb(createDb(d1 as unknown as D1Database));
+    const burst = await Promise.all(
+      Array.from({ length: 60 }, (_, i) =>
+        guardMagicLinkRequest(deps, { email: `v${i}@example.com`, ip: "203.0.113.9" }),
+      ),
+    );
+    const since = rateWindowStart(new Date());
+    const spent = await Promise.all(burst.map((_, i) => deps.countRecentByEmail(`v${i}@example.com`, since)));
+    expect(burst.filter((r) => !r.throttled).length).toBeLessThanOrEqual(MAGIC_LINK_IP_LIMIT);
+    expect(spent.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(MAGIC_LINK_IP_LIMIT);
+    expect(await deps.countRecentByIp("203.0.113.9", since)).toBe(60);
   });
 });
 

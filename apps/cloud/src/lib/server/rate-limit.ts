@@ -162,20 +162,3 @@ export function dedupeSlug(base: string, taken: ReadonlySet<string>): string {
     if (!taken.has(candidate)) return candidate;
   }
 }
-
-/**
- * Whether a magic-link REQUEST should be throttled, given the INCLUSIVE window
- * counts (i.e. counted AFTER recording this attempt — see the TOCTOU-safe
- * insert-then-count order in guardMagicLinkRequest). Either dimension trips it.
- * Uses the inclusive (count > limit) test so a cap of 5 still admits exactly 5
- * attempts per window.
- */
-export function magicLinkThrottled(counts: {
-  emailInWindow: number;
-  ipInWindow: number;
-}): boolean {
-  return (
-    exceedsRateLimitInclusive(counts.emailInWindow, MAGIC_LINK_EMAIL_LIMIT) ||
-    exceedsRateLimitInclusive(counts.ipInWindow, MAGIC_LINK_IP_LIMIT)
-  );
-}

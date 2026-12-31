@@ -215,11 +215,13 @@ export const vaultInvite = sqliteTable(
 // -------------------------------------------------------- magic-link events
 
 /**
- * One row per magic-link REQUEST, keyed by email and client IP — the basis of
+ * Magic-link REQUESTS, counted by client IP and by email — the basis of
  * the durable, D1-backed magic-link rate limit (5/hour/email, 20/hour/IP).
  * Better Auth's own limiter is in-memory and resets per Worker instance, so it
  * can't stop mail-bombing across the fleet; this table can. Indexes on
  * (email, created_at) and (ip, created_at) keep the window counts fast.
+ * A request writes one row per bucket it counts against, with the other key
+ * empty: the IP first, then the email if the IP is within its limit.
  */
 export const magicLinkEvent = sqliteTable(
   "magic_link_events",

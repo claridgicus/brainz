@@ -14,8 +14,11 @@ import { generateApiKey, hashApiKey } from "./api-keys";
 // auth.ts (pulled in via the magic-link path) imports $app/server at load.
 vi.mock("$app/server", () => ({ getRequestEvent: () => ({}) }));
 
+import { PRODUCTION_ORIGIN } from "./auth.js";
+import { placeholderEmail } from "./claim.js";
 import { fakeD1, seedOwner } from "./fake-d1.testutil";
 import { handleMcpRequest, type McpSurface } from "./mcp-endpoint";
+import { MAGIC_LINK_IP_LIMIT } from "./rate-limit.js";
 import { generateServiceKey, serviceKeyPrefixOf } from "./service-keys";
 
 let d1: ReturnType<typeof fakeD1>;
@@ -44,6 +47,8 @@ async function rpc(
   bearer: string,
   surface: McpSurface,
   body: Record<string, unknown>,
+  /** The client IP Cloudflare reports (null: no header), and extra env. */
+  { ip = "203.0.113.9", env = {} }: { ip?: string | null; env?: Record<string, string> } = {},
 ): Promise<{ status: number; text: string }> {
   const url = new URL(`http://localhost${surface === "agent" ? "/mcp/agent" : "/mcp"}`);
   const request = new Request(url, {
@@ -52,13 +57,13 @@ async function rpc(
       authorization: `Bearer ${bearer}`,
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
-      "cf-connecting-ip": "203.0.113.9",
+      ...(ip === null ? {} : { "cf-connecting-ip": ip }),
     },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, ...body }),
   });
   const event = {
     locals: { user: null },
-    platform: { env: { DB: d1, VAULT_DO }, context: { waitUntil: () => {} } },
+    platform: { env: { DB: d1, VAULT_DO, ...env }, context: { waitUntil: () => {} } },
     params: {},
     request,
     url,
@@ -147,5 +152,36 @@ describe("service keys and viewer keys over MCP", () => {
       expect(res.text).toContain("Tool upsert_concept not found");
     }
     expect(doCalls).toEqual([]);
+  });
+});
+
+describe("the claim tool's per-IP email limit", () => {
+  const claim = (email: string) => ({ method: "tools/call", params: { name: "claim", arguments: { email } } });
+  const claimIps = () =>
+    d1.db.prepare(`SELECT DISTINCT ip FROM magic_link_events WHERE ip <> ''`).all().map((r) => (r as { ip: string }).ip);
+
+  beforeEach(() => {
+    d1.db.prepare(`UPDATE user SET email = ?, expires_at = ? WHERE id = 'u1'`).run(placeholderEmail("u1"), Date.now() + 86_400_000);
+  });
+
+  it("covers a whole IPv6 /64, so rotating addresses in it doesn't help", async () => {
+    const key = await addKey("personal", "editor");
+    const refused: boolean[] = [];
+    for (let i = 1; i <= MAGIC_LINK_IP_LIMIT + 1; i++) {
+      const res = await rpc(key, "agent", claim(`v${i}@example.com`), { ip: `2001:db8:1:2::${i}` });
+      refused.push(res.text.includes("rate limit exceeded"));
+    }
+    expect(refused).toEqual([...Array<boolean>(MAGIC_LINK_IP_LIMIT).fill(false), true]);
+    expect(claimIps()).toEqual(["2001:db8:1:2::/64"]);
+  });
+
+  it("refuses a claim with no client IP in production, and keeps the other tools", async () => {
+    const key = await addKey("personal", "editor");
+    const headerless = { ip: null, env: { BETTER_AUTH_URL: PRODUCTION_ORIGIN } };
+    const res = await rpc(key, "agent", claim("v@example.com"), headerless);
+    expect(res.text).toContain('"isError":true');
+    expect(res.text).toContain("missing client IP");
+    expect(claimIps()).toEqual([]);
+    expect((await rpc(key, "agent", { method: "tools/list", params: {} }, headerless)).status).toBe(200);
   });
 });

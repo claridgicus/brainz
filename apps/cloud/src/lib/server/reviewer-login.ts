@@ -16,14 +16,11 @@
  *    Auth's own generic 401 without Better Auth (and scrypt) ever running.
  */
 import { normalizeEmail } from "./email";
-import { throttleResponse, type GuardDeps } from "./magic-link-guard";
+import { PASSWORD_BUCKET_PREFIX, throttleResponse, type GuardDeps } from "./magic-link-guard";
 import type { OAuthDb } from "./oauth";
 import { MAGIC_LINK_EMAIL_LIMIT, MAGIC_LINK_IP_LIMIT, rateWindowStart } from "./rate-limit";
 
 export const PASSWORD_SIGN_IN_PATH = "/api/auth/sign-in/email";
-
-/** Namespaces password-failure rows in magic_link_events (separate buckets). */
-export const PASSWORD_BUCKET_PREFIX = "password:";
 
 const bucket = (args: { email: string; ip: string }) => ({
   email: `${PASSWORD_BUCKET_PREFIX}${normalizeEmail(args.email)}`,

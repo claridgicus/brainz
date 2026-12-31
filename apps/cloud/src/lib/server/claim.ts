@@ -432,8 +432,11 @@ export interface ClaimRequestDeps {
   mailer: Mailer;
   /** Request origin the approval URL is built on, e.g. https://brainz.brownmatter.ai */
   origin: string;
-  /** Client IP (CF-Connecting-IP) — one of the two rate-limit keys. */
-  ip: string;
+  /**
+   * Rate-limit bucket of the client IP (resolveRateLimitIp): IPv4, or an IPv6
+   * /64. Null when production saw no client IP: the claim is refused.
+   */
+  ip: string | null;
   now(): Date;
 }
 
@@ -469,6 +472,9 @@ export async function requestClaim(
 
   // Same abuse surface as the magic-link request path (unsolicited email to
   // arbitrary addresses), so the same durable guard + event table apply.
+  if (deps.ip === null) {
+    return { ok: false, reason: "throttled", message: "rate limited: missing client IP; retry through the edge" };
+  }
   const { throttled } = await guardMagicLinkRequest(
     {
       now: deps.now,

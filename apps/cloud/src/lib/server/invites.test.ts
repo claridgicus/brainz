@@ -123,8 +123,8 @@ function fakeDb(overrides: Partial<FakeState> = {}) {
       now: () => NOW,
       record: async (e) => {
         state.magicLinkEvents.push({ email: e.email, ip: e.ip });
-        state.emailCount++;
-        state.ipCount++;
+        if (e.email) state.emailCount++;
+        if (e.ip) state.ipCount++;
       },
       countRecentByEmail: async () => state.emailCount,
       countRecentByIp: async () => state.ipCount,
@@ -177,7 +177,7 @@ describe("createInvite", () => {
     expect(state.invites[0].email).toBe("colleague@example.com");
     expect(sent[0].to).toBe("colleague@example.com");
     // The rate-limit bucket is keyed on the normalized email too.
-    expect(state.magicLinkEvents[0].email).toBe("colleague@example.com");
+    expect(state.magicLinkEvents.map((e) => e.email)).toContain("colleague@example.com");
   });
 
   it("a new invite for the same (vault, email) SUPERSEDES the pending one — the old link dies", async () => {
