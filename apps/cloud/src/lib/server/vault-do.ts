@@ -130,6 +130,7 @@ import {
   runCreateTask,
   createSerialQueue,
   patchDreamSettings,
+  remStepIds,
   remStepRequests,
   packVector,
   planDeep,
@@ -3328,13 +3329,20 @@ export class VaultDO {
     };
   }
 
-  /** The vault as it is now. `texts`: without embedding vectors, which only light and orphan links need. */
-  #dreamSnapshot(texts?: "texts"): DreamSnapshot {
+  /** Just these concepts as they are now, without vectors: what a REM call's prompt quotes. */
+  #dreamTexts(ids: string[]): DreamSnapshot {
+    const concepts = this.#sql
+      .exec<ConceptRow>(`SELECT * FROM concept WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id`, JSON.stringify(ids))
+      .toArray()
+      .map((row) => this.#rowToDreamConcept(row));
+    return { concepts };
+  }
+
+  #dreamSnapshot(): DreamSnapshot {
     const concepts: DreamConcept[] = this.#sql
       .exec<ConceptRow>(`SELECT * FROM concept ORDER BY id`)
       .toArray()
       .map((row) => this.#rowToDreamConcept(row));
-    if (texts) return { concepts };
     const vectors = new Map<string, Float32Array>();
     for (const row of this.#sql
       .exec<{ concept_id: string; vector: ArrayBuffer }>(`SELECT concept_id, vector FROM embedding`)
@@ -3412,9 +3420,10 @@ export class VaultDO {
       if (call > 0 && settings.mode !== "light-only") choice = await this.#dreamChoice(settings);
       const { llm, meter } = choice;
       // Prompts hold the vault's text as it is now, not as the step found it.
-      const requests = remStepRequests(state, this.#dreamSnapshot("texts"), options);
-      const refused = llm ? await this.#reserveDreamCall(meter, requests) : null;
-      const live = this.#dreamSnapshot("texts");
+      const ids = remStepIds(state, options);
+      const requests = remStepRequests(state, this.#dreamTexts(ids), options);
+      const refused = llm && requests.length > 0 ? await this.#reserveDreamCall(meter, requests) : null;
+      const live = this.#dreamTexts(ids);
       const skipReason = refused ?? choice.skipReason;
       try {
         if (stopped()) break;

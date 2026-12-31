@@ -80,7 +80,10 @@ export function workersAiDreamLlm(
             ? usage.prompt_tokens
             : tokenBound(system) + tokenBound(user) + CHAT_TEMPLATE_TOKENS,
         outputTokens:
-          typeof usage?.completion_tokens === "number" ? usage.completion_tokens : Math.min(maxTokens, tokenBound(text ?? "")),
+          typeof usage?.completion_tokens === "number"
+            ? usage.completion_tokens
+            : // A parsed answer no longer shows how long it was.
+              typeof response === "string" ? Math.min(maxTokens, tokenBound(response)) : maxTokens,
       });
       if (text === null) throw new Error("Workers AI returned no completion");
       return text;

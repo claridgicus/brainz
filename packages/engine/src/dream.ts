@@ -163,6 +163,8 @@ export interface OutcomeCandidate {
   task: string;
   title: string;
   outcome: string;
+  /** Mark of the whole outcome the model was last sent an excerpt of. */
+  sent?: string;
 }
 
 export interface MergeProposal {
@@ -433,6 +435,11 @@ export function lexicalSimilarity(a: DreamConcept, b: DreamConcept): number {
 
 /** Text after the LAST `## Outcome` heading of a task body, or null. */
 export function extractOutcome(body: string): string | null {
+  return outcomeSection(body)?.slice(0, 1500) ?? null;
+}
+
+/** The whole text of the last `## Outcome` section; null when there is none. */
+function outcomeSection(body: string): string | null {
   const re = /^##\s+Outcome\s*$/gim;
   let last = -1;
   let m: RegExpExecArray | null;
@@ -441,7 +448,7 @@ export function extractOutcome(body: string): string | null {
   const rest = body.slice(last);
   const next = rest.search(/^##\s+/m);
   const text = (next >= 0 ? rest.slice(0, next) : rest).trim();
-  return text ? text.slice(0, 1500) : null;
+  return text || null;
 }
 
 function isAfter(ts: string | undefined, since: string | null): boolean {
@@ -594,7 +601,10 @@ export function isEmptySweep(state: DreamSweepState): boolean {
 
 /** Short mark of a concept's title and body: tells whether its text changed since it was staged. */
 function textMark(c: DreamConcept): string {
-  const text = `${c.title}\n${c.body.trimEnd()}`;
+  return markOf(`${c.title}\n${c.body.trimEnd()}`);
+}
+
+function markOf(text: string): string {
   let a = 0xdeadbeef;
   let b = 0x41c6ce57;
   for (let i = 0; i < text.length; i++) {
@@ -605,9 +615,16 @@ function textMark(c: DreamConcept): string {
   return `${text.length}-${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`;
 }
 
-/** The outcome a staged task states right now; null when it is gone or no longer done. */
+/** Whether the task still states the outcome the model read (an older checkpoint: the one staged). */
+function outcomeStands(source: OutcomeCandidate, task: DreamConcept | undefined): boolean {
+  const live = liveOutcome(task);
+  if (live === null) return false;
+  return source.sent === undefined ? live.slice(0, 1500) === source.outcome : markOf(live) === source.sent;
+}
+
+/** The whole outcome a staged task states right now; null when it is gone or no longer done. */
 function liveOutcome(task: DreamConcept | undefined): string | null {
-  return task?.type === "task" && task.taskStatus === "done" ? extractOutcome(task.body) : null;
+  return task?.type === "task" && task.taskStatus === "done" ? outcomeSection(task.body) : null;
 }
 
 function scanDuplicates(state: DreamSweepState, snapshot: DreamSnapshot, o: DreamOptions): void {
@@ -652,13 +669,16 @@ function scanDuplicates(state: DreamSweepState, snapshot: DreamSnapshot, o: Drea
       found.set(key, { a: x, b: y, score: Math.round(score * 1000) / 1000, basis });
     }
   }
+  // Staged by an earlier batch without a mark (an older checkpoint): its text
+  // may have changed since, so it stays unmarked and deep goes by timestamps.
+  const unmarked = new Set(state.light.duplicates.flatMap((d) => [d.a, d.b]).filter((id) => !state.light.marks?.[id]));
   state.light.duplicates = [...found.values()]
     .sort((p, q) => q.score - p.score || p.a.localeCompare(q.a) || p.b.localeCompare(q.b))
     .slice(0, o.maxDuplicateCandidates);
   const marks: Record<string, string> = {};
   for (const id of state.light.duplicates.flatMap((d) => [d.a, d.b])) {
     const c = byId.get(id);
-    const mark = state.light.marks?.[id] ?? (c ? textMark(c) : undefined);
+    const mark = state.light.marks?.[id] ?? (c && !unmarked.has(id) ? textMark(c) : undefined);
     if (mark !== undefined) marks[id] = mark;
   }
   state.light.marks = marks;
@@ -724,7 +744,7 @@ export function remChunkPrompt(
       outcomes: outs.flatMap((x) => {
         const task = byId.get(x.task);
         const outcome = liveOutcome(task);
-        return task && outcome ? [{ task: x.task, title: task.title, outcome }] : [];
+        return task && outcome ? [{ task: x.task, title: task.title, outcome: extractOutcome(task.body)! }] : [];
       }),
       changed: changed.filter((id) => byId.has(id)).map(brief),
       ...(off.length > 0 ? { off } : {}),
@@ -744,8 +764,27 @@ export interface DreamLlmRequest {
 /** Most answer tokens one REM call may produce. */
 const REM_MAX_TOKENS = 1500;
 
-function remRequest(state: DreamSweepState, snapshot: DreamSnapshot, chunk: number, o: DreamOptions): DreamLlmRequest {
-  return { system: DREAM_REM_SYSTEM, user: remChunkPrompt(state, snapshot, chunk, o), maxTokens: REM_MAX_TOKENS };
+/** The request for one chunk, or null when none of its material exists any more. */
+function remRequest(state: DreamSweepState, snapshot: DreamSnapshot, chunk: number, o: DreamOptions): DreamLlmRequest | null {
+  const user = remChunkPrompt(state, snapshot, chunk, o);
+  const material = JSON.parse(user) as Record<"duplicates" | "outcomes" | "changed", unknown[]>;
+  if (material.duplicates.length + material.outcomes.length + material.changed.length === 0) return null;
+  return { system: DREAM_REM_SYSTEM, user, maxTokens: REM_MAX_TOKENS };
+}
+
+/** Ids of the concepts the next {@link advanceSweep}'s prompts quote: all its snapshot needs in REM. */
+export function remStepIds(state: DreamSweepState, options?: Partial<DreamOptions>): string[] {
+  if (state.phase !== "rem") return [];
+  const o = opts(options);
+  const from = state.rem.cursor;
+  const to = from + o.maxLlmCallsPerStep;
+  return [
+    ...new Set([
+      ...state.light.duplicates.slice(from * o.remPairsPerCall, to * o.remPairsPerCall).flatMap((d) => [d.a, d.b]),
+      ...state.light.outcomes.slice(from * o.remOutcomesPerCall, to * o.remOutcomesPerCall).map((x) => x.task),
+      ...state.light.changed.slice(from * o.remChangedPerCall, to * o.remChangedPerCall),
+    ]),
+  ];
 }
 
 /**
@@ -761,7 +800,10 @@ export function remStepRequests(
   const o = opts(options);
   const end = Math.min(state.rem.chunks, state.rem.cursor + o.maxLlmCallsPerStep);
   const requests: DreamLlmRequest[] = [];
-  for (let chunk = state.rem.cursor; chunk < end; chunk++) requests.push(remRequest(state, snapshot, chunk, o));
+  for (let chunk = state.rem.cursor; chunk < end; chunk++) {
+    const request = remRequest(state, snapshot, chunk, o);
+    if (request) requests.push(request);
+  }
   return requests;
 }
 
@@ -831,6 +873,13 @@ export function parseRemResponse(text: string): RemProposals | null {
 
 // ------------------------------------------------------------- the stepper
 
+/** Leave REM once every chunk was handled. */
+function endRem(state: DreamSweepState): void {
+  if (state.rem.cursor < state.rem.chunks) return;
+  state.rem.status = state.rem.calls === 0 && state.rem.unsent ? "skipped" : "ok";
+  state.phase = "deep";
+}
+
 /**
  * Advance a sweep by ONE bounded step and return the new state (the input is
  * not mutated): light scans up to `lightBatch` changed concepts for duplicates;
@@ -876,10 +925,7 @@ export async function advanceSweep(
       state.rem.cursor++;
       state.rem.unsent = (state.rem.unsent ?? 0) + 1;
       state.rem.reason = args.skipChunk;
-      if (state.rem.cursor >= state.rem.chunks) {
-        state.rem.status = state.rem.calls > 0 ? "ok" : "skipped";
-        state.phase = "deep";
-      }
+      endRem(state);
       return state;
     }
     if (!args.llm) {
@@ -888,13 +934,20 @@ export async function advanceSweep(
       state.phase = "deep";
       return state;
     }
+    // Counts chunks: one whose material is all gone needs no call.
     let calls = 0;
     while (state.rem.cursor < state.rem.chunks && calls < o.maxLlmCallsPerStep) {
       const request = remRequest(state, snapshot, state.rem.cursor, o);
+      if (!request) {
+        calls++;
+        state.rem.cursor++;
+        continue;
+      }
       // Deep compares a promotion's outcome with the one the model is sent.
       const first = state.rem.cursor * o.remOutcomesPerCall;
       for (const x of state.light.outcomes.slice(first, first + o.remOutcomesPerCall)) {
-        x.outcome = liveOutcome(snapshot.concepts.find((c) => c.id === x.task)) ?? x.outcome;
+        const outcome = liveOutcome(snapshot.concepts.find((c) => c.id === x.task));
+        x.sent = outcome === null ? undefined : markOf(outcome);
       }
       let text: string;
       try {
@@ -919,10 +972,7 @@ export async function advanceSweep(
       }
       state.rem.cursor++;
     }
-    if (state.rem.cursor >= state.rem.chunks) {
-      state.rem.status = "ok";
-      state.phase = "deep";
-    }
+    endRem(state);
   }
   return state;
 }
@@ -1197,7 +1247,7 @@ export function planDeep(
     }
     const source = stagedOutcomes.get(pr.task);
     // Finishing: the outcome the model read must still be the task's outcome.
-    if (!source || (args.finishing && liveOutcome(before.get(pr.task)) !== source.outcome)) {
+    if (!source || (args.finishing && !outcomeStands(source, before.get(pr.task)))) {
       reject("not-staged");
       continue;
     }

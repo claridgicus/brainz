@@ -306,6 +306,7 @@ export {
   mergeDreamConcept,
   planDeep,
   remChunkPrompt,
+  remStepIds,
   remStepRequests,
   renderDiaryEntry,
   selectProposals,

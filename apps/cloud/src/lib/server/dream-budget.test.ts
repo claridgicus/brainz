@@ -91,6 +91,10 @@ describe("cap math", () => {
       maxTokens: 10,
     });
     expect(seen[0]).toEqual({ inputTokens: 100, outputTokens: 40 });
+    await workersAiDreamLlm({ run: async () => ({ response: {}, usage: { prompt_tokens: 7 } }) }, undefined, (u) => seen.push(u))
+      .complete({ system: "s", user: "u", maxTokens: 1500 });
+    // Already parsed: its length is unknown.
+    expect(seen[2]).toEqual({ inputTokens: 7, outputTokens: 1500 });
     // Every byte a token, plus the chat template; the answer never above maxTokens.
     expect(seen[1]).toEqual({ inputTokens: 148, outputTokens: 10 });
   });
