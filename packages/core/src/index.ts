@@ -94,11 +94,3 @@ export type {
 } from "@brainz/engine";
 export { TypeSchemaError } from "@brainz/engine";
 export type { FieldsRefusal, SchemaViolation, TypeSchema } from "@brainz/engine";
-export { DecisionRequestError } from "@brainz/engine";
-export type {
-  AnswerDecisionInput,
-  AskDecisionInput,
-  DecisionRequestView,
-  ListDecisionsInput,
-  ListDecisionsResult,
-} from "@brainz/engine";

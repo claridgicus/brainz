@@ -9,15 +9,8 @@ import type {
   CliWorkflowJson,
   DreamSettingsPatchWire,
 } from "@brainz/contracts";
-import {
-  answerDecisionInputSchema,
-  askDecisionInputSchema,
-  BURNDOWN_METRIC_NAMES,
-  burndownInputSchema,
-  dreamSettingsPatchSchema,
-  listDecisionsInputSchema,
-} from "@brainz/contracts";
-import type { BurndownResult, Concept, ConceptType, DecisionRequestView, SessionHookClient } from "@brainz/core";
+import { BURNDOWN_METRIC_NAMES, burndownInputSchema, dreamSettingsPatchSchema, localDecisionsUnsupported } from "@brainz/contracts";
+import type { BurndownResult, Concept, ConceptType, SessionHookClient } from "@brainz/core";
 import {
   claudeCodeSessionHook,
   createTaskResultFields,
@@ -30,7 +23,6 @@ import {
   slugify,
   syncPlaybook,
   BurndownInputError,
-  DecisionRequestError,
   UnknownScopeError,
   TaskFieldsError,
   TransitionError,
@@ -44,7 +36,6 @@ import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import pc from "picocolors";
-import type { z } from "zod";
 import { CliError } from "./errors.js";
 import { resolvePackageBin, runBin } from "./spawn.js";
 import { validateVault } from "./validate.js";
@@ -920,8 +911,7 @@ export function buildProgram(ctx: Ctx): Command {
         }
         if (r.reset) ctx.out(`${pc.yellow("reset")}: the cursor is unknown here; reconcile, then continue from the cursor below\n`);
         for (const e of r.events) {
-          const answered = e.kind === "decision_answered" && `${e.concept}: ${e.option ?? e.text}`;
-          const extra = [e.by && `by ${e.by}`, e.scope, answered || (e.concept && `${e.change} ${e.concept}`), e.fields?.join(",")]
+          const extra = [e.by && `by ${e.by}`, e.scope, e.concept && `${e.change} ${e.concept}`, e.fields?.join(",")]
             .filter(Boolean)
             .join(" ");
           ctx.out(`${e.at}  ${e.kind.padEnd(13)} ${e.task}${extra ? `  ${pc.dim(extra)}` : ""}\n`);
@@ -931,130 +921,15 @@ export function buildProgram(ctx: Ctx): Command {
     });
 
   // ---- decision --------------------------------------------------------------
-  // Decision requests (SPEC.md "Decision requests").
-  const decision = program.command("decision").description("ask for, list, read and answer decision requests");
-  /** Input checked by the tool's contract schema, so the CLI refuses what the servers refuse. */
-  const checked = <S extends z.ZodTypeAny>(schema: S, input: unknown): z.output<S> => {
-    const r = schema.safeParse(input);
-    if (r.success) return r.data;
-    const issue = r.error.issues[0];
-    throw new CliError(`${issue?.path.join(".") || "input"}: ${issue?.message ?? "invalid"}`);
-  };
-  const refusing = async <T>(fn: () => T | Promise<T>): Promise<T> => {
-    try {
-      return await fn();
-    } catch (err) {
-      if (err instanceof DecisionRequestError) throw new CliError(err.message);
-      throw err;
-    }
-  };
-  const list = (v: string): string[] => v.split(",").map((s) => s.trim()).filter(Boolean);
-  /** Repeatable `<left>=<right>`; split at the first `=`. */
-  const pair = (flag: string) => (v: string, prev: [string, string][] = []): [string, string][] => {
-    const at = v.indexOf("=");
-    if (at < 1) throw new InvalidArgumentError(`${flag} takes <left>=<right>`);
-    return [...prev, [v.slice(0, at), v.slice(at + 1)]];
-  };
-  const describeDecision = (d: DecisionRequestView): string => {
-    const said = d.answer && (d.options.find((o) => o.id === d.answer!.option)?.label ?? d.answer.text);
-    const state = d.answer ? pc.green(`answered by ${d.answer.by}: ${said}`) : pc.yellow("pending");
-    return `${pc.cyan(d.id)}  ${state}  ${pc.dim(`asked by ${d.askedBy}, ${d.askedAt}`)}\n  ${d.question.replace(/\s+/g, " ")}\n`;
-  };
-
-  withGlobals(decision.command("ask <question>").description("file a decision request; prints its id at once"))
-    .option("--title <title>", "short title (default: the start of the question)")
-    .option("--details <markdown>", "background for whoever answers")
-    .option("--option <id=label>", "a choice (repeatable)", pair("--option"))
-    .option("--recommended <id>", "the option you recommend")
-    .option("--no-free-text", "accept one of the options only")
-    .option("--key <key>", "stable key: the same asker and key return the existing request")
-    .option("--asked-by <label>", "who is asking (default: local)")
-    .option("--repo <repo>", "repository it is about")
-    .option("--lane <lane>", "lane that asked")
-    .option("--blocks <ids>", "task ids waiting on the answer (comma-separated)", list)
-    .option("--governs <ids>", "other concepts it will apply to (comma-separated)", list)
-    .option("--context <label=url>", "a link to read first (repeatable)", pair("--context"))
-    .option("--urgency <level>", "low, normal or high")
-    .action(
-      async (
-        question: string,
-        opts: {
-          title?: string;
-          details?: string;
-          option?: [string, string][];
-          recommended?: string;
-          freeText: boolean;
-          key?: string;
-          askedBy?: string;
-          repo?: string;
-          lane?: string;
-          blocks?: string[];
-          governs?: string[];
-          context?: [string, string][];
-          urgency?: string;
-        },
-        cmd: Command,
-      ) => {
-        const g = getGlobals(cmd);
-        const { option, context, freeText, ...rest } = opts;
-        const input = checked(askDecisionInputSchema, {
-          ...rest,
-          question,
-          allowFreeText: freeText,
-          options: option?.map(([id, label]) => ({ id, label })),
-          context: context?.map(([label, url]) => ({ label, url })),
-        });
-        await withVault(g.vaultDir, async (vault) => {
-          const r = await refusing(() => vault.askDecision(input));
-          if (g.json) return printJson(ctx, r);
-          ctx.out(`${r.existing ? "already asked" : pc.green("✓ asked")}: ${describeDecision(r.decision)}`);
-        });
-      },
-    );
-
-  withGlobals(decision.command("list").description("decision requests: pending oldest first, then answered newest first"))
-    .option("--state <state>", "pending or answered (default: both)")
-    .option("--since <iso>", "only asked (pending) or answered (answered) after this time")
-    .option("--asked-by <label>", "only this asker's")
-    .option("--lane <lane>", "only this lane's")
-    .option("--limit <n>", "most requests (1-200, default 50)", parsePositiveInt)
-    .action(async (opts: Record<string, unknown>, cmd: Command) => {
-      const g = getGlobals(cmd);
-      const { state, since, askedBy, lane, limit } = opts;
-      const filter = checked(listDecisionsInputSchema, { state, since, askedBy, lane, limit });
-      await withVault(g.vaultDir, async (vault) => {
-        const r = vault.listDecisions(filter);
-        if (g.json) return printJson(ctx, r);
-        for (const d of r.decisions) ctx.out(describeDecision(d));
-        ctx.out(`${r.decisions.length} of ${r.total} decision request(s)\n`);
-      });
-    });
-
-  withGlobals(decision.command("get <id>").description("one decision request, with its options and answer")).action(
-    async (id: string, _opts: unknown, cmd: Command) => {
-      const g = getGlobals(cmd);
-      await withVault(g.vaultDir, async (vault) => {
-        const r = await refusing(() => vault.getDecision(id));
-        if (g.json) return printJson(ctx, r);
-        ctx.out(`${describeDecision(r.decision)}\n${r.body}`);
-      });
-    },
-  );
-
-  withGlobals(decision.command("answer <id>").description("answer a decision request: --option or --text"))
-    .option("--option <id>", "the chosen option")
-    .option("--text <answer>", "a free-text answer")
-    .option("--note <text>", "a comment on the answer")
-    .option("--by <label>", "who is answering (default: local)")
-    .action(async (id: string, opts: { option?: string; text?: string; note?: string; by?: string }, cmd: Command) => {
-      const g = getGlobals(cmd);
-      const { option, text, note, by } = opts;
-      const input = checked(answerDecisionInputSchema, { id, option, text, note, by });
-      await withVault(g.vaultDir, async (vault) => {
-        const r = await refusing(() => vault.answerDecision(input));
-        if (g.json) return printJson(ctx, r);
-        ctx.out(describeDecision(r.decision));
-      });
+  // Cloud-only for now (SPEC.md "Decision requests"): says so, whatever the arguments.
+  withGlobals(
+    program
+      .command("decision [args...]")
+      .description("decision requests (ask, list, get, answer): not supported on local vaults yet"),
+  )
+    .allowUnknownOption()
+    .action((args: string[]) => {
+      throw new CliError(localDecisionsUnsupported(["brainz decision", ...args.slice(0, 1)].join(" ")));
     });
 
   // ---- migrate ---------------------------------------------------------------

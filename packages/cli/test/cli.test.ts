@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,10 +20,6 @@ import {
   createTaskConflictSchema,
   cliRelatedJsonSchema,
   cliSearchJsonSchema,
-  cliDecisionAnswerJsonSchema,
-  cliDecisionAskJsonSchema,
-  cliDecisionGetJsonSchema,
-  cliDecisionListJsonSchema,
   cliTransitionJsonSchema,
   cliValidateJsonSchema,
   cliWorkflowJsonSchema,
@@ -952,43 +948,17 @@ describe("brainz burndown", () => {
 });
 
 describe("brainz decision", () => {
-  it("asks, lists, answers and gets; --json parses with the contracts", async () => {
+  it("says it isn't supported on local vaults yet, and changes nothing", async () => {
     const dir = await copyDemoVault();
-    const json = async (schema: Parameters<typeof expectContract>[0], ...args: string[]) => {
-      const res = await run(["decision", ...args, "--vault", dir, "--json"]);
-      expect(res.code, res.err).toBe(0);
-      const value = JSON.parse(res.out);
-      expectContract(schema, value);
-      return value;
-    };
-    const ask = ["ask", "Import vCards?", "--option", "yes=Import = now", "--option", "no=Skip", "--recommended", "yes"];
-    const flags = ["--governs", "contact-import", "--context", "Spec=https://example.com/?a=b", "--asked-by", "lane-a", "--no-free-text"];
-    const { decision } = await json(cliDecisionAskJsonSchema, ...ask, ...flags);
-    expect(decision).toMatchObject({
-      askedBy: "lane-a",
-      allowFreeText: false,
-      options: [{ id: "yes", label: "Import = now" }, { id: "no", label: "Skip" }],
-      context: [{ label: "Spec", url: "https://example.com/?a=b" }],
-    });
-    expect((await json(cliDecisionAskJsonSchema, ...ask, ...flags)).existing).toBe(true);
-    expect((await json(cliDecisionListJsonSchema, "list", "--state", "pending")).total).toBe(1);
-
-    const text = await run(["decision", "answer", decision.id, "--text", "Maybe", "--vault", dir]);
-    expect(text.code).toBe(1);
-    expect(text.err).toContain("not free text");
-    await json(cliDecisionAnswerJsonSchema, "answer", decision.id, "--option", "yes", "--by", "Jo");
-    expect((await json(cliDecisionGetJsonSchema, "get", decision.id)).decision.answer).toMatchObject({ option: "yes", by: "Jo" });
-    const human = await run(["decision", "list", "--vault", dir]);
-    expect(human.out).toContain("answered by Jo: Import = now");
-  });
-
-  it("exits 1 on bad input and unknown ids", async () => {
-    const dir = await copyDemoVault();
-    for (const args of [["get", "ghost"], ["list", "--state", "held"], ["ask", "Q?", "--governs", "ghost"], ["ask", "Q?", "--option", "x"]]) {
+    const files = async () => (await readdir(dir, { recursive: true })).sort();
+    const before = await files();
+    for (const args of [["ask", "Import vCards?", "--governs", "contact-import"], ["answer", "x", "--option", "yes"], ["list", "--json"], ["get", "x"]]) {
       const res = await run(["decision", ...args, "--vault", dir]);
       expect(res.code, args.join(" ")).toBe(1);
       expect(res.out).toBe("");
+      expect(res.err).toContain(`brainz decision ${args[0]} is not supported on local vaults yet`);
     }
+    expect(await files()).toEqual(before);
   });
 });
 

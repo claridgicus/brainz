@@ -67,7 +67,7 @@ import {
 describe("CONTRACTS_VERSION", () => {
   it('is "49"', () => {
     // 49: decision requests: the ask_decision / get_decision / list_decisions /
-    //     answer_decision tools, REST `/decisions`, `brainz decision … --json`,
+    //     answer_decision tools, REST `/decisions`
     //     and the `decision_answered` task feed kind (`option`, `text`, `askedBy`).
     // 47: `brainz transition --json` (cliTransitionJsonSchema) prints
     //     `{task: {…}, from, to}` like transition_task and REST, not

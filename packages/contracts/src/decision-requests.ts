@@ -1,12 +1,16 @@
 /**
  * Decision request wire shapes (SPEC.md "Decision requests"): the
  * `ask_decision` / `get_decision` / `list_decisions` / `answer_decision`
- * tools, `/api/vaults/:id/decisions…` and `brainz decision …`. Mirrors
+ * tools and `/api/vaults/:id/decisions…`. Mirrors
  * engine's `DecisionRequestView` (drift-guarded below).
  */
 import { z } from "zod";
 import type { AnswerDecisionInput, AskDecisionInput, DecisionRequestView, ListDecisionsInput } from "@brainz/engine";
 import { suggestedLinkSchema } from "./decisions.js";
+
+/** What the stdio server and the CLI answer for every decision request command: only cloud vaults have them so far. */
+export const localDecisionsUnsupported = (what: string): string =>
+  `${what} is not supported on local vaults yet: decision requests need a cloud vault (see SPEC.md "Decision requests")`;
 
 export const DECISION_URGENCY_NAMES = ["low", "normal", "high"] as const;
 export const DECISION_REQUEST_STATE_NAMES = ["pending", "answered"] as const;
@@ -95,7 +99,7 @@ export const decisionRequestSchema = z
   .strict();
 export type DecisionRequestWire = z.infer<typeof decisionRequestSchema>;
 
-/** ask_decision, POST .../decisions and `brainz decision ask --json`. */
+/** ask_decision, and POST .../decisions. */
 export const askDecisionOutputSchema = z
   .object({
     decision: decisionRequestSchema,
@@ -145,7 +149,7 @@ export const listDecisionsQuerySchema = listDecisionsInputSchema.extend({
   limit: z.coerce.number().pipe(listLimit).optional(),
 });
 
-/** list_decisions, GET .../decisions and `brainz decision list --json`. */
+/** list_decisions, and GET .../decisions. */
 export const listDecisionsOutputSchema = z
   .object({
     /** How many match before `limit`. */
@@ -174,7 +178,7 @@ export const answerDecisionInputSchema = z.object({
 /** POST .../decisions/:id/answer body. */
 export const answerDecisionBodySchema = z.object(answerFields).strict();
 
-/** answer_decision, POST .../decisions/:id/answer and `brainz decision answer --json`. */
+/** answer_decision, and POST .../decisions/:id/answer. */
 export const answerDecisionOutputSchema = z.object({ decision: decisionRequestSchema }).strict();
 export type AnswerDecisionOutput = z.infer<typeof answerDecisionOutputSchema>;
 

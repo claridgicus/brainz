@@ -1372,9 +1372,10 @@ export class VaultDO {
       opts.ownsRequest ? input.fields : guardRequestFields(input.fields, storedFields, existing?.type, type),
       storedFields,
     );
-    const fields = opts.validate
-      ? assertConceptWrite(type, this.#typeSchema(type), resolvedFields, body, this.#fieldValidationContext())
-      : (resolvedFields as Record<string, unknown>);
+    if (opts.validate) {
+      assertConceptWrite(type, this.#typeSchema(type), withoutRequest(type, resolvedFields), body, this.#fieldValidationContext());
+    }
+    const fields = resolvedFields as Record<string, unknown>;
     const fieldsJson = fields && typeof fields === "object" && Object.keys(fields).length > 0 ? JSON.stringify(fields) : null;
     const status: ConceptStatus =
       input.status ?? (existing?.status as ConceptStatus | undefined) ?? "active";

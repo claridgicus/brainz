@@ -1583,7 +1583,7 @@ export const MCP_TOOLS = [
       "decision that the tasks it governs inherit, and task_events carries a `decision_answered` event. " +
       "Asking again with the same askedBy and `key` (or the same question text) returns the existing request " +
       "with `existing: true`. Like any new concept it must link to an existing one, through `blocks`, " +
-      "`governs` or a wiki-link in `details`; an unlinked one is refused with suggested links.",
+      "`governs` or a wiki-link in `details`; an unlinked one is refused with suggested links. Cloud vaults only for now.",
     inputSchema: askDecisionInputSchema,
     outputSchema: askDecisionOutputSchema,
     annotations: ADDITIVE_WRITE_TOOL,
@@ -1593,7 +1593,7 @@ export const MCP_TOOLS = [
     title: "Get a decision request",
     description:
       "Fetch one decision request by id: its state (pending or answered), question, options, and once " +
-      "answered the `answer` (the option's id or free text, note, who answered and when). Read-only.",
+      "answered the `answer` (the option's id or free text, note, who answered and when). Cloud vaults only for now. Read-only.",
     inputSchema: getDecisionInputSchema,
     outputSchema: getDecisionOutputSchema,
     annotations: READ_ONLY_TOOL,
@@ -1604,7 +1604,7 @@ export const MCP_TOOLS = [
     description:
       "List the vault's decision requests: pending ones oldest first, then answered ones newest first. " +
       "`state`, `since`, `askedBy` and `lane` narrow the list. Decisions recorded without a request are not " +
-      "included (list_concepts with type decision lists every decision). Read-only.",
+      "included (list_concepts with type decision lists every decision). Cloud vaults only for now. Read-only.",
     inputSchema: listDecisionsInputSchema,
     outputSchema: listDecisionsOutputSchema,
     annotations: READ_ONLY_TOOL,
@@ -1616,7 +1616,7 @@ export const MCP_TOOLS = [
       "Record the answer to a pending decision request: `option` (one of its option ids) or `text`, with an " +
       "optional `note`. The request becomes an active decision, its title gains the answer, the tasks it " +
       "governs inherit it, and a `decision_answered` event is recorded. A request is answered once: the same " +
-      "answer again changes nothing, and a different one is refused with the standing answer.",
+      "answer again changes nothing, and a different one is refused with the standing answer. Cloud vaults only for now.",
     inputSchema: answerDecisionInputSchema,
     outputSchema: answerDecisionOutputSchema,
     annotations: ADDITIVE_WRITE_TOOL,

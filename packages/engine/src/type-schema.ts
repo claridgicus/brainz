@@ -22,7 +22,6 @@
  *   x-brainz-key: true marks a key field (a boolean annotation; it has no
  *   effect on validation — the provenance layer reads it).
  */
-import { withoutRequest } from "./decision-request.js";
 import { MAX_PATTERN_STEPS, safePattern } from "./safe-pattern.js";
 import type { FieldError } from "./workflow.js";
 
@@ -362,7 +361,7 @@ export function conceptWriteRefusal(
   body: string,
   ctx: FieldValidationContext = {},
 ): FieldsRefusal | null {
-  const fieldErrors = validateConceptFields(schema, withoutRequest(type, fields), body, ctx);
+  const fieldErrors = validateConceptFields(schema, fields, body, ctx);
   if (fieldErrors.length === 0) return null;
   const error = schema
     ? `the ${JSON.stringify(type)} schema (v${schema.version}) refused this write: ${formatFieldErrors(fieldErrors)}`

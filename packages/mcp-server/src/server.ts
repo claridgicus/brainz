@@ -5,6 +5,7 @@ import {
 } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   MCP_TOOLS,
+  localDecisionsUnsupported,
   type McpToolDef,
   type McpToolInput,
   type McpToolName,
@@ -36,7 +37,6 @@ import {
   type DreamLlm,
   type Vault,
   TypeSchemaError,
-  DecisionRequestError,
 } from "@brainz/core";
 
 /**
@@ -120,7 +120,6 @@ async function guarded(fn: () => ToolResult | Promise<ToolResult>): Promise<Tool
     // A type schema refused the write (SPEC.md "Typed concept schemas"): the
     // error line plus the refusal ({error, fieldErrors, type, schema…}) as JSON.
     if (err instanceof TypeSchemaError) return conflict(err.refusal);
-    if (err instanceof DecisionRequestError) return conflict(err.refusal);
     return fail(err instanceof Error ? err.message : String(err));
   }
 }
@@ -826,13 +825,11 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
 
     ack_decisions: async ({ taskId, by }) => guarded(() => ok(vault.ackDecisions(taskId, accessor(by)))),
 
-    // Decision requests (SPEC.md "Decision requests").
-    ask_decision: async (args) =>
-      guarded(async () => ok(await vault.askDecision({ ...args, askedBy: accessor(args.askedBy) }))),
-    get_decision: async ({ id }) => guarded(() => ok(vault.getDecision(id))),
-    list_decisions: async (args) => guarded(() => ok(vault.listDecisions(args))),
-    answer_decision: async (args) =>
-      guarded(async () => ok(await vault.answerDecision({ ...args, by: accessor(args.by) }))),
+    // Decision requests are cloud-only for now (SPEC.md "Decision requests").
+    ask_decision: async () => fail(localDecisionsUnsupported("ask_decision")),
+    get_decision: async () => fail(localDecisionsUnsupported("get_decision")),
+    list_decisions: async () => fail(localDecisionsUnsupported("list_decisions")),
+    answer_decision: async () => fail(localDecisionsUnsupported("answer_decision")),
 
     create_task: async (args) =>
       guarded(async () => {

@@ -76,7 +76,6 @@ import {
   linkTargetsOf,
   memoryOrphanView,
   normalizeRelations,
-  orphanConflict,
   orphanConflictMessage,
   pickAutoLink,
   orphanAttachReport,
@@ -99,22 +98,6 @@ import {
   canonicalNote,
   claimHeartbeat,
   decisionScopeLinks,
-  DecisionRequestError,
-  assertSameRequest,
-  checkAskTargets,
-  decisionAnsweredEvents,
-  decisionFlowType,
-  decisionRequestOf,
-  decisionRequestView,
-  guardRequestFields,
-  isSameAsk,
-  planDecisionAnswer,
-  planDecisionAsk,
-  requireDecisionRequest,
-  selectDecisionRequests,
-  withoutRequest,
-  PENDING_DECISION_TYPE,
-  DECISION_REQUEST_FIELD,
   decodeGitFeedCursor,
   diffFeedEvents,
   decodeCommit,
@@ -162,12 +145,6 @@ import {
   type TaskFeedResult,
   type TaskLane,
   type TaskLanePatch,
-  type AnswerDecisionInput,
-  type AskDecisionInput,
-  type DecisionRequest,
-  type DecisionRequestView,
-  type ListDecisionsInput,
-  type ListDecisionsResult,
 } from "@brainz/engine";
 import type {
   BurndownOptions,
@@ -215,7 +192,7 @@ import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { configDistance, mergeConfig, parseConfigText } from "./config.js";
-import { openDb, withFileLock } from "./db.js";
+import { openDb } from "./db.js";
 import { blobSha } from "./git/fs-objects.js";
 import { acquireLock } from "./git/fs-refs.js";
 import { type IndexEntry, parseIndex } from "./git/index-file.js";
@@ -298,8 +275,6 @@ interface NodeState {
   snap: TaskSnapshot | null;
   feed: FeedSnapshot | null;
   scope: ScopeLinkState;
-  /** The decision request it carries, if any. */
-  request: DecisionRequest | null;
 }
 
 /** A feed event plus whether the feed hides it (reconstructed history). */
@@ -319,7 +294,7 @@ const COMMIT_ATTEMPTS = 24;
  * same commits would derive different events: an index built under another
  * value is rebuilt from history, so every clone agrees.
  */
-const HISTORY_RULES = "3";
+const HISTORY_RULES = "2";
 
 /** The vault's own config file (committed in a git-backed vault). */
 const CONFIG_FILE = "brainz.config.json";
@@ -406,31 +381,6 @@ interface PendingEmbedding {
   id: string;
   text: string;
   hash: string;
-}
-
-/** The note on disk is no longer the one indexed: read again and retry. */
-class NoteChanged extends Error {}
-
-/** The orphan guard refused a new concept no suggestion was clear enough to link. */
-class UnlinkedError extends Error {
-  readonly verdict: { ok: false; conflict: "unlinked"; id: string };
-  readonly suggestions: LinkSuggestion[];
-  constructor(verdict: { ok: false; conflict: "unlinked"; id: string }, suggestions: LinkSuggestion[]) {
-    super(orphanConflictMessage(verdict, suggestions));
-    this.verdict = verdict;
-    this.suggestions = suggestions;
-  }
-}
-
-/** An ask whose orphan refusal is reported as a decision request's own. */
-async function askRefusal<R>(asked: Promise<R>): Promise<R> {
-  try {
-    return await asked;
-  } catch (err) {
-    if (!(err instanceof UnlinkedError)) throw err;
-    const { suggestions } = err;
-    throw new DecisionRequestError("unlinked", orphanConflict(err.verdict, suggestions).error, { suggestions });
-  }
 }
 
 function sha256(text: string): string {
@@ -561,14 +511,8 @@ export class Vault {
       await this.#gitRefresh();
       return;
     }
-    const pending: PendingEmbedding[] = [];
-    this.#indexFiles(pending);
-    await this.#embedPending(pending);
-  }
-
-  /** The index half of a folder vault's reindex; `pending` collects what is left to embed. */
-  #indexFiles(pending: PendingEmbedding[]): void {
     const files = this.#scanMarkdownFiles();
+    const pending: PendingEmbedding[] = [];
     const seen = new Set<string>();
     for (const file of files) {
       seen.add(file);
@@ -585,6 +529,7 @@ export class Vault {
     for (const row of rows) {
       if (!seen.has(row.file_path)) this.#removeConcept(row.id);
     }
+    await this.#embedPending(pending);
   }
 
   /** Reindex a single file (or remove its rows if the file is gone). */
@@ -762,7 +707,6 @@ export class Vault {
       // Providers batch internally (Cloudflare chunks texts per request).
       const vectors = await embedder.embed(pending.map((p) => p.text));
       pending.forEach((p, j) => {
-        if (this.#indexedHash(p.id) !== p.hash) return; // changed meanwhile: that write embeds its own text
         const packed = packVector(vectors[j]);
         // better-sqlite3 requires Buffer for BLOBs; this is a no-copy view.
         insert.run(p.id, Buffer.from(packed.buffer, packed.byteOffset, packed.byteLength), p.hash);
@@ -1101,12 +1045,7 @@ export class Vault {
    */
   decisionGraph(): DecisionGraph {
     const metas = new Map<string, DecisionFlowConcept>();
-    const pending = new Set(this.#decisionRequests().filter((d) => d.state === "pending").map((d) => d.id));
     for (const m of this.listConcepts()) {
-      if (pending.has(m.id)) {
-        metas.set(m.id, { ...m, type: PENDING_DECISION_TYPE });
-        continue;
-      }
       // Local notes rarely carry updatedAt: a decision's file mtime dates its last write.
       if (isDecisionType(m.type) && m.updatedAt === undefined) {
         let mtime: string | undefined;
@@ -1171,153 +1110,6 @@ export class Vault {
       )
       .run(taskId, ackedAt, normalizeAccessor(by, "local"));
     return { task: taskId, ackedAt, acked: current.decisionsSince };
-  }
-
-  // -------------------------------------------------------- decision requests
-
-  /** Every decision request in the vault (SPEC.md "Decision requests"). */
-  #decisionRequests(): DecisionRequestView[] {
-    const rows = this.#db
-      .prepare("SELECT id, title, type, fields FROM concepts WHERE type = 'decision' AND instr(fields, ?) > 0 ORDER BY id")
-      .all(`"${DECISION_REQUEST_FIELD}"`) as { id: string; title: string; type: string; fields: string }[];
-    return rows.flatMap((r) => {
-      const request = decisionRequestOf(r.type, r.fields);
-      return request ? [decisionRequestView(r, request)] : [];
-    });
-  }
-
-  /** list_decisions. */
-  listDecisions(filter: ListDecisionsInput = {}): ListDecisionsResult {
-    return selectDecisionRequests(this.#decisionRequests(), filter);
-  }
-
-  /** get_decision. Throws DecisionRequestError `not_found` for anything but a decision request. */
-  getDecision(id: string): { decision: DecisionRequestView; body: string } {
-    const c = this.getConcept(id);
-    return { decision: requireDecisionRequest(id, c), body: c!.body };
-  }
-
-  /**
-   * ask_decision: file a pending decision request, or return the one this
-   * asker already filed for the same question. The lookup, the free id and the
-   * write are one step: a commit planned against the head in a git vault,
-   * {@link #requestStep} in a folder vault.
-   */
-  async askDecision(
-    input: AskDecisionInput,
-  ): Promise<{ decision: DecisionRequestView; existing: boolean; autoLinked?: { id: string; relation: string } }> {
-    const askedBy = input.askedBy?.trim() || "local";
-    const plan = planDecisionAsk(input, askedBy, new Date().toISOString());
-    const repeated = (): DecisionRequestView | undefined => this.#decisionRequests().find((d) => isSameAsk(d, plan.request));
-    // `fileTaken`: a note with another id can sit in the file an id would get.
-    const write = async (fileTaken: (id: string) => Promise<boolean> | boolean): Promise<UpsertInput & { id: string }> => {
-      checkAskTargets(plan, (id) => this.#getMeta(id)?.type);
-      let n = 1;
-      while (this.#getMeta(taskIdCandidate(plan.baseId, n)) !== null || (await fileTaken(taskIdCandidate(plan.baseId, n)))) n++;
-      return {
-        id: taskIdCandidate(plan.baseId, n),
-        title: plan.title,
-        body: plan.body,
-        type: "decision",
-        status: "draft",
-        relations: plan.relations,
-        fields: { [DECISION_REQUEST_FIELD]: plan.request },
-      };
-    };
-    const opts = { by: askedBy, lifecycle: true, ownsRequest: true };
-    const result = (saved: Concept & { autoLinked?: { id: string; relation: string } }) => ({
-      decision: requireDecisionRequest(saved.id, saved),
-      existing: false,
-      ...(saved.autoLinked ? { autoLinked: saved.autoLinked } : {}),
-    });
-    if (this.#git) {
-      return askRefusal(this.#commit<{ decision: DecisionRequestView; existing: boolean; autoLinked?: { id: string; relation: string } }>(async (ctx) => {
-        const found = repeated();
-        if (found) return { result: { decision: found, existing: true } };
-        const next = await write(async (id) => (await ctx.readText(nodePath({ id, type: "decision" }))) !== null);
-        const commit = await this.#gitUpsertPlan(ctx, next, next.id, plan.title, opts);
-        return { ...commit, done: async (rev: string | null) => result(await commit.done(rev)) };
-      }));
-    }
-    return askRefusal(this.#requestStep(async () => {
-      const found = repeated();
-      if (found) return { decision: found, existing: true };
-      const next = await write((id) => fs.existsSync(path.join(this.dir, "concepts", `${id}.md`)));
-      return result(await this.#upsertConceptLocked(next, { ...opts, createOnly: true }));
-    }));
-  }
-
-  /**
-   * One ask or answer on a folder vault: on this process's write chain, and
-   * under a lock other processes' asks and answers wait for, so a request is
-   * filed once and answered once however many processes share the folder. The
-   * files are the truth, so they are indexed first (a hand edit, or a write
-   * whose process died before indexing it), and `fn` runs again when the note
-   * it answers changed on disk meanwhile.
-   */
-  async #requestStep<R>(fn: () => Promise<R>): Promise<R> {
-    const pending: PendingEmbedding[] = [];
-    try {
-      return await this.#serialized(() =>
-        withFileLock(path.join(this.dir, ".brainz", "decision-requests.lock"), async () => {
-          for (let attempt = 0; attempt < 5; attempt++) {
-            this.#indexFiles(pending);
-            try {
-              return await fn();
-            } catch (err) {
-              if (!(err instanceof NoteChanged)) throw err;
-            }
-          }
-          throw new DecisionRequestError("conflict", "the request's note keeps changing on disk or can't be read; check the file and try again");
-        }),
-      );
-    } finally {
-      await this.#embedPending(pending); // may call a provider: not under the lock
-    }
-  }
-
-  /**
-   * answer_decision: record the answer and make the request an active
-   * decision, checked and written as one step like {@link askDecision}. The
-   * same answer again writes nothing; a different one is refused.
-   */
-  async answerDecision(input: AnswerDecisionInput): Promise<{ decision: DecisionRequestView }> {
-    const by = input.by?.trim() || "local";
-    let first: DecisionRequest | undefined;
-    // `answered` is what the write records: read back by id later, it could be another request.
-    const plan = () => {
-      const { decision: current, body } = this.getDecision(input.id);
-      const stored = this.getConcept(input.id)!.fields;
-      const request = decisionRequestOf("decision", stored)!;
-      assertSameRequest(input.id, (first ??= request), request);
-      const next = planDecisionAnswer({ id: current.id, title: current.title, body, request }, input, by, new Date().toISOString());
-      if (!next) return { answered: current, write: null, planned: undefined };
-      return {
-        answered: decisionRequestView({ id: current.id, title: next.title }, next.request),
-        write: {
-          id: current.id,
-          title: next.title,
-          body: next.body,
-          status: "active" as const,
-          fields: { ...stored, [DECISION_REQUEST_FIELD]: next.request },
-        },
-        planned: this.#indexedHash(current.id),
-      };
-    };
-    const opts = { by, lifecycle: true, ownsRequest: true };
-    if (this.#git) {
-      return this.#commit<{ decision: DecisionRequestView }>(async (ctx) => {
-        const { answered, write } = plan();
-        if (!write) return { result: { decision: answered } };
-        const commit = await this.#gitUpsertPlan(ctx, write, write.id, write.title, opts);
-        return { ...commit, done: () => ({ decision: answered }) };
-      });
-    }
-    return this.#requestStep(async () => {
-      const { answered, write, planned } = plan();
-      if (write) await this.#upsertConceptLocked(write, { ...opts, onlyOver: planned });
-      return { decision: answered };
-    });
   }
 
   /**
@@ -1412,7 +1204,7 @@ export class Vault {
 
   async #upsertConceptLocked(
     input: UpsertInput & { baseCommit?: string },
-    opts: { allowOrphan?: boolean; lifecycle?: boolean; ownsRequest?: boolean; createOnly?: boolean; onlyOver?: string } & TransitionContext,
+    opts: { allowOrphan?: boolean; lifecycle?: boolean } & TransitionContext,
   ): Promise<Concept & { autoLinked?: { id: string; relation: string }; rev?: string }> {
     const title = input.title?.trim();
     if (!title) throw new Error("upsertConcept requires a non-empty title");
@@ -1427,7 +1219,6 @@ export class Vault {
     if (existing) {
       filePath = existing.filePath;
       const raw = await fsp.readFile(filePath, "utf8");
-      if (opts.onlyOver !== undefined && sha256(raw) !== opts.onlyOver) throw new NoteChanged();
       data = readFrontmatter(raw).frontmatter; // preserve unknown keys
     } else {
       filePath = path.join(this.dir, "concepts", `${id}.md`);
@@ -1445,7 +1236,7 @@ export class Vault {
       : assertConceptWrite(type, this.typeSchema(type), resolvedFields, body, this.fieldValidationContext());
     // Absent `fields` leaves the frontmatter key exactly as stored (even a
     // hand-written value that isn't a map); only an explicit input writes it.
-    this.#applyUpsertFields(data, { ...input, fields: input.fields === undefined ? undefined : fields }, id, title, opts.ownsRequest);
+    this.#applyUpsertFields(data, { ...input, fields: input.fields === undefined ? undefined : fields }, id, title);
 
     // Frontmatter may hold a single string per relation (`part_of: auth`): normalised like parseNote.
     const relationsOf = () =>
@@ -1462,7 +1253,7 @@ export class Vault {
       if (!verdict.ok && verdict.conflict === "unlinked") {
         const suggestions = await this.#linkSuggestions({ id, title, type: String(data.type ?? "concept"), body });
         const pick = pickAutoLink(suggestions, this.taskGuardSettings());
-        if (!pick) throw new UnlinkedError(verdict, suggestions);
+        if (!pick) throw new Error(orphanConflictMessage(verdict, suggestions));
         const rel = relationsOf();
         data.relations = { ...rel, [pick.relation]: [...(rel[pick.relation] ?? []), pick.id] };
         autoLinked = { id: pick.id, relation: pick.relation };
@@ -1472,25 +1263,13 @@ export class Vault {
     }
     const before = this.#taskState(id);
     await fsp.mkdir(path.dirname(filePath), { recursive: true });
-    if (opts.onlyOver !== undefined) {
-      // Only over the content (its hash) the caller planned from. Checked again
-      // because of the awaits since the read above; none between this and the write.
-      if (sha256(fs.readFileSync(filePath, "utf8")) !== opts.onlyOver) throw new NoteChanged();
-      fs.writeFileSync(filePath, serializeNote(data, body));
-    } else {
-      // `createOnly`: never over a file that appeared since the id was picked.
-      await fsp.writeFile(filePath, serializeNote(data, body), { flag: opts.createOnly ? "wx" : "w" });
-    }
+    await fsp.writeFile(filePath, serializeNote(data, body));
     await this.#reindexFile(filePath);
     this.#recordTaskDiff(before, this.#taskState(id), { ...(opts.by ? { by: opts.by } : {}), ...(opts.note ? { note: opts.note } : {}) });
 
     const saved = this.getConcept(id);
     if (!saved) throw new Error(`failed to index upserted concept: ${id}`);
     return autoLinked ? { ...saved, autoLinked } : saved;
-  }
-
-  #indexedHash(id: string): string | undefined {
-    return (this.#db.prepare("SELECT hash FROM concepts WHERE id = ?").get(id) as { hash: string } | undefined)?.hash;
   }
 
   /** The store as the orphan invariant reads it (engine checkOrphanWrite). */
@@ -1571,23 +1350,8 @@ export class Vault {
     });
   }
 
-  /**
-   * Write an upsert's fields into frontmatter `data` (undefined keeps, null
-   * clears claim/dates/estimate). `ownsRequest`: the write is ask_decision or
-   * answer_decision, the only ones that may set `fields.decisionRequest`.
-   */
-  #applyUpsertFields(data: Record<string, unknown>, given: UpsertInput, id: string, title: string, ownsRequest = false): void {
-    const input = ownsRequest
-      ? given
-      : {
-          ...given,
-          fields: guardRequestFields(
-            given.fields,
-            parseFields(data.fields),
-            data.type === undefined ? undefined : noteType(data.type),
-            noteType(given.type ?? data.type),
-          ) as UpsertInput["fields"],
-        };
+  /** Write an upsert's fields into frontmatter `data` (undefined keeps, null clears claim/dates/estimate). */
+  #applyUpsertFields(data: Record<string, unknown>, input: UpsertInput, id: string, title: string): void {
     // Read before the type is overwritten: a new note, or one retyped to task, creates the task.
     const wasTask = data.type === "task";
     const before = { type: data.type, task_status: data.task_status };
@@ -2223,7 +1987,7 @@ export class Vault {
         id: r.id,
         title: r.title,
         body: r.body,
-        fields: withoutRequest(type, r.fields ? (JSON.parse(r.fields) as Record<string, unknown>) : {}),
+        fields: r.fields ? (JSON.parse(r.fields) as Record<string, unknown>) : {},
       })),
       this.fieldValidationContext(),
     );
@@ -2670,7 +2434,6 @@ export class Vault {
         ...(meta.createdAt !== undefined ? { createdAt: meta.createdAt } : {}),
         // Local notes rarely carry updatedAt; the file mtime marks recent change.
         updatedAt: meta.updatedAt ?? mtime,
-        ...(decisionRequestOf(meta.type, parsed.fields) ? { locked: true as const } : {}),
       });
     }
     const vectors = new Map<string, Float32Array>();
@@ -3253,9 +3016,6 @@ export class Vault {
       if (e.from !== undefined) data.from = e.from;
       if (e.to !== undefined) data.to = e.to;
       if (e.note !== undefined) data.note = e.note;
-      if (e.option !== undefined) data.option = e.option;
-      if (e.text !== undefined) data.text = e.text;
-      if (e.askedBy !== undefined) data.askedBy = e.askedBy;
       insert.run(
         pos,
         n,
@@ -3288,21 +3048,15 @@ export class Vault {
         .all(id, id) as { from_id: string; to_id: string; relation: string }[]
     ).map((r) => ({ from: r.from_id, to: r.to_id, relation: r.relation }));
     const out = touching.filter((e) => e.from === id);
-    // A pending decision request is neither a decision nor a scope yet.
-    const flowType = decisionFlowType(row.type, row.fields);
-    const typeStmt = this.#db.prepare("SELECT type, fields FROM concepts WHERE id = ?");
-    const typeOf = (other: string): string | undefined => {
-      if (other === id) return flowType;
-      const r = typeStmt.get(other) as { type: string; fields: string | null } | undefined;
-      return r && decisionFlowType(r.type, r.fields);
-    };
+    const typeStmt = this.#db.prepare("SELECT type FROM concepts WHERE id = ?");
+    const typeOf = (other: string): string | undefined =>
+      other === id ? meta.type : (typeStmt.get(other) as { type: string } | undefined)?.type;
     return {
       meta,
       edges: out,
       snap: taskSnapshot(meta, out),
-      feed: feedSnapshot({ ...feedMeta, type: flowType }, row.body, touching, typeOf),
-      scope: { links: decisionScopeLinks(id, touching, typeOf), isDecision: DECISION_TYPES.includes(flowType) },
-      request: decisionRequestOf(row.type, row.fields),
+      feed: feedSnapshot(feedMeta, row.body, touching, typeOf),
+      scope: { links: decisionScopeLinks(id, touching, typeOf), isDecision: DECISION_TYPES.includes(meta.type) },
     };
   }
 
@@ -3363,9 +3117,6 @@ export class Vault {
         }
       }
       for (const e of life) out.push({ event: e, hidden: false });
-      for (const e of decisionAnsweredEvents(id, b?.request ?? null, a?.request ?? null, at)) {
-        out.push({ event: e, hidden: false });
-      }
       for (const e of feed) out.push({ event: e, hidden: false });
       const prev = b?.scope ?? null;
       const next = a?.scope ?? null;
@@ -4023,14 +3774,14 @@ export class Vault {
     input: UpsertInput & { baseCommit?: string },
     id: string,
     title: string,
-    opts: { allowOrphan?: boolean; lifecycle?: boolean; ownsRequest?: boolean } & TransitionContext,
+    opts: { allowOrphan?: boolean; lifecycle?: boolean } & TransitionContext,
   ): Promise<CommitPlan<Concept & { autoLinked?: { id: string; relation: string }; rev?: string }>> {
     {
       const now = new Date().toISOString();
       const cur = await ctx.readNode(id);
       const build = (from: NodeDoc | null): NodeDoc => {
         const data: Record<string, unknown> = from ? { ...from.frontmatter } : {};
-        this.#applyUpsertFields(data, input, id, title, opts.ownsRequest);
+        this.#applyUpsertFields(data, input, id, title);
         if (!from && data.createdAt === undefined) data.createdAt = now;
         data.updatedAt = now;
         return { frontmatter: data, body: ensureNewline(input.body) };
@@ -4071,7 +3822,7 @@ export class Vault {
         if (!verdict.ok && verdict.conflict === "unlinked") {
           const suggestions = await this.#linkSuggestions({ id, title, type: String(next.frontmatter.type ?? "concept"), body: next.body });
           const pick = pickAutoLink(suggestions, this.taskGuardSettings());
-          if (!pick) throw new UnlinkedError(verdict, suggestions);
+          if (!pick) throw new Error(orphanConflictMessage(verdict, suggestions));
           const rel = relationsOf();
           next.frontmatter.relations = { ...rel, [pick.relation]: [...(rel[pick.relation] ?? []), pick.id] };
           autoLinked = { id: pick.id, relation: pick.relation };
@@ -4500,9 +4251,6 @@ export class Vault {
           if (typeof d.from === "string") e.from = d.from;
           if (typeof d.to === "string") e.to = d.to;
           if (typeof d.note === "string") e.note = d.note;
-          if (typeof d.option === "string") e.option = d.option;
-          if (typeof d.text === "string") e.text = d.text;
-          if (typeof d.askedBy === "string") e.askedBy = d.askedBy;
           if (r.kind === "lane") e.lane = d.lane ? (normalizeLane(d.lane) ?? null) : null;
         } catch {
           /* a mangled payload: the event keeps its kind */

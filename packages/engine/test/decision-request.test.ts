@@ -191,14 +191,14 @@ describe("the reserved field", () => {
     expect(decisionFlowType("decision", { [DECISION_REQUEST_FIELD]: ticket })).toBe("decision");
     const properties = { [DECISION_REQUEST_FIELD]: { type: "string" as const } };
     const schema = { version: 1, fields: { type: "object" as const, properties, required: [DECISION_REQUEST_FIELD] } };
-    expect(conceptWriteRefusal("feature", schema, own, "")).toBeNull();
-    expect(conceptWriteRefusal("decision", schema, own, "")).toBeNull();
+    expect(conceptWriteRefusal("feature", schema, withoutRequest("feature", own), "")).toBeNull();
+    expect(conceptWriteRefusal("decision", schema, withoutRequest("decision", own), "")).toBeNull();
   });
 
   it("is not checked against the decision type's schema", () => {
     const schema = { version: 1, fields: { type: "object" as const, properties: { owner: { type: "string" as const } }, additionalProperties: false } };
-    expect(conceptWriteRefusal("decision", schema, stored, "")).toBeNull();
-    expect(conceptWriteRefusal("decision", schema, { ...stored, other: 1 }, "")!.fieldErrors).toHaveLength(1);
+    expect(conceptWriteRefusal("decision", schema, withoutRequest("decision", stored), "")).toBeNull();
+    expect(conceptWriteRefusal("decision", schema, withoutRequest("decision", { ...stored, other: 1 }), "")!.fieldErrors).toHaveLength(1);
     expect(withoutRequest("decision", stored)).toEqual({ owner: "x" });
     expect(withoutRequest("feature", stored)).toBe(stored);
   });
