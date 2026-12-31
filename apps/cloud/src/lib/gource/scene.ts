@@ -20,7 +20,7 @@ export const VERB: Record<string, string> = {
 	lane: "is working on",
 	deleted: "deleted",
 };
-import type { ActorState } from "./timeline";
+import type { ActorState, SceneEvent } from "./timeline.js";
 
 /** The scene's parent map for the timeline (concept → tree parent). */
 export function parentMap(layout: RadialLayout): Map<string, string> {
@@ -107,6 +107,27 @@ export function filterToEpic(nodes: readonly GraphNode[], edges: readonly Edge[]
 		nodes: nodes.filter((n) => keep.has(n.id)),
 		edges: edges.filter((e) => keep.has(e.from) && keep.has(e.to)),
 	};
+}
+
+/**
+ * The Follow filter: the ids of what the actor touched or holds, each with its
+ * tree path to the vault, sorted (empty when they have nothing in the view).
+ * `held` maps tasks to holders the history never mentions (`standingClaims`).
+ */
+export function followedIds(stream: readonly SceneEvent[], held: ReadonlyMap<string, string>, parent: ReadonlyMap<string, string>, actor: string): string[] {
+	const keep = new Set<string>();
+	const add = (concept: string): void => {
+		for (let id: string | undefined = concept; id !== undefined && !keep.has(id); id = parent.get(id)) keep.add(id);
+	};
+	for (const e of stream) if (e.actor === actor) add(e.concept);
+	for (const [task, holder] of held) if (holder === actor) add(task);
+	return [...keep].sort();
+}
+
+/** The concepts in `ids` and the edges between them. */
+export function narrowTo(nodes: readonly GraphNode[], edges: readonly Edge[], ids: Iterable<string>): { nodes: GraphNode[]; edges: Edge[] } {
+	const keep = new Set(ids);
+	return { nodes: nodes.filter((n) => keep.has(n.id)), edges: edges.filter((e) => keep.has(e.from) && keep.has(e.to)) };
 }
 
 /** "Thu 11 Dec" + "2026-12-11 14:22" for the HUD (the viewer's local time). */

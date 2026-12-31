@@ -1,21 +1,23 @@
 <script lang="ts">
 	// Gource mode (SPEC-CLOUD "Gource mode"; decision-gource-sphere): the
-	// vault as a navigable 3D sphere of shells (core: domains; middle: epics,
-	// features, specs, decisions; outer: tasks and leaves) that grows as
+	// vault as a navigable 3D sphere of shells (one per hierarchy level the
+	// view holds, core outward: epics, domains, features, specs and decisions,
+	// tasks and leaves, sub-tasks) that grows and reshapes as
 	// concepts are created, with agents and people flying to what they touch.
 	// Drag rotates, right-drag pans, scroll flies in through the shells;
 	// clicking a concept turns the sphere to face it and lights its links as
 	// arcs. Live by default; Replay scrubs the vault's history at 1×–1000×.
 	// The history arrives through one `HistorySource` (task_events today, the
 	// git commit log later).
-	import type { ConceptTypeEntry, GraphNode, GraphPayload } from "@brainz/contracts";
+	import type { ConceptTypeEntry, Edge, GraphNode, GraphPayload } from "@brainz/contracts";
 	import { onMount } from "svelte";
 	import { radialLayout } from "#lib/graph-radial.ts";
 	import { conceptEvents, LivePoller, type GourceEvent, type HistorySource } from "#lib/gource/history.ts";
 	import { gourcePalette } from "#lib/gource/palette.ts";
 	import * as THREE from "three";
-	import { actorAlpha, actorHome3, clockLines, filterToEpic, isBeaming, isPerson, parentMap, VERB, windows } from "#lib/gource/scene.ts";
-	import { neighboursOf, SHELL_NAMES, sphereLayout, type Shell } from "#lib/gource/sphere-layout.ts";
+	import { actorAlpha, actorHome3, clockLines, filterToEpic, followedIds, isBeaming, isPerson, narrowTo, parentMap, VERB, windows } from "#lib/gource/scene.ts";
+	import type { ShellInfo } from "#lib/gource/shells.ts";
+	import { neighboursOf, sphereLayout } from "#lib/gource/sphere-layout.ts";
 	import { SphereRenderer, type SphereActor } from "#lib/gource/sphere-render.ts";
 	import { SPEEDS, rateLabel, replayRate, shareQuery, windowOf, type GourceMode, type GourceShare, type Speed } from "#lib/gource/share.ts";
 	import { buildTimeline, density, initialTaskStates, Playhead, standingClaims } from "#lib/gource/timeline.ts";
@@ -90,7 +92,10 @@
 	let historyError = $state<string | null>(null);
 	let loaded = $state(false);
 	let hoverId = $state<string | null>(null);
-	let shellInView = $state<Shell>(2);
+	/** The live shell the camera is at (0 = the core one). */
+	let shellInView = $state(0);
+	/** The live shells, core → surface, as the playhead has them. */
+	let shells = $state.raw<readonly ShellInfo[]>([]);
 	let copied = $state(false);
 	let recording = $state(false);
 	let exportError = $state<string | null>(null);
@@ -104,21 +109,27 @@
 
 	// ------------------------------------------------------------ scene data
 	const epics = $derived(graph.nodes.filter((n) => n.type === "epic" && !n.pending).sort((a, b) => a.title.localeCompare(b.title)));
-	const scoped = $derived.by(() => {
+	// The layout never depends on the events: a live poll that only touches known
+	// concepts rebuilds the timeline, not the sphere.
+	function scopeOf(scope: { nodes: GraphNode[]; edges: Edge[] }) {
+		const layout = radialLayout(scope.nodes, scope.edges);
+		return { ...scope, layout, parent: parentMap(layout) };
+	}
+	const timelineOf = (scope: { nodes: GraphNode[]; parent: Map<string, string> }) =>
+		buildTimeline({ nodes: scope.nodes, parent: scope.parent, events: [...conceptEvents(scope.nodes), ...events], now: Date.now() });
+	/** The view before Follow narrows it (its actors fill the Follow menu). */
+	const whole = $derived.by(() => {
 		const typed = graph.nodes.filter((n) => !n.pending && (enabledTypes === null || enabledTypes.includes(n.type) || n.type === "domain"));
-		return filterToEpic(typed, graph.edges, epic);
+		return scopeOf(filterToEpic(typed, graph.edges, epic));
 	});
-	const layout = $derived(radialLayout(scoped.nodes, scoped.edges));
+	const wholeTimeline = $derived(timelineOf(whole));
+	/** What Follow keeps, as one string: an event that adds nothing to it changes nothing downstream. */
+	const followKey = $derived(follow ? followedIds(wholeTimeline.stream, standingClaims(whole.nodes, wholeTimeline), whole.parent, follow).join("\n") : "");
+	const scoped = $derived(followKey ? scopeOf(narrowTo(whole.nodes, whole.edges, followKey.split("\n"))) : whole);
+	const timeline = $derived(scoped === whole ? wholeTimeline : timelineOf(scoped));
+	const layout = $derived(scoped.layout);
 	const nodesForScene = $derived<GraphNode[]>(scoped.nodes);
 	const palette = $derived(gourcePalette(registry));
-	const timeline = $derived(
-		buildTimeline({
-			nodes: nodesForScene,
-			parent: parentMap(layout),
-			events: [...conceptEvents(nodesForScene), ...events],
-			now: Date.now(),
-		}),
-	);
 	const win = $derived(windowOf({ mode, from: range.from, to: range.to, t: null, speed, follow }, timeline.start, timeline.end));
 	let playhead = $derived(new Playhead(timeline, initialTaskStates(nodesForScene, timeline), standingClaims(nodesForScene, timeline)));
 	/** Replay's quiet stretches: jumped while playing, collapsed on the scrubber. */
@@ -126,8 +137,9 @@
 	const axis = $derived(trackAxis(win.from, win.to, gaps));
 	const hist = $derived(density(timeline, 180, axis));
 	const actorNames = $derived(timeline.actors);
+	const followable = $derived(wholeTimeline.actors);
 
-	const sphere = $derived(sphereLayout(nodesForScene, layout));
+	const sphere = $derived(sphereLayout(nodesForScene, scoped.edges, layout));
 	/** How many concepts reference each one: its glimmer. */
 	const inDegree = $derived(inDegrees(scoped.edges));
 	let renderer: SphereRenderer | null = null;
@@ -178,9 +190,10 @@
 		e.stopImmediatePropagation();
 		onunfocus?.();
 	}
-	function flyTo(shell: Shell) {
-		if (shell === 2 && focusId) onunfocus?.();
-		renderer?.flyToShell(shell);
+	/** By level, not index: a replay can add a shell after the buttons were last drawn. */
+	function flyTo(level: number) {
+		if (level === shells.at(-1)?.key && focusId) onunfocus?.();
+		renderer?.flyToLevel(level);
 	}
 
 	// ------------------------------------------------------------ history
@@ -573,6 +586,7 @@
 					});
 				}
 				shellInView = renderer.shellInView();
+				shells = renderer.shells();
 				if (introOn && !renderer.introPlaying) introOn = false;
 				const latest = [...ph.actors.values()].sort((x, y) => y.lastAt - x.lastAt)[0];
 				const title = latest ? renderer.point(latest.target)?.title : null;
@@ -664,6 +678,7 @@
 	data-frames={framesDrawn}
 	data-focus={focusId ?? ""}
 	data-shell={shellInView}
+	data-shells={shells.length}
 	data-intro={introOn ? "true" : "false"}
 	role="region"
 	aria-label="Gource view of {vaultName}: {counts.concepts} concepts, {counts.openTasks} open tasks, {counts.liveLanes} live lanes"
@@ -682,8 +697,8 @@
 	<canvas class="overlay" bind:this={overlay} aria-hidden="true"></canvas>
 
 	<div class="depth" role="group" aria-label="Fly to a shell" data-hud>
-		{#each [2, 1, 0] as const as sh (sh)}
-			<button type="button" class:on={shellInView === sh} aria-pressed={shellInView === sh} onclick={() => flyTo(sh)} data-testid="gource-shell-{sh}">{SHELL_NAMES[sh]}</button>
+		{#each shells.map((s, i) => ({ ...s, i })).reverse() as { key, name, i } (key)}
+			<button type="button" class:on={shellInView === i} aria-pressed={shellInView === i} onclick={() => flyTo(key)} data-testid="gource-shell-{i}">{name}</button>
 		{/each}
 	</div>
 	<p class="navhint" aria-hidden="true" data-hud>drag rotate · right-drag pan · scroll fly in</p>
@@ -721,14 +736,15 @@
 					data-testid="gource-follow"
 				>
 					<option value="">none</option>
-					{#each actorNames as a (a)}<option value={a}>{a}</option>{/each}
+					{#each followable as a (a)}<option value={a}>{a}</option>{/each}
 				</select>
 			</label>
 		</div>
-		<dl class="shellkey" aria-label="Shells">
-			<div><dt>core</dt><dd>vault + domains</dd></div>
-			<div><dt>middle</dt><dd>epics · features · specs · decisions</dd></div>
-			<div><dt>outer</dt><dd>tasks + leaves</dd></div>
+		<dl class="shellkey" aria-label="Shells, from the centre out" data-testid="gource-shellkey">
+			<div><dt>·</dt><dd>vault</dd></div>
+			{#each shells as s (s.key)}
+				<div><dt>{s.count}</dt><dd>{s.count === 1 ? s.one : s.holds}</dd></div>
+			{/each}
 		</dl>
 		{#if historyError}<p class="note">{historyError}</p>{/if}
 		{#if exportError}<p class="note err" role="alert">{exportError}</p>{/if}
@@ -838,7 +854,8 @@
 	}
 	.shellkey dt {
 		color: var(--g-text);
-		min-width: 6ch;
+		min-width: 4ch;
+		text-align: right;
 	}
 	.shellkey dd {
 		margin: 0;

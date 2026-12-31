@@ -84,7 +84,9 @@ const flyIn: ShotScript = async (capture, plan, lengthMs) => {
   await capture.hold(200);
   const from = capture.now();
   await capture.hold(300);
-  await press(capture, "gource-shell-1");
+  // One button per shell the vault has: the middle one, then the core (the same one on a small vault).
+  const shells = await capture.page.evaluate<number>(`Number(document.querySelector('[data-testid="gource-scene"]').dataset.shells)`);
+  await press(capture, `gource-shell-${Math.max(0, Math.floor((shells - 1) / 2))}`);
   await capture.hold(1700);
   await press(capture, "gource-shell-0");
   await capture.hold(Math.max(0, lengthMs - 2000) + 300);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { GLIMMER_CAP, GLIMMER_MAX, glimmerOf, inDegrees, isSoftwareRenderer } from "./glimmer";
-import { DONE, INTRO_MS, introFrame } from "./intro";
+import { GLIMMER_CAP, GLIMMER_MAX, glimmerOf, inDegrees, isSoftwareRenderer } from "./glimmer.js";
+import { DONE, INTRO_MS, introFrame } from "./intro.js";
 
 const edge = (from: string, to: string, relation = "related_to") => ({ from, to, relation });
 
@@ -35,28 +35,29 @@ describe("glimmer", () => {
 
 describe("entry intro", () => {
 	it("starts with the core and the shells drawn in, and ends settled", () => {
-		const f0 = introFrame(0);
+		const f0 = introFrame(0, 3);
 		expect(f0.done).toBe(false);
 		expect(f0.vault).toBe(0);
 		expect(f0.shellAlpha).toEqual([0, 0, 0]);
 		expect(f0.edges).toBe(0);
 		expect(f0.distance).toBeGreaterThan(1);
-		expect(introFrame(INTRO_MS)).toBe(DONE);
-		expect(introFrame(INTRO_MS * 5)).toBe(DONE);
+		expect(introFrame(INTRO_MS, 3)).toBe(DONE);
+		expect(introFrame(INTRO_MS * 5, 3)).toBe(DONE);
 	});
 
-	it("assembles core → middle → outer, with the links last", () => {
-		const f = introFrame(INTRO_MS * 0.3);
+	it("assembles from the core outward, however many shells, with the links last", () => {
+		const f = introFrame(INTRO_MS * 0.3, 3);
 		expect(f.vault).toBe(1);
-		expect(f.shellAlpha[0]).toBeGreaterThan(f.shellAlpha[1]);
-		expect(f.shellAlpha[1]).toBeGreaterThan(f.shellAlpha[2]);
+		expect(f.shellAlpha[0]).toBeGreaterThan(f.shellAlpha[1]!);
+		expect(f.shellAlpha[1]).toBeGreaterThan(f.shellAlpha[2]!);
 		expect(f.edges).toBe(0);
-		const late = introFrame(INTRO_MS * 0.9);
+		const late = introFrame(INTRO_MS * 0.9, 5);
+		expect(late.shellAlpha).toHaveLength(5);
 		expect(late.shellAlpha.every((a) => a > 0.95)).toBe(true);
 		expect(late.edges).toBeGreaterThan(0);
 		expect(late.edges).toBeLessThan(1);
 		// Ease-out: more than half-way at the half-way mark.
-		const mid = introFrame(INTRO_MS * (0.1 + 0.21));
+		const mid = introFrame(INTRO_MS * (0.1 + 0.21), 3);
 		expect(mid.shellAlpha[0]).toBeGreaterThan(0.5);
 	});
 });
