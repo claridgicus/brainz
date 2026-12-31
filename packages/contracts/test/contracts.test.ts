@@ -65,7 +65,10 @@ import {
 } from "../src/index.js";
 
 describe("CONTRACTS_VERSION", () => {
-  it('is "48"', () => {
+  it('is "49"', () => {
+    // 49: decision requests: the ask_decision / get_decision / list_decisions /
+    //     answer_decision tools, REST `/decisions`
+    //     and the `decision_answered` task feed kind (`option`, `text`, `askedBy`).
     // 47: `brainz transition --json` (cliTransitionJsonSchema) prints
     //     `{task: {…}, from, to}` like transition_task and REST, not
     //     `{task: <id>, from, to, taskStatus}`; cliWorkflowJsonSchema names the
@@ -209,7 +212,7 @@ describe("CONTRACTS_VERSION", () => {
     //     MCP tool (remove a concept + its edges; idempotent no-op on missing id).
     // 8: Wave M — vault membership & email invites (role on vault shapes,
     //    member/invite schemas + endpoints).
-    expect(CONTRACTS_VERSION).toBe("48");
+    expect(CONTRACTS_VERSION).toBe("49");
   });
 });
 
@@ -256,6 +259,10 @@ describe("MCP_TOOLS registry", () => {
       "complete_task",
       "create_task",
       "ack_decisions",
+      "ask_decision",
+      "get_decision",
+      "list_decisions",
+      "answer_decision",
     ]);
   });
 

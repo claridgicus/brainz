@@ -10,7 +10,7 @@ import type { TaskFeedEvent, TaskFeedResult, TaskLane, TaskLanePatch } from "@br
 import { TASK_EVENT_KIND_NAMES } from "./burndown.js";
 import { taskLaneSchema } from "./domain.js";
 
-export const TASK_FEED_KIND_NAMES = [...TASK_EVENT_KIND_NAMES, "edited", "decision", "lane", "transition"] as const;
+export const TASK_FEED_KIND_NAMES = [...TASK_EVENT_KIND_NAMES, "edited", "decision", "lane", "transition", "decision_answered"] as const;
 export const DECISION_CHANGE_NAMES = ["created", "edited", "linked", "unlinked", "deleted"] as const;
 export const LANE_STATE_NAMES = ["running", "review", "stuck", "pr"] as const;
 
@@ -44,6 +44,12 @@ export const taskFeedEventSchema = z
      * set by the host, never from the request. `by` is the caller's advisory label.
      */
     actor: z.string().optional(),
+    /** `decision_answered`: the chosen option's id. */
+    option: z.string().optional(),
+    /** `decision_answered`: the free-text answer. */
+    text: z.string().optional(),
+    /** `decision_answered`: who had asked. */
+    askedBy: z.string().optional(),
   })
   .strict();
 

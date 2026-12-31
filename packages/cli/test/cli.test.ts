@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -944,6 +944,21 @@ describe("brainz burndown", () => {
     expect(res.err).toContain("unknown burndown scope");
     const bad = await run(["add", "X", "--start", "soon", "--vault", dir]);
     expect(bad.code).not.toBe(0);
+  });
+});
+
+describe("brainz decision", () => {
+  it("says it isn't supported on local vaults yet, and changes nothing", async () => {
+    const dir = await copyDemoVault();
+    const files = async () => (await readdir(dir, { recursive: true })).sort();
+    const before = await files();
+    for (const args of [["ask", "Import vCards?", "--governs", "contact-import"], ["answer", "x", "--option", "yes"], ["list", "--json"], ["get", "x"]]) {
+      const res = await run(["decision", ...args, "--vault", dir]);
+      expect(res.code, args.join(" ")).toBe(1);
+      expect(res.out).toBe("");
+      expect(res.err).toContain(`brainz decision ${args[0]} is not supported on local vaults yet`);
+    }
+    expect(await files()).toEqual(before);
   });
 });
 

@@ -5,6 +5,7 @@ import {
 } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   MCP_TOOLS,
+  localDecisionsUnsupported,
   type McpToolDef,
   type McpToolInput,
   type McpToolName,
@@ -823,6 +824,12 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
       }),
 
     ack_decisions: async ({ taskId, by }) => guarded(() => ok(vault.ackDecisions(taskId, accessor(by)))),
+
+    // Decision requests are cloud-only for now (SPEC.md "Decision requests").
+    ask_decision: async () => fail(localDecisionsUnsupported("ask_decision")),
+    get_decision: async () => fail(localDecisionsUnsupported("get_decision")),
+    list_decisions: async () => fail(localDecisionsUnsupported("list_decisions")),
+    answer_decision: async () => fail(localDecisionsUnsupported("answer_decision")),
 
     create_task: async (args) =>
       guarded(async () => {

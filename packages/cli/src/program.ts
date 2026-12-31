@@ -9,7 +9,7 @@ import type {
   CliWorkflowJson,
   DreamSettingsPatchWire,
 } from "@brainz/contracts";
-import { BURNDOWN_METRIC_NAMES, burndownInputSchema, dreamSettingsPatchSchema } from "@brainz/contracts";
+import { BURNDOWN_METRIC_NAMES, burndownInputSchema, dreamSettingsPatchSchema, localDecisionsUnsupported } from "@brainz/contracts";
 import type { BurndownResult, Concept, ConceptType, SessionHookClient } from "@brainz/core";
 import {
   claudeCodeSessionHook,
@@ -918,6 +918,18 @@ export function buildProgram(ctx: Ctx): Command {
         }
         ctx.out(`cursor ${r.cursor}${r.hasMore ? " (more: call again)" : ""}\n`);
       });
+    });
+
+  // ---- decision --------------------------------------------------------------
+  // Cloud-only for now (SPEC.md "Decision requests"): says so, whatever the arguments.
+  withGlobals(
+    program
+      .command("decision [args...]")
+      .description("decision requests (ask, list, get, answer): not supported on local vaults yet"),
+  )
+    .allowUnknownOption()
+    .action((args: string[]) => {
+      throw new CliError(localDecisionsUnsupported(["brainz decision", ...args.slice(0, 1)].join(" ")));
     });
 
   // ---- migrate ---------------------------------------------------------------

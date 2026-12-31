@@ -5,6 +5,9 @@
  */
 import type { DurableObjectNamespace } from "@cloudflare/workers-types";
 import type {
+  AnswerDecisionInput,
+  AskDecisionInput,
+  ListDecisionsInput,
   BurndownOptions,
   BurndownResult,
   CreateTaskOutcome,
@@ -39,6 +42,10 @@ import type {
 } from "./vault-do";
 import { VAULT_ID_HEADER } from "./do-helpers";
 import type {
+  AnswerDecisionOutput,
+  AskDecisionOutput,
+  GetDecisionOutput,
+  ListDecisionsOutput,
   ConceptTypeCreateRequest,
   ConceptTypeEntry,
   ConceptTypeUpdateRequest,
@@ -188,6 +195,12 @@ export interface VaultClient {
   taskDecisions(args: { id: string }): Promise<{ task: string } & TaskDecisionFields>;
   /** ack_decisions; unknown id ⇒ 404, not a task ⇒ 400. */
   ackDecisions(args: { id: string; by?: string }): Promise<{ task: string; ackedAt: string; acked: string[] }>;
+  /** Decision requests (SPEC.md "Decision requests"); a refusal is a 400 / 404 / 409 with `code`. */
+  askDecision(args: AskDecisionInput): Promise<AskDecisionOutput>;
+  getDecision(args: { id: string }): Promise<GetDecisionOutput>;
+  listDecisions(args?: ListDecisionsInput): Promise<ListDecisionsOutput>;
+  /** `actor`: the authenticated caller, recorded on the `decision_answered` event. */
+  answerDecision(args: AnswerDecisionInput & { actor?: string }): Promise<AnswerDecisionOutput>;
   onboarding(): Promise<{ onboardedAt: string | null }>;
   setOnboardedAt(onboardedAt: string): Promise<{ ok: true; onboardedAt: string }>;
   syncState(): Promise<{ lastSyncedAt: string | null }>;
@@ -266,6 +279,10 @@ export function vaultClient(ns: DurableObjectNamespace, vaultId: string): VaultC
     clearLane: (args) => call("clearLane", args),
     taskDecisions: (args) => call("taskDecisions", args),
     ackDecisions: (args) => call("ackDecisions", args),
+    askDecision: (args) => call("askDecision", args),
+    getDecision: (args) => call("getDecision", args),
+    listDecisions: (args = {}) => call("listDecisions", args),
+    answerDecision: (args) => call("answerDecision", args),
     onboarding: () => call("onboarding"),
     setOnboardedAt: (onboardedAt) => call("setOnboardedAt", { onboardedAt }),
     syncState: () => call("syncState"),

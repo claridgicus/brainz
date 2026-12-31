@@ -72,6 +72,27 @@ import {
   SCOPE_SUGGESTION_TYPES,
   capDecisions,
   decisionScopeLinks,
+  DECISION_REQUEST_FIELD,
+  DecisionRequestError,
+  requestFields,
+  checkAskTargets,
+  decisionAnsweredEvents,
+  decisionFlowType,
+  decisionRequestOf,
+  decisionRequestView,
+  guardRequestFields,
+  isSameAsk,
+  planDecisionAnswer,
+  planDecisionAsk,
+  requireDecisionRequest,
+  selectDecisionRequests,
+  withoutRequest,
+  type AnswerDecisionInput,
+  type AskDecisionInput,
+  type DecisionRequest,
+  type DecisionRequestView,
+  type ListDecisionsInput,
+  type ListDecisionsResult,
   decisionsMark,
   fanOutDecisionEvents,
   feedEditedFields,
@@ -148,6 +169,7 @@ import {
   ORPHAN_EXEMPT_IDS,
   checkOrphanWrite,
   linkTargetsOf,
+  orphanConflict,
   orphanConflictMessage,
   pickAutoLink,
   orphanAttachReport,
@@ -441,6 +463,8 @@ interface TaskState {
   feed: FeedSnapshot | null;
   /** Decision ↔ scope links touching the concept (decision flow fan-out). */
   scope: ScopeLinkState;
+  /** The decision request it carries, if any (SPEC.md "Decision requests"). */
+  request: DecisionRequest | null;
 }
 
 /** The decision fields of a task read (contracts decisionFlowFields). */
@@ -931,7 +955,7 @@ export class VaultDO {
       .toArray();
     const { count, violations, schemaErrors } = findSchemaViolations(
       schema,
-      rows.map((r) => ({ id: r.id, title: r.title, body: r.body, fields: parseFieldsJson(r.fields_json) })),
+      rows.map((r) => ({ id: r.id, title: r.title, body: r.body, fields: withoutRequest(key, parseFieldsJson(r.fields_json)) })),
       this.#fieldValidationContext(),
     );
     return { type: key, schemaVersion: schema?.version ?? null, count, violations, ...(schemaErrors ? { schemaErrors } : {}) };
@@ -1171,6 +1195,14 @@ export class VaultDO {
           return json(this.taskDecisions(args as { id: string }));
         case "ackDecisions":
           return json(this.ackDecisions(args as { id: string; by?: string }));
+        case "askDecision":
+          return json(await this.askDecision(args as unknown as AskDecisionInput));
+        case "answerDecision":
+          return json(await this.answerDecision(args as unknown as AnswerDecisionInput & { actor?: string }));
+        case "getDecision":
+          return json(this.getDecision(args as { id: string }));
+        case "listDecisions":
+          return json(this.listDecisions(args as ListDecisionsInput));
         case "listTypes":
           return json(this.listTypes());
         case "createType":
@@ -1245,6 +1277,9 @@ export class VaultDO {
         return json({ error: err.message, from: err.from, to: err.to, allowed: err.allowed }, 409);
       }
       if (err instanceof ConflictError) return json({ error: err.message }, 409);
+      if (err instanceof DecisionRequestError) {
+        return json(err.refusal, { invalid: 400, not_found: 404, already_answered: 409, unlinked: 409, conflict: 409 }[err.code]);
+      }
       // A typed-schema refusal or an invalid schema (contracts fieldsRefusalSchema).
       if (err instanceof TypeSchemaError) return json(err.refusal, 422);
       return json({ error: err instanceof Error ? err.message : String(err) }, 400);
@@ -1353,6 +1388,8 @@ export class VaultDO {
    * With `validate` (upsert_concept) the resulting `fields` and body must
    * satisfy the resulting type's schema, else a TypeSchemaError is thrown
    * before anything is written. Absent `input.fields` keeps the stored map.
+   * Only ask_decision / answer_decision (`ownsRequest`) may set
+   * `fields.decisionRequest`; any other write keeps the stored one.
    */
   #writeConceptNow(
     id: string,
@@ -1360,7 +1397,7 @@ export class VaultDO {
     body: string,
     hash: string,
     input: UpsertInput,
-    opts: { insertOnly?: boolean; validate?: boolean } = {},
+    opts: { insertOnly?: boolean; validate?: boolean; ownsRequest?: boolean } = {},
     ctx: TransitionContext = {},
   ): boolean {
     const existing = this.#getRow(id);
@@ -1372,10 +1409,15 @@ export class VaultDO {
     // rows keep their stored type when no new type is supplied.
     const requestedType = input.type ?? existing?.type ?? "concept";
     const type: AnyConceptType = this.#resolveType(requestedType);
-    const resolvedFields = resolveFieldsInput(input.fields, parseFieldsJson(existing?.fields_json ?? null));
-    const fields = opts.validate
-      ? assertConceptWrite(type, this.#typeSchema(type), resolvedFields, body, this.#fieldValidationContext())
-      : (resolvedFields as Record<string, unknown>);
+    const storedFields = parseFieldsJson(existing?.fields_json ?? null);
+    const resolvedFields = resolveFieldsInput(
+      opts.ownsRequest ? input.fields : guardRequestFields(input.fields, storedFields, existing?.type, type),
+      storedFields,
+    );
+    if (opts.validate) {
+      assertConceptWrite(type, this.#typeSchema(type), withoutRequest(type, resolvedFields), body, this.#fieldValidationContext());
+    }
+    const fields = resolvedFields as Record<string, unknown>;
     const fieldsJson = fields && typeof fields === "object" && Object.keys(fields).length > 0 ? JSON.stringify(fields) : null;
     const status: ConceptStatus =
       input.status ?? (existing?.status as ConceptStatus | undefined) ?? "active";
@@ -2115,13 +2157,17 @@ export class VaultDO {
         taken_at: string | null;
         created_at: string | null;
         updated_at: string | null;
-      }>(`SELECT id, title, type, status, task_status, taken_at, created_at, updated_at FROM concept`)
+        fields_json: string | null;
+      }>(
+        `SELECT id, title, type, status, task_status, taken_at, created_at, updated_at,
+                CASE WHEN type = 'decision' THEN fields_json END AS fields_json FROM concept`,
+      )
       .toArray();
     for (const r of rows) {
       map.set(r.id, {
         id: r.id,
         title: r.title,
-        type: r.type,
+        type: decisionFlowType(r.type, r.fields_json),
         status: r.status,
         ...(r.type === "task" ? { taskStatus: r.task_status ?? "open" } : {}),
         ...(r.taken_at ? { takenAt: r.taken_at } : {}),
@@ -2210,6 +2256,133 @@ export class VaultDO {
       normalizeAccessor(args.by),
     );
     return { task: row.id, ackedAt, acked: decisionsSince };
+  }
+
+  // ------------------------------------------------------ decision requests
+
+  /** Every decision request in the vault (SPEC.md "Decision requests"). */
+  #decisionRequests(): DecisionRequestView[] {
+    return this.#sql
+      .exec<{ id: string; title: string; type: string; fields_json: string }>(
+        `SELECT id, title, type, fields_json FROM concept WHERE type = 'decision' AND instr(fields_json, ?) > 0 ORDER BY id`,
+        `"${DECISION_REQUEST_FIELD}"`,
+      )
+      .toArray()
+      .flatMap((r) => {
+        const request = decisionRequestOf(r.type, r.fields_json);
+        return request ? [decisionRequestView(r, request)] : [];
+      });
+  }
+
+  /** list_decisions. */
+  listDecisions(filter: ListDecisionsInput = {}): ListDecisionsResult {
+    return selectDecisionRequests(this.#decisionRequests(), filter);
+  }
+
+  /** get_decision; anything but a decision request ⇒ 404. */
+  getDecision(args: { id: string }): { decision: DecisionRequestView; body: string } {
+    const row = this.#getRow(args.id);
+    return { decision: this.#requireRequest(args.id, row), body: row!.body };
+  }
+
+  #requireRequest(id: string, row: ConceptRow | null): DecisionRequestView {
+    return requireDecisionRequest(id, row && { id: row.id, title: row.title, type: row.type, fields: row.fields_json });
+  }
+
+  /**
+   * ask_decision: file a pending decision request, or return the one this
+   * asker already filed for the same question. The awaits (hashing, link
+   * suggestions) come first; the lookup, the orphan check and the insert are one synchronous section, so two asks at once can't both file it.
+   */
+  async askDecision(
+    args: AskDecisionInput,
+  ): Promise<{ decision: DecisionRequestView; existing: boolean; autoLinked?: { id: string; relation: string } }> {
+    const askedBy = args.askedBy?.trim() || "an agent";
+    const plan = planDecisionAsk(args, askedBy, new Date().toISOString(), crypto.randomUUID().replaceAll("-", "").slice(0, 16));
+    const repeated = (): DecisionRequestView | undefined => this.#decisionRequests().find((d) => isSameAsk(d, plan.request));
+    const early = repeated();
+    if (early) return { decision: early, existing: true };
+    checkAskTargets(plan, (id) => this.#getRow(id)?.type);
+
+    const { id, title, body } = plan;
+    let relations = plan.relations;
+    let autoLinked: { id: string; relation: string } | undefined;
+    // What the orphan guard refuses for a new concept: linking to nothing.
+    const unlinked = (): boolean =>
+      !checkOrphanWrite(this.#orphanView(), { kind: "upsert", id, targets: linkTargetsOf(relations, body) }).ok;
+    const refusal = (suggestions: LinkSuggestion[]): DecisionRequestError =>
+      new DecisionRequestError("unlinked", orphanConflict({ ok: false, conflict: "unlinked", id }, suggestions).error, { suggestions });
+    if (unlinked()) {
+      const suggestions = await this.#linkSuggestions({ id, title, type: "decision", body });
+      const pick = pickAutoLink(suggestions, this.taskGuardSettings());
+      if (!pick) throw refusal(suggestions);
+      autoLinked = { id: pick.id, relation: pick.relation };
+      relations = { ...relations, [pick.relation]: [...(relations[pick.relation] ?? []), pick.id] };
+    }
+    const hash = await sha256Hex(`${title}\n\n${body}`);
+    const outcome = this.#atomic((): { decision: DecisionRequestView; existing: boolean } => {
+      const found = repeated();
+      if (found) return { decision: found, existing: true };
+      checkAskTargets(plan, (id) => this.#getRow(id)?.type);
+      if (unlinked()) throw refusal([]); // its link target went meanwhile
+      const inserted = this.#writeConceptNow(
+        id,
+        title,
+        body,
+        hash,
+        { id, title, body, type: "decision", status: "draft", relations, fields: requestFields(plan.request) },
+        { insertOnly: true, ownsRequest: true },
+      );
+      if (!inserted) throw new DecisionRequestError("conflict", `the id "${id}" is taken; ask again`);
+      // Read here: it can be deleted by the time the embedding is done.
+      return { decision: this.#requireRequest(id, this.#getRow(id)), existing: false };
+    });
+    if (outcome.existing) return outcome;
+    await this.#tryEmbed(outcome.decision.id, `${title}\n\n${body}`, hash);
+    return { ...outcome, ...(autoLinked ? { autoLinked } : {}) };
+  }
+
+  /**
+   * answer_decision: record the answer and make the request an active
+   * decision. `actor` is the authenticated caller, recorded on the
+   * `decision_answered` event. The new body is hashed first, so the row is
+   * re-read and written only if it is still the one the plan came from (as in
+   * completeTask). The same answer again writes nothing; a different one ⇒ 409.
+   */
+  async answerDecision(args: AnswerDecisionInput & { actor?: string }): Promise<{ decision: DecisionRequestView }> {
+    const by = args.by?.trim() || "an agent";
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const row = this.#getRow(args.id);
+      const current = this.#requireRequest(args.id, row);
+      const request = decisionRequestOf(row!.type, row!.fields_json)!;
+      const plan = planDecisionAnswer(
+        { id: row!.id, title: row!.title, body: row!.body, request },
+        args,
+        by,
+        new Date().toISOString(),
+      );
+      if (!plan) return { decision: current };
+      const { title, body } = plan;
+      const hash = await sha256Hex(`${title}\n\n${body}`);
+      const written = this.#atomic(() => {
+        if (JSON.stringify(this.#getRow(args.id)) !== JSON.stringify(row)) return null;
+        const fields = { ...parseFieldsJson(row!.fields_json), ...requestFields(plan.request) };
+        this.#writeConceptNow(
+          args.id,
+          title,
+          body,
+          hash,
+          { id: args.id, title, body, status: "active", fields },
+          { ownsRequest: true },
+          { by, ...actorOpt(args.actor) },
+        );
+        return this.#requireRequest(args.id, this.#getRow(args.id));
+      });
+      if (!written) continue;
+      await this.#tryEmbed(args.id, `${title}\n\n${body}`, hash);
+      return { decision: written };
+    }
+    throw new DecisionRequestError("conflict", `decision request "${args.id}" kept changing while answering it; try again`);
   }
 
   /** Every task's decision counts for list_tasks / the board. */
@@ -3331,6 +3504,7 @@ export class VaultDO {
       body: row.body,
       ...(meta.createdAt !== undefined ? { createdAt: meta.createdAt } : {}),
       ...(meta.updatedAt !== undefined ? { updatedAt: meta.updatedAt } : {}),
+      ...(decisionRequestOf(row.type, row.fields_json) ? { locked: true as const } : {}),
     };
   }
 
@@ -4025,7 +4199,23 @@ export class VaultDO {
       snap: taskSnapshot(meta, edges),
       feed: this.#feedSnapshot(meta),
       scope: this.#scopeLinkState(meta),
+      request: this.#decisionRequest(meta),
     };
+  }
+
+  /** The decision request a concept carries, if any. */
+  #decisionRequest(meta: ConceptMeta): DecisionRequest | null {
+    if (meta.type !== "decision") return null;
+    const row = this.#sql.exec<{ fields_json: string | null }>(`SELECT fields_json FROM concept WHERE id = ?`, meta.id).toArray()[0];
+    return decisionRequestOf(meta.type, row?.fields_json);
+  }
+
+  /** A concept's type as decision flow reads it: a pending decision request is neither a decision nor a scope yet. */
+  #flowTypeOf(id: string): string | undefined {
+    const row = this.#sql
+      .exec<{ type: string; fields_json: string | null }>(`SELECT type, fields_json FROM concept WHERE id = ?`, id)
+      .toArray()[0];
+    return row && decisionFlowType(row.type, row.fields_json);
   }
 
   /** The decision ↔ scope links touching a concept (engine decisionScopeLinks). */
@@ -4038,16 +4228,15 @@ export class VaultDO {
       )
       .toArray()
       .map((r) => ({ from: r.from_id, to: r.to_id, relation: r.relation }));
-    const typeOf = (other: string): string | undefined =>
-      other === meta.id
-        ? meta.type
-        : this.#sql.exec<{ type: string }>(`SELECT type FROM concept WHERE id = ?`, other).toArray()[0]?.type;
-    return { links: decisionScopeLinks(meta.id, touching, typeOf), isDecision: isDecisionType(meta.type) };
+    return {
+      links: decisionScopeLinks(meta.id, touching, (id) => this.#flowTypeOf(id)),
+      isDecision: isDecisionType(this.#flowTypeOf(meta.id)),
+    };
   }
 
   /** The feed snapshot of a task or decision/constraint (SPEC.md "Task event feed"). */
   #feedSnapshot(meta: ConceptMeta): FeedSnapshot | null {
-    if (meta.type !== "task" && !DECISION_TYPES.includes(meta.type)) return null;
+    if (meta.type !== "task" && !isDecisionType(this.#flowTypeOf(meta.id))) return null;
     const body =
       this.#sql.exec<{ body: string }>(`SELECT body FROM concept WHERE id = ?`, meta.id).toArray()[0]?.body ?? "";
     const touching = this.#sql
@@ -4058,9 +4247,7 @@ export class VaultDO {
       )
       .toArray()
       .map((r) => ({ from: r.from_id, to: r.to_id, relation: r.relation }));
-    return feedSnapshot(meta, body, touching, (other) =>
-      this.#sql.exec<{ type: string }>(`SELECT type FROM concept WHERE id = ?`, other).toArray()[0]?.type,
-    );
+    return feedSnapshot(meta, body, touching, (other) => this.#flowTypeOf(other));
   }
 
   #insertTaskEvent(e: TaskEvent | TaskFeedEvent, reconciled = false): void {
@@ -4082,6 +4269,9 @@ export class VaultDO {
     if (f.to !== undefined) data.to = f.to;
     if (f.note !== undefined) data.note = f.note;
     if (f.actor !== undefined) data.actor = f.actor;
+    if (f.option !== undefined) data.option = f.option;
+    if (f.text !== undefined) data.text = f.text;
+    if (f.askedBy !== undefined) data.askedBy = f.askedBy;
     this.#sql.exec(
       `INSERT INTO task_event (at, task, kind, by, scope, points, backfilled, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       e.at,
@@ -4141,6 +4331,10 @@ export class VaultDO {
       for (const e of missingTaskHistory(before.meta, before.edges, logged)) this.#insertTaskEvent(e, true);
     }
     for (const e of events) this.#insertTaskEvent(e);
+    const subject = after?.meta.id ?? before?.meta.id ?? "";
+    for (const e of decisionAnsweredEvents(subject, before?.request ?? null, after?.request ?? null, at, ctx.actor)) {
+      this.#insertTaskEvent(e);
+    }
     for (const e of feed) this.#insertTaskEvent(e);
     for (const e of this.#fanOutDecisions(before, after, at, feed)) this.#insertTaskEvent(e);
   }
@@ -4248,6 +4442,9 @@ export class VaultDO {
           if (typeof d.to === "string") e.to = d.to;
           if (typeof d.note === "string") e.note = d.note;
           if (typeof d.actor === "string") e.actor = d.actor;
+          if (typeof d.option === "string") e.option = d.option;
+          if (typeof d.text === "string") e.text = d.text;
+          if (typeof d.askedBy === "string") e.askedBy = d.askedBy;
         } catch {
           /* a mangled payload: the event still carries its kind */
         }

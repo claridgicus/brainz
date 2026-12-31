@@ -107,6 +107,7 @@ export function serverInstructions(opts: ServerInstructionsOptions = {}): string
     "- `upsert_concept`, `link_concepts` and `delete_concept` edit the graph.",
     "- `list_tasks`, `create_task`, `take_task` and `complete_task` manage the vault's task pile.",
     "- A task inherits the decisions and constraints linked to it or to its feature, epic or domain: `take_task` and `get_concept` list them, `decisionsSince` marks the ones new since the task was taken, and `ack_decisions` marks them read.",
+    "- `ask_decision` files a question for a person to decide without waiting; `list_decisions` and `get_decision` read the requests, and `answer_decision` records an answer, which makes the request an active decision.",
     "- `onboard` and `sync` return playbooks for indexing a codebase into the vault; `dream` runs or configures the consolidation sweep.",
   );
   return lines.join("\n");

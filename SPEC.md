@@ -177,6 +177,10 @@ Env/arg: vault dir via `--vault <dir>` or `BRAINZ_VAULT` (default cwd). Binary: 
 | `get_context` | `{query?, ids?, product?, depth?, tokenBudget?, accessedBy?}` | **the flagship**: assembled markdown bundle for injection into a coding agent's prompt; a task in `ids` adds a Decisions section (Decision flow) |
 | `upsert_concept` | `{id?, title, body, type?, product?, tags?, relations?, fields?}` | saved concept meta (+ `fields`); a decision/constraint linked to nothing adds `warning` + `suggestedScopes`; a write its type's schema refuses is an `isError` with `fieldErrors` (see Typed concept schemas) |
 | `ack_decisions` | `{taskId, by?}` | `{task, ackedAt, acked}`: marks the task's inherited decisions read (Decision flow) |
+| `ask_decision` | `{question, title?, details?, options?, recommended?, allowFreeText?, key?, askedBy?, repo?, lane?, blocks?, governs?, context?, urgency?}` | `{decision, existing, autoLinked?}` at once, without waiting for an answer (see Decision requests; all four are cloud-only for now) |
+| `get_decision` | `{id}` | `{decision, body}` |
+| `list_decisions` | `{state?, since?, askedBy?, lane?, limit?}` | `{total, decisions}`: pending oldest first, then answered newest first |
+| `answer_decision` | `{id, option? \| text?, note?, by?}` | `{decision}`; a refusal is `isError` with `{error, code, decision?}` |
 | `link_concepts` | `{from, to, relation?}` | ok |
 | `list_concepts` | `{product?, type?, tag?, notAccessedSince?}` | metas |
 | `burndown` | `{scope?, from?, to?, bucket?, unit?, staleAfterHours?, metrics?}` | BurndownResult (see Burndown) |
@@ -194,7 +198,7 @@ Every tool in every registry (`MCP_TOOLS`, `PUBLIC_MCP_TOOLS`, `CLOUD_MCP_TOOLS`
 
 | tool | readOnly | destructive | openWorld | why |
 |---|---|---|---|---|
-| `search_concepts`, `get_concept`, `get_related`, `get_context`, `list_concepts`, `vault_stats`, `list_tasks`, `burndown`, `task_events` | ✓ | — | — | pure reads of this vault's index (and, for `burndown` / `task_events`, its task history) |
+| `search_concepts`, `get_concept`, `get_related`, `get_context`, `list_concepts`, `vault_stats`, `list_tasks`, `burndown`, `task_events`, `get_decision`, `list_decisions` | ✓ | — | — | pure reads of this vault's index (and, for `burndown` / `task_events`, its task history) |
 | `session_hook` | ✓ | — | — | returns a playbook text; the caller applies any edits itself |
 | `upsert_concept` | — | ✓ | — | overwrites an existing note's title/body/fields when the id exists |
 | `delete_concept` | — | ✓ | — | permanently removes a concept and its outgoing edges |
@@ -205,6 +209,8 @@ Every tool in every registry (`MCP_TOOLS`, `PUBLIC_MCP_TOOLS`, `CLOUD_MCP_TOOLS`
 | `set_lane`, `clear_lane` | — | — | — | write one task's lane field and its `job-*` tags; title, body and lifecycle untouched |
 | `transition_task` | — | — | — | moves one task to another workflow state (and its bucket's lifecycle fields); title and body untouched |
 | `ack_decisions` | — | — | — | records one task's decision acknowledgement (side metadata, never the note) |
+| `ask_decision` | — | — | — | creates a pending decision concept; a repeated ask writes nothing |
+| `answer_decision` | — | — | — | moves one pending request to answered, once; it never changes an answer already given |
 | `onboard`, `sync` | — | — | — | `start`/`status` read; `complete` stamps onboarding/sync time and writes or appends the vault's own onboarding-summary note |
 | `signup` | — | — | ✓ | provisions a new workspace; with `email` it sends a claim email |
 | `sign_in` | — | — | ✓ | emails a magic sign-in link |
@@ -226,6 +232,7 @@ brainz task-events [--since <cursor>|now --limit --tags a,b --epic <id>]  # the 
 brainz migrate [--standalone]          # put a folder vault on git (see "Git-backed vaults"); --embedded is refused (not supported yet)
 brainz create-task <title> [--body|--stdin --domain --epic --realizes --governed-by --tags --code-areas --duplicate-of [--reopen] --force --state]  # create_task guard; a refusal exits 1
 brainz transition <id> <to> [--note --by]  # move a task to another workflow state (see Task workflows)
+brainz decision ask|list|get|answer       # not supported on local vaults yet: exits 1 saying so (see Decision requests)
 brainz workflow [--set <file.json> | --reset]  # show / replace / reset the vault's task workflow
 brainz mcp [--vault dir]               # run MCP stdio server
 brainz web [--vault dir --port 4680]   # run graph-view web app
@@ -248,6 +255,7 @@ Global `--vault <dir>` (default cwd). Human-readable output; `--json` flag for m
 ## Known limitations
 
 - **The task event feed and lanes need a git-backed vault locally.** Git-backed local vaults ("Git-backed vaults" above) have both. On a **folder vault**, `task_events`, `set_lane` and `clear_lane` on the stdio server return `isError` *"<tool> needs a git-backed vault: run `brainz migrate` to put this vault on git (see SPEC.md "Git-backed vaults")"*, and `brainz task-events` exits 1 with the same text. A folder vault's writes are also not safe across processes (MCP stdio, CLI and web write files with no lock, and two `take_task` calls can both claim one task): migrate it.
+- **Decision requests are cloud-only.** On a local vault, folder or git-backed, the four decision request tools and `brainz decision` write nothing and refuse (see "Decision requests").
 - **The git-native data model is in progress** (`decision-git-native-datamodel`, `decision-git-in-the-do-lifecycle-on-main`, James, 2026-12-13). Local vaults can be on git now (phase 3). The cloud store is still the VaultDO's SQLite (phase 4), only one branch is written (no `branch` parameter, lane branches or merges yet: phase 5), and dreams are commits on the branch, not `dream/<id>` branches (phase 6). Design: the Brainz spec `spec-git-native-datamodel`; build: epic `epic-git-native-datamodel`.
 - **Planned: provenance reads and propose/approve** (on the git data model; approved by James, `decision-proposals-defaults`, 2026-12-17). Each field's writer, source, trust and approver are read from commit trailers; a `read_facts` data mode returns fields as JSON with provenance; untrusted text is wrapped in a `<brainz-data trust="untrusted">` envelope in prose reads. Drastic writes (deletes, key-field overwrites, bulk edits, per a per-vault policy that is on by default and owners can turn off) become `proposal/<id>` branches that an approver merges (which also makes their text trusted) or rejects. Nothing of this exists yet. Design: the Brainz spec `spec-provenance-and-proposals`; build: epic `epic-platform-store`.
 - **Dream and revert concurrency.** Cloud sweep steps never overlap each other (SPEC-CLOUD.md "Scheduling (cloud)", sweep lease); what is left is a dream against other writers. A dream plans from a snapshot. In the cloud a dream write merges only the fields it changed onto the row as it is now (`mergeDreamConcept`), so a lane, claim or tag written meanwhile is kept; but a link redirect replaces the whole body (an Outcome appended meanwhile can be lost), a planned promotion or edit doesn't re-check that the concept still exists or is still eligible, a dream that fails half-way has no revert record yet, and revert checks conflicts before it protects the restore. That is the task `dream-concurrency-dream-merge-redirect-promote-and-revert-never-erase-concurrent-writes` (cloud first).
@@ -400,7 +408,7 @@ Folder vaults don't have the feed or lanes (see "Known limitations"); git-backed
 
 ## Task event feed
 
-**Cloud vaults and git-backed local vaults** (see "Known limitations"). On a git-backed local vault the log is derived from the branch's commits (see "Git-backed vaults"); the rest of this section holds for both. One log, two readers: the feed is burndown's task history in the VaultDO's `task_event` table ("Task history (events)" below) plus four **feed-only kinds** burndown never replays. Every VaultDO write path that records the burndown diff also records them, in the same synchronous section (lifecycle events first). Shapes: contracts `taskFeedEventSchema` / `taskFeedResultSchema`; engine `task-feed.ts` (pure).
+**Cloud vaults and git-backed local vaults** (see "Known limitations"). On a git-backed local vault the log is derived from the branch's commits (see "Git-backed vaults"); the rest of this section holds for both. One log, two readers: the feed is burndown's task history in the VaultDO's `task_event` table ("Task history (events)" below) plus five **feed-only kinds** burndown never replays. Every VaultDO write path that records the burndown diff also records them, in the same synchronous section (lifecycle events first). Shapes: contracts `taskFeedEventSchema` / `taskFeedResultSchema`; engine `task-feed.ts` (pure).
 
 | kind | fields | when |
 |---|---|---|
@@ -411,6 +419,7 @@ Folder vaults don't have the feed or lanes (see "Known limitations"); git-backed
 | `decision` | `concept` (the decision/constraint id), `change`: `created` / `edited` (+ `fields`, which can also name `tags`: a decision has no lifecycle, so a tag flip such as `pending` → `approved` is an edit) / `linked` / `unlinked` / `deleted`; `via` (fan-out only): the scope it reached the task through | a `decision` or `constraint` linked to the task (an edge either way, typed or wiki-link) was written; one event per linked task. Linking from the task's side gives `linked` / `unlinked` too. A decision linked to a feature, epic, domain or other scope reaches every open or taken task inside it the same way, with `via` (see Decision flow) |
 | `lane` | `lane`: the new lane, or `null` when cleared | `set_lane` / `clear_lane` changed it |
 | `transition` | `from`, `to` (workflow states), `by?` (advisory label), `note?`, `actor?` (cloud: the authenticated caller, `user:<id>` / `key:<id>`) | the task's effective workflow state changed (transition_task, or a take/complete/reopen/upsert that moved it; see Task workflows) |
+| `decision_answered` | `concept` (the request's id), `option` (the chosen option's id) or `text`, `note?`, `by` (advisory label), `askedBy`, `actor` | cloud vaults only: a decision request was answered: one event per task it blocks, or one whose `task` is the request's own id when it blocks none (see Decision requests) |
 
 Every event has `at` (ISO) and `task`. Events are returned in **append order** (the order they were recorded), which is the cursor order; `at` normally rises with it. Synthesized pre-log events that burndown persists (`backfilled: true`) never appear in the feed.
 
@@ -436,6 +445,24 @@ Decisions follow tasks through the graph (Brainz decision `decision-graph-run-or
 - **Fan-out (cloud).** Every write that records the task diff also compares the written concept's **scope links**: `scope>decision` pairs for edges (either way) between an existing decision/constraint and an existing scope (any type but task, decision or constraint). Each pair added ⇒ `decision` `created` (new decision) / `linked`; removed ⇒ `deleted` / `unlinked`; kept while the decision's fields changed ⇒ `edited` (+ `fields`). The event goes to every open or taken task in the scope's burndown closure, with **`via: <scope>`**, once per task and decision per write, skipping a task that already got the direct-link event. This is the hook other runners subscribe to through the feed.
 - **Write-path nudges.** `upsert_concept` writing a decision/constraint that has no edge to any existing concept adds `warning` and `suggestedScopes` (up to 3 features, epics, stories, domains or tasks from a search on its title and body head). `complete_task` whose outcome matches `decided` / `chose` (`DECISION_OUTCOME_RE`) adds a `warning` and the task's nearest ancestors as `suggestedScopes`. Wording describes, doesn't steer (directory policy).
 - **Teaching.** The session primer (`sessionInstructions`) and the neutral `serverInstructions` describe inherited decisions, `decisionsSince` and `ack_decisions`; so do the `take_task`, `get_concept`, `get_context`, `upsert_concept`, `complete_task`, `list_tasks` and `task_events` descriptions.
+
+## Decision requests
+
+An agent files a question for a person and carries on; the answer turns the question into an ordinary decision that decision flow delivers (Brainz decision `decision-decision-inbox-shape`). Single source: engine `decision-request.ts` (pure); shapes: contracts `decision-requests.ts`.
+
+**Cloud vaults only for now.** On a local vault, folder or git-backed, `ask_decision`, `get_decision`, `list_decisions` and `answer_decision` on the stdio server return `isError` *"<tool> is not supported on local vaults yet: decision requests need a cloud vault (see SPEC.md "Decision requests")"*, and `brainz decision …` exits 1 with the same text. Nothing is read or written. A local vault that holds a copy of a request treats it as an ordinary decision note. The rest of this section is about cloud vaults.
+
+- **Storage.** A request is a `decision` concept with the reserved typed field `fields.decisionRequest`: `kind` (always `brainz:decision-request`, the marker that makes it a request), `question`, `options` `[{id, label, detail?}]`, `recommended?`, `allowFreeText` (default true), `key?`, `askedBy`, `askedAt`, `repo?`, `lane?`, `blocks` (task ids), `context` `[{label, url}]` (http(s) only), `urgency` (`low` / `normal` / `high`) and, once answered, `answer` `{option | text, note?, by, at}`. It is **pending** while it has no `answer`. The body is a readable copy: question, `details`, options, links and an `## Answer` section.
+- **ask_decision** writes it with status `draft` and `governs` edges to every id in `blocks` (must be tasks) and `governs`, and returns at once. Unknown ids are refused. The orphan guard applies as to any new concept. The id is `decision-<title slug>-<random suffix>` (16 hex characters, e.g. `decision-split-the-bill-9f1c04ab72de5038`), new for every request, including the same question asked again after its request was deleted. An answer names its request by id alone, so an old answer can never reach a later request.
+- **Idempotent.** The same `askedBy` with the same `key` (or, without a key, the same question ignoring case and spacing) returns the existing request with `existing: true` and writes nothing, answered or not. The lookup and the insert are one step, so two asks at once file one request, and two answers at once record one.
+- **Pending requests decide nothing.** Decision flow skips them: not inherited, not counted, no `decision` events, and `supersedes` on one has no effect until it is answered.
+- **answer_decision** takes one of the option ids, or `text` when free text is allowed. It records `answer`, sets status `active`, fills the `## Answer` section and appends the answer to the title (`Split it? → Two lanes`), because briefings list a decision by its title. From then on decision flow treats it as a decision just created. A request is answered once: the same answer again changes nothing, a different one is refused (`already_answered`, with the standing decision). To change an answer, record a decision that `supersedes` it.
+- **Event.** The answering write records `decision_answered` before the `decision` events. `tags` and `epic` filters go by the event's `task`, so a request that blocks no task is seen by an unfiltered read.
+- **Reserved field.** Only these two tools write a request into a decision's `fields.decisionRequest`. Any other write keeps it; one that changes it, brings the `kind` marker to any other concept, or gives the request another type is refused with a `fieldErrors` entry (keyword `reserved`). Only the marker makes a request: a field of that name without it, whatever its shape, is the vault's own and its decision an ordinary one.
+- **Schema.** The request is not checked against the `decision` type's schema, and asking and answering are lifecycle writes: a schema that requires other fields never stops a question or its answer. The decision then counts as a schema violation until someone fills them in, and its next upsert has to.
+- **Dreaming** never merges a decision request away or into another concept: its asker holds the id.
+- **Refusals** (`decisionRefusalSchema`): `{error, code, decision?, suggestions?}`. `invalid` (REST 400), `not_found` (404), `already_answered` (409, with the standing decision), `unlinked` (409: the orphan guard found nothing to link it to, with its suggestions), `conflict` (409: other writes kept getting in the way; read it and try again). Arguments the input schema itself rejects are refused by the MCP SDK (`-32602`), as for every tool.
+- `askedBy` and `by` are advisory labels that default to the connection's identity. The event's `actor` is the authenticated caller.
 
 ## brainz-orchestrate plugin (`integrations/claude-code/brainz-orchestrate`)
 

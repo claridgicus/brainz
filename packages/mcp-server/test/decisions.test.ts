@@ -7,12 +7,12 @@
  */
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { getMcpTool, type McpToolName } from "@brainz/contracts";
-import { Vault } from "@brainz/core";
+import { Vault, migrateVault } from "@brainz/core";
 import { createServer } from "../src/server.js";
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
@@ -109,5 +109,45 @@ describe("local decision flow", () => {
     const done = await callJson("complete_task", { id: "t1", outcome: "We decided to retry nightly." });
     expect(done.warning).toMatch(/reads like a decision/);
     expect(done.suggestedScopes.map((s: { id: string }) => s.id)).toEqual(["feat", "ep", "dom"]);
+  });
+});
+
+describe.each([
+  ["folder", false],
+  ["git", true],
+])("decision requests on a local %s vault", (_name, git) => {
+  it("are refused, and change nothing", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "brainz-requests-"));
+    if (git) await migrateVault(root, { standalone: true });
+    const local = await Vault.open(root);
+    const other = new Client({ name: "requests-test", version: "0.0.0" });
+    try {
+      await local.upsertConcept({ id: "t1", title: "Fix retry", body: "x", type: "task" });
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      await Promise.all([other.connect(a), createServer(local).connect(b)]);
+      const files = async () => {
+        const all = await readdir(root, { recursive: true, withFileTypes: true });
+        const kept = all.filter((f) => f.isFile() && !f.parentPath.includes(".brainz")).map((f) => path.join(f.parentPath, f.name));
+        return Promise.all(kept.sort().map(async (f) => [f, await readFile(f, "base64")]));
+      };
+      const before = await files();
+      const calls: [McpToolName, Record<string, unknown>][] = [
+        ["ask_decision", { question: "Batch the emails?", blocks: ["t1"] }],
+        ["answer_decision", { id: "decision-batch-the-emails", text: "Yes" }],
+        ["get_decision", { id: "decision-batch-the-emails" }],
+        ["list_decisions", {}],
+      ];
+      for (const [name, args] of calls) {
+        const res = (await other.callTool({ name, arguments: args })) as unknown as ToolResult;
+        expect(res.isError).toBe(true);
+        expect(res.content[0]!.text).toContain(`${name} is not supported on local vaults yet`);
+      }
+      expect(await files()).toEqual(before);
+      expect(local.listConcepts().map((c) => c.id)).toEqual(["t1"]);
+    } finally {
+      await other.close();
+      local.close();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

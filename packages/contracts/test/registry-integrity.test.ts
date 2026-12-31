@@ -88,6 +88,18 @@ const INPUT_SAMPLES: Record<AnyToolName, unknown> = {
   complete_task: { id: "task-a", outcome: "Shipped it." },
   create_task: { title: "Fix auth", body: "Details", domain: "auth", tags: ["high"] },
   ack_decisions: { taskId: "task-a", by: "fleet-1" },
+  ask_decision: {
+    question: "Split it?",
+    options: [{ id: "yes", label: "Yes", detail: "Two lanes." }],
+    recommended: "yes",
+    key: "split",
+    blocks: ["task-a"],
+    context: [{ label: "PR 1", url: "https://example.com/pr/1" }],
+    urgency: "high",
+  },
+  get_decision: { id: "decision-split-it" },
+  list_decisions: { state: "pending", since: "2026-12-01T00:00:00.000Z", limit: 20 },
+  answer_decision: { id: "decision-split-it", option: "yes", note: "Go." },
   signup: { vaultName: "Acme Brain" },
   sign_in: { email: "human@example.com" },
   claim: { email: "human@example.com" },
@@ -102,6 +114,22 @@ const META = {
   status: "active",
   tags: ["crm"],
 } as const;
+
+const REQUEST = {
+  id: "decision-split-it",
+  title: "Split it?",
+  state: "pending",
+  question: "Split it?",
+  options: [{ id: "yes", label: "Yes", detail: "Two lanes." }],
+  recommended: "yes",
+  allowFreeText: true,
+  askedBy: "fleet-1",
+  askedAt: "2026-12-30T00:00:00.000Z",
+  blocks: ["task-a"],
+  context: [],
+  urgency: "normal",
+} as const;
+const ANSWERED = { ...REQUEST, state: "answered", answer: { option: "yes", by: "Jo", at: "2026-12-31T00:00:00.000Z" } } as const;
 
 /** A realistic OUTPUT sample for every tool (get_context's is its JSON footer). */
 const OUTPUT_SAMPLES: Record<AnyToolName, unknown> = {
@@ -241,6 +269,10 @@ const OUTPUT_SAMPLES: Record<AnyToolName, unknown> = {
     suggestedScopes: [{ id: "epic-a", title: "Epic A", type: "epic" }],
   },
   ack_decisions: { task: "task-a", ackedAt: "2026-12-02T00:00:00.000Z", acked: ["decision-x"] },
+  ask_decision: { decision: REQUEST, existing: false },
+  get_decision: { decision: ANSWERED, body: "Split it?\n" },
+  list_decisions: { total: 2, decisions: [REQUEST, ANSWERED] },
+  answer_decision: { decision: ANSWERED },
   create_task: {
     ...META,
     id: "task-a",
@@ -321,6 +353,10 @@ describe("tool registry integrity (MCP_TOOLS + PUBLIC_MCP_TOOLS + CLOUD_MCP_TOOL
       clear_lane: {},
       transition_task: { id: "task-a" },
       ack_decisions: {},
+      ask_decision: { question: "x", context: [{ label: "x", url: "javascript:alert(1)" }] },
+      get_decision: {},
+      list_decisions: { state: "held" },
+      answer_decision: { option: "yes" },
       signup: { email: "not-an-email" },
       sign_in: { email: "not-an-email" },
       claim: { email: "not-an-email" },
@@ -376,6 +412,10 @@ describe("tool registry integrity (MCP_TOOLS + PUBLIC_MCP_TOOLS + CLOUD_MCP_TOOL
       "clear_lane",
       "transition_task",
       "ack_decisions",
+      "ask_decision",
+      "get_decision",
+      "list_decisions",
+      "answer_decision",
     ];
     for (const w of WRITE_OR_MUTATION) {
       expect(PUBLIC_VAULT_READ_TOOL_NAMES).not.toContain(w);
@@ -431,6 +471,10 @@ describe("tool registry integrity (MCP_TOOLS + PUBLIC_MCP_TOOLS + CLOUD_MCP_TOOL
       complete_task: [false, false, false],
       create_task: [false, false, false],
       ack_decisions: [false, false, false],
+      ask_decision: [false, false, false],
+      get_decision: [true, false, false],
+      list_decisions: [true, false, false],
+      answer_decision: [false, false, false],
       signup: [false, false, true],
       sign_in: [false, false, true],
       claim: [false, false, true],

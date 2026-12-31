@@ -77,6 +77,8 @@ describe("tool registration", () => {
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([
       "ack_decisions",
+      "answer_decision",
+      "ask_decision",
       "burndown",
       "clear_lane",
       "complete_task",
@@ -85,9 +87,11 @@ describe("tool registration", () => {
       "dream",
       "get_concept",
       "get_context",
+      "get_decision",
       "get_related",
       "link_concepts",
       "list_concepts",
+      "list_decisions",
       "list_tasks",
       "onboard",
       "search_concepts",

@@ -10,6 +10,7 @@ import {
   claimOutputSchema,
   CLOUD_MCP_TOOLS,
   createTaskConflictSchema,
+  decisionRefusalSchema,
   fieldsRefusalSchema,
   DIRECTORY_HIDDEN_TOOL_NAMES,
   DIRECTORY_MCP_TOOL_NAMES,
@@ -23,6 +24,7 @@ import {
   syncStatusOutputSchema,
   upsertConceptOutputSchema,
   vaultStatsOutputSchema,
+  type DecisionRequestWire,
   type McpToolName,
 } from "@brainz/contracts";
 import {
@@ -76,12 +78,29 @@ interface FakeVault extends VaultClient {
     dream: Record<string, unknown>;
     /** ack_decisions calls the fake saw. */
     acks: { id: string; by?: string }[];
+    /** ask_decision / answer_decision calls the fake saw. */
+    asks: unknown[];
+    answers: unknown[];
     /** transitionTask calls the fake saw. */
     transitions: { id: string; to: string; by?: string; actor?: string }[];
     /** The `actor` each task-moving write carried, in call order. */
     actors: [method: string, actor: string | undefined][];
   };
 }
+
+const REQUEST: DecisionRequestWire = {
+  id: "decision-x",
+  title: "Use X?",
+  state: "pending",
+  question: "Use X?",
+  options: [{ id: "yes", label: "Yes" }],
+  allowFreeText: true,
+  askedBy: "lane-a",
+  askedAt: "2026-12-01T00:00:00.000Z",
+  blocks: ["task-a"],
+  context: [],
+  urgency: "normal",
+};
 
 function fakeVault(): FakeVault {
   const state: FakeVault["state"] = {
@@ -90,6 +109,8 @@ function fakeVault(): FakeVault {
     dream: {},
     upserts: [],
     acks: [],
+    asks: [],
+    answers: [],
     transitions: [],
     actors: [],
     concepts: new Set(["lead-scoring", "junk-node"]),
@@ -441,6 +462,20 @@ function fakeVault(): FakeVault {
       state.acks.push({ id, ...(by !== undefined ? { by } : {}) });
       return { task: id, ackedAt: "2026-02-03T00:00:00.000Z", acked: [] };
     },
+    // Decision requests: "answered-already" refuses with its standing decision.
+    askDecision: async (args) => {
+      state.asks.push(args);
+      return { decision: REQUEST, existing: false };
+    },
+    getDecision: async () => ({ decision: REQUEST, body: "Use X?\n" }),
+    listDecisions: async () => ({ total: 1, decisions: [REQUEST] }),
+    answerDecision: async (args) => {
+      if (args.id === "answered-already") {
+        throw new VaultDoError("already answered", 409, { code: "already_answered", decision: REQUEST });
+      }
+      state.answers.push(args);
+      return { decision: REQUEST };
+    },
     // Task workflows: a move to "done" from "open" is refused with the allowed list.
     transitionTask: async ({ id, to, by, actor }) => {
       state.transitions.push({ id, to, ...(by ? { by } : {}), ...(actor ? { actor } : {}) });
@@ -647,6 +682,28 @@ describe("task tools", () => {
     expect(payload.task).toBe("task-a");
     expect(vault.state.acks.at(-1)).toEqual({ id: "task-a", by: "fleet-1" });
     expect((await client.callTool({ name: "ack_decisions", arguments: { taskId: "nope" } })).isError).toBe(true);
+  });
+
+  it("decision requests: labels default to the caller, the actor is the connection's, a refusal keeps its details", async () => {
+    const keyed = await connect(vault, { accessor: async () => "orch-key", actor: "key:k1" });
+    const calls = [
+      ["ask_decision", { question: "Use X?" }],
+      ["get_decision", { id: "decision-x" }],
+      ["list_decisions", { state: "pending" }],
+      ["answer_decision", { id: "decision-x", option: "yes" }],
+    ] as const;
+    for (const [name, args] of calls) {
+      const res = await keyed.callTool({ name, arguments: args });
+      expect(getMcpTool(name).outputSchema.safeParse(JSON.parse(textBlocks(res)[0])).success, name).toBe(true);
+    }
+    expect(vault.state.asks.at(-1)).toEqual({ question: "Use X?", askedBy: "orch-key" });
+    expect(vault.state.answers.at(-1)).toEqual({ id: "decision-x", option: "yes", by: "orch-key", actor: "key:k1" });
+    await keyed.callTool({ name: "answer_decision", arguments: { id: "decision-x", text: "No", by: "James" } });
+    expect(vault.state.answers.at(-1)).toMatchObject({ by: "James", actor: "key:k1" });
+    const refused = await keyed.callTool({ name: "answer_decision", arguments: { id: "answered-already", option: "yes" } });
+    expect(refused.isError).toBe(true);
+    const [, ...json] = textBlocks(refused)[0].split("\n");
+    expect(decisionRefusalSchema.safeParse(JSON.parse(json.join("\n"))).success).toBe(true);
   });
 
   it("take_task carries the inherited decision fields", async () => {
@@ -1547,6 +1604,10 @@ describe("public-vault viewer surface (only: PUBLIC_VAULT_READ_TOOL_NAMES)", () 
     "clear_lane",
     "transition_task",
     "ack_decisions",
+    "ask_decision",
+    "get_decision",
+    "list_decisions",
+    "answer_decision",
   ];
 
   it("exposes EXACTLY the read tools — no write/onboard/task/claim tools", async () => {

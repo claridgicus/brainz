@@ -4,7 +4,7 @@
  *
  * The feed reuses burndown's task history log: the lifecycle events burndown
  * replays ({@link TASK_EVENT_KINDS}) plus feed-only kinds that burndown never
- * reads (`edited`, `decision`, `lane`). Both stores append them in the same
+ * reads (`edited`, `decision`, `lane`, `transition`, `decision_answered`). Both stores append them in the same
  * write that records the lifecycle diff, and page them with an opaque,
  * monotonic cursor over their append order.
  *
@@ -17,7 +17,7 @@ import type { Edge, TaskLane, TaskRef } from "./types.js";
 // -------------------------------------------------------------------- kinds
 
 /** Feed-only kinds: recorded in the task history log, ignored by burndown. */
-export const TASK_FEED_EXTRA_KINDS = ["edited", "decision", "lane", "transition"] as const;
+export const TASK_FEED_EXTRA_KINDS = ["edited", "decision", "lane", "transition", "decision_answered"] as const;
 /** Every kind the feed returns: burndown's lifecycle kinds plus the feed-only ones. */
 export const TASK_FEED_KINDS = [...TASK_EVENT_KINDS, ...TASK_FEED_EXTRA_KINDS] as const;
 export type TaskFeedKind = (typeof TASK_FEED_KINDS)[number];
@@ -59,7 +59,9 @@ export type DecisionEditField = (typeof DECISION_EDIT_FIELDS)[number];
  * when it reached the task through a scope it is linked to, that scope (`via`);
  * `lane` carries the task's new lane (null = cleared); `transition` the
  * workflow states it moved between (`from` / `to`), who moved it (`by`) and
- * their `note` (SPEC.md "Task workflows").
+ * their `note` (SPEC.md "Task workflows"); `decision_answered` the request
+ * (`concept`), its answer (`option` or `text`, `note`), who answered (`by`)
+ * and who had asked (`askedBy`).
  */
 export interface TaskFeedEvent extends Omit<TaskEvent, "kind"> {
   kind: TaskFeedKind;
@@ -84,6 +86,12 @@ export interface TaskFeedEvent extends Omit<TaskEvent, "kind"> {
    * from the request. `by` is the caller's own, advisory label.
    */
   actor?: string;
+  /** `decision_answered` (SPEC.md "Decision requests"): the chosen option's id. */
+  option?: string;
+  /** `decision_answered`: the free-text answer. */
+  text?: string;
+  /** `decision_answered`: who asked. */
+  askedBy?: string;
 }
 
 const LIFECYCLE = new Set<string>(TASK_EVENT_KINDS);

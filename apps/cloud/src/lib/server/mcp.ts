@@ -793,6 +793,24 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
         }
       }),
 
+    // Decision requests (SPEC.md "Decision requests"): a refusal keeps its
+    // code and standing decision (guarded passes VaultDoError details through).
+    ask_decision: async (args) =>
+      guarded(async () => {
+        const askedBy = args.askedBy ?? (hooks.accessor ? await hooks.accessor() : undefined);
+        return ok(await vault.askDecision({ ...args, ...(askedBy ? { askedBy } : {}) }));
+      }),
+
+    get_decision: async ({ id }) => guarded(async () => ok(await vault.getDecision({ id }))),
+
+    list_decisions: async (args) => guarded(async () => ok(await vault.listDecisions(args))),
+
+    answer_decision: async (args) =>
+      guarded(async () => {
+        const by = args.by ?? (hooks.accessor ? await hooks.accessor() : undefined);
+        return ok(await vault.answerDecision({ ...args, ...(by ? { by } : {}), ...actor }));
+      }),
+
     complete_task: async ({ id, outcome }) =>
       guarded(async () => {
         try {

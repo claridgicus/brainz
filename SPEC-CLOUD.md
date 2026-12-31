@@ -108,6 +108,7 @@ Concept writes parse the submitted markdown body with engine's `parseNote` (wiki
 - `GET .../task-events?since=&limit=&tags=&epic=` → the task event feed; `PUT|DELETE .../tasks/:id/lane` → set / clear a task's lane (see "Task event feed and lanes")
 - `GET|PUT|DELETE .../task-workflow` → the vault's task workflow (viewer+ reads, editor+ replaces / resets); `POST .../tasks/:id/transition` `{to, note?, by?}` → transition_task (editor+, session or bearer); `GET .../tasks?state=` filters by workflow state (see "Task workflows (cloud)")
 - `GET .../tasks/:id/decisions` (viewer+) → a task's inherited decisions; `POST .../tasks/:id/decisions/ack` (editor+, body `{by?}` optional) → ack_decisions (see "Decision flow (cloud)")
+- `GET .../decisions?state=&since=&askedBy=&lane=&limit=` and `GET .../decisions/:id` (viewer+) → list_decisions / get_decision; `POST .../decisions` (editor+) → ask_decision, 201 or 200 with `existing: true`; `POST .../decisions/:id/answer` `{option | text, note?, by?}` (editor+) → answer_decision (see "Decision requests (cloud)")
 - `GET /api/prefs`, `PUT|DELETE /api/prefs/:key` (session only) → the signed-in account's view preferences (see "View preferences")
 - `GET /api/keys/self` (bearer only) → `{vaultId, vaultSlug, vaultName, keyName}`: the vault a key belongs to, for scripts that hold only a key
 - `POST .../tasks` (session, editor+) runs the create_task guard: 201 created/forced, 200 merged, 409 with `createTaskConflictSchema` (it carries `error`, so it is also an `{error}` body); `GET/PATCH .../task-guard` reads (viewer+) / changes (editor+) the guard settings (see "create_task guard (cloud)")
@@ -306,6 +307,15 @@ The rules are SPEC.md "Decision flow"; this is the cloud side. In flight on lane
 - **REST.** `GET /api/vaults/:vaultId/tasks/:id/decisions` (viewer+, session or bearer) → `taskDecisionsResponseSchema`; `POST .../tasks/:id/decisions/ack` (editor+; empty body or `{by?}`, default the caller's name or key name) → `ackDecisionsOutputSchema`. Unknown id ⇒ 404, not a task ⇒ 400.
 - **Public surfaces.** `decisionsAckedAt` is redacted with the access fields (`redactAccess`): a read receipt is not published. `ack_decisions` is a write, so it is not in `PUBLIC_VAULT_READ_TOOL_NAMES`.
 - **UI.** Board cards show "N decisions" when a task inherits any, with an accent dot when some are new since it was taken (`decisionCount` / `newDecisionCount` from the polled task list). The concept panel (board and graph workspace) shows a Decisions section for a task: each decision with where it came from (on this task / via <ancestor>), a "new" tag, folded predecessors, and a "Mark read" button for editors that calls the ack route.
+
+### Decision requests (cloud)
+
+SPEC.md "Decision requests" is the contract. No table or migration of its own: a request lives in the concept row's `fields_json`.
+
+- **Who.** Owners and editors, and editor keys, may ask and answer. Viewers and viewer keys only read, over REST (session or bearer). None of the four tools is in `PUBLIC_VAULT_READ_TOOL_NAMES`, so read-only MCP connections don't have them, as with `list_tasks`.
+- **Labels.** `askedBy` and `by` default to the caller (the user's or key's name). The `decision_answered` event's `actor` (`user:<id>` / `key:<id>`) always comes from the authentication, never from the request, and is kept in the event log only, not in the note.
+- **Atomicity.** Hashing and link suggestions are awaited first. The repeated-ask lookup, orphan check and insert are then one synchronous section. An answer re-reads the row after hashing and starts over if it changed, so one of two concurrent answers wins and the other gets 409.
+- The inbox UI, push notifications and the live socket are not part of this.
 
 ### Epics (cloud)
 
