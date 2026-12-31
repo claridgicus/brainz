@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   byokDreamLlm,
   chooseDreamProvider,
@@ -12,13 +12,15 @@ import {
   parseKillSwitch,
   readKillSwitch,
   recordDreamSpend,
+  reserveDreamSpend,
   saveLlmKey,
   spendSummary,
   spentUsd,
   strongerKillSwitch,
   utcDay,
+  worstCaseCostUsd,
 } from "./dream-budget";
-import { DREAM_LLM_PRICE_USD_PER_M, estimateTokens, workersAiDreamLlm } from "./dream-llm";
+import { DREAM_LLM_PRICE_USD_PER_M, workersAiDreamLlm } from "./dream-llm";
 import { fakeD1, seedOwner } from "./fake-d1.testutil";
 
 const SECRET = "test-byok-secret";
@@ -79,7 +81,7 @@ describe("cap math", () => {
     expect(await spentUsd(d1, "u1", "2026-10-29")).toBe(0);
   });
 
-  it("meters Workers AI calls from binding usage, else chars/4", async () => {
+  it("meters Workers AI calls from binding usage, else at the most tokens they can have used", async () => {
     const seen: { inputTokens: number; outputTokens: number }[] = [];
     await workersAiDreamLlm(chatAi({ prompt_tokens: 100, completion_tokens: 40 }), undefined, (u) => seen.push(u))
       .complete({ system: "s", user: "u", maxTokens: 10 });
@@ -89,7 +91,12 @@ describe("cap math", () => {
       maxTokens: 10,
     });
     expect(seen[0]).toEqual({ inputTokens: 100, outputTokens: 40 });
-    expect(seen[1]).toEqual({ inputTokens: 12, outputTokens: estimateTokens('{"merges": []}') });
+    await workersAiDreamLlm({ run: async () => ({ response: {}, usage: { prompt_tokens: 7 } }) }, undefined, (u) => seen.push(u))
+      .complete({ system: "s", user: "u", maxTokens: 1500 });
+    // Already parsed: its length is unknown.
+    expect(seen[2]).toEqual({ inputTokens: 7, outputTokens: 1500 });
+    // Every byte a token, plus the chat template; the answer never above maxTokens.
+    expect(seen[1]).toEqual({ inputTokens: 148, outputTokens: 10 });
   });
 });
 
@@ -170,6 +177,91 @@ describe("chooseDreamProvider", () => {
     expect(await spentUsd(d1, "u1", utcDay(NOW))).toBeCloseTo(0.5 + 2 * (1000 * 0.293 + 1000 * 2.253) / 1e6, 6);
   });
 
+  it("reserves a step's worst case before it runs: a second vault of the owner can't take the same budget", async () => {
+    const step = [{ system: "s", user: "u".repeat(1000), maxTokens: 1500 }];
+    const worst = worstCaseCostUsd(step);
+    // Room for one step, not two.
+    const d1 = await setup({ spent: 1 - 1.5 * worst });
+    const ai = chatAi({ prompt_tokens: 100, completion_tokens: 50 });
+    const args = { db: d1, env, ai, ownerId: "u1", now: NOW };
+    const [a, b] = [await chooseDreamProvider(args), await chooseDreamProvider(args)];
+    expect(await a.meter!.reserve(step)).toBeNull();
+    const refused = await b.meter!.reserve(step);
+    expect(refused).toMatch(/^budget: /);
+    expect(refused).not.toMatch(/add your own|upgrade|subscri|plan\b/i);
+    await b.meter!.flush();
+    expect(await spentUsd(d1, "u1", utcDay(NOW))).toBeCloseTo(1 - 0.5 * worst, 5);
+
+    // Settling replaces the reservation by the real cost, once.
+    await a.llm!.complete(step[0]);
+    await a.meter!.flush();
+    await a.meter!.flush();
+    const actual = dreamCostUsd({ inputTokens: 100, outputTokens: 50 });
+    expect(await spentUsd(d1, "u1", utcDay(NOW))).toBeCloseTo(1 - 1.5 * worst + actual, 5);
+  });
+
+  it("a reservation fits exactly up to the cap, never over it, on a new or existing ledger row", async () => {
+    const d1 = await setup();
+    const day = utcDay(NOW);
+    expect(await reserveDreamSpend(d1, "u1", day, 1.01, 1, NOW)).toBe(false);
+    expect(await spentUsd(d1, "u1", day)).toBe(0);
+    expect(await reserveDreamSpend(d1, "u1", day, 0.6, 1, NOW)).toBe(true);
+    expect(await reserveDreamSpend(d1, "u1", day, 0.41, 1, NOW)).toBe(false);
+    expect(await reserveDreamSpend(d1, "u1", day, 0.4, 1, NOW)).toBe(true);
+    expect(await spentUsd(d1, "u1", day)).toBe(1);
+  });
+
+  it("an empty answer is still billed at its reported usage", async () => {
+    const d1 = await setup();
+    const ai = { run: async () => ({ response: "", usage: { prompt_tokens: 500, completion_tokens: 1 } }) };
+    const choice = await chooseDreamProvider({ db: d1, env, ai, ownerId: "u1", now: NOW });
+    const request = { system: "s", user: "u", maxTokens: 10 };
+    await choice.meter!.reserve([request]);
+    await expect(choice.llm!.complete(request)).rejects.toThrow(/no completion/);
+    await choice.meter!.flush();
+    expect(await spentUsd(d1, "u1", utcDay(NOW))).toBeCloseTo(dreamCostUsd({ inputTokens: 500, outputTokens: 1 }), 6);
+  });
+
+  it.each([
+    ["the call throws", async () => Promise.reject(new Error("connection lost"))],
+    ["the answer is empty and reports no usage", async () => ({})],
+  ])("a sent call of unknown cost keeps its reservation, one never sent is refunded: %s", async (_name, run) => {
+    const d1 = await setup();
+    const ai = { run };
+    const choice = await chooseDreamProvider({ db: d1, env, ai, ownerId: "u1", now: NOW });
+    const request = { system: "s", user: "u", maxTokens: 1500 };
+    await choice.meter!.reserve([request]);
+    await choice.meter!.flush();
+    expect(await spentUsd(d1, "u1", utcDay(NOW))).toBe(0);
+    await choice.meter!.reserve([request]);
+    await expect(choice.llm!.complete(request)).rejects.toThrow();
+    await choice.meter!.flush();
+    expect(await spentUsd(d1, "u1", utcDay(NOW))).toBeCloseTo(worstCaseCostUsd([request]), 6);
+    expect(d1.db.prepare(`SELECT calls FROM dream_spend`).get()).toEqual({ calls: 1 });
+  });
+
+  it("a reservation that midnight overtakes moves to the new day", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-10-28T23:59:59.990Z"));
+      const d1 = await setup();
+      const choice = await chooseDreamProvider({ db: d1, env, ai: chatAi(), ownerId: "u1" });
+      const request = { system: "s", user: "u", maxTokens: 1500 };
+      const reserving = choice.meter!.reserve([request]);
+      vi.setSystemTime(new Date("2026-10-29T00:00:00.010Z"));
+      expect(await reserving).toBeNull();
+      expect(await spentUsd(d1, "u1", "2026-10-28")).toBe(0);
+      expect(await spentUsd(d1, "u1", "2026-10-29")).toBeCloseTo(worstCaseCostUsd([request]), 6);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the worst case counts every prompt byte, so text in any script is covered", () => {
+    const cost = (user: string) => worstCaseCostUsd([{ system: "", user, maxTokens: 0 }]);
+    expect(cost("語".repeat(100))).toBeCloseTo(cost("a".repeat(300)), 12);
+  });
+
   it("skips REM with reason budget once today's cap is spent", async () => {
     const d1 = await setup({ spent: 1 });
     const ai = chatAi();
@@ -218,6 +310,27 @@ describe("chooseDreamProvider", () => {
       now: NOW,
     });
     expect(viaVar).toMatchObject({ llm: null, killSwitch: "workers-ai" });
+  });
+
+  it("kill switch all thrown during the key lookup stops BYOK too", async () => {
+    const d1 = await setup({ byok: "anthropic" });
+    const db = {
+      prepare: (query: string) => ({
+        bind: (...values: unknown[]) => {
+          const stmt = d1.prepare(query).bind(...values);
+          return {
+            ...stmt,
+            async first<T>() {
+              const row = await stmt.first<T>();
+              if (query.includes("FROM llm_key")) setKill(d1, "all");
+              return row;
+            },
+          };
+        },
+      }),
+    };
+    const choice = await chooseDreamProvider({ db, env, ai: chatAi(), ownerId: "u1", now: NOW });
+    expect(choice).toMatchObject({ llm: null, killSwitch: "all" });
   });
 
   it("a BYOK key is used even over the cap, and is never metered", async () => {

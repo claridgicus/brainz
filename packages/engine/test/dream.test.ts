@@ -11,6 +11,8 @@ import {
   normalizeDreamSettings,
   patchDreamSettings,
   remChunkPrompt,
+  remStepIds,
+  remStepRequests,
   selectProposals,
   extractOutcome,
   isEmptySweep,
@@ -19,6 +21,7 @@ import {
   startSweep,
   type DreamConcept,
   type DreamLlm,
+  type DreamLlmRequest,
   type DreamSnapshot,
   type DreamSweepState,
   hasAttachProposals,
@@ -75,6 +78,191 @@ function seeded(): DreamSnapshot {
     ],
   };
 }
+
+describe("planDeep after a skipped REM", () => {
+  it("applies only light's orphan links, never the proposals answered before the skip", async () => {
+    const snap: DreamSnapshot = { concepts: [...seeded().concepts, concept("lonely")] };
+    const state = await runToDeep(snap, fakeLlm(PROPOSALS));
+    const attach = [{ from: "lonely", to: "auth", relation: "part_of", confidence: 0.9 }];
+    const partial: DreamSweepState = {
+      ...state,
+      rem: { ...state.rem, status: "skipped", reason: "budget: spent", proposals: { ...state.rem.proposals, attach } },
+    };
+    const plan = planDeep(partial, snap, { now: NOW, finishing: true });
+    expect(plan.applied.map((a) => a.kind)).toEqual(["attach"]);
+    expect(plan.ops.filter((op) => op.after === null)).toEqual([]);
+    // Someone approving a stored proposal later still gets what was offered.
+    const loose = { maxTouchFraction: 1 };
+    expect(planDeep(partial, snap, { now: NOW, options: loose }).applied.map((a) => a.kind)).toContain("merge");
+  });
+});
+
+describe("planDeep finishing a sweep that waited", () => {
+  it("drops a promotion when the task's outcome was rewritten since the model read it", async () => {
+    const snap = seeded();
+    const state = await runToDeep(snap, fakeLlm(PROPOSALS));
+    const later: DreamSnapshot = {
+      concepts: snap.concepts.map((c) => (c.id === "task-rate-limit" ? { ...c, body: c.body.replace("5 per IP", "50 per IP") } : c)),
+    };
+    const plan = planDeep(state, later, { now: NOW, finishing: true });
+    expect(plan.applied.map((a) => a.kind)).toEqual(["merge"]);
+    expect(plan.rejected).toMatchObject({ "not-staged": 1 });
+  });
+
+  it("sends only text the vault holds now: a deleted task or rewritten outcome isn't quoted from the staged state", async () => {
+    const snap = seeded();
+    const options = { remChangedPerCall: 100 };
+    let state = startSweep({ id: "dream-1", trigger: "manual", now: NOW, since: null, snapshot: snap });
+    state = await advanceSweep(state, snap, { llm: fakeLlm({}), options });
+    const gone: DreamSnapshot = { concepts: snap.concepts.filter((c) => c.id !== "task-rate-limit" && c.id !== "session-refreshing") };
+    const [request] = remStepRequests(state, gone, options);
+    expect(request.user).not.toMatch(/capped|task-rate-limit|session-refreshing"/);
+
+    // A promotion made from the rewritten outcome is judged against that one.
+    const rewritten: DreamSnapshot = {
+      concepts: snap.concepts.map((c) => (c.id === "task-rate-limit" ? { ...c, body: c.body.replace("5 per IP", "50 per IP") } : c)),
+    };
+    expect(remStepRequests(state, rewritten, options)[0].user).toContain("50 per IP");
+    const done = await advanceSweep(state, rewritten, { llm: fakeLlm(PROPOSALS), options });
+    expect(planDeep(done, rewritten, { now: NOW, finishing: true }).applied.map((a) => a.kind)).toContain("promote");
+  });
+
+  it("never merges a pair the model judged on other text, even when the staged text is back", async () => {
+    const snap = seeded();
+    let state = startSweep({ id: "dream-1", trigger: "manual", now: NOW, since: null, snapshot: snap });
+    state = await advanceSweep(state, snap, { llm: fakeLlm(PROPOSALS) });
+    const meanwhile: DreamSnapshot = {
+      concepts: snap.concepts.map((c) => (c.id === "session-refreshing" ? { ...c, body: "Something else for a moment.\n" } : c)),
+    };
+    expect(JSON.parse(remStepRequests(state, meanwhile)[0].user).duplicates).toEqual([]);
+    state = await advanceSweep(state, meanwhile, { llm: fakeLlm(PROPOSALS) });
+    expect(planDeep(state, snap, { now: NOW, finishing: true }).applied.map((x) => x.kind)).toEqual(["promote"]);
+  });
+
+  it("a merge counts only from a call that quoted the pair, even when merges are turned back on", async () => {
+    const snap = seeded();
+    let state = startSweep({ id: "dream-1", trigger: "manual", now: NOW, since: null, snapshot: snap });
+    state = await advanceSweep(state, snap, { llm: fakeLlm(PROPOSALS) });
+    state = await advanceSweep(state, snap, { llm: fakeLlm(PROPOSALS), options: { phases: { ...DREAM_DEFAULTS.phases, merges: false } } });
+    const plan = planDeep(state, snap, { now: NOW, finishing: true });
+    expect(plan.applied.map((x) => x.kind)).toEqual(["promote"]);
+    expect(plan.rejected).toMatchObject({ "not-staged": 1 });
+  });
+
+  it("a promotion counts only from the call that quoted its outcome, not one a later call vouches for", async () => {
+    const other = concept("task-aa", { type: "task", taskStatus: "done", doneAt: T0, body: "Do it.\n\n## Outcome\n\nDone.\n" });
+    const snap: DreamSnapshot = { concepts: [...seeded().concepts, other] };
+    const fixed: DreamSnapshot = {
+      concepts: snap.concepts.map((c) => (c.id === "task-rate-limit" ? { ...c, body: c.body.replace("5 per IP", "50 per IP") } : c)),
+    };
+    const options = { remOutcomesPerCall: 1, remChangedPerCall: 100, maxLlmCallsPerStep: 1 };
+    const run = async (answers: unknown[]) => {
+      let state = startSweep({ id: "dream-1", trigger: "manual", now: NOW, since: null, snapshot: snap });
+      state = await advanceSweep(state, snap, { llm: fakeLlm({}), options });
+      // The rate-limit task is quoted by the second call.
+      state.light.outcomes.sort((a, b) => a.task.localeCompare(b.task));
+      state = await advanceSweep(state, snap, { llm: fakeLlm(answers[0]), options });
+      expect(remStepRequests(state, fixed, options)[0].user).toContain("50 per IP");
+      state = await advanceSweep(state, fixed, { llm: fakeLlm(answers[1]), options });
+      return planDeep(state, fixed, { now: NOW, finishing: true }).applied.map((x) => x.kind);
+    };
+    const { promotions } = PROPOSALS;
+    expect(await run([{ promotions }, {}])).toEqual([]);
+    expect(await run([{}, { promotions }])).toEqual(["promote"]);
+  });
+
+  it("marks a staged pair whose id is an Object.prototype name", async () => {
+    const snap: DreamSnapshot = {
+      concepts: ["alpha", "beta", "constructor", "zulu"].map((id) => concept(id, { title: id === "constructor" || id === "zulu" ? "Same" : id, body: `${id} text\n` })),
+    };
+    let state = startSweep({ id: "dream-1", trigger: "manual", now: NOW, since: null, snapshot: snap });
+    while (state.phase === "light") state = await advanceSweep(state, snap, { llm: fakeLlm({}), options: { lightBatch: 1 } });
+    expect(JSON.parse(remStepRequests(state, snap)[0].user).duplicates).toHaveLength(1);
+  });
+
+  it("notices an outcome rewritten beyond the excerpt the model reads", async () => {
+    const withEnd = (end: string): DreamSnapshot => ({
+      concepts: seeded().concepts.map((c) => (c.id === "task-rate-limit" ? { ...c, body: `${c.body}${"x".repeat(1600)} ${end}\n` } : c)),
+    });
+    const state = await runToDeep(withEnd("safe"), fakeLlm(PROPOSALS));
+    const kinds = (s: DreamSnapshot) => planDeep(state, s, { now: NOW, finishing: true }).applied.map((x) => x.kind);
+    expect(kinds(withEnd("safe"))).toContain("promote");
+    expect(kinds(withEnd("rolled back"))).not.toContain("promote");
+  });
+
+  it("a chunk whose material is all gone needs no LLM call", async () => {
+    const snap = seeded();
+    let state = startSweep({ id: "dream-1", trigger: "manual", now: NOW, since: null, snapshot: snap });
+    const llm = fakeLlm({});
+    state = await advanceSweep(state, snap, { llm });
+    const empty: DreamSnapshot = { concepts: [concept("later")] };
+    expect(remStepRequests(state, empty)).toEqual([]);
+    state = await advanceSweep(state, empty, { llm });
+    expect(state).toMatchObject({ phase: "deep", rem: { status: "ok", calls: 0 } });
+    expect(llm.calls).toBe(0);
+  });
+
+  it("stages a finished task's outcome again when the task was edited since the last sweep", () => {
+    const snap: DreamSnapshot = {
+      concepts: seeded().concepts.map((c) => (c.id === "task-rate-limit" ? { ...c, updatedAt: "2026-10-26T00:00:00.000Z" } : c)),
+    };
+    const since = "2026-10-25T00:00:00.000Z";
+    const stagedIds = (s: DreamSnapshot) =>
+      startSweep({ id: "d", trigger: "manual", now: NOW, since, snapshot: s }).light.outcomes.map((x) => x.task);
+    expect(stagedIds(snap)).toEqual(["task-rate-limit"]);
+    expect(stagedIds(seeded())).toEqual([]);
+  });
+
+  it("drops a merge when either concept's text changed since it was staged, whatever its timestamp; an approval doesn't", async () => {
+    const snap = seeded();
+    const state = await runToDeep(snap, fakeLlm(PROPOSALS));
+    for (const id of ["session-refresh", "session-refreshing"]) {
+      const later: DreamSnapshot = {
+        concepts: snap.concepts.map((c) => (c.id === id ? { ...c, body: "Something else now.\n" } : c)),
+      };
+      const plan = planDeep(state, later, { now: NOW, finishing: true });
+      expect(plan.applied.map((a) => a.kind)).toEqual(["promote"]);
+      expect(plan.rejected).toMatchObject({ "not-staged": 1 });
+      expect(planDeep(state, later, { now: NOW }).applied.map((a) => a.kind)).toContain("merge");
+    }
+    // Metadata alone (a tag, a status) doesn't count.
+    const tagged: DreamSnapshot = {
+      concepts: snap.concepts.map((c) => (c.id === "session-refresh" ? { ...c, tags: ["x"], updatedAt: "2026-10-28T00:00:00.000Z" } : c)),
+    };
+    expect(planDeep(state, tagged, { now: NOW, finishing: true }).applied.map((a) => a.kind)).toContain("merge");
+  });
+});
+
+describe("remStepRequests", () => {
+  it("lists exactly the requests the next step sends, at most maxLlmCallsPerStep, and none outside REM", async () => {
+    const snap = seeded();
+    const options = { remChangedPerCall: 1, maxLlmCallsPerStep: 3 };
+    const sent: DreamLlmRequest[] = [];
+    const llm: DreamLlm = {
+      name: "recorder",
+      async complete(request) {
+        sent.push(request);
+        return "{}";
+      },
+    };
+    let state = startSweep({ id: "dream-1", trigger: "manual", now: NOW, since: null, snapshot: snap, options });
+    expect(remStepRequests(state, snap, options)).toEqual([]);
+    state = await advanceSweep(state, snap, { llm, options });
+    const sizes: number[] = [];
+    while (state.phase === "rem") {
+      const expected = remStepRequests(state, snap, options);
+      // The ids are all a step's prompts need.
+      const ids = new Set(remStepIds(state, options));
+      expect(remStepRequests(state, { concepts: snap.concepts.filter((c) => ids.has(c.id)) }, options)).toEqual(expected);
+      sent.length = 0;
+      state = await advanceSweep(state, snap, { llm, options });
+      expect(sent).toEqual(expected);
+      sizes.push(expected.length);
+    }
+    expect(sizes).toEqual([3, 1]);
+    expect(remStepRequests(state, snap, options)).toEqual([]);
+  });
+});
 
 function fakeLlm(response: unknown): DreamLlm & { calls: number } {
   return {

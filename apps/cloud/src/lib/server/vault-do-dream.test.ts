@@ -95,13 +95,13 @@ function fakeAi(proposals: unknown = PROPOSALS) {
   };
 }
 
-async function seededVault(env: unknown) {
+async function seededVault(env: unknown, vaultId = "v1") {
   const fake = fakeState();
   const vault = new VaultDO(fake.state as never, env);
   await fake.ready();
   // Worker → DO calls carry the vault id; the DO bills dreams to its owner.
   await vault.fetch(
-    new Request("https://vault-do/stats", { method: "POST", headers: { [VAULT_ID_HEADER]: "v1" }, body: "{}" }),
+    new Request("https://vault-do/stats", { method: "POST", headers: { [VAULT_ID_HEADER]: vaultId }, body: "{}" }),
   );
   await vault.upsertConcept({ id: "auth", title: "Auth", type: "domain", body: "Authentication domain." });
   await vault.upsertConcept({
@@ -450,6 +450,589 @@ describe("VaultDO dreaming spend controls", () => {
     expect(run.entry?.rem.reason).toMatch(/^llm-error: /);
     expect(ai.calls.filter((m) => !m.includes("bge"))).toEqual([]);
     expect(d1.db.prepare(`SELECT COUNT(*) AS n FROM dream_spend`).get()).toEqual({ n: 0 });
+  });
+});
+
+describe("VaultDO dreaming: one step at a time", () => {
+  afterEach(() => {
+    planHook.edit = null;
+    vi.useRealTimers();
+  });
+
+  /** Workers AI fake whose chat calls record their prompt and wait until released; `onCall` runs first. */
+  function gatedAi() {
+    const waiting: (() => void)[] = [];
+    const ai = {
+      prompts: [] as string[],
+      held: false,
+      onCall: null as (() => Promise<unknown>) | null,
+      async run(model: string, inputs: Record<string, unknown>) {
+        if (model.includes("bge")) throw new Error("no embeddings in tests");
+        ai.prompts.push((inputs.messages as { content: string }[])[1].content);
+        await ai.onCall?.();
+        if (ai.held) await new Promise<void>((resolve) => waiting.push(resolve));
+        return { response: JSON.stringify(PROPOSALS) };
+      },
+      release() {
+        ai.held = false;
+        for (const resolve of waiting.splice(0)) resolve();
+      },
+    };
+    return ai;
+  }
+
+  /** Wait (real time, up to 5 s) until `ready`, then for whatever else is due to settle. */
+  const settle = async (ready: () => boolean = () => true) => {
+    for (let i = 0; i < 1000 && !ready(); i++) await new Promise((r) => setTimeout(r, 5));
+    await new Promise((r) => setTimeout(r, 20));
+  };
+  const HOUR = 3_600_000;
+  const dreamRows = (db: Database.Database) =>
+    db.prepare(`SELECT id, status, preimage_json FROM dream`).all() as { id: string; status: string; preimage_json: string }[];
+  const checkpoint = (db: Database.Database) => db.prepare(`SELECT value FROM meta WHERE key = 'dream_checkpoint'`).get();
+
+  /** One changed concept per REM chunk (4 chunks) and one call per step, so a sweep needs several REM steps. */
+  const CHUNKED = { remChangedPerCall: 1, maxLlmCallsPerStep: 1 };
+
+  it("a manual run, a retried run and the alarm overlapping never run a chunk twice, and every write has a preimage", async () => {
+    const ai = gatedAi();
+    const { vault, db, alarm } = await seededVault(billed({ AI: ai }).env);
+    vault.dreamOptions = CHUNKED;
+    await vault.alarm();
+    expect((await vault.dreamStatus()).inFlight?.phase).toBe("rem");
+    const before = dump(db);
+
+    ai.held = true;
+    const run = vault.dreamRun();
+    await settle(() => ai.prompts.length === 2);
+    const nightly = vault.alarm();
+    const retried = vault.dreamRun();
+    await settle();
+    ai.release();
+    const results = await Promise.all([run, retried, nightly]);
+    for (let i = 0; i < 10 && (await vault.dreamStatus()).inFlight; i++) await vault.alarm();
+
+    expect(ai.prompts).toHaveLength(4);
+    expect(new Set(ai.prompts).size).toBe(4);
+    expect(dreamOutputSchema.safeParse(results[1]).success).toBe(true);
+    expect(results[1]).toMatchObject({ status: "in-progress", id: results[0].id });
+    expect(checkpoint(db)).toBeUndefined();
+    expect(alarm()).not.toBeNull();
+    const rows = dreamRows(db);
+    expect(rows).toHaveLength(1);
+    expect(await vault.dreamRevert(rows[0].id)).toMatchObject({ reverted: true, conflicts: [] });
+    expect(dump(db)).toEqual(before);
+  });
+
+  it("two overlapping first steps start one sweep", async () => {
+    const ai = gatedAi();
+    const { vault, db } = await seededVault(billed({ AI: ai }).env);
+    ai.held = true;
+    const runs = [vault.dreamRun(), vault.dreamRun()];
+    await settle(() => ai.prompts.length > 0);
+    ai.release();
+    expect((await Promise.all(runs)).map((r) => r.status).sort()).toEqual(["done", "in-progress"]);
+    expect(ai.prompts).toHaveLength(1);
+    expect(dreamRows(db)).toHaveLength(1);
+  });
+
+  it("a step that never returns loses its lease after a while, and writes nothing if it comes back", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-06-15T12:00:00.000Z"));
+    const ai = gatedAi();
+    const { vault, db } = await seededVault(billed({ AI: ai }).env);
+    ai.held = true;
+    const hung = vault.dreamRun();
+    await settle(() => ai.prompts.length > 0);
+    expect((await vault.dreamRun()).status).toBe("in-progress");
+    vi.setSystemTime(new Date("2026-06-15T12:16:00.000Z"));
+    ai.held = false;
+    expect((await vault.dreamRun()).status).toBe("done");
+    const after = dump(db);
+    ai.release();
+    expect((await hung).status).toBe("idle");
+    expect(dreamRows(db)).toHaveLength(1);
+    expect(checkpoint(db)).toBeUndefined();
+    expect(dump(db)).toEqual(after);
+  });
+
+  it("a run hung on an embedding after its writes: the dream is on record, a later run doesn't repeat it, revert works", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-06-15T12:00:00.000Z"));
+    let hold = false;
+    const waiting: (() => void)[] = [];
+    const ai = {
+      async run(model: string) {
+        if (!model.includes("bge")) return { response: JSON.stringify(PROPOSALS) };
+        if (hold) await new Promise<void>((resolve) => waiting.push(resolve));
+        throw new Error("no embeddings in tests");
+      },
+    };
+    const { vault, db } = await seededVault(billed({ AI: ai }).env);
+    const before = dump(db);
+    hold = true;
+    const hung = vault.dreamRun();
+    await settle(() => waiting.length > 0);
+    expect(waiting).toHaveLength(1);
+    expect(dreamRows(db)).toHaveLength(1);
+    hold = false;
+    vi.setSystemTime(new Date("2026-06-15T12:16:00.000Z"));
+    await vault.dreamRun();
+    for (const resolve of waiting.splice(0)) resolve();
+    const run = await hung;
+    expect(run.entry?.status).toBe("applied");
+    expect(await vault.dreamRevert(run.id!)).toMatchObject({ reverted: true, conflicts: [] });
+    expect(dump(db)).toEqual(before);
+  });
+
+  it("a retry during the first step names the sweep in flight", async () => {
+    const ai = gatedAi();
+    const { vault } = await seededVault(billed({ AI: ai }).env);
+    ai.held = true;
+    const run = vault.dreamRun();
+    await settle(() => ai.prompts.length > 0);
+    const retry = await vault.dreamRun();
+    ai.release();
+    expect(retry.id).toBe((await run).id);
+    expect(retry.id).not.toBeNull();
+    expect(retry.phase).toBe("rem");
+  });
+
+  it("a run that takes over a hung one doesn't pay for its answered chunks again", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-06-15T12:00:00.000Z"));
+    const ai = gatedAi();
+    const { vault } = await seededVault(billed({ AI: ai }).env);
+    vault.dreamOptions = { remChangedPerCall: 1 };
+    ai.onCall = async () => {
+      if (ai.prompts.length === 2) ai.held = true;
+    };
+    const hung = vault.dreamRun();
+    await settle(() => ai.prompts.length === 2);
+    expect(ai.prompts).toHaveLength(2);
+    ai.held = false;
+    ai.onCall = null;
+    vi.setSystemTime(new Date("2026-06-15T12:16:00.000Z"));
+    expect((await vault.dreamRun()).status).toBe("done");
+    expect(ai.prompts.filter((p) => p === ai.prompts[0])).toHaveLength(1);
+    expect(ai.prompts).toHaveLength(5);
+    ai.release();
+    expect((await hung).status).toBe("idle");
+  });
+
+  it("out of budget after paid calls: the sweep waits for the next day and goes on from the next chunk", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-06-15T12:00:00.000Z"));
+    const ai = gatedAi();
+    const { d1, env } = billed({ AI: ai });
+    const { vault, db, alarm } = await seededVault(env);
+    vault.dreamOptions = { remChangedPerCall: 1 };
+    // After the first answer another vault of the owner uses up the day.
+    ai.onCall = async () => {
+      if (ai.prompts.length === 1) await recordDreamSpend(d1, "u1", "2026-06-15", 0.9999, 1);
+    };
+    const midnight = Date.parse("2026-06-16T00:00:00.000Z");
+    const first = await vault.dreamRun();
+    expect(first).toMatchObject({ status: "in-progress", phase: "rem" });
+    expect(ai.prompts).toHaveLength(1);
+    expect(dreamRows(db)).toEqual([]);
+    expect(alarm()).toBe(midnight);
+    // Trying again the same day costs nothing and keeps waiting.
+    expect(await vault.dreamRun()).toMatchObject({ status: "in-progress", id: first.id });
+    await vault.dreamConfigure({ cadenceHours: 12 });
+    expect(ai.prompts).toHaveLength(1);
+    expect(alarm()).toBe(midnight);
+
+    vi.setSystemTime(new Date(midnight));
+    await vault.alarm();
+    for (let i = 0; i < 5 && (await vault.dreamStatus()).inFlight; i++) await vault.alarm();
+    expect(ai.prompts).toHaveLength(4);
+    expect(new Set(ai.prompts).size).toBe(4);
+    expect(dreamRows(db)).toMatchObject([{ id: first.id, status: "applied" }]);
+  });
+
+  it("the kill switch and a phase turned off during a call count from the next call", async () => {
+    const ai = gatedAi();
+    const { d1, env } = billed({ AI: ai });
+    const { vault } = await seededVault(env);
+    vault.dreamOptions = { remChangedPerCall: 1 };
+    ai.onCall = async () => {
+      if (ai.prompts.length === 1) await vault.dreamConfigure({ phases: { links: false } });
+      else d1.db.prepare(`INSERT INTO control_flag (key, value, updated_at) VALUES (?, 'all', 0)`).run(KILL_SWITCH_FLAG);
+    };
+    const run = await vault.dreamRun();
+    expect(ai.prompts).toHaveLength(2);
+    expect(JSON.parse(ai.prompts[0]).off).toBeUndefined();
+    expect(JSON.parse(ai.prompts[1]).off).toEqual(["links"]);
+
+    // Two answers are paid for: the sweep waits, and goes on once the switch is cleared.
+    expect(run.status).toBe("in-progress");
+    expect((await vault.dreamRun()).status).toBe("in-progress");
+    expect(ai.prompts).toHaveLength(2);
+    d1.db.prepare(`DELETE FROM control_flag`).run();
+    ai.onCall = null;
+    expect((await vault.dreamRun()).entry).toMatchObject({ id: run.id, rem: { status: "ok", calls: 4 } });
+    expect(new Set(ai.prompts).size).toBe(4);
+  });
+
+  it("a backlog bigger than a day's budget is finished over days: no chunk sent twice, every day under the cap", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const ai = gatedAi();
+    const cap = 0.0046;
+    const { d1, env } = billed({ AI: ai, DREAM_DAILY_USD_PER_ACCOUNT: String(cap) });
+    vi.setSystemTime(new Date("2026-06-15T12:00:00.000Z"));
+    const { vault, db } = await seededVault(env);
+    vault.dreamOptions = { remChangedPerCall: 1, maxLlmCallsPerStep: 1 };
+    const sentByDay: number[] = [];
+    for (let day = 15; day < 22 && dreamRows(db).length === 0; day++) {
+      vi.setSystemTime(new Date(`2026-06-${day}T12:00:00.000Z`));
+      await vault.dreamRun();
+      sentByDay.push(new Set(ai.prompts).size);
+    }
+    expect(sentByDay.length).toBeGreaterThan(1);
+    expect(sentByDay).toEqual([...new Set(sentByDay)]);
+    expect(ai.prompts).toHaveLength(4);
+    expect(new Set(ai.prompts).size).toBe(4);
+    expect(vault.dreamDiary(1).entries[0].rem.status).toBe("ok");
+    const days = d1.db.prepare(`SELECT usd_micros FROM dream_spend`).all() as { usd_micros: number }[];
+    expect(days).toHaveLength(sentByDay.length);
+    for (const d of days) expect(d.usd_micros).toBeLessThanOrEqual(cap * 1e6);
+  });
+
+  it.each(["first", "last"])("a chunk that can never fit the daily cap (%s) is passed over; the others are sent, once", async (place) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-06-15T12:00:00.000Z"));
+    const ai = gatedAi();
+    const { env } = billed({ AI: ai, DREAM_DAILY_USD_PER_ACCOUNT: "0.0055" });
+    const { vault, db } = await seededVault(env);
+    // 12 long notes fill the chunk before or after the seeded concepts' one.
+    const prefix = place === "first" ? "a-long" : "z-long";
+    for (let i = 0; place === "last" && i < 8; i++) {
+      await vault.upsertConcept({ id: `b-${i}`, title: `Short ${i}`, type: "glossary", body: `${i}`, relations: { part_of: ["auth"] } });
+    }
+    for (let i = 0; i < 12; i++) {
+      await vault.upsertConcept({ id: `${prefix}-${i}`, title: `Long ${i}`, type: "glossary", body: `${i} ${"語".repeat(600)}`, relations: { part_of: ["auth"] } });
+    }
+    vault.dreamOptions = { duplicateLexical: 1.1, remChangedPerCall: 12 };
+    let run = await vault.dreamRun();
+    for (let day = 16; day < 20 && run.status === "in-progress"; day++) {
+      vi.setSystemTime(new Date(`2026-06-${day}T12:00:00.000Z`));
+      run = await vault.dreamRun();
+    }
+    expect(run.entry?.rem).toMatchObject({ status: "ok", reason: expect.stringMatching(/^budget: one call/) });
+    expect(run.entry?.markdown).toContain("not sent");
+    expect(dreamOutputSchema.safeParse(run).success).toBe(true);
+    expect(ai.prompts.some((p) => p.includes('"auth"'))).toBe(true);
+    expect(new Set(ai.prompts).size).toBe(ai.prompts.length);
+    expect(db.prepare(`SELECT value FROM meta WHERE key = 'dream_backlog_since'`).get()).toBeUndefined();
+  });
+
+  it("a cap lowered to 0 ends a sweep in flight instead of pausing it for good", async () => {
+    const ai = gatedAi();
+    const { env } = billed({ AI: ai });
+    const { vault, state, ready } = await seededVault(env);
+    vault.dreamOptions = CHUNKED;
+    await vault.alarm();
+    const zero = new VaultDO(state as never, { ...env, DREAM_DAILY_USD_PER_ACCOUNT: "0" });
+    await ready();
+    zero.dreamOptions = CHUNKED;
+    const run = await zero.dreamRun();
+    expect(run.entry).toMatchObject({ status: "light-only", rem: { reason: "budget: no daily dream budget is set" } });
+    expect(ai.prompts).toHaveLength(1);
+  });
+
+  it("a concept edited while the sweep was paused isn't merged away by the older proposal", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-06-15T12:00:00.000Z"));
+    const ai = gatedAi();
+    const { d1, env } = billed({ AI: ai });
+    const { vault } = await seededVault(env);
+    vault.dreamOptions = CHUNKED;
+    await vault.alarm();
+    d1.db.prepare(`INSERT INTO control_flag (key, value, updated_at) VALUES (?, 'all', 0)`).run(KILL_SWITCH_FLAG);
+    expect((await vault.dreamRun()).status).toBe("in-progress");
+    vi.setSystemTime(new Date("2026-06-16T12:00:00.000Z"));
+    await vault.upsertConcept({ id: "session-refreshing", title: "Session audit", type: "feature", body: "Who signed in, and when." });
+    d1.db.prepare(`DELETE FROM control_flag`).run();
+    const run = await vault.dreamRun();
+    expect(run.entry).toMatchObject({ rem: { status: "ok" }, deep: { merged: 0 } });
+    expect(vault.getConcept("session-refreshing").concept?.title).toBe("Session audit");
+  });
+
+  it("a checkpoint from before text marks is staged again from the same point", async () => {
+    const ai = gatedAi();
+    const { vault, db } = await seededVault(billed({ AI: ai }).env);
+    vault.dreamOptions = CHUNKED;
+    await vault.alarm();
+    const saved = JSON.parse((checkpoint(db) as { value: string }).value);
+    delete saved.light.marks;
+    db.prepare(`UPDATE meta SET value = ? WHERE key = 'dream_checkpoint'`).run(JSON.stringify(saved));
+    const run = await vault.dreamRun();
+    expect(run.entry).toMatchObject({ status: "applied", rem: { status: "ok", calls: 4 }, deep: { merged: 1, promoted: 1 } });
+  });
+
+  it.each(["over budget", "kill switch"])("a paid sweep with nothing left to ask finishes at once (%s)", async (why) => {
+    const ai = gatedAi();
+    const { d1, env } = billed({ AI: ai });
+    const { vault, db } = await seededVault(env);
+    vault.dreamOptions = CHUNKED;
+    await vault.alarm();
+    const saved = JSON.parse((checkpoint(db) as { value: string }).value);
+    for (const list of ["changed", "outcomes", "duplicates"]) saved.light[list] = saved.light[list].slice(0, 1);
+    saved.light.changed.push("gone-1", "gone-2");
+    saved.rem.chunks = 3;
+    db.prepare(`UPDATE meta SET value = ? WHERE key = 'dream_checkpoint'`).run(JSON.stringify(saved));
+    if (why === "over budget") await recordDreamSpend(d1, "u1", utcDay(new Date()), 5, 0);
+    else d1.db.prepare(`INSERT INTO control_flag (key, value, updated_at) VALUES (?, 'all', 0)`).run(KILL_SWITCH_FLAG);
+    const run = await vault.dreamRun();
+    expect(run).toMatchObject({ status: "done", entry: { status: "applied", rem: { status: "ok", calls: 1 } } });
+    expect(ai.prompts).toHaveLength(1);
+  });
+
+  it("a concept deleted while a call reserves its budget isn't sent", async () => {
+    const ai = gatedAi();
+    const { d1, env } = billed({ AI: ai });
+    let remove = async (): Promise<unknown> => undefined;
+    const { vault } = await seededVault({ ...env, DB: whileReserving(d1, () => remove()) });
+    remove = async () => vault.deleteConcept("task-rate-limit");
+    expect((await vault.dreamRun()).entry?.rem).toMatchObject({ status: "ok", calls: 1 });
+    expect(ai.prompts[0]).not.toContain("capped");
+    expect(d1.db.prepare(`SELECT calls FROM dream_spend`).get()).toEqual({ calls: 1 });
+  });
+
+  it("the kill switch thrown while a call reserves its budget stops that call and refunds it", async () => {
+    const ai = gatedAi();
+    const { d1, env } = billed({ AI: ai });
+    const flip = async () => d1.db.prepare(`INSERT INTO control_flag (key, value, updated_at) VALUES (?, 'all', 0)`).run(KILL_SWITCH_FLAG);
+    const { vault } = await seededVault({ ...env, DB: whileReserving(d1, flip) });
+    expect((await vault.dreamRun()).entry?.rem.reason).toMatch(/^disabled: /);
+    expect(ai.prompts).toEqual([]);
+    expect(d1.db.prepare(`SELECT usd_micros, calls FROM dream_spend`).get()).toEqual({ usd_micros: 0, calls: 0 });
+  });
+
+  /** The control plane, running `hook` while a budget reservation is on its way back. */
+  function whileReserving(d1: ReturnType<typeof fakeD1>, hook: () => Promise<unknown>) {
+    let done = false;
+    return {
+      ...d1,
+      prepare: (query: string) => ({
+        bind: (...values: unknown[]) => {
+          const stmt = d1.prepare(query).bind(...values);
+          return {
+            ...stmt,
+            async first<T>() {
+              const row = await stmt.first<T>();
+              if (!done && query.includes("INSERT INTO dream_spend")) {
+                done = true;
+                await hook();
+              }
+              return row;
+            },
+          };
+        },
+      }),
+    };
+  }
+
+  it("a phase turned off while a call reserves its budget is not asked for", async () => {
+    const ai = gatedAi();
+    const { d1, env } = billed({ AI: ai });
+    let configure = async (): Promise<unknown> => undefined;
+    const { vault } = await seededVault({ ...env, DB: whileReserving(d1, () => configure()) });
+    configure = () => vault.dreamConfigure({ phases: { merges: false } });
+    await vault.dreamRun();
+    expect(ai.prompts.map((p) => JSON.parse(p).off)).toEqual([["merges"]]);
+  });
+
+  it("a provider changed during the first lookup is used, not the stale refusal", async () => {
+    const ai = gatedAi();
+    const { d1, env } = billed({ AI: ai });
+    let onLookup: (() => Promise<unknown>) | null = null;
+    const DB = {
+      ...d1,
+      prepare: (query: string) => ({
+        bind: (...values: unknown[]) => ({
+          ...d1.prepare(query).bind(...values),
+          async first<T>() {
+            const row = await d1.prepare(query).bind(...values).first<T>();
+            const hook = onLookup;
+            if (hook && query.includes("FROM llm_key")) {
+              onLookup = null;
+              await hook();
+            }
+            return row;
+          },
+        }),
+      }),
+    };
+    const { vault } = await seededVault({ ...env, DB });
+    await vault.dreamConfigure({ llm: { provider: "byok" } });
+    onLookup = () => vault.dreamConfigure({ llm: { provider: "workers-ai" } });
+    expect((await vault.dreamRun()).entry?.rem).toMatchObject({ status: "ok", calls: 1 });
+  });
+
+  it("a refusal that comes back after midnight doesn't wait another day", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-06-15T12:00:00.000Z"));
+    const ai = gatedAi();
+    const { d1, env } = billed({ AI: ai });
+    const { vault, alarm, state, ready } = await seededVault(env);
+    vault.dreamOptions = CHUNKED;
+    await vault.alarm();
+    await recordDreamSpend(d1, "u1", "2026-06-15", 0.9999 - (d1.db.prepare(`SELECT usd_micros AS n FROM dream_spend`).get() as { n: number }).n / 1e6, 0);
+    vi.setSystemTime(new Date("2026-06-15T23:59:59.990Z"));
+    env.DB = whileReserving(d1, async () => vi.setSystemTime(new Date("2026-06-16T00:00:00.010Z"))) as never;
+    const late = new VaultDO(state as never, env);
+    await ready();
+    late.dreamOptions = CHUNKED;
+    await late.alarm();
+    expect(ai.prompts).toHaveLength(1);
+    expect(alarm()!).toBeLessThan(Date.parse("2026-06-16T00:01:00.000Z"));
+  });
+
+  it("switching to the owner's own key during a call stops the Workers AI calls", async () => {
+    const ai = gatedAi();
+    const { vault } = await seededVault(billed({ AI: ai }).env);
+    vault.dreamOptions = { remChangedPerCall: 1 };
+    ai.onCall = () => vault.dreamConfigure({ llm: { provider: "byok" } });
+    const run = await vault.dreamRun();
+    expect(ai.prompts).toHaveLength(1);
+    expect(run.entry?.rem.reason).toMatch(/^no LLM provider available: /);
+  });
+
+  it("calls made after midnight are billed to the new day", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-06-15T23:59:55.000Z"));
+    const ai = gatedAi();
+    const { d1, env } = billed({ AI: ai });
+    const { vault } = await seededVault(env);
+    vault.dreamOptions = { remChangedPerCall: 1 };
+    ai.onCall = async () => vi.setSystemTime(new Date("2026-06-16T00:00:05.000Z"));
+    await vault.alarm();
+    expect(d1.db.prepare(`SELECT day, calls FROM dream_spend ORDER BY day`).all()).toEqual([
+      { day: "2026-06-15", calls: 1 },
+      { day: "2026-06-16", calls: 2 },
+    ]);
+  });
+
+  it("changing another setting while dreaming is off leaves a manual run alone", async () => {
+    const ai = gatedAi();
+    const { vault } = await seededVault(billed({ AI: ai }).env);
+    await vault.dreamConfigure({ enabled: false });
+    ai.onCall = () => vault.dreamConfigure({ mode: "propose" });
+    expect((await vault.dreamRun()).entry?.status).toBe("proposed");
+  });
+
+  it("a step that starts in REM makes at most maxLlmCallsPerStep calls", async () => {
+    const ai = gatedAi();
+    const { vault } = await seededVault(billed({ AI: ai }).env);
+    vault.dreamOptions = CHUNKED;
+    await vault.alarm();
+    expect(ai.prompts).toHaveLength(1);
+    await vault.alarm();
+    expect(ai.prompts).toHaveLength(2);
+  });
+
+  it("an owner's vaults stepping together stay under the daily cap", async () => {
+    const ai = gatedAi();
+    const { d1, env } = billed({ AI: ai });
+    d1.db.prepare(`INSERT INTO vault (id, owner_id, slug, name, created_at) VALUES ('v2', 'u1', 'v2', 'v2', 0)`).run();
+    // Room for one step's worst case, not for two.
+    await recordDreamSpend(d1, "u1", utcDay(new Date()), 0.994, 10);
+    const one = await seededVault(env, "v1");
+    const two = await seededVault(env, "v2");
+    ai.held = true;
+    const runs = [one.vault.dreamRun(), two.vault.dreamRun()];
+    await settle(() => ai.prompts.length > 0);
+    ai.release();
+    const [a, b] = await Promise.all(runs);
+    expect(ai.prompts).toHaveLength(1);
+    const skipped = [a, b].filter((r) => r.entry?.rem.status === "skipped");
+    expect(skipped).toHaveLength(1);
+    expect(skipped[0].entry?.rem.reason).toMatch(/^budget: /);
+    const row = d1.db.prepare(`SELECT usd_micros, calls FROM dream_spend`).get() as { usd_micros: number; calls: number };
+    expect(row.calls).toBe(11);
+    expect(row.usd_micros).toBeGreaterThan(994_000);
+    expect(row.usd_micros).toBeLessThanOrEqual(1_000_000);
+  });
+
+  it("a sweep that throws waits for the next cadence instead of retrying in a minute", async () => {
+    const ai = gatedAi();
+    const { vault, db, alarm } = await seededVault(billed({ AI: ai }).env);
+    const dayAgo = new Date(Date.now() - 24 * HOUR).toISOString();
+    db.prepare(`INSERT INTO meta (key, value) VALUES ('last_dream_at', ?)`).run(dayAgo);
+    planHook.edit = () => {
+      throw new Error("planner broke");
+    };
+    await vault.alarm();
+    expect(ai.prompts).toHaveLength(1);
+    expect(checkpoint(db)).toBeUndefined();
+    expect(alarm()!).toBeGreaterThan(Date.now() + 23 * HOUR);
+    // A restart or a settings change keeps the wait.
+    await vault.dreamConfigure({ mode: "apply" });
+    expect(alarm()!).toBeGreaterThan(Date.now() + 23 * HOUR);
+
+    // A manual run fails the same way, and tells its caller.
+    await expect(vault.dreamRun()).rejects.toThrow("planner broke");
+    expect(checkpoint(db)).toBeUndefined();
+    expect(alarm()!).toBeGreaterThan(Date.now() + 23 * HOUR);
+
+    // The material is still owed: the next sweep stages it and clears the wait.
+    planHook.edit = null;
+    expect((await vault.dreamRun()).entry?.status).toBe("applied");
+    expect(db.prepare(`SELECT value FROM meta WHERE key = 'dream_failed_at'`).get()).toBeUndefined();
+  });
+
+  it("disabling dreaming during a step's LLM call stops it: no more calls, no writes, nothing left to resume", async () => {
+    const ai = gatedAi();
+    const { vault, db, alarm } = await seededVault(billed({ AI: ai }).env);
+    vault.dreamOptions = { remChangedPerCall: 1 };
+    const before = dump(db);
+    ai.onCall = () => vault.dreamConfigure({ enabled: false });
+    await vault.alarm();
+    expect(ai.prompts).toHaveLength(1);
+    expect((await vault.dreamStatus()).inFlight).toBeNull();
+    expect(checkpoint(db)).toBeUndefined();
+    expect(dreamRows(db)).toEqual([]);
+    expect(dump(db)).toEqual(before);
+    expect(alarm()).toBeNull();
+    // Re-enabling starts afresh; it doesn't resume the abandoned sweep.
+    expect((await vault.dreamConfigure({ enabled: true })).inFlight).toBeNull();
+    expect(alarm()!).toBeGreaterThan(Date.now() + 23 * HOUR);
+  });
+
+  it("disabling and re-enabling during the call still abandons that sweep", async () => {
+    const ai = gatedAi();
+    const { vault, db } = await seededVault(billed({ AI: ai }).env);
+    const before = dump(db);
+    ai.onCall = async () => {
+      await vault.dreamConfigure({ enabled: false });
+      await vault.dreamConfigure({ enabled: true });
+    };
+    expect((await vault.dreamRun()).status).toBe("idle");
+    expect(dreamRows(db)).toEqual([]);
+    expect(dump(db)).toEqual(before);
+  });
+
+  it("switching to propose during a step's LLM call proposes instead of applying", async () => {
+    const ai = gatedAi();
+    const { vault, db } = await seededVault(billed({ AI: ai }).env);
+    const before = dump(db);
+    ai.onCall = () => vault.dreamConfigure({ mode: "propose" });
+    expect((await vault.dreamRun()).entry).toMatchObject({ status: "proposed", mode: "propose" });
+    expect(dump(db)).toEqual(before);
+  });
+
+  it("switching to light-only during a step's LLM call makes no further call and writes nothing", async () => {
+    const ai = gatedAi();
+    const { vault, db } = await seededVault(billed({ AI: ai }).env);
+    vault.dreamOptions = { remChangedPerCall: 1 };
+    const before = dump(db);
+    ai.onCall = () => vault.dreamConfigure({ mode: "light-only" });
+    const run = await vault.dreamRun();
+    expect(ai.prompts).toHaveLength(1);
+    expect(run.entry).toMatchObject({ status: "light-only", rem: { status: "skipped", reason: "light-only mode", calls: 1 } });
+    expect(dump(db)).toEqual(before);
   });
 });
 

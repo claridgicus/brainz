@@ -291,7 +291,9 @@ Nightly dreams call Workers AI on the operator's account. Three controls
 
 - **Daily cap per account** — `DREAM_DAILY_USD_PER_ACCOUNT` in `wrangler.jsonc`
   `vars` (default `"1"` USD per owner per UTC day, all their vaults combined).
-  Raise it by editing the var and redeploying. The ledger is D1 `dream_spend`:
+  Raise it by editing the var and redeploying. Each call reserves its worst
+  case (a few cents at most) first and settles to the real cost after,
+  so spend stays under the cap. The ledger is D1 `dream_spend`:
   ```sh
   npx wrangler d1 execute brainz --remote --command \
     "SELECT user_id, day, usd_micros / 1e6 AS usd, calls FROM dream_spend ORDER BY day DESC LIMIT 20"

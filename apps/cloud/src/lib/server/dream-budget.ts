@@ -8,14 +8,16 @@
  * binding) and the REST routes share them, and tests can back them with
  * better-sqlite3.
  */
-import type { DreamLlm, DreamLlmProvider } from "@brainz/engine";
+import type { DreamLlm, DreamLlmProvider, DreamLlmRequest } from "@brainz/engine";
 import {
   anthropicDreamLlm,
   DREAM_LLM_PRICE_USD_PER_M,
   type AiRunner,
+  CHAT_TEMPLATE_TOKENS,
   type DreamLlmUsage,
   failingDreamLlm,
   openAiCompatibleDreamLlm,
+  tokenBound,
   workersAiDreamLlm,
 } from "./dream-llm";
 
@@ -106,7 +108,54 @@ export async function spentUsd(db: D1Like, userId: string, day: string): Promise
   return fromMicros(Number(row?.usd_micros ?? 0));
 }
 
-/** Add spend to the (user, day) ledger row. */
+/**
+ * Most the given Workers AI requests can cost: every prompt byte counted as a
+ * token, the chat template's few tokens, and
+ * every answer at its full length.
+ */
+export function worstCaseCostUsd(requests: readonly DreamLlmRequest[]): number {
+  return requests.reduce(
+    (usd, r) =>
+      usd +
+      dreamCostUsd({
+        inputTokens: tokenBound(r.system) + tokenBound(r.user) + CHAT_TEMPLATE_TOKENS,
+        outputTokens: r.maxTokens,
+      }),
+    0,
+  );
+}
+
+/**
+ * Set `usd` aside on the (user, day) ledger row, only if it fits under the
+ * cap. One conditional statement, so vaults of one owner stepping at the same
+ * time can never both take the last of the budget. Returns whether it fitted.
+ */
+export async function reserveDreamSpend(
+  db: D1Like,
+  userId: string,
+  day: string,
+  usd: number,
+  capUsd: number,
+  now = new Date(),
+): Promise<boolean> {
+  const micros = toMicros(usd);
+  const cap = toMicros(capUsd);
+  const row = await db
+    .prepare(
+      `INSERT INTO dream_spend (user_id, day, usd_micros, calls, updated_at)
+       SELECT ?, ?, ?, 0, ? WHERE ? <= ?
+       ON CONFLICT(user_id, day) DO UPDATE SET
+         usd_micros = usd_micros + excluded.usd_micros,
+         updated_at = excluded.updated_at
+       WHERE usd_micros + excluded.usd_micros <= ?
+       RETURNING usd_micros`,
+    )
+    .bind(userId, day, micros, now.getTime(), micros, cap, cap)
+    .first<{ usd_micros: number }>();
+  return row !== null;
+}
+
+/** Add spend to the (user, day) ledger row (negative: give back what a reservation didn't use). */
 export async function recordDreamSpend(
   db: D1Like,
   userId: string,
@@ -296,9 +345,34 @@ export interface DreamProviderChoice {
   killSwitch: KillSwitch;
   /** The owner's operator-paid spend today (absent when the owner is unknown). */
   spend?: DreamSpendSummary;
-  /** Set when the step runs on Workers AI: add usage here, then `flush()` once after the step. */
-  meter?: { usd: number; calls: number; flush(): Promise<void> };
+  /** Set when the step runs on Workers AI: `reserve()` before each call, `flush()` after it. */
+  meter?: DreamMeter;
 }
+
+/** Bills a REM step's Workers AI calls to the owner's daily ledger. */
+export interface DreamMeter {
+  /** Usage of the calls answered since the last flush. */
+  usd: number;
+  calls: number;
+  /**
+   * Set the requests' worst-case cost aside on the ledger. Resolves to null,
+   * or to the skip reason when it doesn't fit under the cap (don't call then).
+   * Billed to the UTC day it is made on, which a long step may enter midway.
+   */
+  reserve(requests: readonly DreamLlmRequest[]): Promise<string | null>;
+  /**
+   * Replace the reservation by what the call really cost; one that failed
+   * without reporting usage keeps it. A call that dies
+   * before this leaves its reservation spent: the ledger only over-counts.
+   */
+  flush(): Promise<void>;
+}
+
+/** Why REM is skipped while the kill switch is set. */
+const KILLED: Record<Exclude<KillSwitch, "off">, string> = {
+  all: "disabled: dreaming LLM calls are switched off by the operator",
+  "workers-ai": "disabled: operator-paid dreaming is switched off; only an owner-configured LLM key runs REM",
+};
 
 const fmtUsd = (n: number) => `$${n.toFixed(2)}`;
 
@@ -326,7 +400,7 @@ export async function chooseDreamProvider(args: {
       llm: null,
       provider: null,
       killSwitch,
-      skipReason: "disabled: dreaming LLM calls are switched off by the operator",
+      skipReason: KILLED.all,
     };
   }
   if (!args.db || !args.ownerId) {
@@ -348,8 +422,12 @@ export async function chooseDreamProvider(args: {
 
   const key = preferred === "workers-ai" ? null : await loadLlmKey(db, ownerId);
   if (key) {
+    const llm = await byokDreamLlm(key, args.env.BYOK_ENCRYPTION_KEY, args.fetchFn, args.preference?.model);
+    // Read last: the operator may have thrown the switch during the awaits above.
+    const latest = await readKillSwitch(db, args.env);
+    if (latest === "all") return { llm: null, provider: null, killSwitch: latest, spend, skipReason: KILLED.all };
     return {
-      llm: await byokDreamLlm(key, args.env.BYOK_ENCRYPTION_KEY, args.fetchFn, args.preference?.model),
+      llm,
       provider: `byok:${key.provider}`,
       killSwitch,
       spend,
@@ -370,7 +448,7 @@ export async function chooseDreamProvider(args: {
       provider: null,
       killSwitch,
       spend,
-      skipReason: "disabled: operator-paid dreaming is switched off; only an owner-configured LLM key runs REM",
+      skipReason: KILLED["workers-ai"],
     };
   }
   if (!args.ai) return { llm: null, provider: null, killSwitch, spend, skipReason: "no LLM provider available" };
@@ -380,23 +458,62 @@ export async function chooseDreamProvider(args: {
       provider: "workers-ai",
       killSwitch,
       spend,
-      skipReason: `budget: today's dream budget is spent (${fmtUsd(spent)} of ${fmtUsd(cap)}); REM retries tomorrow`,
+      skipReason:
+        cap <= 0
+          ? "budget: no daily dream budget is set"
+          : `budget: today's dream budget is spent (${fmtUsd(spent)} of ${fmtUsd(cap)}); REM retries tomorrow`,
     };
   }
-  const meter = {
+  let reserved = 0;
+  let sent = 0;
+  let billDay = day;
+  const clock = () => args.now ?? new Date();
+  const meter: DreamMeter = {
     usd: 0,
     calls: 0,
+    async reserve(requests) {
+      const usd = worstCaseCostUsd(requests);
+      const at = clock();
+      billDay = utcDay(at);
+      if (toMicros(usd) > toMicros(cap)) {
+        return `budget: one call can cost more than the whole daily dream budget (${fmtUsd(cap)})`;
+      }
+      if (!(await reserveDreamSpend(db, ownerId, billDay, usd, cap, at))) {
+        return `budget: what is left of today's dream budget (${fmtUsd(cap)}) doesn't cover another call; REM retries tomorrow`;
+      }
+      reserved = usd;
+      // The operator may have thrown the switch since the provider was picked.
+      const kill = await readKillSwitch(db, args.env);
+      if (kill !== "off") return KILLED[kill];
+      if (utcDay(clock()) === billDay) return null;
+      // Midnight passed while reserving: move the reservation to the new day.
+      await meter.flush();
+      return meter.reserve(requests);
+    },
     async flush() {
-      if (meter.calls === 0) return;
-      const { usd, calls } = meter;
+      if (sent === 0 && reserved === 0) return;
+      // A call that got no answer may still be billed: it keeps its reservation.
+      const usd = sent > meter.calls ? Math.max(meter.usd, reserved) : meter.usd;
+      // Rounded apart, as the reservation was, so settling is exact to the micro-dollar.
+      const delta = fromMicros(toMicros(usd) - toMicros(reserved));
+      const calls = sent;
       meter.usd = 0;
       meter.calls = 0;
-      await recordDreamSpend(db, ownerId, day, usd, calls, now);
+      reserved = 0;
+      sent = 0;
+      await recordDreamSpend(db, ownerId, billDay, delta, calls, clock());
     },
   };
-  const llm = workersAiDreamLlm(args.ai, undefined, (usage) => {
+  const workersAi = workersAiDreamLlm(args.ai, undefined, (usage) => {
     meter.usd += dreamCostUsd(usage);
     meter.calls++;
   });
+  const llm: DreamLlm = {
+    name: workersAi.name,
+    complete(request) {
+      sent++;
+      return workersAi.complete(request);
+    },
+  };
   return { llm, provider: "workers-ai", killSwitch, spend, meter };
 }

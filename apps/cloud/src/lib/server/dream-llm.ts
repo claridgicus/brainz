@@ -25,10 +25,17 @@ export interface DreamLlmUsage {
   outputTokens: number;
 }
 
-/** chars/4 — the fallback when a provider reports no usage. */
-export function estimateTokens(text: string): number {
-  return Math.ceil(text.length / 4);
+/**
+ * The most tokens a text can be (a token is at least one byte): what a call
+ * reserves, and what it is billed when the provider reports no usage, so the
+ * ledger never counts less than was spent.
+ */
+export function tokenBound(text: string): number {
+  return new TextEncoder().encode(text).length;
 }
+
+/** Allowance per call for the tokens the chat template wraps around the messages. */
+export const CHAT_TEMPLATE_TOKENS = 100;
 
 /** Minimal Workers AI surface (same shape the VaultDO uses for embeddings). */
 export interface AiRunner {
@@ -37,8 +44,9 @@ export interface AiRunner {
 
 /**
  * Workers AI chat completion as a DreamLlm. Throws on empty output (REM
- * records llm-error). `onUsage` sees every successful call's token usage —
- * the binding's `usage` when present, else a chars/4 estimate.
+ * records llm-error). `onUsage` sees the token usage of every call that got an
+ * answer, and of an empty one that reports it (it is billed too) —
+ * the binding's `usage` when present, else the most it can have been.
  */
 export function workersAiDreamLlm(
   ai: AiRunner,
@@ -64,16 +72,20 @@ export function workersAiDreamLlm(
       if (typeof response === "string" && response.trim()) text = response;
       // JSON-mode responses may arrive already parsed.
       else if (response && typeof response === "object") text = JSON.stringify(response);
-      if (text === null) throw new Error("Workers AI returned no completion");
       const usage = result?.usage;
-      onUsage?.({
+      const reported = typeof usage?.prompt_tokens === "number" && typeof usage.completion_tokens === "number";
+      if (text !== null || reported) onUsage?.({
         inputTokens:
           typeof usage?.prompt_tokens === "number"
             ? usage.prompt_tokens
-            : estimateTokens(system) + estimateTokens(user),
+            : tokenBound(system) + tokenBound(user) + CHAT_TEMPLATE_TOKENS,
         outputTokens:
-          typeof usage?.completion_tokens === "number" ? usage.completion_tokens : estimateTokens(text),
+          typeof usage?.completion_tokens === "number"
+            ? usage.completion_tokens
+            : // A parsed answer no longer shows how long it was.
+              typeof response === "string" ? Math.min(maxTokens, tokenBound(response)) : maxTokens,
       });
+      if (text === null) throw new Error("Workers AI returned no completion");
       return text;
     },
   };

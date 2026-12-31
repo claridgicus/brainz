@@ -147,7 +147,7 @@ export interface DreamSnapshot {
 /** The LLM seam: Workers AI in cloud, injectable locally, swappable for Anthropic later. */
 export interface DreamLlm {
   readonly name: string;
-  complete(req: { system: string; user: string; maxTokens: number }): Promise<string>;
+  complete(req: DreamLlmRequest): Promise<string>;
 }
 
 export type DreamTrigger = "alarm" | "manual";
@@ -169,6 +169,8 @@ export interface MergeProposal {
   keep: string;
   drop: string;
   confidence: number;
+  /** The call that proposed it wasn't sent this pair, so deep never applies it. */
+  unquoted?: boolean;
 }
 export interface PromoteProposal {
   task: string;
@@ -176,6 +178,8 @@ export interface PromoteProposal {
   type: string;
   body: string;
   confidence: number;
+  /** Mark of the whole outcome its call was sent an excerpt of; absent when it was sent none. */
+  sent?: string;
 }
 export interface LinkProposal {
   from: string;
@@ -218,6 +222,8 @@ export interface DreamSweepState {
     changed: string[];
     cursor: number;
     duplicates: DuplicateCandidate[];
+    /** Mark of each staged duplicate's text ({@link textMark}). */
+    marks: Record<string, string>;
     outcomes: OutcomeCandidate[];
     orphans: number;
     pendingLinks: number;
@@ -232,6 +238,8 @@ export interface DreamSweepState {
     chunks: number;
     calls: number;
     unparseable: number;
+    /** Chunks passed over because their call can never be made (see `skipChunk`). */
+    unsent?: number;
     proposals: RemProposals;
   };
 }
@@ -429,6 +437,11 @@ export function lexicalSimilarity(a: DreamConcept, b: DreamConcept): number {
 
 /** Text after the LAST `## Outcome` heading of a task body, or null. */
 export function extractOutcome(body: string): string | null {
+  return outcomeSection(body)?.slice(0, 1500) ?? null;
+}
+
+/** The whole text of the last `## Outcome` section; null when there is none. */
+function outcomeSection(body: string): string | null {
   const re = /^##\s+Outcome\s*$/gim;
   let last = -1;
   let m: RegExpExecArray | null;
@@ -437,7 +450,7 @@ export function extractOutcome(body: string): string | null {
   const rest = body.slice(last);
   const next = rest.search(/^##\s+/m);
   const text = (next >= 0 ? rest.slice(0, next) : rest).trim();
-  return text ? text.slice(0, 1500) : null;
+  return text || null;
 }
 
 function isAfter(ts: string | undefined, since: string | null): boolean {
@@ -503,7 +516,8 @@ export function startSweep(args: {
   const outcomes: OutcomeCandidate[] = [];
   for (const c of concepts) {
     if (c.type !== "task" || c.taskStatus !== "done" || derived.has(c.id)) continue;
-    if (!isAfter(c.doneAt ?? c.updatedAt, args.since)) continue;
+    // Finished since, or edited since (a corrected outcome is judged again).
+    if (!isAfter(c.doneAt, args.since) && !isAfter(c.updatedAt, args.since)) continue;
     const outcome = extractOutcome(c.body);
     if (outcome) outcomes.push({ task: c.id, title: c.title, outcome });
   }
@@ -560,6 +574,7 @@ export function startSweep(args: {
       changed,
       cursor: 0,
       duplicates: [],
+      marks: {},
       outcomes,
       orphans,
       pendingLinks: pending.size,
@@ -585,6 +600,38 @@ export function hasAttachProposals(state: DreamSweepState): boolean {
 /** True when nothing changed since the last sweep — hosts record the time and skip the diary. */
 export function isEmptySweep(state: DreamSweepState): boolean {
   return state.light.changed.length === 0 && state.light.outcomes.length === 0 && !hasAttachProposals(state);
+}
+
+/** Short mark of a concept's title and body: tells whether its text changed since it was staged. */
+function textMark(c: DreamConcept): string {
+  return markOf(`${c.title}\n${c.body.trimEnd()}`);
+}
+
+function markOf(text: string): string {
+  let a = 0xdeadbeef;
+  let b = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    a = Math.imul(a ^ ch, 2654435761);
+    b = Math.imul(b ^ ch, 1597334677);
+  }
+  return `${text.length}-${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`;
+}
+
+/** Whether the task still states the outcome the promotion was made from. */
+function outcomeStands(pr: PromoteProposal, task: DreamConcept | undefined): boolean {
+  const live = liveOutcome(task);
+  return live !== null && markOf(live) === pr.sent;
+}
+
+/** Whether a staged duplicate still has the text it was staged with. */
+function textStands(state: DreamSweepState, c: DreamConcept | undefined): boolean {
+  return c !== undefined && Object.hasOwn(state.light.marks, c.id) && state.light.marks[c.id] === textMark(c);
+}
+
+/** The whole outcome a staged task states right now; null when it is gone or no longer done. */
+function liveOutcome(task: DreamConcept | undefined): string | null {
+  return task?.type === "task" && task.taskStatus === "done" ? outcomeSection(task.body) : null;
 }
 
 function scanDuplicates(state: DreamSweepState, snapshot: DreamSnapshot, o: DreamOptions): void {
@@ -632,6 +679,14 @@ function scanDuplicates(state: DreamSweepState, snapshot: DreamSnapshot, o: Drea
   state.light.duplicates = [...found.values()]
     .sort((p, q) => q.score - p.score || p.a.localeCompare(q.a) || p.b.localeCompare(q.b))
     .slice(0, o.maxDuplicateCandidates);
+  const marks: Record<string, string> = {};
+  for (const id of state.light.duplicates.flatMap((d) => [d.a, d.b])) {
+    const c = byId.get(id);
+    // Kept from the batch that staged it first.
+    if (Object.hasOwn(state.light.marks, id)) marks[id] = state.light.marks[id];
+    else if (c) marks[id] = textMark(c);
+  }
+  state.light.marks = marks;
   state.light.cursor += batch.length;
 }
 
@@ -660,7 +715,11 @@ export const DREAM_REM_SYSTEM = [
   'If the material has an "off" list, return [] for every key named in it.',
 ].join("\n");
 
-/** The REM user message for one chunk of staged material (JSON for the model). */
+/**
+ * The REM user message for one chunk of staged material (JSON for the model).
+ * Every text comes from `snapshot`, not from the staged state: a sweep may
+ * have waited, and what was deleted or rewritten meanwhile must not be sent.
+ */
 export function remChunkPrompt(
   state: DreamSweepState,
   snapshot: DreamSnapshot,
@@ -670,8 +729,8 @@ export function remChunkPrompt(
   const o = opts(options);
   const byId = new Map(snapshot.concepts.map((c) => [c.id, c]));
   const brief = (id: string) => {
-    const c = byId.get(id);
-    return c ? { id, title: c.title, type: c.type, excerpt: excerpt(c.body) } : { id };
+    const c = byId.get(id)!;
+    return { id, title: c.title, type: c.type, excerpt: excerpt(c.body) };
   };
   const dups = o.phases.merges
     ? state.light.duplicates.slice(chunk * o.remPairsPerCall, (chunk + 1) * o.remPairsPerCall)
@@ -686,14 +745,72 @@ export function remChunkPrompt(
   );
   return JSON.stringify(
     {
-      duplicates: dups.map((d) => ({ a: brief(d.a), b: brief(d.b), similarity: d.score })),
-      outcomes: outs.map((x) => ({ task: x.task, title: x.title, outcome: x.outcome })),
-      changed: changed.map(brief),
+      // A pair rewritten since it was staged is the next sweep's to judge.
+      duplicates: dups.filter((d) => textStands(state, byId.get(d.a)) && textStands(state, byId.get(d.b))).map((d) => ({ a: brief(d.a), b: brief(d.b), similarity: d.score })),
+      outcomes: outs.flatMap((x) => {
+        const task = byId.get(x.task);
+        const outcome = liveOutcome(task);
+        return task && outcome ? [{ task: x.task, title: task.title, outcome: extractOutcome(task.body)! }] : [];
+      }),
+      changed: changed.filter((id) => byId.has(id)).map(brief),
       ...(off.length > 0 ? { off } : {}),
     },
     null,
     1,
   );
+}
+
+/** One LLM request, as {@link DreamLlm.complete} takes it. */
+export interface DreamLlmRequest {
+  system: string;
+  user: string;
+  maxTokens: number;
+}
+
+/** Most answer tokens one REM call may produce. */
+const REM_MAX_TOKENS = 1500;
+
+/** The request for one chunk, or null when none of its material exists any more. */
+function remRequest(state: DreamSweepState, snapshot: DreamSnapshot, chunk: number, o: DreamOptions): DreamLlmRequest | null {
+  const user = remChunkPrompt(state, snapshot, chunk, o);
+  const material = JSON.parse(user) as Record<"duplicates" | "outcomes" | "changed", unknown[]>;
+  if (material.duplicates.length + material.outcomes.length + material.changed.length === 0) return null;
+  return { system: DREAM_REM_SYSTEM, user, maxTokens: REM_MAX_TOKENS };
+}
+
+/** Ids of the concepts the next {@link advanceSweep}'s prompts quote: all its snapshot needs in REM. */
+export function remStepIds(state: DreamSweepState, options?: Partial<DreamOptions>): string[] {
+  if (state.phase !== "rem") return [];
+  const o = opts(options);
+  const from = state.rem.cursor;
+  const to = from + o.maxLlmCallsPerStep;
+  return [
+    ...new Set([
+      ...state.light.duplicates.slice(from * o.remPairsPerCall, to * o.remPairsPerCall).flatMap((d) => [d.a, d.b]),
+      ...state.light.outcomes.slice(from * o.remOutcomesPerCall, to * o.remOutcomesPerCall).map((x) => x.task),
+      ...state.light.changed.slice(from * o.remChangedPerCall, to * o.remChangedPerCall),
+    ]),
+  ];
+}
+
+/**
+ * The LLM requests the next {@link advanceSweep} makes at most (none outside
+ * REM), so a host can reserve their worst-case cost before the first call.
+ */
+export function remStepRequests(
+  state: DreamSweepState,
+  snapshot: DreamSnapshot,
+  options?: Partial<DreamOptions>,
+): DreamLlmRequest[] {
+  if (state.phase !== "rem") return [];
+  const o = opts(options);
+  const end = Math.min(state.rem.chunks, state.rem.cursor + o.maxLlmCallsPerStep);
+  const requests: DreamLlmRequest[] = [];
+  for (let chunk = state.rem.cursor; chunk < end; chunk++) {
+    const request = remRequest(state, snapshot, chunk, o);
+    if (request) requests.push(request);
+  }
+  return requests;
 }
 
 function num(v: unknown): number {
@@ -762,6 +879,13 @@ export function parseRemResponse(text: string): RemProposals | null {
 
 // ------------------------------------------------------------- the stepper
 
+/** Leave REM once every chunk was handled. */
+function endRem(state: DreamSweepState): void {
+  if (state.rem.cursor < state.rem.chunks) return;
+  state.rem.status = state.rem.calls === 0 && state.rem.unsent ? "skipped" : "ok";
+  state.phase = "deep";
+}
+
 /**
  * Advance a sweep by ONE bounded step and return the new state (the input is
  * not mutated): light scans up to `lightBatch` changed concepts for duplicates;
@@ -773,7 +897,13 @@ export function parseRemResponse(text: string): RemProposals | null {
 export async function advanceSweep(
   input: DreamSweepState,
   snapshot: DreamSnapshot,
-  args: { llm: DreamLlm | null; options?: Partial<DreamOptions>; skipReason?: string },
+  args: {
+    llm: DreamLlm | null;
+    options?: Partial<DreamOptions>;
+    skipReason?: string;
+    /** REM only: pass over the next chunk, whose call can never be made, for this reason; the rest still run. */
+    skipChunk?: string;
+  },
 ): Promise<DreamSweepState> {
   const o = opts(args.options);
   const skipReason = args.skipReason ?? "no LLM provider available";
@@ -797,20 +927,39 @@ export async function advanceSweep(
     return state;
   }
   if (state.phase === "rem") {
+    if (args.skipChunk) {
+      state.rem.cursor++;
+      state.rem.unsent = (state.rem.unsent ?? 0) + 1;
+      state.rem.reason = args.skipChunk;
+      endRem(state);
+      return state;
+    }
     if (!args.llm) {
+      // Paid answers stand: a chunk with nothing left to ask is passed over.
+      if (state.rem.calls > 0 && !remRequest(state, snapshot, state.rem.cursor, o)) {
+        state.rem.cursor++;
+        endRem(state);
+        return state;
+      }
       state.rem.status = "skipped";
       state.rem.reason = skipReason;
       state.phase = "deep";
       return state;
     }
+    // Counts chunks: one whose material is all gone needs no call.
     let calls = 0;
     while (state.rem.cursor < state.rem.chunks && calls < o.maxLlmCallsPerStep) {
-      const user = remChunkPrompt(state, snapshot, state.rem.cursor, o);
+      const request = remRequest(state, snapshot, state.rem.cursor, o);
+      if (!request) {
+        calls++;
+        state.rem.cursor++;
+        continue;
+      }
       let text: string;
       try {
         calls++;
         state.rem.calls++;
-        text = await args.llm.complete({ system: DREAM_REM_SYSTEM, user, maxTokens: 1500 });
+        text = await args.llm.complete(request);
       } catch (err) {
         state.rem.status = "skipped";
         state.rem.reason = `llm-error: ${err instanceof Error ? err.message : String(err)}`.slice(0, 200);
@@ -821,18 +970,28 @@ export async function advanceSweep(
       if (!parsed) state.rem.unparseable++;
       else {
         const p = state.rem.proposals;
-        p.merges.push(...parsed.merges);
-        p.promotions.push(...parsed.promotions);
+        // A merge or promotion counts only from the call that quoted its
+        // material, and deep checks it against the text that call was sent.
+        const material = JSON.parse(request.user) as {
+          duplicates: { a: { id: string }; b: { id: string } }[];
+          outcomes: { task: string }[];
+        };
+        const pairs = new Set(material.duplicates.map((d) => pairKey(d.a.id, d.b.id)));
+        const tasks = new Set(material.outcomes.map((x) => x.task));
+        p.merges.push(...parsed.merges.map((m) => (pairs.has(pairKey(m.keep, m.drop)) ? m : { ...m, unquoted: true })));
+        p.promotions.push(
+          ...parsed.promotions.map((pr) => {
+            const outcome = tasks.has(pr.task) ? liveOutcome(snapshot.concepts.find((c) => c.id === pr.task)) : null;
+            return outcome === null ? pr : { ...pr, sent: markOf(outcome) };
+          }),
+        );
         p.links.push(...parsed.links);
         p.contradictions.push(...parsed.contradictions);
         for (const t of parsed.themes) if (!p.themes.includes(t) && p.themes.length < 8) p.themes.push(t);
       }
       state.rem.cursor++;
     }
-    if (state.rem.cursor >= state.rem.chunks) {
-      state.rem.status = "ok";
-      state.phase = "deep";
-    }
+    endRem(state);
   }
   return state;
 }
@@ -886,7 +1045,17 @@ function union(a: string[], b: string[]): string[] {
 export function planDeep(
   state: DreamSweepState,
   snapshot: DreamSnapshot,
-  args: { now: string; options?: Partial<DreamOptions> },
+  args: {
+    now: string;
+    options?: Partial<DreamOptions>;
+    /**
+     * The sweep itself is finishing, unattended (not a person approving its
+     * proposals later): a skipped REM's proposals are dropped, and so is a
+     * merge of a concept rewritten since it was staged (the next sweep
+     * stages it again) and a promotion of an outcome rewritten since.
+     */
+    finishing?: boolean;
+  },
 ): DreamPlan {
   const o = opts(args.options);
   const before = new Map(snapshot.concepts.map((c) => [c.id, c]));
@@ -905,7 +1074,14 @@ export function planDeep(
 
   const staged = new Set(state.light.duplicates.map((d) => pairKey(d.a, d.b)));
   const stagedOutcomes = new Map(state.light.outcomes.map((x) => [x.task, x]));
-  const p = state.rem.proposals;
+  // A skipped REM may have answered some calls first: only light's orphan
+  // links (no LLM) still count. (A proposal someone approves was offered already.)
+  const p: RemProposals =
+    args.finishing && state.rem.status === "skipped"
+      ? { ...emptyProposals(), attach: state.rem.proposals.attach }
+      : state.rem.proposals;
+  /** Rewritten since the sweep staged it (a paused sweep may finish days later). */
+  const edited = (id: string) => args.finishing === true && before.has(id) && !textStands(state, before.get(id));
   const accepted = emptyProposals();
   accepted.themes = [...p.themes];
 
@@ -914,13 +1090,15 @@ export function planDeep(
   const seenMerge = new Set<string>();
   for (const m of p.merges) {
     const key = pairKey(m.keep, m.drop);
-    if (seenMerge.has(key)) continue;
-    seenMerge.add(key);
+    // An unquoted one never hides the same merge from the call that had the pair.
+    const seen = m.unquoted ? `${key}?` : key;
+    if (seenMerge.has(seen)) continue;
+    seenMerge.add(seen);
     if (!o.phases.merges) {
       reject("phase-off");
       continue;
     }
-    if (m.keep === m.drop || !staged.has(key)) {
+    if (m.keep === m.drop || m.unquoted || !staged.has(key) || edited(m.keep) || edited(m.drop)) {
       reject("not-staged");
       continue;
     }
@@ -1084,7 +1262,8 @@ export function planDeep(
       continue;
     }
     const source = stagedOutcomes.get(pr.task);
-    if (!source) {
+    // Finishing: the outcome the model read must still be the task's outcome.
+    if (!source || (args.finishing && !outcomeStands(pr, before.get(pr.task)))) {
       reject("not-staged");
       continue;
     }
@@ -1426,6 +1605,7 @@ export function renderDiaryEntry(e: DreamDiaryEntry): string {
   lines.push(
     e.rem.status === "ok"
       ? `- **REM:** ${e.rem.calls} LLM call${e.rem.calls === 1 ? "" : "s"}, ${e.rem.proposals} proposal${e.rem.proposals === 1 ? "" : "s"}.` +
+        (e.rem.reason ? ` Part of the material was not sent: ${e.rem.reason}.` : "") +
           (e.rem.themes.length > 0 ? ` Themes: ${e.rem.themes.join("; ")}.` : "")
       : `- **REM:** skipped (${e.rem.reason ?? "unavailable"}).`,
   );
