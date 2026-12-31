@@ -260,13 +260,14 @@ const DREAM_BUSY_MS = 60_000;
 
 /**
  * Skip reasons that pass: a new UTC day's budget, the operator clearing the
- * kill switch. (A vault with no account to bill has nothing to wait for.)
+ * kill switch. A vault with no account to bill, or a call that costs more than
+ * a whole day's cap, has nothing to wait for.
  */
-const DREAM_PAUSE = /^(budget: (?!no account)|disabled: )/;
+const DREAM_PAUSE = /^(budget: (?!no account|one call)|disabled: )/;
 
-/** The start of the next UTC day: the daily dream budget is fresh, and a paused sweep looks again. */
-function nextUtcDay(): string {
-  const d = new Date();
+/** The start of the UTC day after `ms`: the daily dream budget is fresh, and a paused sweep looks again. */
+function nextUtcDay(ms: number): string {
+  const d = new Date(ms);
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1)).toISOString();
 }
 
@@ -3378,6 +3379,7 @@ export class VaultDO {
     // Spend controls are checked before every step that could reach REM;
     // light-only mode never picks a provider at all.
     const settings = this.#dreamSettings();
+    let pickedAt = Date.now();
     let choice: Pick<DreamProviderChoice, "llm" | "skipReason" | "meter"> =
       settings.mode === "light-only"
         ? { llm: null, skipReason: "light-only mode" }
@@ -3391,32 +3393,25 @@ export class VaultDO {
       });
     }
     // One bounded round of REM calls per step, advanced a call at a time: each
-    // call picks its provider (kill switch, key, cap), reserves its own cost
-    // and asks for the phases on right now.
+    // call picks its provider (kill switch, key, cap) and reserves its own cost.
     const maxCalls = this.#dreamEngineOptions(settings).maxLlmCallsPerStep ?? DREAM_DEFAULTS.maxLlmCallsPerStep;
-    const stopped = () => {
-      if (lease.abandoned) return true;
-      const current = this.#dreamSettings();
-      // The next step starts from the new mode and provider settings.
-      return (
-        (settings.mode !== "light-only" && current.mode === "light-only") ||
-        JSON.stringify(current.llm) !== JSON.stringify(settings.llm)
-      );
-    };
+    const options = { ...this.#dreamEngineOptions(settings), maxLlmCallsPerStep: 1 };
+    // Changed settings end the step: the next one starts from them.
+    const stopped = () => lease.abandoned || JSON.stringify(this.#dreamSettings()) !== JSON.stringify(settings);
     let resumeAt: string | undefined;
     for (let call = 0; call < maxCalls && state.phase === "rem" && !stopped(); call++) {
       lease.expiresAt = Date.now() + DREAM_LEASE_MS;
       lease.sweep = { id: state.id, phase: state.phase };
+      if (call > 0) pickedAt = Date.now();
       if (call > 0 && settings.mode !== "light-only") choice = await this.#dreamChoice(settings);
       const { llm, meter } = choice;
-      const options = { ...this.#dreamEngineOptions(), maxLlmCallsPerStep: 1 };
       const refused = llm ? await this.#reserveDreamCall(meter, remStepRequests(state, snapshot, options)) : null;
       const skipReason = refused ?? choice.skipReason;
       try {
         if (stopped()) break;
         if ((refused || !llm) && state.rem.cursor > 0 && DREAM_PAUSE.test(skipReason ?? "")) {
           // Answers are already paid for: wait and go on from here, don't start over.
-          resumeAt = nextUtcDay();
+          resumeAt = nextUtcDay(pickedAt);
           break;
         }
         state = await advanceSweep(state, snapshot, { llm: refused ? null : llm, skipReason, options });
@@ -3547,7 +3542,8 @@ export class VaultDO {
     this.#metaSet("last_dream_at", state.startedAt);
     this.#metaDelete("dream_failed_at");
     // REM skipped by the spend controls stays owed: the next sweep re-stages from the same point.
-    if (state.rem.status === "skipped" && /^(budget|disabled):/.test(state.rem.reason ?? "")) {
+    // Not once answers were paid for: re-staging would buy them again.
+    if (state.rem.status === "skipped" && state.rem.cursor === 0 && /^(budget|disabled):/.test(state.rem.reason ?? "")) {
       this.#metaSet("dream_backlog_since", state.since ?? "*");
     } else {
       this.#metaDelete("dream_backlog_since");

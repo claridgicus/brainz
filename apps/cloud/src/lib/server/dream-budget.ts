@@ -13,9 +13,11 @@ import {
   anthropicDreamLlm,
   DREAM_LLM_PRICE_USD_PER_M,
   type AiRunner,
+  CHAT_TEMPLATE_TOKENS,
   type DreamLlmUsage,
   failingDreamLlm,
   openAiCompatibleDreamLlm,
+  tokenBound,
   workersAiDreamLlm,
 } from "./dream-llm";
 
@@ -106,21 +108,17 @@ export async function spentUsd(db: D1Like, userId: string, day: string): Promise
   return fromMicros(Number(row?.usd_micros ?? 0));
 }
 
-/** Allowance per call for the tokens the chat template wraps around the messages. */
-const CHAT_TEMPLATE_TOKENS = 100;
-
 /**
  * Most the given Workers AI requests can cost: every prompt byte counted as a
- * token (a token is at least one byte), the chat template's few tokens, and
+ * token, the chat template's few tokens, and
  * every answer at its full length.
  */
 export function worstCaseCostUsd(requests: readonly DreamLlmRequest[]): number {
-  const bytes = new TextEncoder();
   return requests.reduce(
     (usd, r) =>
       usd +
       dreamCostUsd({
-        inputTokens: bytes.encode(r.system).length + bytes.encode(r.user).length + CHAT_TEMPLATE_TOKENS,
+        inputTokens: tokenBound(r.system) + tokenBound(r.user) + CHAT_TEMPLATE_TOKENS,
         outputTokens: r.maxTokens,
       }),
     0,
@@ -464,6 +462,9 @@ export async function chooseDreamProvider(args: {
       const usd = worstCaseCostUsd(requests);
       const at = clock();
       billDay = utcDay(at);
+      if (toMicros(usd) > toMicros(cap)) {
+        return `budget: one call of this sweep can cost more than the whole daily dream budget (${fmtUsd(cap)})`;
+      }
       if (!(await reserveDreamSpend(db, ownerId, billDay, usd, cap, at))) {
         return `budget: what is left of today's dream budget (${fmtUsd(cap)}) doesn't cover another call; REM retries tomorrow`;
       }

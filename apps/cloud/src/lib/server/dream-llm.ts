@@ -25,10 +25,17 @@ export interface DreamLlmUsage {
   outputTokens: number;
 }
 
-/** chars/4 — the fallback when a provider reports no usage. */
-export function estimateTokens(text: string): number {
-  return Math.ceil(text.length / 4);
+/**
+ * The most tokens a text can be (a token is at least one byte): what a call
+ * reserves, and what it is billed when the provider reports no usage, so the
+ * ledger never counts less than was spent.
+ */
+export function tokenBound(text: string): number {
+  return new TextEncoder().encode(text).length;
 }
+
+/** Allowance per call for the tokens the chat template wraps around the messages. */
+export const CHAT_TEMPLATE_TOKENS = 100;
 
 /** Minimal Workers AI surface (same shape the VaultDO uses for embeddings). */
 export interface AiRunner {
@@ -39,7 +46,7 @@ export interface AiRunner {
  * Workers AI chat completion as a DreamLlm. Throws on empty output (REM
  * records llm-error). `onUsage` sees the token usage of every call that got an
  * answer, and of an empty one that reports it (it is billed too) —
- * the binding's `usage` when present, else a chars/4 estimate.
+ * the binding's `usage` when present, else the most it can have been.
  */
 export function workersAiDreamLlm(
   ai: AiRunner,
@@ -71,9 +78,9 @@ export function workersAiDreamLlm(
         inputTokens:
           typeof usage?.prompt_tokens === "number"
             ? usage.prompt_tokens
-            : estimateTokens(system) + estimateTokens(user),
+            : tokenBound(system) + tokenBound(user) + CHAT_TEMPLATE_TOKENS,
         outputTokens:
-          typeof usage?.completion_tokens === "number" ? usage.completion_tokens : estimateTokens(text ?? ""),
+          typeof usage?.completion_tokens === "number" ? usage.completion_tokens : Math.min(maxTokens, tokenBound(text ?? "")),
       });
       if (text === null) throw new Error("Workers AI returned no completion");
       return text;

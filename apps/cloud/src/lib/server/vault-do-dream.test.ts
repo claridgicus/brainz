@@ -695,6 +695,83 @@ describe("VaultDO dreaming: one step at a time", () => {
     for (const d of days) expect(d.usd_micros).toBeLessThanOrEqual(cap * 1e6);
   });
 
+  it("a chunk that can never fit the daily cap ends the sweep once: later changes are swept, nothing is paid twice", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-06-15T12:00:00.000Z"));
+    const ai = gatedAi();
+    const { env } = billed({ AI: ai, DREAM_DAILY_USD_PER_ACCOUNT: "0.0055" });
+    const { vault, db } = await seededVault(env);
+    for (let i = 0; i < 30; i++) {
+      await vault.upsertConcept({ id: `long-${i}`, title: `Long ${i}`, type: "glossary", body: `${i} ${"語".repeat(600)}`, relations: { part_of: ["auth"] } });
+    }
+    vault.dreamOptions = { remChangedPerCall: 12, lightBatch: 500, duplicateLexical: 1.1 };
+    // The first chunk is small: only it is under the cap.
+    db.prepare(`UPDATE concept SET body = 'short' WHERE id IN (SELECT id FROM concept WHERE type != 'task' ORDER BY id LIMIT 12)`).run();
+    const run = await vault.dreamRun();
+    expect(ai.prompts).toHaveLength(1);
+    expect(run.entry).toMatchObject({ status: "light-only", rem: { status: "skipped" } });
+    expect(run.entry?.rem.reason).toMatch(/^budget: one call/);
+    vi.setSystemTime(new Date("2026-06-16T12:00:00.000Z"));
+    expect((await vault.dreamRun()).status).toBe("idle");
+    vi.setSystemTime(new Date("2026-06-16T13:00:00.000Z"));
+    await vault.upsertConcept({ id: "auth", title: "Auth", type: "domain", body: "Changed later." });
+    expect((await vault.dreamRun()).entry?.rem.status).toBe("ok");
+    expect(new Set(ai.prompts).size).toBe(ai.prompts.length);
+  });
+
+  /** The control plane, running `hook` while a budget reservation is on its way back. */
+  function whileReserving(d1: ReturnType<typeof fakeD1>, hook: () => Promise<unknown>) {
+    let done = false;
+    return {
+      ...d1,
+      prepare: (query: string) => ({
+        bind: (...values: unknown[]) => {
+          const stmt = d1.prepare(query).bind(...values);
+          return {
+            ...stmt,
+            async first<T>() {
+              const row = await stmt.first<T>();
+              if (!done && query.includes("INSERT INTO dream_spend")) {
+                done = true;
+                await hook();
+              }
+              return row;
+            },
+          };
+        },
+      }),
+    };
+  }
+
+  it("a phase turned off while a call reserves its budget is not asked for", async () => {
+    const ai = gatedAi();
+    const { d1, env } = billed({ AI: ai });
+    let configure = async (): Promise<unknown> => undefined;
+    const { vault } = await seededVault({ ...env, DB: whileReserving(d1, () => configure()) });
+    configure = () => vault.dreamConfigure({ phases: { merges: false } });
+    await vault.dreamRun();
+    expect(ai.prompts.map((p) => JSON.parse(p).off)).toEqual([["merges"]]);
+  });
+
+  it("a refusal that comes back after midnight doesn't wait another day", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-06-15T12:00:00.000Z"));
+    const ai = gatedAi();
+    const { d1, env } = billed({ AI: ai });
+    const { vault, alarm, state, ready } = await seededVault(env);
+    vault.dreamOptions = CHUNKED;
+    await vault.alarm();
+    await recordDreamSpend(d1, "u1", "2026-06-15", 0.9999 - (d1.db.prepare(`SELECT usd_micros AS n FROM dream_spend`).get() as { n: number }).n / 1e6, 0);
+    vi.setSystemTime(new Date("2026-06-15T23:59:59.990Z"));
+    env.DB = whileReserving(d1, async () => vi.setSystemTime(new Date("2026-06-16T00:00:00.010Z"))) as never;
+    const late = new VaultDO(state as never, env);
+    await ready();
+    late.dreamOptions = CHUNKED;
+    await late.alarm();
+    expect(ai.prompts).toHaveLength(1);
+    expect(alarm()!).toBeLessThan(Date.parse("2026-06-16T00:01:00.000Z"));
+  });
+
   it("switching to the owner's own key during a call stops the Workers AI calls", async () => {
     const ai = gatedAi();
     const { vault } = await seededVault(billed({ AI: ai }).env);

@@ -20,7 +20,7 @@ import {
   utcDay,
   worstCaseCostUsd,
 } from "./dream-budget";
-import { DREAM_LLM_PRICE_USD_PER_M, estimateTokens, workersAiDreamLlm } from "./dream-llm";
+import { DREAM_LLM_PRICE_USD_PER_M, workersAiDreamLlm } from "./dream-llm";
 import { fakeD1, seedOwner } from "./fake-d1.testutil";
 
 const SECRET = "test-byok-secret";
@@ -81,7 +81,7 @@ describe("cap math", () => {
     expect(await spentUsd(d1, "u1", "2026-10-29")).toBe(0);
   });
 
-  it("meters Workers AI calls from binding usage, else chars/4", async () => {
+  it("meters Workers AI calls from binding usage, else at the most tokens they can have used", async () => {
     const seen: { inputTokens: number; outputTokens: number }[] = [];
     await workersAiDreamLlm(chatAi({ prompt_tokens: 100, completion_tokens: 40 }), undefined, (u) => seen.push(u))
       .complete({ system: "s", user: "u", maxTokens: 10 });
@@ -91,7 +91,8 @@ describe("cap math", () => {
       maxTokens: 10,
     });
     expect(seen[0]).toEqual({ inputTokens: 100, outputTokens: 40 });
-    expect(seen[1]).toEqual({ inputTokens: 12, outputTokens: estimateTokens('{"merges": []}') });
+    // Every byte a token, plus the chat template; the answer never above maxTokens.
+    expect(seen[1]).toEqual({ inputTokens: 148, outputTokens: 10 });
   });
 });
 
