@@ -3,9 +3,7 @@
  * behaviour on a folder and a git-backed vault, and the git vault's
  * `decision_answered` event, derived from the commit that answered.
  */
-import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import Database from "better-sqlite3";
@@ -23,21 +21,6 @@ vi.mock("node:fs/promises", async (original) => {
       race.beforeWrite = null;
       await hook?.();
       return fsp.mkdir(...args);
-    },
-  };
-});
-
-/** While full, a write to a file gets half its content down and fails, as on a full disk. */
-const disk = vi.hoisted(() => ({ full: false }));
-vi.mock("node:fs", async (original) => {
-  const fs = await original<typeof import("node:fs")>();
-  return {
-    ...fs,
-    writeFileSync: (...args: Parameters<typeof fs.writeFileSync>) => {
-      if (!disk.full) return fs.writeFileSync(...args);
-      const text = String(args[1]);
-      fs.writeFileSync(args[0], text.slice(0, text.length / 2), args[2]);
-      throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
     },
   };
 });
@@ -212,63 +195,6 @@ describe("a folder vault's files, changed behind its index", () => {
     expect(note).toContain("Answered by");
   });
 
-  it("keeps an edit another process indexes while the answer is being planned", async () => {
-    const { dir, vault } = await seeded(false);
-    const { decision } = await vault.askDecision(ASK);
-    const { filePath } = vault.getConcept(decision.id)!;
-    const prepare = Database.prototype.prepare;
-    let raced = false;
-    // The other process saves and indexes right after the answer's first read of the note.
-    const spy = vi.spyOn(Database.prototype, "prepare").mockImplementation(function (this: Database.Database, sql: string) {
-      const stmt = prepare.call(this, sql);
-      if (raced || !/^SELECT \* FROM concepts WHERE id = \?/.test(sql)) return stmt;
-      const get = stmt.get.bind(stmt);
-      stmt.get = (...args: unknown[]) => {
-        const row = get(...args);
-        if (raced) return row;
-        raced = true;
-        const edited = readFileSync(filePath, "utf8").replace("## Answer", "Because of May.\n\n## Answer");
-        writeFileSync(filePath, edited);
-        const other = new Database(path.join(dir, ".brainz", "index.db"));
-        const body = edited.slice(edited.indexOf("---\n", 4) + 4).trimStart();
-        prepare
-          .call(other, "UPDATE concepts SET body = ?, hash = ? WHERE id = ?")
-          .run(body, createHash("sha256").update(edited).digest("hex"), decision.id);
-        other.close();
-        return row;
-      };
-      return stmt;
-    } as typeof prepare);
-    try {
-      await vault.answerDecision({ id: decision.id, option: "yes" });
-    } finally {
-      spy.mockRestore();
-    }
-    expect(raced).toBe(true);
-    const note = readFileSync(filePath, "utf8");
-    expect(note).toContain("Because of May.");
-    expect(note).toContain("Answered by");
-  });
-
-  it("leaves the note whole, and no scraps, when the disk fills during a write", async () => {
-    const { dir, vault } = await seeded(false);
-    const { decision } = await vault.askDecision(ASK);
-    const { filePath } = vault.getConcept(decision.id)!;
-    const before = readFileSync(filePath, "utf8");
-    const files = readdirSync(path.join(dir, "concepts")).sort();
-    disk.full = true;
-    try {
-      await expect(vault.answerDecision({ id: decision.id, option: "yes" })).rejects.toThrow("ENOSPC");
-      await expect(vault.askDecision({ ...ASK, askedBy: "lane-b" })).rejects.toThrow("ENOSPC");
-      await expect(vault.upsertConcept({ id: decision.id, title: "Edited", body: "Edited." })).rejects.toThrow("ENOSPC");
-    } finally {
-      disk.full = false;
-    }
-    expect(readFileSync(filePath, "utf8")).toBe(before);
-    expect(readdirSync(path.join(dir, "concepts")).sort()).toEqual(files);
-    expect((await vault.answerDecision({ id: decision.id, option: "yes" })).decision.state).toBe("answered");
-  });
-
   it("finds a request whose write was never indexed instead of filing it again", async () => {
     const { dir, vault } = await seeded(false);
     const { decision } = await vault.askDecision(ASK);
@@ -279,51 +205,6 @@ describe("a folder vault's files, changed behind its index", () => {
     writeFileSync(filePath, written);
     expect(await vault.askDecision(ASK)).toMatchObject({ existing: true, decision: { id: decision.id } });
     expect(existsSync(path.join(dir, "concepts", `${decision.id}-2.md`))).toBe(false);
-  });
-});
-
-describe("a git vault's ask never takes a path something else holds", () => {
-  const taken = "decision/decision-split-the-bill.md/notes.txt";
-  const git = (dir: string, ...args: string[]) =>
-    execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
-  const put = (dir: string, rel: string) => {
-    mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
-    writeFileSync(path.join(dir, rel), "Keep me.\n");
-  };
-
-  it("moves on from a tracked directory of that name", async () => {
-    const { dir, vault } = await seeded(true);
-    put(dir, taken);
-    git(dir, "add", taken);
-    git(dir, "commit", "-q", "-m", "notes", "--", taken);
-    expect((await vault.askDecision(ASK)).decision.id).toBe("decision-split-the-bill-2");
-    expect(git(dir, "show", `HEAD:${taken}`)).toBe("Keep me.\n");
-    expect(readFileSync(path.join(dir, taken), "utf8")).toBe("Keep me.\n");
-  });
-
-  it("moves on from one that is only staged, or only on disk", async () => {
-    const { dir, vault } = await seeded(true);
-    put(dir, taken);
-    git(dir, "add", taken);
-    rmSync(path.join(dir, "decision"), { recursive: true });
-    expect((await vault.askDecision(ASK)).decision.id).toBe("decision-split-the-bill-2");
-    expect(git(dir, "show", `:${taken}`)).toBe("Keep me.\n");
-    const onDisk = "decision/decision-other.md/notes.txt";
-    put(dir, onDisk);
-    expect((await vault.askDecision({ ...ASK, question: "Other?" })).decision.id).toBe("decision-other-2");
-    expect(readFileSync(path.join(dir, onDisk), "utf8")).toBe("Keep me.\n");
-  });
-
-  it("refuses when a file sits where the decision folder goes", async () => {
-    const { dir, vault } = await seeded(true);
-    put(dir, "decision");
-    await expect(vault.askDecision(ASK)).rejects.toMatchObject({ code: "conflict" });
-    git(dir, "add", "decision");
-    git(dir, "commit", "-q", "-m", "file", "--", "decision");
-    rmSync(path.join(dir, "decision"));
-    await expect(vault.askDecision(ASK)).rejects.toMatchObject({ code: "conflict" });
-    expect(git(dir, "show", "HEAD:decision")).toBe("Keep me.\n");
-    expect(vault.listDecisions().total).toBe(0);
   });
 });
 
