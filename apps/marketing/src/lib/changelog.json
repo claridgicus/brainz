@@ -1,7 +1,21 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "1ebe694571100c304862f918c1cf3a71542013e9",
+  "mchangelog": "2dd469077d567e2922a1d464a85119fb6f8a8eaf",
   "days": [
+    {
+      "date": "2027-01-01",
+      "added": [],
+      "fixed": [
+        {
+          "text": "Keep links below an answer and stop loading history",
+          "pr": 88,
+          "breaking": false,
+          "sha": "2dd469077d567e2922a1d464a85119fb6f8a8eaf"
+        }
+      ],
+      "improved": [],
+      "changed": []
+    },
     {
       "date": "2026-12-31",
       "added": [
