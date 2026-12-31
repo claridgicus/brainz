@@ -424,12 +424,12 @@ export async function migrateVault(dir: string, opts: MigrateOptions = {}): Prom
     try {
       stateSet(meta, "store_state", "worktree_commit", importSha);
       // Side metadata a folder vault kept in its index moves to meta.db, so
-      // decision acks and access marks survive the switch.
+      // decision acks, access marks and take_task requests survive the switch.
       const indexDb = path.join(abs, ".brainz", "index.db");
       if (fs.existsSync(indexDb)) {
         meta.prepare("ATTACH DATABASE ? AS legacy").run(indexDb);
         try {
-          for (const table of ["concept_access", "decision_ack"]) {
+          for (const table of ["concept_access", "decision_ack", "task_claim_request"]) {
             const has = meta.prepare("SELECT 1 FROM legacy.sqlite_master WHERE type = 'table' AND name = ?").get(table);
             if (has) meta.exec(`INSERT OR IGNORE INTO main.${table} SELECT * FROM legacy.${table}`);
           }

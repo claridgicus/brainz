@@ -6,7 +6,7 @@
  * transitions, and more new decisions than the cap.
  */
 import { taskFeedResultSchema } from "@brainz/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { fakeD1 } from "./fake-d1.testutil";
 import { handleInbound, type InboundEmail, type SupportVault } from "./support-email";
 import { rawEmail } from "./support-fixtures.testutil";
@@ -130,6 +130,36 @@ describe("support mail against concurrent task writes", () => {
   });
 });
 
+describe("a reply that was sent", () => {
+  it("succeeds even when logging it on the task fails, so no retry sends it twice", async () => {
+    const { vault } = await freshVault();
+    const client = vaultClient(namespaceOf(vault), "support");
+    const env = { DB: fakeD1(), SUPPORT_VAULT_ID: "support" };
+    const first = await handleInbound(inbound(rawEmail({ auth: PASS })), env, client, at(0));
+    const broken: VaultClient = { ...client, appendTaskSection: () => Promise.reject(new Error("kept changing")) };
+    const actor = { via: "session" as const, label: "james" };
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const sent = await supportReply(env, broken, actor, { taskId: first.taskId!, text: "Hi.", mode: "send" }, async () => true, at(4));
+    expect(sent).toMatchObject({ mode: "send", delivered: true });
+    expect(logged).toHaveBeenCalledOnce();
+    logged.mockRestore();
+  });
+});
+
+describe("appending to a task", () => {
+  it("lands a burst of appends and keeps the type of a retyped ticket", async () => {
+    const { vault } = await freshVault();
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "b", type: "task" });
+    await Promise.all(Array.from({ length: 20 }, (_, n) => vault.appendTaskSection({ id: "t1", section: `part-${n}.` })));
+    const { body } = vault.getConcept("t1").concept!;
+    for (let n = 0; n < 20; n++) expect(body).toContain(`part-${n}.`);
+    await vault.upsertConcept({ id: "t1", title: "T1", body, type: "feature" });
+    await vault.appendTaskSection({ id: "t1", section: "more", reopenIfDone: true });
+    expect(vault.getConcept("t1").concept).toMatchObject({ type: "feature" });
+    expect(vault.getConcept("t1").concept!.body).toContain("more");
+  });
+});
+
 describe("reclaiming a ticket parked in a taken state", () => {
   it("keeps the workflow state and records no transition the workflow forbids", async () => {
     const { vault, fake } = await freshVault();
@@ -183,15 +213,39 @@ describe("take_task retried with a requestId", () => {
     expect(taskOf(vault, "t2")).toMatchObject({ state: "open" });
   });
 
-  it("renews its own claim when that has gone stale", async () => {
+  /** Move the claim r1 made on t1 into the past. */
+  const age = (fake: Fake, by: string, iso: string) => {
+    setTakenAt(fake, "t1", iso);
+    fake.db.prepare(`UPDATE task_claim_request SET taken_at = ?, claims = ?`).run(iso, JSON.stringify([{ at: iso, by }]));
+  };
+
+  it("renews its own claim when that has gone stale, with the decisions the first call flagged", async () => {
     const { vault, fake } = await pile();
-    await vault.takeTask({ takenBy: "A", requestId: "r1" });
+    vault.ackDecisions({ id: "t1" });
+    await new Promise((r) => setTimeout(r, 5));
+    await vault.upsertConcept({ id: "d", title: "D", body: "", type: "decision", relations: { governs: ["t1"] } });
+    expect((await vault.takeTask({ takenBy: "A", requestId: "r1" })).decisionsSince).toEqual(["d"]);
     const old = minutesAgo(45);
-    setTakenAt(fake, "t1", old);
-    fake.db.prepare(`UPDATE task_claim_request SET taken_at = ?`).run(old);
+    age(fake, "A", old);
     const again = await vault.takeTask({ takenBy: "A", requestId: "r1" });
     expect(again.task.id).toBe("t1");
     expect(again.task.takenAt! > old).toBe(true);
+    expect(again.decisionsSince).toEqual(["d"]);
+  });
+
+  it("refuses once the task names another holder, though the claim time is the same", async () => {
+    const { vault } = await pile();
+    await vault.takeTask({ takenBy: "A", requestId: "r1" });
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "", takenBy: "B" });
+    await expect(vault.takeTask({ takenBy: "A", requestId: "r1" })).rejects.toThrow(/no longer held/);
+  });
+
+  it("forgets the id after a day", async () => {
+    const { vault, fake } = await pile();
+    await vault.takeTask({ requestId: "r1" });
+    age(fake, "an agent", minutesAgo(25 * 60));
+    await vault.completeTask({ id: "t1", outcome: "done" });
+    expect((await vault.takeTask({ requestId: "r1" })).task.id).toBe("t2");
   });
 });
 
@@ -216,6 +270,22 @@ describe("clear_lane on a taken task", () => {
     await vault.upsertConcept({ id: "t1", title: "T1", body: "", taskStatus: "open" });
     expect(taskOf(vault, "t1")).not.toHaveProperty("lane");
     expect(vault.taskFeed({ since: head }).events.filter((e) => e.kind === "lane")).toHaveLength(1);
+    // Nor does it come back with a later claim that has no time of its own.
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "", taskStatus: "taken" });
+    expect(taskOf(vault, "t1")).not.toHaveProperty("lane");
+    expect((await vault.takeTask({ id: "t1", takenBy: "B" })).task.takenBy).toBe("B");
+  });
+
+  it("tells the feed once when the lane held only a state", async () => {
+    const { vault } = await freshVault();
+    await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task" });
+    await vault.takeTask({ id: "t1", takenBy: "A" });
+    vault.setLane({ id: "t1", state: "running" });
+    const head = vault.taskFeed({ since: "now" }).cursor;
+    vault.clearLane({ id: "t1" });
+    vault.clearLane({ id: "t1" });
+    const lanes = vault.taskFeed({ since: head }).events.filter((e) => e.kind === "lane");
+    expect(lanes.map((e) => e.lane)).toEqual([null]);
   });
 });
 

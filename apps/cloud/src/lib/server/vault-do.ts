@@ -71,7 +71,9 @@ import {
   DECISION_OUTCOME_RE,
   DecisionGraph,
   SCOPE_SUGGESTION_TYPES,
-  CLAIM_REQUEST_KEEP_MS,
+  addClaim,
+  claimRequestCutoff,
+  type ClaimRequestRecord,
   CLAIM_REQUEST_TABLE_SQL,
   capDecisions,
   checkClaimRetry,
@@ -282,6 +284,12 @@ type EmbeddingsMeta = "ready" | "unavailable" | "rate-limited";
  * (SPEC.md "Orchestration protocol", "Lease").
  */
 const CLAIM_TTL_MS = TASK_CLAIM_TTL_MS;
+
+/**
+ * Most tries appendTaskSection makes. A try is lost only to another write of
+ * the same body that went through, so a burst of n appends needs at most n.
+ */
+const APPEND_ATTEMPTS = 100;
 
 /** The `note` on the transitions a workflow change makes. */
 const WORKFLOW_CHANGED_NOTE = "workflow changed";
@@ -2021,17 +2029,19 @@ export class VaultDO {
     const requestId = args.requestId?.trim();
     const caller = args.actor ?? "";
     let id = args.id;
+    let record: ClaimRequestRecord | undefined;
     if (requestId) {
-      const record = this.#sql
-        .exec<{ task: string; taken_at: string; prior_mark: string | null }>(
-          `SELECT task, taken_at, prior_mark FROM task_claim_request WHERE caller = ? AND request_id = ?`,
+      this.#sql.exec(`DELETE FROM task_claim_request WHERE taken_at < ?`, claimRequestCutoff(now));
+      record = this.#sql
+        .exec<ClaimRequestRecord>(
+          `SELECT task, taken_at, claims, prior_mark, landed FROM task_claim_request WHERE caller = ? AND request_id = ?`,
           caller,
           requestId,
         )
         .toArray()[0];
       if (record) {
         const held = this.#getRow(record.task);
-        checkClaimRetry(record, id, held && { type: held.type, taskStatus: held.task_status, takenAt: held.taken_at });
+        checkClaimRetry(record, id, held && { type: held.type, taskStatus: held.task_status, takenAt: held.taken_at, takenBy: held.taken_by });
         if (!this.#claimStale(held!, now)) return this.#claimBriefing(held!, takenBy, record.prior_mark ?? undefined);
         id = record.task; // its own claim went stale: renew it below
       }
@@ -2070,11 +2080,14 @@ export class VaultDO {
     const takenAt = new Date(now).toISOString();
     const target = row;
     // "New since" for this take is measured from the previous claim or
-    // acknowledgement (a reclaimed stale claim, a re-take); a first take has none.
-    const priorMark = decisionsMark(
-      { taskStatus: target.task_status ?? "open", ...(target.taken_at ? { takenAt: target.taken_at } : {}) },
-      this.#decisionAck(target.id)?.at,
-    );
+    // acknowledgement (a reclaimed stale claim, a re-take); a first take has
+    // none. A request renewing its own claim keeps the mark it began with.
+    const priorMark = record
+      ? (record.prior_mark ?? undefined)
+      : decisionsMark(
+          { taskStatus: target.task_status ?? "open", ...(target.taken_at ? { takenAt: target.taken_at } : {}) },
+          this.#decisionAck(target.id)?.at,
+        );
     this.#atomic(() => {
       const before = this.#taskState(target.id);
       this.#sql.exec(
@@ -2090,15 +2103,12 @@ export class VaultDO {
       this.#recordTaskDiff(before, this.#taskState(target.id), takenAt, actorOpt(args.actor));
       if (requestId) {
         this.#sql.exec(
-          `DELETE FROM task_claim_request WHERE taken_at < ?`,
-          new Date(now - CLAIM_REQUEST_KEEP_MS).toISOString(),
-        );
-        this.#sql.exec(
-          `INSERT OR REPLACE INTO task_claim_request (caller, request_id, task, taken_at, prior_mark) VALUES (?, ?, ?, ?, ?)`,
+          `INSERT OR REPLACE INTO task_claim_request (caller, request_id, task, taken_at, claims, prior_mark) VALUES (?, ?, ?, ?, ?, ?)`,
           caller,
           requestId,
           target.id,
           takenAt,
+          addClaim(record, takenAt, takenBy),
           priorMark ?? null,
         );
       }
@@ -2162,7 +2172,7 @@ export class VaultDO {
    * `found: false` when there is no such concept (nothing written).
    */
   async appendTaskSection(args: TaskSectionAppend): Promise<{ found: boolean; reopened: boolean }> {
-    for (let attempt = 0; attempt < 8; attempt++) {
+    for (let attempt = 0; attempt < APPEND_ATTEMPTS; attempt++) {
       const row = this.#getRow(args.id);
       if (!row) return { found: false, reopened: false };
       const body = `${row.body.replace(/\n+$/, "")}\n\n${args.section.replace(/\n+$/, "")}\n`;
@@ -2172,9 +2182,10 @@ export class VaultDO {
         if (!now) return "gone";
         if (now.title !== row.title || now.body !== row.body) return "changed";
         const tags = patchTags(JSON.parse(now.tags_json) as string[], args.tags ?? {});
-        // Bookkeeping: never refused by a typed schema (no `validate`).
-        this.#writeConceptNow(now.id, now.title, body, hash, { id: now.id, title: now.title, body, type: "task", tags });
-        const reopened = args.reopenIfDone === true && now.task_status === "done";
+        // Bookkeeping: never refused by a typed schema (no `validate`), and a
+        // concept someone retyped keeps its type.
+        this.#writeConceptNow(now.id, now.title, body, hash, { id: now.id, title: now.title, body, tags });
+        const reopened = args.reopenIfDone === true && now.type === "task" && now.task_status === "done";
         if (reopened) this.#reopenTaskNow({ id: now.id });
         return { reopened };
       });
@@ -4495,6 +4506,16 @@ export class VaultDO {
     const fanned = this.#fanOutDecisions(before, after, at, feed);
     for (const e of fanned) this.#insertTaskEvent(e);
     for (const e of this.#inheritedByMove(before, after, at, [...feed, ...fanned])) this.#insertTaskEvent(e);
+    this.#dropEndedHeartbeat(before, after);
+  }
+
+  /** A claim that ended takes its bare heartbeat with it, so a later `taken` never starts with an old one. */
+  #dropEndedHeartbeat(before: TaskState | null, after: TaskState | null): void {
+    if (!after || before?.meta.taskStatus !== "taken" || after.meta.taskStatus === "taken") return;
+    const raw = this.#getRow(after.meta.id)?.lane_json;
+    if (raw && isHeartbeatOnlyLane(normalizeLane(JSON.parse(raw)))) {
+      this.#sql.exec(`UPDATE concept SET lane_json = NULL WHERE id = ?`, after.meta.id);
+    }
   }
 
   /** The decisions this write's new part_of / realizes edges bring to live tasks (engine inheritedByMoveEvents). */
@@ -4662,7 +4683,26 @@ export class VaultDO {
     if (!row) throw new NotFoundError(`unknown task: ${args.id}`);
     if (row.type !== "task") throw new Error(`not a task: ${args.id} (type ${row.type})`);
     const meta = this.#rowToMeta(row);
-    return { task: this.#writeLane(row, clearedLane(meta.taskStatus, meta.lane) ?? null, laneStateTags(meta.tags, null)) };
+    const kept = clearedLane(meta.taskStatus, meta.lane);
+    return {
+      task: this.#atomic(() => {
+        const task = this.#writeLaneNow(row, kept ?? null, laneStateTags(meta.tags, null));
+        // The lane was a heartbeat already (`set_lane` with only a state), so
+        // nothing changed; a feed that last showed a lane still learns it is gone.
+        if (kept && this.#lastLaneShown(row.id)) {
+          this.#insertTaskEvent({ at: new Date().toISOString(), task: row.id, kind: "lane", lane: null });
+        }
+        return task;
+      }),
+    };
+  }
+
+  /** Whether the task's latest `lane` event shows a lane (not a cleared one). */
+  #lastLaneShown(task: string): boolean {
+    const last = this.#sql
+      .exec<{ data: string | null }>(`SELECT data FROM task_event WHERE task = ? AND kind = 'lane' ORDER BY seq DESC LIMIT 1`, task)
+      .toArray()[0];
+    return !!last?.data && !!(JSON.parse(last.data) as { lane?: unknown }).lane;
   }
 
   /**

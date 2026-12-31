@@ -3,7 +3,6 @@ import {
   DECISION_OUTCOME_RE,
   DecisionGraph,
   SCOPE_SUGGESTION_TYPES,
-  CLAIM_REQUEST_KEEP_MS,
   capDecisions,
   checkClaimRetry,
   clearedLane,
@@ -208,6 +207,7 @@ import { acquireLock } from "./git/fs-refs.js";
 import { type IndexEntry, parseIndex } from "./git/index-file.js";
 import { GitRepo, type StageChange, damagedGitError, ignoredPaths, inspectGitDir, stagedSha } from "./git/repo.js";
 import { openMetaDb, readLaneMeta, stateGet, stateSet, writeLaneMeta, type LaneMeta } from "./meta-db.js";
+import { markClaimLanded, readClaimRequest, reserveClaim } from "./claim-requests.js";
 import { dropStaleClaim } from "./claim.js";
 import { serializeDreamConcept, type LocalDreamOp, type LocalDreamRecord } from "./dream.js";
 import { createEmbedder, type Embedder, type EmbeddingConfig } from "./embeddings.js";
@@ -302,7 +302,8 @@ const COMMIT_ATTEMPTS = 24;
 /**
  * The rules a git vault's task history is derived by. Change it whenever the
  * same commits would derive different events: an index built under another
- * value is rebuilt from history, so every clone agrees.
+ * value is rebuilt from history, so every clone agrees. 3: a move under a
+ * scope delivers its decisions.
  */
 const HISTORY_RULES = "3"; // 3: notes with unreadable frontmatter are not nodes
 /**
@@ -1917,20 +1918,48 @@ export class Vault {
    */
   async configureTaskWorkflow(raw: unknown): Promise<TaskWorkflow> {
     const parsed = raw === null ? null : parseWorkflow(raw);
-    const before = new Map(this.listConcepts({ type: "task" }).map((t) => [t.id, t.state]));
-    await this.#updateConfig((config) => {
-      if (parsed === null) delete config.taskWorkflow;
-      else config.taskWorkflow = parsed;
+    const save = () =>
+      this.#updateConfig((config) => {
+        if (parsed === null) delete config.taskWorkflow;
+        else config.taskWorkflow = parsed;
+      });
+    if (this.#git) {
+      await save();
+      return this.taskWorkflow();
+    }
+    const next = workflowOrDefault(parsed ?? undefined);
+    const at = new Date().toISOString();
+    const stored = this.#db.prepare("SELECT id, task_status, state FROM concepts WHERE type = 'task' ORDER BY id").all() as Pick<
+      ConceptRow,
+      "id" | "task_status" | "state"
+    >[];
+    const moved = stored.flatMap((t) => {
+      const task = {
+        ...(t.task_status ? { taskStatus: t.task_status as NonNullable<ConceptMeta["taskStatus"]> } : {}),
+        ...(t.state ? { state: t.state } : {}),
+      };
+      const from = effectiveTaskState(task, this.taskWorkflow());
+      const to = effectiveTaskState(task, next);
+      return from === to ? [] : [{ at, task: t.id, kind: "transition", from, to, note: "workflow changed" }];
     });
-    if (!this.#git) {
-      const at = new Date().toISOString();
-      const moved = this.listConcepts({ type: "task" })
-        .filter((t) => before.has(t.id) && before.get(t.id) !== t.state)
-        .map((t) => ({ at, task: t.id, kind: "transition", from: before.get(t.id), to: t.state, note: "workflow changed" }));
+    // History first, taken back if the settings can't be saved: saved the other
+    // way round, a failed append would lose the moves (a retry starts from the new states).
+    const before = this.#config.taskWorkflow;
+    const size = fs.existsSync(this.taskEventsPath) ? fs.statSync(this.taskEventsPath).size : null;
+    try {
       if (moved.length > 0) {
         fs.mkdirSync(path.dirname(this.taskEventsPath), { recursive: true });
         fs.appendFileSync(this.taskEventsPath, moved.map((e) => `${JSON.stringify(e)}\n`).join(""));
       }
+      await save();
+    } catch (err) {
+      if (before === undefined) delete this.#config.taskWorkflow;
+      else this.#config.taskWorkflow = before;
+      if (moved.length > 0 && fs.existsSync(this.taskEventsPath)) {
+        if (size === null) fs.rmSync(this.taskEventsPath, { force: true });
+        else if (fs.statSync(this.taskEventsPath).size > size) fs.truncateSync(this.taskEventsPath, size);
+      }
+      throw err;
     }
     return this.taskWorkflow();
   }
@@ -2987,7 +3016,10 @@ export class Vault {
       const head = g.repo.refs.readSync(g.branch);
       const indexed = this.#gitStateGet("indexed_commit");
       if (head !== null) this.#loadCommittedConfig(head);
-      if (head === indexed) return head;
+      if (head === indexed) {
+        if (round > 0) this.#dropEndedHeartbeats();
+        return head;
+      }
       const chain: { sha: string; commit: Commit }[] = [];
       let found = indexed === null;
       if (head !== null) {
@@ -3040,6 +3072,21 @@ export class Vault {
       }
     }
     throw new Error("the vault index kept moving while it was being brought up to date; retry");
+  }
+
+  /**
+   * Forget the bare heartbeats (engine clearedLane) of claims that have ended,
+   * so a later `taken` never starts with an old one. Against the head only: a
+   * replay passes through states the task left long ago.
+   */
+  #dropEndedHeartbeats(): void {
+    const bare = this.#git!.meta
+      .prepare("SELECT id FROM lane_meta WHERE machine IS NULL AND worktree IS NULL AND terminal IS NULL")
+      .all() as { id: string }[];
+    for (const { id } of bare) {
+      const row = this.#db.prepare("SELECT * FROM concepts WHERE id = ?").get(id) as ConceptRow | undefined;
+      if (row && row.task_status !== "taken" && !this.#committedLane(row)) writeLaneMeta(this.#git!.meta, id, null);
+    }
   }
 
   /** Apply one commit's node changes to the index and record the events they make. */
@@ -4123,108 +4170,135 @@ export class Vault {
    * nothing (SPEC.md "take_task retries").
    */
   async takeTask(args: { id?: string; takenBy?: string; requestId?: string } = {}): Promise<{ task: Concept; priorMark: string | undefined }> {
-    const requestId = args.requestId?.trim();
-    if (!requestId) return this.#claimTask(args);
-    const record = this.#side
-      .prepare("SELECT task, taken_at, prior_mark FROM task_claim_request WHERE caller = '' AND request_id = ?")
-      .get(requestId) as ClaimRequestRecord | undefined;
-    if (record) {
-      const held = this.getConcept(record.task);
-      checkClaimRetry(record, args.id, held);
-      // Folder vaults have no lease: a claim there stands until it is released.
-      if (!this.#git || isClaimFresh(held!.takenAt, held!.lane, Date.now())) {
-        return { task: held!, priorMark: record.prior_mark ?? undefined };
-      }
-    }
-    const claimed = await this.#claimTask({ ...args, ...(record ? { id: record.task } : {}) });
-    this.#side
-      .prepare("DELETE FROM task_claim_request WHERE taken_at < ?")
-      .run(new Date(Date.now() - CLAIM_REQUEST_KEEP_MS).toISOString());
-    this.#side
-      .prepare("INSERT OR REPLACE INTO task_claim_request (caller, request_id, task, taken_at, prior_mark) VALUES ('', ?, ?, ?, ?)")
-      .run(requestId, claimed.task.id, claimed.task.takenAt, claimed.priorMark ?? null);
-    return claimed;
-  }
-
-  async #claimTask(args: { id?: string; takenBy?: string }): Promise<{ task: Concept; priorMark: string | undefined }> {
     const takenBy = args.takenBy?.trim() || "an agent";
-    if (!this.#git) return this.#legacyTake(args.id, takenBy);
+    const requestId = args.requestId?.trim() || undefined;
+    if (!this.#git) return this.#legacyTake(args.id, takenBy, requestId);
+    let undoReservation: (() => void) | null = null;
     return this.#commit<{ task: Concept; priorMark: string | undefined }>(async (ctx) => {
-      const now = Date.now();
-      let target = args.id;
-      if (!target) {
-        const claimable = this.listConcepts({ type: "task" })
-          .filter((m) => {
-            const status = m.taskStatus ?? "open";
-            return status === "open" || (status === "taken" && !isClaimFresh(m.takenAt, m.lane, now));
-          })
-          .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id));
-        if (claimable.length === 0) throw new Error("no open tasks to take");
-        target = claimable[0].id;
+      // Planned again: the branch moved first, so the claim reserved below was not stored.
+      undoReservation?.();
+      undoReservation = null;
+      for (;;) {
+        const now = Date.now();
+        const heartbeatOf = (task: string): TaskLane | undefined => {
+          const at = readLaneMeta(this.#git!.meta, task)?.heartbeatAt;
+          return at ? { updatedAt: at } : undefined;
+        };
+        const record = requestId ? readClaimRequest(this.#side, requestId, now) : undefined;
+        let target = args.id;
+        if (record) {
+          const held = await ctx.readNode(record.task);
+          const meta = held ? parseNote(held.raw, { fallbackId: record.task }).meta : null;
+          const claim = checkClaimRetry(record, args.id, meta);
+          if (claim === "held") {
+            markClaimLanded(this.#side, requestId!);
+            if (isClaimFresh(meta!.takenAt, heartbeatOf(record.task), now)) {
+              return { result: { task: this.#savedConcept(record.task), priorMark: record.prior_mark ?? undefined } };
+            }
+            record.landed = 1; // gone stale: renewed below
+          }
+          target = record.task;
+        }
+        if (!target) {
+          const claimable = this.listConcepts({ type: "task" })
+            .filter((m) => {
+              const status = m.taskStatus ?? "open";
+              return status === "open" || (status === "taken" && !isClaimFresh(m.takenAt, m.lane, now));
+            })
+            .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id));
+          if (claimable.length === 0) throw new Error("no open tasks to take");
+          target = claimable[0].id;
+        }
+        const cur = await ctx.readNode(target);
+        if (!cur) throw new Error(`no task with id "${target}"`);
+        const note = parseNote(cur.raw, { fallbackId: target });
+        if (note.meta.type !== "task") throw new Error(`concept "${target}" is not a task`);
+        const status = note.meta.taskStatus ?? "open";
+        const stale = status === "taken" && !isClaimFresh(note.meta.takenAt, heartbeatOf(target), now);
+        if (status !== "open" && !stale) {
+          throw new Error(`task "${target}" is already ${status}` + (note.meta.takenBy ? ` (by ${note.meta.takenBy})` : ""));
+        }
+        const priorMark = record
+          ? (record.prior_mark ?? undefined)
+          : decisionsMark(
+              { taskStatus: status, ...(note.meta.takenAt ? { takenAt: note.meta.takenAt } : {}) },
+              this.decisionAck(target)?.at,
+            );
+        const at = new Date(now).toISOString();
+        // Through the upsert field rules, so a workflow `state` follows the bucket (SPEC.md "Task workflows").
+        const data: Record<string, unknown> = { ...cur.doc.frontmatter };
+        this.#applyUpsertFields(data, { title: note.meta.title, body: cur.doc.body, taskStatus: "taken", takenBy, takenAt: at }, target, note.meta.title);
+        data.updatedAt = at;
+        const id = target;
+        if (requestId) {
+          undoReservation = reserveClaim(this.#side, requestId, record, { task: id, at, by: takenBy, priorMark });
+          if (!undoReservation) continue;
+        }
+        return {
+          writes: [{ path: cur.path, content: canonicalNote(data, cur.doc.body) }],
+          op: "take",
+          actor: takenBy,
+          summary: `Take ${id}`,
+          nodes: [id],
+          done: () => {
+            if (requestId) markClaimLanded(this.#side, requestId);
+            return { task: this.#savedConcept(id), priorMark };
+          },
+        };
       }
-      const cur = await ctx.readNode(target);
-      if (!cur) throw new Error(`no task with id "${target}"`);
-      const note = parseNote(cur.raw, { fallbackId: target });
-      if (note.meta.type !== "task") throw new Error(`concept "${target}" is not a task`);
-      const status = note.meta.taskStatus ?? "open";
-      const heartbeat = readLaneMeta(this.#git!.meta, target)?.heartbeatAt;
-      const stale =
-        status === "taken" &&
-        !isClaimFresh(note.meta.takenAt, heartbeat ? { updatedAt: heartbeat } : undefined, now);
-      if (status !== "open" && !stale) {
-        throw new Error(`task "${target}" is already ${status}` + (note.meta.takenBy ? ` (by ${note.meta.takenBy})` : ""));
-      }
-      const priorMark = decisionsMark(
-        { taskStatus: status, ...(note.meta.takenAt ? { takenAt: note.meta.takenAt } : {}) },
-        this.decisionAck(target)?.at,
-      );
-      const at = new Date(now).toISOString();
-      // Through the upsert field rules, so a workflow `state` follows the bucket (SPEC.md "Task workflows").
-      const data: Record<string, unknown> = { ...cur.doc.frontmatter };
-      this.#applyUpsertFields(data, { title: note.meta.title, body: cur.doc.body, taskStatus: "taken", takenBy, takenAt: at }, target, note.meta.title);
-      data.updatedAt = at;
-      const id = target;
-      return {
-        writes: [{ path: cur.path, content: canonicalNote(data, cur.doc.body) }],
-        op: "take",
-        actor: takenBy,
-        summary: `Take ${id}`,
-        nodes: [id],
-        done: () => ({ task: this.#savedConcept(id), priorMark }),
-      };
     });
   }
 
   /** take_task on a folder vault: check, then write (no cross-process atomicity; see SPEC.md "Known limitations"). */
-  async #legacyTake(id: string | undefined, takenBy: string): Promise<{ task: Concept; priorMark: string | undefined }> {
-    let target: ConceptMeta;
-    if (id) {
-      const concept = this.getConcept(id);
-      if (!concept) throw new Error(`no task with id "${id}"`);
-      if (concept.type !== "task") throw new Error(`concept "${id}" is not a task`);
-      const status = concept.taskStatus ?? "open";
-      if (status !== "open") {
-        throw new Error(`task "${id}" is already ${status}` + (concept.takenBy ? ` (by ${concept.takenBy})` : ""));
+  async #legacyTake(
+    id: string | undefined,
+    takenBy: string,
+    requestId: string | undefined,
+  ): Promise<{ task: Concept; priorMark: string | undefined }> {
+    for (;;) {
+      const now = Date.now();
+      const record = requestId ? readClaimRequest(this.#side, requestId, now) : undefined;
+      if (record) {
+        const held = this.getConcept(record.task);
+        // Folder vaults have no lease: a claim there stands until it is released.
+        if (checkClaimRetry(record, id, held) === "held") {
+          markClaimLanded(this.#side, requestId!);
+          return { task: held!, priorMark: record.prior_mark ?? undefined };
+        }
       }
-      target = concept;
-    } else {
-      const open = this.listConcepts({ type: "task" })
-        .filter((m) => (m.taskStatus ?? "open") === "open")
-        .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id));
-      if (open.length === 0) throw new Error("no open tasks to take");
-      target = open[0];
+      const wanted = record?.task ?? id;
+      let target: ConceptMeta;
+      if (wanted) {
+        const concept = this.getConcept(wanted);
+        if (!concept) throw new Error(`no task with id "${wanted}"`);
+        if (concept.type !== "task") throw new Error(`concept "${wanted}" is not a task`);
+        const status = concept.taskStatus ?? "open";
+        if (status !== "open") {
+          throw new Error(`task "${wanted}" is already ${status}` + (concept.takenBy ? ` (by ${concept.takenBy})` : ""));
+        }
+        target = concept;
+      } else {
+        const open = this.listConcepts({ type: "task" })
+          .filter((m) => (m.taskStatus ?? "open") === "open")
+          .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id));
+        if (open.length === 0) throw new Error("no open tasks to take");
+        target = open[0];
+      }
+      const priorMark = record ? (record.prior_mark ?? undefined) : decisionsMark(target, this.decisionAck(target.id)?.at);
+      const at = new Date(now).toISOString();
+      if (requestId && !reserveClaim(this.#side, requestId, record, { task: target.id, at, by: takenBy, priorMark })) continue;
+      const task = await this.upsertConcept({
+        id: target.id,
+        title: target.title,
+        body: this.getConcept(target.id)?.body ?? "",
+        type: "task",
+        taskStatus: "taken",
+        takenBy,
+        takenAt: at,
+      }, { lifecycle: true });
+      if (requestId) markClaimLanded(this.#side, requestId);
+      return { task, priorMark };
     }
-    const priorMark = decisionsMark(target, this.decisionAck(target.id)?.at);
-    const task = await this.upsertConcept({
-      id: target.id,
-      title: target.title,
-      body: this.getConcept(target.id)?.body ?? "",
-      type: "task",
-      taskStatus: "taken",
-      takenBy,
-      takenAt: new Date().toISOString(),
-    }, { lifecycle: true });
-    return { task, priorMark };
   }
 
   /** complete_task: mark done and append the outcome as an `## Outcome` section. */

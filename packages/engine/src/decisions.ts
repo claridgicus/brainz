@@ -388,13 +388,29 @@ export function fitDecisionsSections(
   const share = Math.floor(Math.max(0, tokenBudget) / 2 / live.length);
   let truncated = false;
   const parts: string[] = [];
+  // A host's title lookup may be a query: once per concept.
+  const titles = new Map<string, string | undefined>();
+  const title = (id: string): string | undefined => {
+    if (!titles.has(id)) titles.set(id, titleOf(id));
+    return titles.get(id);
+  };
   for (const { flow, heading } of live) {
     const newTotal = flow.decisions.filter((d) => d.new).length;
-    let section = decisionsSection(flow, titleOf, heading);
+    let section = decisionsSection(flow, title, heading);
     // Measured with the separator that follows it, so the shares add up to the half.
-    for (let k = flow.decisions.length - 1; tokensOf(`${section}\n\n`) > share && k >= 0; k--) {
-      section = k === 0 ? "" : decisionsSection({ decisions: trimDecisions(flow.decisions, k), total: flow.total, newTotal }, titleOf, heading);
+    const fits = (text: string): boolean => tokensOf(`${text}\n\n`) <= share;
+    if (!fits(section)) {
       truncated = true;
+      // The most decisions that fit: each one dropped shortens the section, so halve the range.
+      section = "";
+      for (let lo = 1, hi = flow.decisions.length - 1; lo <= hi; ) {
+        const k = (lo + hi) >> 1;
+        const cut = decisionsSection({ decisions: trimDecisions(flow.decisions, k), total: flow.total, newTotal }, title, heading);
+        if (fits(cut)) {
+          section = cut;
+          lo = k + 1;
+        } else hi = k - 1;
+      }
     }
     if (section) parts.push(section);
   }

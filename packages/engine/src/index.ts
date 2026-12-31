@@ -69,9 +69,11 @@ export type { SyncPlaybookOptions } from "./sync.js";
 export {
   CLAIM_REQUEST_KEEP_MS,
   CLAIM_REQUEST_TABLE_SQL,
+  addClaim,
   TASK_COMPLETE_NOTICE,
   TASK_COMPLETE_REMINDER,
   checkClaimRetry,
+  claimRequestCutoff,
   createTaskRelations,
   isDoneTask,
   showsDone,

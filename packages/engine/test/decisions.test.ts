@@ -275,6 +275,10 @@ describe("fitDecisionsSections", () => {
   });
 
   it("leaves a small section whole and splits the half between several tasks", () => {
+    // A title is looked up once, however much is cut (each lookup is a query in the cloud).
+    let lookups = 0;
+    fitDecisionsSections([{ flow: many(1000) }], () => (lookups++, "Epic"), 4000);
+    expect(lookups).toBeLessThanOrEqual(1);
     const small = fitDecisionsSections([{ flow: many(2) }], () => "Epic", 4000);
     expect(small.truncated).toBe(false);
     expect(small.section).toContain("decision-number-1");
