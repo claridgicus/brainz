@@ -25,6 +25,7 @@ import { requirePlatform } from "#lib/server/api-util.ts";
 import { approveClaim, claimDbFrom, declineClaim, validateClaimToken } from "#lib/server/claim.ts";
 import { createDb } from "#lib/server/db.ts";
 import { magicLinkMinter } from "#lib/server/magic-link.ts";
+import { vaultLimitsFromEnv } from "#lib/server/vaults.ts";
 
 export const load: PageServerLoad = async (event) => {
   const platform = requirePlatform(event);
@@ -46,7 +47,7 @@ export const actions: Actions = {
   approve: async (event) => {
     const platform = requirePlatform(event);
     const db = claimDbFrom(createDb(platform.env.DB));
-    const result = await approveClaim(db, event.params.token, new Date());
+    const result = await approveClaim(db, event.params.token, new Date(), vaultLimitsFromEnv(platform.env));
     if (!result.ok) return fail(400, { error: result.message });
     // Sign the approving human straight in: mint a single-use verify URL
     // (short APPROVE_REDIRECT_TTL_SECONDS) and send THIS browser through it —

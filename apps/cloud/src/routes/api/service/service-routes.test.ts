@@ -421,7 +421,7 @@ describe("races", () => {
     const batches = beforeBatches(async (n) => {
       if (n === 1) await mintServiceKey("u1", { vaultPrefix: "nf-" });
     });
-    expect(await approveClaim(db, token, now)).toMatchObject({ ok: true, userId: "u1", reconciled: true });
+    expect(await approveClaim(db, token, now, { maxVaultsPerUser: 20 })).toMatchObject({ ok: true, userId: "u1", reconciled: true });
     expect(batches()).toBe(2);
     expect(rows(`SELECT id, slug, owner_id FROM vault WHERE id LIKE '%nf-notes' ORDER BY id`)).toEqual([
       { id: "claimed-nf-notes", slug: "claimed-nf-notes", owner_id: "u1" },
@@ -437,7 +437,7 @@ describe("races", () => {
       const slug = n === 1 ? "notes" : `notes-${n}`;
       d1.db.prepare(`INSERT INTO vault (id, owner_id, slug, name, created_at) VALUES (?, 'u1', ?, 'x', 1)`).run(`t${n}`, slug);
     });
-    expect(await approveClaim(db, token, now)).toMatchObject({ ok: false, reason: "busy" });
+    expect(await approveClaim(db, token, now, { maxVaultsPerUser: 20 })).toMatchObject({ ok: false, reason: "busy" });
     expect(rows(`SELECT slug, owner_id FROM vault WHERE id = 'notes'`)).toEqual([{ slug: "notes", owner_id: "agent" }]);
     expect(rows(`SELECT approved_at FROM account_claims`)).toEqual([{ approved_at: null }]);
   });

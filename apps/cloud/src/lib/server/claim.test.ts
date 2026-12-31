@@ -37,6 +37,7 @@ import { MAGIC_LINK_EMAIL_LIMIT, MAGIC_LINK_IP_LIMIT } from "./rate-limit";
 import type { Mailer } from "./mailer";
 
 const NOW = new Date("2026-07-10T00:00:00.000Z");
+const LIMITS = { maxVaultsPerUser: 20 };
 const ORIGIN = "https://brainz.brownmatter.ai";
 
 interface SentMail {
@@ -80,8 +81,8 @@ interface FakeState {
     provisionalUserId: string;
     existingUserId: string;
     claimId: string;
-    vaultIds: string[];
     vaultRenames: { vaultId: string; slug: string }[];
+    maxVaultsPerUser: number;
     at: Date;
   }[];
   emailCount: number;
@@ -477,7 +478,7 @@ describe("validateClaimToken", () => {
 
   it("already-approved token → null (single-use)", async () => {
     const { db, token } = await pendingClaim();
-    expect((await approveClaim(db, token, NOW)).ok).toBe(true);
+    expect((await approveClaim(db, token, NOW, LIMITS)).ok).toBe(true);
     expect(await validateClaimToken(db, token, NOW)).toBeNull();
   });
 });
@@ -494,7 +495,7 @@ describe("approveClaim", () => {
 
   it("new email → promotes in place: binds email, verifies, clears expiry, fixes the placeholder name", async () => {
     const { db, state, token } = await pendingClaim();
-    const result = await approveClaim(db, token, NOW);
+    const result = await approveClaim(db, token, NOW, LIMITS);
     expect(result).toEqual({
       ok: true,
       userId: "user-1",
@@ -520,14 +521,14 @@ describe("approveClaim", () => {
     const { db, state, token } = await pendingClaim({
       users: new Map([["user-1", { ...provisionalOwner(), name: "Custom name" }]]),
     });
-    expect((await approveClaim(db, token, NOW)).ok).toBe(true);
+    expect((await approveClaim(db, token, NOW, LIMITS)).ok).toBe(true);
     expect(state.approvals[0].name).toBe("Custom name");
   });
 
   it("expired token → invalid, nothing changed", async () => {
     const { db, state, token } = await pendingClaim();
     const afterExpiry = new Date(NOW.getTime() + CLAIM_TTL_MS + 1);
-    const result = await approveClaim(db, token, afterExpiry);
+    const result = await approveClaim(db, token, afterExpiry, LIMITS);
     expect(result).toMatchObject({ ok: false, reason: "invalid" });
     expect(result.ok === false && result.message).toMatch(/request a new claim/);
     expect(state.approvals).toHaveLength(0);
@@ -535,8 +536,8 @@ describe("approveClaim", () => {
 
   it("a consumed token never approves twice (single-use)", async () => {
     const { db, state, token } = await pendingClaim();
-    expect((await approveClaim(db, token, NOW)).ok).toBe(true);
-    const again = await approveClaim(db, token, NOW);
+    expect((await approveClaim(db, token, NOW, LIMITS)).ok).toBe(true);
+    const again = await approveClaim(db, token, NOW, LIMITS);
     expect(again).toMatchObject({ ok: false, reason: "invalid" });
     expect(state.approvals).toHaveLength(1);
   });
@@ -551,7 +552,7 @@ describe("approveClaim", () => {
     await requestClaim(deps(db, mailer), { userId: "user-1", email: "human@example.com" });
     const token = tokenFrom(sent[0].url!);
 
-    const result = await approveClaim(db, token, NOW);
+    const result = await approveClaim(db, token, NOW, LIMITS);
     expect(result).toEqual({
       ok: true,
       userId: "james",
@@ -566,9 +567,7 @@ describe("approveClaim", () => {
     // In-place promotion did NOT run.
     expect(state.approvals).toHaveLength(0);
     expect(state.reconciles).toHaveLength(1);
-    // Wave M: every moved vault is named, so the existing user gets an
-    // `owner` vault_member row on each in the same atomic batch.
-    expect(state.reconciles[0].vaultIds).toEqual(["vault-1"]);
+    expect(state.reconciles[0].maxVaultsPerUser).toBe(20);
     // The reconcile was atomic (one batch call) and stamped the claim.
     expect(state.claims.find((c) => c.userId === "james")).toBeUndefined();
   });
@@ -583,7 +582,7 @@ describe("approveClaim", () => {
     await requestClaim(deps(db, mailer), { userId: "user-1", email: "human@example.com" });
     const token = tokenFrom(sent[0].url!);
 
-    const result = await approveClaim(db, token, NOW);
+    const result = await approveClaim(db, token, NOW, LIMITS);
     expect(result.ok).toBe(true);
 
     const moved = state.vaults.get("vault-1")!;
@@ -606,7 +605,7 @@ describe("approveClaim", () => {
     registerUser(state, "james", "human@example.com");
     const { mailer, sent } = fakeMailer();
     await requestClaim(deps(db, mailer), { userId: "user-1", email: "human@example.com" });
-    const result = await approveClaim(db, tokenFrom(sent[0].url!), NOW);
+    const result = await approveClaim(db, tokenFrom(sent[0].url!), NOW, LIMITS);
     expect(result.ok).toBe(true);
     expect(state.vaults.get("vault-1")).toMatchObject({ ownerId: "james", slug: "claimed-nf-notes" });
     expect(state.reconciles[0].vaultRenames).toEqual([{ vaultId: "vault-1", slug: "claimed-nf-notes" }]);
@@ -619,7 +618,7 @@ describe("approveClaim", () => {
     // Agent supplies a differently-cased address; requestClaim lowercases it.
     await requestClaim(deps(db, mailer), { userId: "user-1", email: "JAMES@example.com" });
     const token = tokenFrom(sent[0].url!);
-    const result = await approveClaim(db, token, NOW);
+    const result = await approveClaim(db, token, NOW, LIMITS);
     expect(result).toMatchObject({ ok: true, userId: "james", reconciled: true });
     expect(state.vaults.get("vault-1")!.ownerId).toBe("james");
     expect(state.users.has("user-1")).toBe(false);
@@ -627,7 +626,7 @@ describe("approveClaim", () => {
 
   it("unknown token → invalid", async () => {
     const { db } = await pendingClaim();
-    expect(await approveClaim(db, mintClaimToken(), NOW)).toMatchObject({
+    expect(await approveClaim(db, mintClaimToken(), NOW, LIMITS)).toMatchObject({
       ok: false,
       reason: "invalid",
     });
@@ -646,7 +645,7 @@ describe("declineClaim", () => {
     await declineClaim(db, token);
     expect(state.claims).toHaveLength(0);
     expect(await validateClaimToken(db, token, NOW)).toBeNull();
-    expect(await approveClaim(db, token, NOW)).toMatchObject({ ok: false, reason: "invalid" });
+    expect(await approveClaim(db, token, NOW, LIMITS)).toMatchObject({ ok: false, reason: "invalid" });
     // The owner stays provisional — the workspace expires on schedule.
     expect(state.users.get("user-1")!.expiresAt).not.toBeNull();
   });
