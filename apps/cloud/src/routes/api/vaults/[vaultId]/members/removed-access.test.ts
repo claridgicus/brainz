@@ -192,7 +192,7 @@ describe("bz_ keys follow their minter", () => {
       late = await mintKey("agent", "late");
       return batch(statements);
     };
-    expect(await approveClaim(db, token, now)).toMatchObject({ ok: true, userId: "alice", reconciled: true });
+    expect(await approveClaim(db, token, now, { maxVaultsPerUser: 20 })).toMatchObject({ ok: true, userId: "alice", reconciled: true });
     for (const k of [key, late]) expect(await keyStatus(k)).toBe(200);
     expect(d1.db.prepare(`SELECT vault_id, role FROM vault_member WHERE user_id = 'alice' AND vault_id IN ('ws', 'late') ORDER BY vault_id`).all()).toEqual([
       { vault_id: "late", role: "owner" },
