@@ -26,9 +26,12 @@ const open = async (query = "") => {
 	}
 	await sleep(1500);
 };
+/** Choose option `index`; false (nothing to shoot) when the vault doesn't have it. */
 const pick = async (id, index) => {
-	await page.evaluate(`(() => { const s = document.querySelector('[data-testid="${id}"]'); if (!s) return; s.value = s.options[${index}]?.value ?? ''; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+	if (!(await page.evaluate(`(document.querySelector('[data-testid="${id}"]')?.options.length ?? 0) > ${index}`))) return false;
+	await page.evaluate(`(() => { const s = document.querySelector('[data-testid="${id}"]'); s.value = s.options[${index}].value; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
 	await sleep(2000);
+	return true;
 };
 const seek = async (f) => {
 	await page.evaluate(`(() => { const t = document.querySelector('[data-testid="gource-track"]'); const r = t.getBoundingClientRect();
@@ -38,11 +41,9 @@ const seek = async (f) => {
 try {
 	await open();
 	await shot("live");
-	await pick("gource-epic", 1);
-	await shot("epic");
+	if (await pick("gource-epic", 1)) await shot("epic");
 	await pick("gource-epic", 0);
-	await pick("gource-follow", 1);
-	await shot("follow");
+	if (await pick("gource-follow", 1)) await shot("follow");
 	await pick("gource-follow", 0);
 	const id = await page.evaluate(`window.__bench.graph().nodes.find((x) => x.type === "feature" && x.degree > 8)?.id ?? window.__bench.graph().nodes.find((x) => x.type === "feature").id`);
 	await page.evaluate(`window.__bench.focus(${JSON.stringify(id)})`);

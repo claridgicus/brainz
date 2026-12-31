@@ -26,6 +26,8 @@
 	(window as unknown as { __bench: unknown }).__bench = {
 		graph: () => graph,
 		selected: () => selectedId,
+		/** Record a new event: the next live poll (every 4s) picks it up. */
+		record: (e: TaskFeedResultWire["events"][number]) => events.push(e),
 		/** The workspace's click on the sphere (null leaves the click view). */
 		focus: (id: string | null) => {
 			focusId = id;

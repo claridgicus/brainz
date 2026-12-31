@@ -8,7 +8,7 @@
 
 import type { Edge, GraphNode } from "@brainz/contracts";
 import { VAULT_ID, type RadialLayout } from "#lib/graph-radial.ts";
-import { levelRank, levelsOf } from "./shells";
+import { levelRank, levelsOf } from "./shells.js";
 
 /** How much of its continent's cap each rank may spread over (inner shells are smaller). */
 const RANK_SPREAD = [0.75, 0.35, 0.8, 0.9, 1] as const;

@@ -15,8 +15,8 @@
 	import { conceptEvents, LivePoller, type GourceEvent, type HistorySource } from "#lib/gource/history.ts";
 	import { gourcePalette } from "#lib/gource/palette.ts";
 	import * as THREE from "three";
-	import { actorAlpha, actorHome3, clockLines, filterToActor, filterToEpic, isBeaming, isPerson, parentMap, VERB, windows } from "#lib/gource/scene.ts";
-	import { shellInfo } from "#lib/gource/shells.ts";
+	import { actorAlpha, actorHome3, clockLines, filterToEpic, followedIds, isBeaming, isPerson, narrowTo, parentMap, VERB, windows } from "#lib/gource/scene.ts";
+	import type { ShellInfo } from "#lib/gource/shells.ts";
 	import { neighboursOf, sphereLayout } from "#lib/gource/sphere-layout.ts";
 	import { SphereRenderer, type SphereActor } from "#lib/gource/sphere-render.ts";
 	import { SPEEDS, rateLabel, replayRate, shareQuery, windowOf, type GourceMode, type GourceShare, type Speed } from "#lib/gource/share.ts";
@@ -95,7 +95,7 @@
 	/** The live shell the camera is at (0 = the core one). */
 	let shellInView = $state(0);
 	/** The live shells, core → surface, as the playhead has them. */
-	let shells = $state.raw<Array<{ key: number; count: number }>>([]);
+	let shells = $state.raw<readonly ShellInfo[]>([]);
 	let copied = $state(false);
 	let recording = $state(false);
 	let exportError = $state<string | null>(null);
@@ -109,27 +109,27 @@
 
 	// ------------------------------------------------------------ scene data
 	const epics = $derived(graph.nodes.filter((n) => n.type === "epic" && !n.pending).sort((a, b) => a.title.localeCompare(b.title)));
-	/** A view's concepts, tree and timeline. */
-	function sceneOf(nodes: GraphNode[], edges: Edge[]) {
-		const layout = radialLayout(nodes, edges);
-		const parent = parentMap(layout);
-		return { nodes, edges, layout, parent, timeline: buildTimeline({ nodes, parent, events: [...conceptEvents(nodes), ...events], now: Date.now() }) };
+	// The layout never depends on the events: a live poll that only touches known
+	// concepts rebuilds the timeline, not the sphere.
+	function scopeOf(scope: { nodes: GraphNode[]; edges: Edge[] }) {
+		const layout = radialLayout(scope.nodes, scope.edges);
+		return { ...scope, layout, parent: parentMap(layout) };
 	}
+	const timelineOf = (scope: { nodes: GraphNode[]; parent: Map<string, string> }) =>
+		buildTimeline({ nodes: scope.nodes, parent: scope.parent, events: [...conceptEvents(scope.nodes), ...events], now: Date.now() });
 	/** The view before Follow narrows it (its actors fill the Follow menu). */
 	const whole = $derived.by(() => {
 		const typed = graph.nodes.filter((n) => !n.pending && (enabledTypes === null || enabledTypes.includes(n.type) || n.type === "domain"));
-		const scope = filterToEpic(typed, graph.edges, epic);
-		return sceneOf(scope.nodes, scope.edges);
+		return scopeOf(filterToEpic(typed, graph.edges, epic));
 	});
-	const scoped = $derived.by(() => {
-		if (!follow) return whole;
-		const mine = filterToActor(whole.nodes, whole.edges, whole.timeline.stream, whole.parent, follow);
-		return mine ? sceneOf(mine.nodes, mine.edges) : whole;
-	});
+	const wholeTimeline = $derived(timelineOf(whole));
+	/** What Follow keeps, as one string: an event that adds nothing to it changes nothing downstream. */
+	const followKey = $derived(follow ? followedIds(wholeTimeline.stream, standingClaims(whole.nodes, wholeTimeline), whole.parent, follow).join("\n") : "");
+	const scoped = $derived(followKey ? scopeOf(narrowTo(whole.nodes, whole.edges, followKey.split("\n"))) : whole);
+	const timeline = $derived(scoped === whole ? wholeTimeline : timelineOf(scoped));
 	const layout = $derived(scoped.layout);
 	const nodesForScene = $derived<GraphNode[]>(scoped.nodes);
 	const palette = $derived(gourcePalette(registry));
-	const timeline = $derived(scoped.timeline);
 	const win = $derived(windowOf({ mode, from: range.from, to: range.to, t: null, speed, follow }, timeline.start, timeline.end));
 	let playhead = $derived(new Playhead(timeline, initialTaskStates(nodesForScene, timeline), standingClaims(nodesForScene, timeline)));
 	/** Replay's quiet stretches: jumped while playing, collapsed on the scrubber. */
@@ -137,11 +137,9 @@
 	const axis = $derived(trackAxis(win.from, win.to, gaps));
 	const hist = $derived(density(timeline, 180, axis));
 	const actorNames = $derived(timeline.actors);
-	const followable = $derived(whole.timeline.actors);
+	const followable = $derived(wholeTimeline.actors);
 
 	const sphere = $derived(sphereLayout(nodesForScene, scoped.edges, layout));
-	/** What each shell holds, by level key. */
-	const shellNames = $derived(shellInfo(sphere.points));
 	/** How many concepts reference each one: its glimmer. */
 	const inDegree = $derived(inDegrees(scoped.edges));
 	let renderer: SphereRenderer | null = null;
@@ -192,9 +190,10 @@
 		e.stopImmediatePropagation();
 		onunfocus?.();
 	}
-	function flyTo(shell: number) {
-		if (shell === shells.length - 1 && focusId) onunfocus?.();
-		renderer?.flyToShell(shell);
+	/** By level, not index: a replay can add a shell after the buttons were last drawn. */
+	function flyTo(level: number) {
+		if (level === shells.at(-1)?.key && focusId) onunfocus?.();
+		renderer?.flyToLevel(level);
 	}
 
 	// ------------------------------------------------------------ history
@@ -587,8 +586,7 @@
 					});
 				}
 				shellInView = renderer.shellInView();
-				const now_ = renderer.shells();
-				if (now_.length !== shells.length || now_.some((s, i) => s.key !== shells[i]!.key || s.count !== shells[i]!.count)) shells = now_;
+				shells = renderer.shells();
 				if (introOn && !renderer.introPlaying) introOn = false;
 				const latest = [...ph.actors.values()].sort((x, y) => y.lastAt - x.lastAt)[0];
 				const title = latest ? renderer.point(latest.target)?.title : null;
@@ -699,8 +697,8 @@
 	<canvas class="overlay" bind:this={overlay} aria-hidden="true"></canvas>
 
 	<div class="depth" role="group" aria-label="Fly to a shell" data-hud>
-		{#each shells.map((s, i) => ({ key: s.key, i })).reverse() as { key, i } (key)}
-			<button type="button" class:on={shellInView === i} aria-pressed={shellInView === i} onclick={() => flyTo(i)} data-testid="gource-shell-{i}">{shellNames.get(key)?.name ?? ""}</button>
+		{#each shells.map((s, i) => ({ ...s, i })).reverse() as { key, name, i } (key)}
+			<button type="button" class:on={shellInView === i} aria-pressed={shellInView === i} onclick={() => flyTo(key)} data-testid="gource-shell-{i}">{name}</button>
 		{/each}
 	</div>
 	<p class="navhint" aria-hidden="true" data-hud>drag rotate · right-drag pan · scroll fly in</p>
@@ -745,7 +743,7 @@
 		<dl class="shellkey" aria-label="Shells, from the centre out" data-testid="gource-shellkey">
 			<div><dt>·</dt><dd>vault</dd></div>
 			{#each shells as s (s.key)}
-				<div><dt>{s.count}</dt><dd>{shellNames.get(s.key)?.[s.count === 1 ? "one" : "holds"] ?? ""}</dd></div>
+				<div><dt>{s.count}</dt><dd>{s.count === 1 ? s.one : s.holds}</dd></div>
 			{/each}
 		</dl>
 		{#if historyError}<p class="note">{historyError}</p>{/if}

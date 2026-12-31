@@ -110,26 +110,24 @@ export function filterToEpic(nodes: readonly GraphNode[], edges: readonly Edge[]
 }
 
 /**
- * The Follow filter: what the actor touched, each with its tree path to the
- * vault, or null when they touched nothing in the view.
+ * The Follow filter: the ids of what the actor touched or holds, each with its
+ * tree path to the vault, sorted (empty when they have nothing in the view).
+ * `held` maps tasks to holders the history never mentions (`standingClaims`).
  */
-export function filterToActor(
-	nodes: readonly GraphNode[],
-	edges: readonly Edge[],
-	stream: readonly SceneEvent[],
-	parent: ReadonlyMap<string, string>,
-	actor: string,
-): { nodes: GraphNode[]; edges: Edge[] } | null {
+export function followedIds(stream: readonly SceneEvent[], held: ReadonlyMap<string, string>, parent: ReadonlyMap<string, string>, actor: string): string[] {
 	const keep = new Set<string>();
-	for (const e of stream) {
-		if (e.actor !== actor) continue;
-		for (let id: string | undefined = e.concept; id !== undefined && !keep.has(id); id = parent.get(id)) keep.add(id);
-	}
-	if (keep.size === 0) return null;
-	return {
-		nodes: nodes.filter((n) => keep.has(n.id)),
-		edges: edges.filter((e) => keep.has(e.from) && keep.has(e.to)),
+	const add = (concept: string): void => {
+		for (let id: string | undefined = concept; id !== undefined && !keep.has(id); id = parent.get(id)) keep.add(id);
 	};
+	for (const e of stream) if (e.actor === actor) add(e.concept);
+	for (const [task, holder] of held) if (holder === actor) add(task);
+	return [...keep].sort();
+}
+
+/** The concepts in `ids` and the edges between them. */
+export function narrowTo(nodes: readonly GraphNode[], edges: readonly Edge[], ids: Iterable<string>): { nodes: GraphNode[]; edges: Edge[] } {
+	const keep = new Set(ids);
+	return { nodes: nodes.filter((n) => keep.has(n.id)), edges: edges.filter((e) => keep.has(e.from) && keep.has(e.to)) };
 }
 
 /** "Thu 11 Dec" + "2026-12-11 14:22" for the HUD (the viewer's local time). */

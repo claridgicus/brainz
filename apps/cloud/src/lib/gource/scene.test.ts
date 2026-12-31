@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ActorState } from "./timeline";
-import { actorAlpha, actorHome3, axisLabels, discBottomY, filterToActor, isBeaming, isPerson, windows } from "./scene";
+import { actorAlpha, actorHome3, axisLabels, discBottomY, followedIds, isBeaming, isPerson, narrowTo, windows } from "./scene";
 
 const actor = (over: Partial<ActorState> = {}): ActorState => ({ name: "herdr:x", target: "t", lastAt: 0, lastKind: "edited", holding: new Set(), ...over });
 
@@ -71,7 +71,7 @@ describe("the vault name under its disc", () => {
 		expect(radiusPx).toBeGreaterThan(byDistance * 1.2);
 	});
 
-	it("narrows to what an actor touched, each with its path to the vault", () => {
+	it("narrows to what an actor touched or holds, each with its path to the vault", () => {
 		const nodes = ["d", "f", "t1", "t2", "f2"].map((id) => ({ id, title: id, type: "task", tags: [], degree: 1 }));
 		const edges = [["f", "d"], ["t1", "f"], ["t2", "f"], ["f2", "d"]].map(([from, to]) => ({ from: from!, to: to!, relation: "part_of" }));
 		const parent = new Map(edges.map((e) => [e.from, e.to]));
@@ -79,9 +79,11 @@ describe("the vault name under its disc", () => {
 			{ at: 1, concept: "t1", kind: "taken" as const, actor: "a" },
 			{ at: 2, concept: "f2", kind: "edited" as const, actor: "b" },
 		];
-		const mine = filterToActor(nodes, edges, stream, parent, "a")!;
+		const mine = narrowTo(nodes, edges, followedIds(stream, new Map(), parent, "a"));
 		expect(mine.nodes.map((n) => n.id)).toEqual(["d", "f", "t1"]);
 		expect(mine.edges).toHaveLength(2);
-		expect(filterToActor(nodes, edges, stream, parent, "nobody")).toBeNull();
+		// A task they held before the history began counts too.
+		expect(followedIds(stream, new Map([["t2", "b"]]), parent, "b")).toEqual(["d", "f", "f2", "t2"]);
+		expect(followedIds(stream, new Map(), parent, "nobody")).toEqual([]);
 	});
 });

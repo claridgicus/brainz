@@ -190,7 +190,7 @@ async function gource() {
 	// The filters: each narrows the view, then clears it (the shells reshape and the concepts glide).
 	for (const pick of ["epic", "follow"]) {
 		const set = (i) => page.evaluate(`(() => { const s = document.querySelector('[data-testid="gource-${pick}"]'); if (!s) return; s.value = s.options[${i}].value; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
-		if (!(await page.evaluate(`!!document.querySelector('[data-testid="gource-${pick}"]')`))) continue;
+		if (!(await page.evaluate(`(document.querySelector('[data-testid="gource-${pick}"]')?.options.length ?? 0) > 1`))) continue;
 		rows.push(await phase("gource", `${pick} filter`, async () => { await set(1); await sleep(1500); await set(0); await sleep(1500); }));
 	}
 	const hub = await page.evaluate(`(() => { const g = window.__bench.graph(); return [...g.nodes].filter((n) => n.type === 'feature').sort((a, b) => b.degree - a.degree)[0]?.id ?? ''; })()`);

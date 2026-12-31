@@ -36,11 +36,12 @@ function containment(e: Edge): { parent: string; child: string } | null {
  * Each concept's level key. Nesting is the longest chain of same-rank
  * containers above it (`part_of`, `realizes`, `realized_by`), so a concept is
  * always outside every container of its rank or an inner one. A cycle is cut
- * at its lowest id.
+ * at its own lowest id.
  */
 export function levelsOf(nodes: readonly GraphNode[], edges: readonly Edge[]): Map<string, number> {
 	const rank = new Map(nodes.map((n) => [n.id, rankOf(n.type)]));
 	const inside = new Map<string, string[]>();
+	const containers = new Map<string, string[]>();
 	const waiting = new Map<string, number>();
 	for (const e of edges) {
 		const c = containment(e);
@@ -51,6 +52,9 @@ export function levelsOf(nodes: readonly GraphNode[], edges: readonly Edge[]): M
 		if (kids) kids.push(c.child);
 		else inside.set(c.parent, [c.child]);
 		waiting.set(c.child, (waiting.get(c.child) ?? 0) + 1);
+		const up = containers.get(c.child);
+		if (up) up.push(c.parent);
+		else containers.set(c.child, [c.parent]);
 	}
 	const nest = new Map<string, number>();
 	const settled = new Set<string>();
@@ -70,8 +74,19 @@ export function levelsOf(nodes: readonly GraphNode[], edges: readonly Edge[]): M
 		}
 	};
 	for (const id of inside.keys()) if (!waiting.has(id)) settle(id);
-	// Whatever is left waits on a cycle: cut it at the lowest id, then carry on.
-	for (const id of [...waiting.keys()].filter((x) => !settled.has(x)).sort()) if (!settled.has(id)) settle(id);
+	// Whatever is left is on a cycle or below one: climb to the cycle, cut it at its lowest id, carry on.
+	for (const id of [...waiting.keys()].filter((x) => !settled.has(x)).sort())
+		while (!settled.has(id)) {
+			const path: string[] = [];
+			const seenAt = new Map<string, number>();
+			let at = id;
+			while (!seenAt.has(at)) {
+				seenAt.set(at, path.length);
+				path.push(at);
+				at = containers.get(at)!.filter((x) => !settled.has(x)).sort()[0]!;
+			}
+			settle(path.slice(seenAt.get(at)!).sort()[0]!);
+		}
 
 	const keysAt = (cap: number): Map<string, number> => new Map(nodes.map((n) => [n.id, levelKey(rank.get(n.id)!, Math.min(cap, nest.get(n.id) ?? 0))]));
 	for (let cap = MAX_NEST; cap > 0; cap--) {
@@ -119,6 +134,7 @@ export function liveLevels(counts: ArrayLike<number>): number[] {
 
 export interface ShellInfo {
 	key: number;
+	count: number;
 	/** Short name (the depth button): its commonest type, "Tasks", "Sub-tasks". */
 	name: string;
 	/** Every type on it, commonest first: "tasks · stories · 3 more". */
@@ -134,16 +150,16 @@ function plural(type: string): string {
 	return /(s|x|ch|sh)$/.test(t) ? `${t}es` : `${t}s`;
 }
 
-/** What each level of a view holds, by key. */
-export function shellInfo(points: readonly { type: string; level: number }[]): Map<number, ShellInfo> {
+/** What each shell holds, core → surface, from the concepts on it now. */
+export function shellInfo(points: Iterable<{ type: string; level: number }>): ShellInfo[] {
 	const types = new Map<number, Map<string, number>>();
 	for (const p of points) {
 		let m = types.get(p.level);
 		if (!m) types.set(p.level, (m = new Map()));
 		m.set(p.type, (m.get(p.type) ?? 0) + 1);
 	}
-	const out = new Map<number, ShellInfo>();
-	for (const [key, m] of types) {
+	const out: ShellInfo[] = [];
+	for (const [key, m] of [...types].sort((a, b) => a[0] - b[0])) {
 		const names = [...m].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([t]) => plural(t));
 		const depth = levelNest(key);
 		const prefix = "sub-".repeat(depth);
@@ -151,7 +167,14 @@ export function shellInfo(points: readonly { type: string; level: number }[]): M
 		const shown = names.length > 4 ? [...names.slice(0, 3), `${names.length - 3} more`] : names;
 		const holds = prefix + shown.join(" · ");
 		const one = m.size === 1 ? prefix + spaced([...m.keys()][0]!) : holds;
-		out.set(key, { key, name: top[0]!.toUpperCase() + top.slice(1), holds, one });
+		let count = 0;
+		for (const c of m.values()) count += c;
+		out.push({ key, count, name: top[0]!.toUpperCase() + top.slice(1), holds, one });
 	}
 	return out;
+}
+
+/** The shells at time `t`: only the points born by then (`bornAt`, per point) count or lend a name. */
+export function shellsAt(points: readonly { type: string; level: number }[], bornAt: ArrayLike<number>, t: number): ShellInfo[] {
+	return shellInfo(points.filter((_, i) => bornAt[i]! <= t));
 }

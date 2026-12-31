@@ -14,7 +14,7 @@ import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeome
 import { glimmerOf, isSoftwareRenderer } from "./glimmer";
 import { DONE, introFrame, type IntroFrame } from "./intro";
 import { DARK, sceneColor, withAlpha } from "./palette";
-import { LEVELS, levelNest, levelRadii, levelRank, liveLevels, outerRadius } from "./shells";
+import { LEVELS, levelNest, levelRadii, levelRank, liveLevels, outerRadius, shellsAt, type ShellInfo } from "./shells.js";
 import type { SpherePoint } from "./sphere-layout";
 import type { Playhead, SceneEvent } from "./timeline";
 import { discBottomY } from "./scene";
@@ -53,6 +53,8 @@ const FOV = 42;
 const WARM_TIMEOUT_MS = 2000;
 /** A new layout (a filter, new concepts) glides from the old one over this long. */
 const MORPH_MS = 700;
+/** Segments per click-view arc. */
+const ARC_STEPS = 36;
 /** Per type rank (shells.ts): disc size, tree edge opacity, pick reach (px). */
 const RANK_SIZE = [1.2, 1.5, 0.9, 0.78, 0.52] as const;
 const RANK_EDGE = [0.2, 0.5, 0.13, 0.1, 0.06] as const;
@@ -261,12 +263,15 @@ export class SphereRenderer {
 	private readonly counts = new Int32Array(LEVELS);
 	/** The levels with born concepts, core → surface: the shells. */
 	private live: number[] = [];
+	/** `shells()`'s answer, until a birth or a new layout changes it. */
+	private shellList: readonly ShellInfo[] | null = null;
 	/** Per level key: this frame's opacity. */
 	private readonly fades = new Float32Array(LEVELS);
 	/** The radii uniform, shared by every cloud and edge set: `radii` under the entry intro's scale. */
 	private readonly radiiUniform = { value: new Float32Array(LEVELS) };
 	/** The stream position `counts` was taken at (-1: recount). */
 	private countedAt = -1;
+	private countedAtTime = Number.NEGATIVE_INFINITY;
 	/** The radii have been placed once (the first frame snaps, later ones ease). */
 	private placed = false;
 	/** The outermost radius once every concept of the view is born: what the camera frames. */
@@ -282,6 +287,11 @@ export class SphereRenderer {
 	/** Bumped whenever a point moves, so the arcs follow. */
 	private shape = 0;
 	private arcsShape = -1;
+	/** Each arc set's far ends (point indices) and its segment buffer, rewritten in place while shells move. */
+	private readonly arcA = new THREE.Vector3();
+	private readonly arcB = new THREE.Vector3();
+	private readonly arcLift = new THREE.Vector3();
+	private arcEnds: [number[], number[]] = [[], []];
 	/** The click view's concept, until the user turns the sphere away. */
 	private faced: string | null = null;
 	/** The camera frames the whole sphere (and keeps doing so when it is resized or reshaped). */
@@ -706,6 +716,8 @@ export class SphereRenderer {
 			this.counts.fill(0);
 			for (let i = 0; i < this.points.length; i++) if (this.born(i, ph)) this.counts[this.points[i]!.level]!++;
 			this.countedAt = ph.cursor;
+			this.shellList = null;
+			this.countedAtTime = ph.t;
 			this.live = liveLevels(this.counts);
 			levelRadii(this.counts, this.targetRadii);
 		}
@@ -729,9 +741,9 @@ export class SphereRenderer {
 		if (moving) this.shape++;
 	}
 
-	/** The live shells, core → surface: level key and how many concepts are born on it. */
-	shells(): Array<{ key: number; count: number }> {
-		return this.live.map((key) => ({ key, count: this.counts[key]! }));
+	/** The live shells, core → surface, and what is born on each (the same array until that changes). */
+	shells(): readonly ShellInfo[] {
+		return (this.shellList ??= shellsAt(this.points, this.bornAt, this.countedAtTime));
 	}
 
 	/**
@@ -852,8 +864,10 @@ export class SphereRenderer {
 		this.targetPan.set(anchor.x + (this.targetPan.x - anchor.x) * s, anchor.y + (this.targetPan.y - anchor.y) * s);
 		this.targetDistance = next;
 	}
-	/** Fly to the distance that shows live shell `i` (0 = the core one; the outermost = the whole sphere). */
-	flyToShell(i: number): void {
+	/** Fly to the distance that shows a level's shell (the outermost: the whole sphere); a level no longer live is ignored. */
+	flyToLevel(level: number): void {
+		const i = this.live.indexOf(level);
+		if (i < 0) return;
 		this.targetPan.set(0, 0);
 		this.atFit = i >= this.live.length - 1;
 		if (this.atFit) this.targetDistance = this.fitDistance();
@@ -953,48 +967,51 @@ export class SphereRenderer {
 	// ------------------------------------------------------------ draw
 	private buildArcs(focus: string | null, neighbours: ReadonlySet<string>, treeLinks: ReadonlySet<string>): void {
 		if (this.arcsFor === focus && (focus === null || this.arcsShape === this.shape)) return;
-		this.arcsFor = focus;
-		this.arcsShape = this.shape;
-		this.arcNeighbours = focus ? neighbours : new Set();
 		const f = focus ? this.index.get(focus) : undefined;
-		const tree: number[] = [];
-		const cross: number[] = [];
-		if (f !== undefined) {
-			const a = this.localPos(f, new THREE.Vector3());
-			const b = new THREE.Vector3();
-			const mid = new THREE.Vector3();
-			const lift = new THREE.Vector3();
-			const p = new THREE.Vector3();
-			for (const id of neighbours) {
-				const q = this.index.get(id);
-				if (q === undefined) continue;
-				this.localPos(q, b);
-				mid.copy(a).add(b).multiplyScalar(0.5);
-				lift.copy(mid.length() < 1e-3 ? a : mid).normalize().multiplyScalar(Math.max(a.length(), b.length()) * 1.06 + a.distanceTo(b) * 0.16);
-				// The quadratic Bézier a → lift → b as 36 segments, each a pair of points.
-				const out = treeLinks.has(id) ? tree : cross;
+		const sets = [this.arcTree, this.arcCross] as const;
+		if (this.arcsFor !== focus) {
+			this.arcsFor = focus;
+			this.arcNeighbours = focus ? neighbours : new Set();
+			this.arcEnds = [[], []];
+			if (f !== undefined)
+				for (const id of neighbours) {
+					const q = this.index.get(id);
+					if (q !== undefined) this.arcEnds[treeLinks.has(id) ? 0 : 1].push(q);
+				}
+			sets.forEach((obj, k) => {
+				const n = this.arcEnds[k]!.length;
+				obj.visible = n > 0;
+				obj.geometry.dispose();
+				obj.geometry = new LineSegmentsGeometry();
+				if (n > 0) obj.geometry.setPositions(new Float32Array(n * ARC_STEPS * 6));
+			});
+		}
+		this.arcsShape = this.shape;
+		if (f === undefined) return;
+		const a = this.localPos(f, this.arcA);
+		sets.forEach((obj, k) => {
+			const ends = this.arcEnds[k]!;
+			if (ends.length === 0) return;
+			const buffer = (obj.geometry.getAttribute("instanceStart") as THREE.InterleavedBufferAttribute).data;
+			const out = buffer.array as Float32Array;
+			let w = 0;
+			for (const q of ends) {
+				const b = this.localPos(q, this.arcB);
+				const lift = this.arcLift.copy(a).add(b).multiplyScalar(0.5);
+				if (lift.length() < 1e-3) lift.copy(a);
+				lift.normalize().multiplyScalar(Math.max(a.length(), b.length()) * 1.06 + a.distanceTo(b) * 0.16);
+				// The quadratic Bézier a → lift → b as segments, each a pair of points.
 				let px = a.x, py = a.y, pz = a.z;
-				for (let k = 1; k <= 36; k++) {
-					const t = k / 36, u = 1 - t;
-					p.set(u * u * a.x + 2 * u * t * lift.x + t * t * b.x, u * u * a.y + 2 * u * t * lift.y + t * t * b.y, u * u * a.z + 2 * u * t * lift.z + t * t * b.z);
-					out.push(px, py, pz, p.x, p.y, p.z);
-					px = p.x, py = p.y, pz = p.z;
+				for (let s = 1; s <= ARC_STEPS; s++) {
+					const t = s / ARC_STEPS, u = 1 - t;
+					const ka = u * u, kl = 2 * u * t, kb = t * t;
+					out[w++] = px, out[w++] = py, out[w++] = pz;
+					px = ka * a.x + kl * lift.x + kb * b.x, py = ka * a.y + kl * lift.y + kb * b.y, pz = ka * a.z + kl * lift.z + kb * b.z;
+					out[w++] = px, out[w++] = py, out[w++] = pz;
 				}
 			}
-		}
-		for (const [obj, segs] of [[this.arcTree, tree], [this.arcCross, cross]] as const) {
-			obj.visible = segs.length > 0;
-			// The same links on moving shells: rewrite their buffer in place.
-			const cur = (obj.geometry.getAttribute("instanceStart") as THREE.InterleavedBufferAttribute | undefined)?.data;
-			if (cur && cur.array.length === segs.length) {
-				(cur.array as Float32Array).set(segs);
-				cur.needsUpdate = true;
-				continue;
-			}
-			obj.geometry.dispose();
-			obj.geometry = new LineSegmentsGeometry();
-			if (segs.length) obj.geometry.setPositions(segs);
-		}
+			buffer.needsUpdate = true;
+		});
 	}
 
 	draw(o: SphereFrame, dt: number, neighbours: ReadonlySet<string>, treeLinks: ReadonlySet<string>): void {

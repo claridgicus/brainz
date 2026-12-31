@@ -1,6 +1,6 @@
 import type { Edge, GraphNode } from "@brainz/contracts";
 import { describe, expect, it } from "vitest";
-import { LEVELS, levelKey, levelRadii, levelsOf, liveLevels, MAX_SHELLS, outerRadius, rankOf, shellInfo } from "./shells";
+import { LEVELS, levelKey, levelRadii, levelsOf, liveLevels, MAX_SHELLS, outerRadius, rankOf, shellInfo, shellsAt } from "./shells.js";
 
 const n = (id: string, type: string): GraphNode => ({ id, title: id, type, tags: [], degree: 1 });
 const e = (from: string, to: string, relation = "part_of"): Edge => ({ from, to, relation });
@@ -43,6 +43,11 @@ describe("shell levels", () => {
 		const l = levelsOf(nodes, edges);
 		expect(Object.fromEntries(l)).toEqual({ a: levelKey(4, 0), b: levelKey(4, 1), c: levelKey(4, 2) });
 		expect(levelsOf([...nodes].reverse(), [...edges].reverse())).toEqual(l);
+	});
+
+	it("cuts a cycle on the cycle, never at a concept hanging off it", () => {
+		const l = levelsOf(["a", "y", "z"].map((id) => n(id, "task")), [e("y", "z"), e("z", "y"), e("a", "z")]);
+		expect(Object.fromEntries(l)).toEqual({ a: levelKey(4, 2), y: levelKey(4, 0), z: levelKey(4, 1) });
 	});
 
 	it("folds deep nesting so a view never has more than MAX_SHELLS", () => {
@@ -89,12 +94,21 @@ describe("shell names", () => {
 	it("names each level by what it holds, commonest type first", () => {
 		const T = levelKey(4, 0);
 		const pts = [...Array(3).fill("task"), "story", "story", "glossary"].map((type: string) => ({ type, level: T }));
-		const info = shellInfo([...pts, { type: "task", level: T + 1 }]);
-		expect(info.get(T)).toEqual({ key: T, name: "Tasks", holds: "tasks · stories · glossaries", one: "tasks · stories · glossaries" });
-		expect(info.get(T + 1)).toMatchObject({ name: "Sub-tasks", holds: "sub-tasks", one: "sub-task" });
+		const info = shellInfo([{ type: "task", level: T + 1 }, ...pts]);
+		expect(info).toEqual([
+			{ key: T, count: 6, name: "Tasks", holds: "tasks · stories · glossaries", one: "tasks · stories · glossaries" },
+			{ key: T + 1, count: 1, name: "Sub-tasks", holds: "sub-tasks", one: "sub-task" },
+		]);
+	});
+	it("names a replay's shells from what is born so far", () => {
+		const pts = ["spec", "decision", "decision"].map((type) => ({ type, level: levelKey(3, 0) }));
+		const born = [10, 20, 30];
+		expect(shellsAt(pts, born, 5)).toEqual([]);
+		expect(shellsAt(pts, born, 10)).toMatchObject([{ count: 1, name: "Specs", one: "spec" }]);
+		expect(shellsAt(pts, born, 30)).toMatchObject([{ count: 3, name: "Decisions", holds: "decisions · specs" }]);
 	});
 	it("cuts a long list short", () => {
 		const pts = ["a", "b", "c", "d", "e"].map((type) => ({ type, level: 16 }));
-		expect(shellInfo(pts).get(16)!.holds).toBe("as · bs · cs · 2 more");
+		expect(shellInfo(pts)[0]!.holds).toBe("as · bs · cs · 2 more");
 	});
 });
