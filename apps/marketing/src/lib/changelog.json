@@ -1,11 +1,17 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "24309861e59875a17b8c7c3cad653c4f964d6e7a",
+  "mchangelog": "6dd721b54dd3c2929c2327d423fa0483368ec0be",
   "days": [
     {
       "date": "2026-12-31",
       "added": [],
       "fixed": [
+        {
+          "text": "Keep every claimed vault and hold claims to the vault cap",
+          "pr": 81,
+          "breaking": false,
+          "sha": "6dd721b54dd3c2929c2327d423fa0483368ec0be"
+        },
         {
           "text": "Keep an owner when owners leave at once",
           "pr": 79,
