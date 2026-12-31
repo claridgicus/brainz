@@ -26,7 +26,9 @@
 		error = null;
 		try {
 			const vault = await api.createVault({ name: name.trim(), ...(slug ? { slug } : {}) });
-			await goto(`/v/${vaultRefOf([...vaults, vault], vault)}`);
+			// A fresh list: another tab may have joined a vault with this slug.
+			const all = await api.listVaults().catch(() => [...vaults, vault]);
+			await goto(`/v/${vaultRefOf(all, vault)}`);
 		} catch (err) {
 			error = err instanceof ApiError ? err.message : "Failed to create vault.";
 			creating = false;

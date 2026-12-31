@@ -314,6 +314,8 @@ describe("migration 0021 on invites left by the old code", () => {
     join.run("m1", V, "alice", "owner");
     join.run("m2", V, "bob", "editor"); // was an owner when he sent his invites
     join.run("m3", V, "dana", "viewer");
+    seedOwner(old, "carl", "carls"); // sent an invite at 1, was removed, came back as an owner at 5
+    old.db.prepare(`INSERT INTO vault_member (id, vault_id, user_id, role, created_at) VALUES ('m4', ?, 'carl', 'owner', 5)`).run(V);
 
     plant(old, "used", "dana@example.com", "alice", 1, 2);
     plant(old, "leftover-of-a-member", "dana@example.com", "alice", 2);
@@ -324,10 +326,17 @@ describe("migration 0021 on invites left by the old code", () => {
     plant(old, "same-ms-b", "fay@example.com", "alice", 1);
     plant(old, "replaced", "gil@example.com", "alice", 1);
     plant(old, "by-a-former-owner", "gil@example.com", "bob", 2);
+    plant(old, "from-before-carl-left", "hal@example.com", "carl", 1);
+    plant(old, "from-carl-now", "ida@example.com", "carl", 6);
+    // Joined and was removed: the spare link is older than the accept, the re-invite newer.
+    plant(old, "jo-used", "jo@example.com", "alice", 1, 3);
+    plant(old, "jo-spare", "jo@example.com", "alice", 2);
+    plant(old, "kim-used", "kim@example.com", "alice", 1, 3);
+    plant(old, "kim-invited-again", "kim@example.com", "alice", 4);
 
     applyMigration(old, 21);
     const left = old.db.prepare(`SELECT id FROM vault_invite ORDER BY id`).pluck().all();
-    expect(left).toEqual(["newer", "same-ms-b", "used"]);
+    expect(left).toEqual(["from-carl-now", "jo-used", "kim-invited-again", "kim-used", "newer", "same-ms-b", "used"]);
     expect(() => plant(old, "again", "eve@example.com", "alice", 3)).toThrow(/UNIQUE/);
     plant(old, "after-leaving", "dana@example.com", "alice", 3); // an accepted one doesn't count
   });
