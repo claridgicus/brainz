@@ -1011,8 +1011,9 @@ export class SphereRenderer {
 		const intro = this.intro;
 		this.step(dt);
 		const u = this.pointMat.uniforms;
-		// A deeper hierarchy is a bigger sphere seen from further out: grow the discs to match.
-		const grow = Math.max(1, this.fullOuter / outerRadius(3));
+		// A deeper hierarchy is a bigger sphere seen from further out: grow the discs
+		// some of the way with it (all the way hides the shells behind them).
+		const grow = Math.sqrt(Math.max(1, this.fullOuter / outerRadius(3)));
 		this.discScale += (grow - this.discScale) * (this.frames === 0 ? 1 : 1 - Math.pow(0.5, dt / 260));
 		u["scale"]!.value = this.height * 0.42 * (u["dpr"]!.value as number) * this.discScale;
 		u["time"]!.value = (o.now / 1000) % 3600;
@@ -1077,7 +1078,7 @@ export class SphereRenderer {
 		if (alphaDirty || this.pulsed) alpha.needsUpdate = true;
 		if (lineAlpha && lineDirty) lineAlpha.needsUpdate = true;
 		// Many shells share the wires' ink, or they pile up to a grey haze.
-		const ink = 0.22 * Math.min(1, 3 / Math.max(1, this.live.length));
+		const ink = 0.36 * Math.min(1, 3 / Math.max(1, this.live.length));
 		for (const [k, w] of this.shellWires) {
 			(w.material as THREE.LineBasicMaterial).opacity = ink * fades[k]! * this.presence[k]!;
 			w.visible = this.presence[k]! > 0.01;
