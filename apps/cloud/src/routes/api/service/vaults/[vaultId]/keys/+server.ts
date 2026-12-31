@@ -18,6 +18,8 @@ import { HttpError, parseBody, requirePlatform } from "#lib/server/api-util.ts";
 import { schema } from "#lib/server/db.ts";
 import { requireServiceVault, serviceRoute, serviceVaultKeyToWire } from "#lib/server/service-keys.ts";
 
+const ARCHIVED_MESSAGE = "this vault is archived; unarchive it to mint keys";
+
 export const GET = serviceRoute("keys.list", "vaults:read-meta", async (call, event) => {
   const vault = await requireServiceVault(call, event.params.vaultId!);
   const keys = await call.db
@@ -31,7 +33,7 @@ export const GET = serviceRoute("keys.list", "vaults:read-meta", async (call, ev
 export const POST = serviceRoute("keys.mint", "keys:mint", async (call, event) => {
   const vault = await requireServiceVault(call, event.params.vaultId!);
   const body = await parseBody(event, serviceVaultKeyCreateRequestSchema);
-  if (vault.archivedAt) throw new HttpError(409, "this vault is archived; unarchive it to mint keys");
+  if (vault.archivedAt) throw new HttpError(409, ARCHIVED_MESSAGE);
   const key = generateApiKey();
   const row: typeof schema.apiKey.$inferSelect = {
     id: crypto.randomUUID(),
@@ -51,12 +53,14 @@ export const POST = serviceRoute("keys.mint", "keys:mint", async (call, event) =
        SELECT ?, ?, ?, ?, ?, ?, ?, ?
         WHERE EXISTS (SELECT 1 FROM service_key WHERE id = ? AND revoked_at IS NULL)
           AND EXISTS (SELECT 1 FROM vault_member WHERE vault_id = ? AND user_id = ? AND role = 'owner')
+          AND EXISTS (SELECT 1 FROM vault WHERE id = ? AND archived_at IS NULL)
        RETURNING id`,
     )
-    .bind(row.id, row.vaultId, row.name, row.keyHash, row.keyPrefix, row.createdAt.getTime(), row.role, row.mintedBy, call.key.id, vault.id, call.userId)
+    .bind(row.id, row.vaultId, row.name, row.keyHash, row.keyPrefix, row.createdAt.getTime(), row.role, row.mintedBy, call.key.id, vault.id, call.userId, vault.id)
     .first();
   if (!saved) {
-    await requireServiceVault(call, vault.id); // 404 when its account no longer owns the vault
+    const now = await requireServiceVault(call, vault.id); // 404 when its account no longer owns the vault
+    if (now.archivedAt) throw new HttpError(409, ARCHIVED_MESSAGE);
     throw new HttpError(401, "this service key was revoked");
   }
   call.apiKeyId = row.id;

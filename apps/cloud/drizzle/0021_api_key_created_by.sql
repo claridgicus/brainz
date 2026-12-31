@@ -24,6 +24,31 @@ BEGIN
      AND (`created_by` = OLD.`user_id` OR `minted_by` IN (SELECT `id` FROM `service_key` WHERE `user_id` = OLD.`user_id`));
   UPDATE `vault` SET `archived_at` = NULL WHERE `id` = OLD.`vault_id` AND `owner_id` = OLD.`user_id` AND `archived_at` IS NOT NULL;
 END;--> statement-breakpoint
+-- The same rules for writes, so one from a Worker before this migration can not
+-- slip past the clean-up below. A service key mints and archives only where its
+-- account is an owner (else the write is ignored), and a key written with no
+-- minter gets the vault owner when there is only one: only an owner can mint.
+CREATE TRIGGER `api_key_service_mint` BEFORE INSERT ON `api_key`
+WHEN EXISTS (SELECT 1 FROM `service_key` k WHERE k.`id` = NEW.`minted_by`
+              AND NOT EXISTS (SELECT 1 FROM `vault_member` m
+                               WHERE m.`vault_id` = NEW.`vault_id` AND m.`user_id` = k.`user_id` AND m.`role` = 'owner'))
+BEGIN
+  SELECT RAISE(IGNORE);
+END;--> statement-breakpoint
+CREATE TRIGGER `api_key_sole_owner` AFTER INSERT ON `api_key`
+WHEN NEW.`created_by` IS NULL AND NEW.`minted_by` IS NULL
+ AND (SELECT count(*) FROM `vault_member` m WHERE m.`vault_id` = NEW.`vault_id` AND m.`role` = 'owner') = 1
+BEGIN
+  UPDATE `api_key` SET `created_by` = (SELECT m.`user_id` FROM `vault_member` m WHERE m.`vault_id` = NEW.`vault_id` AND m.`role` = 'owner')
+   WHERE `id` = NEW.`id`;
+END;--> statement-breakpoint
+CREATE TRIGGER `vault_archive_by_owner` BEFORE UPDATE OF `archived_at` ON `vault`
+WHEN NEW.`archived_at` IS NOT NULL
+ AND NOT EXISTS (SELECT 1 FROM `vault_member` m
+                  WHERE m.`vault_id` = NEW.`id` AND m.`user_id` = NEW.`owner_id` AND m.`role` = 'owner')
+BEGIN
+  SELECT RAISE(IGNORE);
+END;--> statement-breakpoint
 -- Only an owner can mint, so in a vault nobody ever joined the minter of a key
 -- no service key minted is its creator. Where someone did join it is unknown: left NULL.
 UPDATE `api_key` SET `created_by` = (SELECT v.`owner_id` FROM `vault` v WHERE v.`id` = `api_key`.`vault_id`)

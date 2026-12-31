@@ -256,6 +256,15 @@ describe("service keys follow their account's membership", () => {
     expect(await keyStatus(bobs)).toBe(200);
   });
 
+  it("a mint in flight while the vault is archived is a 409 and leaves no key", async () => {
+    const { vaultId, mint } = await provisioned();
+    beforeStatement(/INSERT INTO api_key/i, () => {
+      d1.db.prepare(`UPDATE vault SET archived_at = 1 WHERE id = ?`).run(vaultId);
+    });
+    expect((await mint()).status).toBe(409);
+    expect(keyCount(vaultId)).toBe(0);
+  });
+
   it("a service mint in flight while its account is removed leaves no key", async () => {
     const { vaultId, mint } = await provisioned();
     beforeStatement(/INSERT INTO api_key/i, () => {
@@ -331,5 +340,46 @@ describe("migration 0021", () => {
     seedMember(d1, "solo", "shared-owner", "owner");
     expect((await remove("shared-owner", "solo", "left-owner")).status).toBe(204);
     expect(await keyStatus(tokens.solo)).toBe(401);
+  });
+});
+
+/** Raw SQL as the Worker from before migration 0021 writes it, mid-deploy or after a rollback. */
+describe("writes from an older Worker follow the same rules", () => {
+  it("a dashboard key with no minter is the sole owner's, and goes when they do", async () => {
+    d1.db.prepare(`DELETE FROM vault_member WHERE vault_id = 'v1' AND user_id = 'bob'`).run();
+    const insert = d1.db.prepare(
+      `INSERT INTO api_key (id, vault_id, name, key_hash, key_prefix, created_at) VALUES (?, 'v1', 'k', ?, 'bz_', 1)`,
+    );
+    const token = generateApiKey();
+    insert.run("sole", await hashApiKey(token));
+    seedMember(d1, "v1", "bob", "owner");
+    insert.run("either", "h"); // two owners: can't be known
+    expect(d1.db.prepare(`SELECT id, created_by FROM api_key ORDER BY id`).all()).toEqual([
+      { id: "either", created_by: null },
+      { id: "sole", created_by: "alice" },
+    ]);
+    expect(await keyStatus(token)).toBe(200);
+    expect((await remove("bob", "v1", "alice")).status).toBe(204);
+    expect(await keyStatus(token)).toBe(401);
+  });
+
+  it("a removed account's service key can neither mint nor archive", () => {
+    d1.db
+      .prepare(
+        `INSERT INTO service_key (id, user_id, name, key_hash, key_prefix, scopes_json, created_at)
+         VALUES ('sk', 'alice', 'svc', 'h', 'bzs_', '[]', 1)`,
+      )
+      .run();
+    const mint = d1.db.prepare(
+      `INSERT INTO api_key (id, vault_id, name, key_hash, key_prefix, created_at, minted_by) VALUES (?, 'v1', 'k', ?, 'bz_', 1, 'sk') RETURNING id`,
+    );
+    const archive = d1.db.prepare(`UPDATE vault SET archived_at = 1 WHERE id = 'v1'`);
+    expect(mint.all("before", "h1")).toHaveLength(1);
+    expect(archive.run().changes).toBe(1);
+    d1.db.prepare(`DELETE FROM vault_member WHERE vault_id = 'v1' AND user_id = 'alice'`).run();
+    expect(mint.all("after", "h2")).toEqual([]);
+    expect(archive.run().changes).toBe(0);
+    expect(keyCount("v1")).toBe(0);
+    expect(d1.db.prepare(`SELECT archived_at FROM vault WHERE id = 'v1'`).get()).toEqual({ archived_at: null });
   });
 });

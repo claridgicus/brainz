@@ -22,7 +22,7 @@ import {
   worstCaseCostUsd,
 } from "./dream-budget";
 import { DREAM_LLM_PRICE_USD_PER_M, workersAiDreamLlm } from "./dream-llm";
-import { fakeD1, seedMember, seedOwner } from "./fake-d1.testutil";
+import { fakeD1, seedMember, seedOwner } from "./fake-d1.testutil.js";
 
 const U1 = { userId: "u1", mayUseKey: true };
 const SECRET = "test-byok-secret";
@@ -148,6 +148,18 @@ describe("BYOK encryption", () => {
 });
 
 describe("chooseDreamProvider", () => {
+  it("a loaded key is not used once a claim gave the vault to another account", async () => {
+    const d1 = await setup({ byok: "openai" });
+    seedMember(d1, "v1", "u1", "owner");
+    seedOwner(d1, "u2", "v2");
+    seedMember(d1, "v1", "u2", "owner");
+    const fetchFn = vi.fn() as unknown as typeof fetch;
+    const { llm } = await chooseDreamProvider({ db: d1, env, ai: chatAi(), account: await dreamAccount(d1, "v1"), now: NOW, fetchFn });
+    d1.db.prepare(`UPDATE vault SET owner_id = 'u2' WHERE id = 'v1'`).run();
+    await expect(llm!.complete({ system: "s", user: "vault excerpt", maxTokens: 10 })).rejects.toThrow("no longer an owner");
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
   it.each(["openai", "anthropic"] as const)(
     "%s: no request leaves once the key's account lost the vault, not even a client's retry",
     async (byok) => {

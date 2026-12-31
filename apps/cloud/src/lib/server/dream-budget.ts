@@ -353,13 +353,15 @@ export async function byokDreamLlm(
 }
 
 /**
- * A fetch that refuses once the vault's account no longer owns it. At the fetch
+ * A fetch for `userId`'s key that refuses once they are not the account that
+ * owns the vault (removed, demoted, or the vault was claimed by another). At the fetch
  * boundary, so it covers every request of a REM step and a client's own
  * retries: any of them would send vault content to an owner removed meanwhile.
  */
-function fetchWhileOwner(db: D1Like, vaultId: string, fetchFn: typeof fetch = fetch): typeof fetch {
+function fetchWhileOwner(db: D1Like, vaultId: string, userId: string, fetchFn: typeof fetch = fetch): typeof fetch {
   return async (input, init) => {
-    if (!(await dreamAccount(db, vaultId))?.mayUseKey) {
+    const account = await dreamAccount(db, vaultId);
+    if (account?.userId !== userId || !account.mayUseKey) {
       throw new Error("the LLM key's account is no longer an owner of this vault");
     }
     return fetchFn(input, init);
@@ -454,7 +456,7 @@ export async function chooseDreamProvider(args: {
 
   const key = preferred === "workers-ai" || !mayUseKey ? null : await loadLlmKey(db, ownerId);
   if (key) {
-    const fetchFn = vaultId === undefined ? args.fetchFn : fetchWhileOwner(db, vaultId, args.fetchFn);
+    const fetchFn = vaultId === undefined ? args.fetchFn : fetchWhileOwner(db, vaultId, ownerId, args.fetchFn);
     const llm = await byokDreamLlm(key, args.env.BYOK_ENCRYPTION_KEY, fetchFn, args.preference?.model);
     // Read last: the operator may have thrown the switch during the awaits above.
     const latest = await readKillSwitch(db, args.env);

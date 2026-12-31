@@ -164,7 +164,8 @@ export const vaultIcon = sqliteTable("vault_icon", {
  * pre-Wave-M vaults in the migration); `vault.owner_id` remains the canonical
  * creator marker but access checks go through THIS table. Migration 0021's
  * `vault_owner_removed` / `vault_owner_demoted` triggers delete the `bz_` keys
- * of whoever stops being an owner; a rebuild of this table must recreate them.
+ * of whoever stops being an owner; drizzle doesn't track
+ * triggers, so a rebuild of this table, `vault` or `api_key` must recreate them.
  */
 export const vaultMember = sqliteTable(
   "vault_member",

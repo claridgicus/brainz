@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VaultDO } from "./vault-do";
 import { VAULT_ID_HEADER } from "./do-helpers";
 import { KILL_SWITCH_FLAG, recordDreamSpend, saveLlmKey, utcDay } from "./dream-budget";
-import { fakeD1, seedMember, seedOwner } from "./fake-d1.testutil";
+import { fakeD1, seedMember, seedOwner } from "./fake-d1.testutil.js";
 import { vaultClient } from "./vault-client";
 import { namespaceOf } from "./vault-do-fixtures.testutil";
 import type { DreamPlan } from "@brainz/engine";

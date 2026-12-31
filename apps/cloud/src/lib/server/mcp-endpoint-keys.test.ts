@@ -16,7 +16,7 @@ vi.mock("$app/server", () => ({ getRequestEvent: () => ({}) }));
 
 import { PRODUCTION_ORIGIN } from "./auth.js";
 import { placeholderEmail } from "./claim.js";
-import { fakeD1, seedOwner } from "./fake-d1.testutil";
+import { fakeD1, seedMember, seedOwner } from "./fake-d1.testutil";
 import { handleMcpRequest, type McpSurface } from "./mcp-endpoint";
 import { MAGIC_LINK_IP_LIMIT } from "./rate-limit.js";
 import { generateServiceKey, serviceKeyPrefixOf } from "./service-keys";
@@ -83,6 +83,7 @@ beforeEach(() => {
   d1 = fakeD1();
   seedOwner(d1, "u1", "personal");
   seedOwner(d1, "u1b", "service-vault");
+  seedMember(d1, "service-vault", "u1b", "owner");
   d1.db.prepare(`UPDATE vault SET provisioned_by = 'sk1' WHERE id = 'service-vault'`).run();
 });
 
