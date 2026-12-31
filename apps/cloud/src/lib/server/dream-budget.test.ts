@@ -218,7 +218,7 @@ describe("chooseDreamProvider", () => {
     // Room for one step, not two.
     const d1 = await setup({ spent: 1 - 1.5 * worst });
     const ai = chatAi({ prompt_tokens: 100, completion_tokens: 50 });
-    const args = { db: d1, env, ai, ownerId: "u1", now: NOW };
+    const args = { db: d1, env, ai, account: U1, now: NOW };
     const [a, b] = [await chooseDreamProvider(args), await chooseDreamProvider(args)];
     expect(await a.meter!.reserve(step)).toBeNull();
     const refused = await b.meter!.reserve(step);
@@ -249,7 +249,7 @@ describe("chooseDreamProvider", () => {
   it("an empty answer is still billed at its reported usage", async () => {
     const d1 = await setup();
     const ai = { run: async () => ({ response: "", usage: { prompt_tokens: 500, completion_tokens: 1 } }) };
-    const choice = await chooseDreamProvider({ db: d1, env, ai, ownerId: "u1", now: NOW });
+    const choice = await chooseDreamProvider({ db: d1, env, ai, account: U1, now: NOW });
     const request = { system: "s", user: "u", maxTokens: 10 };
     await choice.meter!.reserve([request]);
     await expect(choice.llm!.complete(request)).rejects.toThrow(/no completion/);
@@ -263,7 +263,7 @@ describe("chooseDreamProvider", () => {
   ])("a sent call of unknown cost keeps its reservation, one never sent is refunded: %s", async (_name, run) => {
     const d1 = await setup();
     const ai = { run };
-    const choice = await chooseDreamProvider({ db: d1, env, ai, ownerId: "u1", now: NOW });
+    const choice = await chooseDreamProvider({ db: d1, env, ai, account: U1, now: NOW });
     const request = { system: "s", user: "u", maxTokens: 1500 };
     await choice.meter!.reserve([request]);
     await choice.meter!.flush();
@@ -280,7 +280,7 @@ describe("chooseDreamProvider", () => {
     try {
       vi.setSystemTime(new Date("2026-10-28T23:59:59.990Z"));
       const d1 = await setup();
-      const choice = await chooseDreamProvider({ db: d1, env, ai: chatAi(), ownerId: "u1" });
+      const choice = await chooseDreamProvider({ db: d1, env, ai: chatAi(), account: U1 });
       const request = { system: "s", user: "u", maxTokens: 1500 };
       const reserving = choice.meter!.reserve([request]);
       vi.setSystemTime(new Date("2026-10-29T00:00:00.010Z"));
@@ -364,7 +364,7 @@ describe("chooseDreamProvider", () => {
         },
       }),
     };
-    const choice = await chooseDreamProvider({ db, env, ai: chatAi(), ownerId: "u1", now: NOW });
+    const choice = await chooseDreamProvider({ db, env, ai: chatAi(), account: U1, now: NOW });
     expect(choice).toMatchObject({ llm: null, killSwitch: "all" });
   });
 
