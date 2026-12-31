@@ -128,12 +128,20 @@ export interface ClaimDb {
    * which a moved vault is renamed out of on reconcile.
    */
   activeServicePrefixesOf(userId: string): Promise<string[]>;
-  deletePendingClaims(userId: string): Promise<void>;
-  insertClaim(row: ClaimRow): Promise<void>;
+  /**
+   * Atomic supersede: delete the owner's pending claims and store `row` in
+   * their place, so a workspace never has two live links. Returns false, with
+   * nothing stored, when the owner is no longer provisional (an approval
+   * landed since the caller looked).
+   */
+  replacePendingClaims(row: ClaimRow): Promise<boolean>;
   getClaimByHash(tokenHash: string): Promise<ClaimRow | null>;
   /**
    * Atomic approval: bind email + verified + permanent + fixed name on the
    * user, stamp the claim approved, delete the user's OTHER pending claims.
+   *
+   * Returns false, with nothing changed, unless the claim is still pending and
+   * the user still provisional when the batch runs.
    */
   approve(args: {
     userId: string;
@@ -141,7 +149,7 @@ export interface ClaimDb {
     email: string;
     name: string;
     at: Date;
-  }): Promise<void>;
+  }): Promise<boolean>;
   /**
    * Atomic reconcile: reassign each provisional vault to `existingUserId`
    * (applying any slug renames to dodge collisions on the target account),
@@ -152,9 +160,12 @@ export interface ClaimDb {
    * now-empty rows). api_key rows are vault_id-scoped, so they follow the
    * vault automatically — no key move needed. All in one D1 batch.
    *
-   * Returns false, with nothing changed, when the target account changed after
-   * the renames were picked: a service key was minted over a moved vault's
-   * slug, or another vault took it. The caller picks again and retries.
+   * Anything but "moved" changed nothing:
+   *  - "conflict": the target account changed after the renames were picked (a
+   *    service key was minted over a moved vault's slug, or another vault took
+   *    it). The caller picks again and retries.
+   *  - "refused": the claim is no longer pending or the user no longer
+   *    provisional. Final.
    */
   reconcile(args: {
     provisionalUserId: string;
@@ -164,7 +175,7 @@ export interface ClaimDb {
     vaultIds: string[];
     vaultRenames: { vaultId: string; slug: string }[];
     at: Date;
-  }): Promise<boolean>;
+  }): Promise<"moved" | "conflict" | "refused">;
   /** Delete a pending (unapproved) claim by token hash. */
   deletePendingClaimByHash(tokenHash: string): Promise<void>;
   // Rate-limit counters over magic_link_events (shared with the sign-in guard).
@@ -173,12 +184,45 @@ export interface ClaimDb {
   recordMagicLinkEvent(event: { email: string; ip: string; at: Date }): Promise<void>;
 }
 
-/** Did a batch fail on `vault.slug`: NOT NULL (the reserved-range check) or the per-owner UNIQUE index? */
-function isSlugConstraintError(err: unknown): boolean {
+/** Does any message in the error's cause chain match? (drizzle wraps D1's error.) */
+function errorMatches(err: unknown, pattern: RegExp): boolean {
   for (let e = err; e instanceof Error; e = e.cause) {
-    if (/(NOT NULL|UNIQUE) constraint failed:.*vault\.slug/i.test(e.message)) return true;
+    if (pattern.test(e.message)) return true;
   }
   return false;
+}
+
+/** Did a batch fail on `vault.slug`: NOT NULL (the reserved-range check) or the per-owner UNIQUE index? */
+function isSlugConstraintError(err: unknown): boolean {
+  return errorMatches(err, /(NOT NULL|UNIQUE) constraint failed:.*vault\.slug/i);
+}
+
+/** Did an approval batch fail on its `approvalGuard`? */
+function isApprovalRefused(err: unknown): boolean {
+  return errorMatches(err, /NOT NULL constraint failed:.*account_claims\.user_id/i);
+}
+
+/** `isProvisionalOwner` in SQL: a row iff the user is still provisional. */
+function provisionalUser(userId: string) {
+  return sql`SELECT 1 FROM user u
+    WHERE u.id = ${userId} AND u.expires_at IS NOT NULL
+      AND u.email LIKE ${`%@${PLACEHOLDER_EMAIL_DOMAIN}`}`;
+}
+
+/**
+ * First statement of every approval batch: inserts nothing while the claim is
+ * pending and its owner provisional; otherwise inserts a claim with a NULL
+ * user_id, which fails NOT NULL and rolls the whole batch back. Checking inside
+ * the batch is what stops an approval from touching an account that another
+ * approval made permanent after approveClaim read it.
+ */
+function approvalGuard(db: Db, claimId: string, userId: string) {
+  return db.insert(schema.accountClaim).select(sql`
+    SELECT ${claimId}, NULL, '', '', 0, 0, NULL
+     WHERE NOT EXISTS (
+             SELECT 1 FROM account_claims c
+              WHERE c.id = ${claimId} AND c.user_id = ${userId} AND c.approved_at IS NULL)
+        OR NOT EXISTS (${provisionalUser(userId)})`);
 }
 
 /** Times approveClaim re-picks slugs when the target account changes under it. */
@@ -241,13 +285,22 @@ export function claimDbFrom(db: Db): ClaimDb {
         .limit(1);
       return rows[0] ?? null;
     },
-    deletePendingClaims: async (userId) => {
-      await db
-        .delete(schema.accountClaim)
-        .where(and(eq(schema.accountClaim.userId, userId), isNull(schema.accountClaim.approvedAt)));
-    },
-    insertClaim: async (row) => {
-      await db.insert(schema.accountClaim).values(row);
+    replacePendingClaims: async (row) => {
+      const [, inserted] = await db.batch([
+        db
+          .delete(schema.accountClaim)
+          .where(
+            and(eq(schema.accountClaim.userId, row.userId), isNull(schema.accountClaim.approvedAt)),
+          ),
+        db
+          .insert(schema.accountClaim)
+          .select(sql`
+            SELECT ${row.id}, ${row.userId}, ${row.email}, ${row.tokenHash},
+                   ${row.createdAt.getTime()}, ${row.expiresAt.getTime()}, NULL
+             WHERE EXISTS (${provisionalUser(row.userId)})`)
+          .returning({ id: schema.accountClaim.id }),
+      ]);
+      return inserted.length > 0;
     },
     getClaimByHash: async (tokenHash) => {
       const rows = await db
@@ -258,26 +311,34 @@ export function claimDbFrom(db: Db): ClaimDb {
       return rows[0] ?? null;
     },
     approve: async ({ userId, claimId, email, name, at }) => {
-      // One D1 batch = one implicit transaction: all three or none.
-      await db.batch([
-        db
-          .update(schema.user)
-          .set({ email, emailVerified: true, expiresAt: null, name, updatedAt: at })
-          .where(eq(schema.user.id, userId)),
-        db.update(schema.accountClaim).set({ approvedAt: at }).where(eq(schema.accountClaim.id, claimId)),
-        db
-          .delete(schema.accountClaim)
-          .where(
-            and(
-              eq(schema.accountClaim.userId, userId),
-              ne(schema.accountClaim.id, claimId),
-              isNull(schema.accountClaim.approvedAt),
+      // One D1 batch = one implicit transaction: all or none.
+      try {
+        await db.batch([
+          approvalGuard(db, claimId, userId),
+          db
+            .update(schema.user)
+            .set({ email, emailVerified: true, expiresAt: null, name, updatedAt: at })
+            .where(eq(schema.user.id, userId)),
+          db.update(schema.accountClaim).set({ approvedAt: at }).where(eq(schema.accountClaim.id, claimId)),
+          db
+            .delete(schema.accountClaim)
+            .where(
+              and(
+                eq(schema.accountClaim.userId, userId),
+                ne(schema.accountClaim.id, claimId),
+                isNull(schema.accountClaim.approvedAt),
+              ),
             ),
-          ),
-      ]);
+        ]);
+        return true;
+      } catch (err) {
+        if (isApprovalRefused(err)) return false;
+        throw err;
+      }
     },
     reconcile: async ({ provisionalUserId, existingUserId, claimId, vaultIds, vaultRenames, at }) => {
       // One D1 batch = one implicit transaction. Order matters:
+      //  0. refuse unless the claim is pending and its owner provisional,
       //  1. rename any colliding vault slugs FIRST (still owned by the
       //     provisional user, so the (owner_id, slug) unique index can't clash
       //     with the target account's existing slugs yet),
@@ -301,6 +362,7 @@ export function claimDbFrom(db: Db): ClaimDb {
       //     vault_id-scoped and moved with the vault, so they follow
       //     automatically.
       const statements = [
+        approvalGuard(db, claimId, provisionalUserId),
         ...vaultRenames.map((r) =>
           db.update(schema.vault).set({ slug: r.slug }).where(eq(schema.vault.id, r.vaultId)),
         ),
@@ -342,9 +404,10 @@ export function claimDbFrom(db: Db): ClaimDb {
       // db.batch requires a non-empty tuple; the last two statements always run.
       try {
         await db.batch(statements as [(typeof statements)[number], ...typeof statements]);
-        return true;
+        return "moved";
       } catch (err) {
-        if (isSlugConstraintError(err)) return false;
+        if (isApprovalRefused(err)) return "refused";
+        if (isSlugConstraintError(err)) return "conflict";
         throw err;
       }
     },
@@ -378,6 +441,12 @@ export type RequestClaimResult =
   | { ok: true; expiresAt: Date }
   | { ok: false; reason: "already-claimed" | "throttled" | "no-owner"; message: string };
 
+const ALREADY_CLAIMED: RequestClaimResult = {
+  ok: false,
+  reason: "already-claimed",
+  message: "already claimed — manage keys in the vault's settings page",
+};
+
 /**
  * Handle a claim request for the workspace owned by `userId`: supersede prior
  * pending claims, mint + store a hashed 24 h token, and EMAIL the approval
@@ -396,13 +465,7 @@ export async function requestClaim(
   if (!owner) {
     return { ok: false, reason: "no-owner", message: "workspace owner not found" };
   }
-  if (!isProvisionalOwner(owner)) {
-    return {
-      ok: false,
-      reason: "already-claimed",
-      message: "already claimed — manage keys in the vault's settings page",
-    };
-  }
+  if (!isProvisionalOwner(owner)) return ALREADY_CLAIMED;
 
   // Same abuse surface as the magic-link request path (unsolicited email to
   // arbitrary addresses), so the same durable guard + event table apply.
@@ -425,9 +488,6 @@ export async function requestClaim(
     };
   }
 
-  // A new request supersedes the owner's prior pending claims.
-  await deps.db.deletePendingClaims(owner.id);
-
   const expiresAt = new Date(now.getTime() + CLAIM_TTL_MS);
 
   // NB: we always mint an approval token, EVEN when the email already has an
@@ -439,7 +499,9 @@ export async function requestClaim(
   // old notice-only dead-end that left the provisioned vault orphaned under the
   // provisional user (the incident that motivated this fix).
   const token = mintClaimToken();
-  await deps.db.insertClaim({
+  // A new request supersedes the owner's prior pending claims. Refused when an
+  // approval made the owner permanent since the check above.
+  const stored = await deps.db.replacePendingClaims({
     id: crypto.randomUUID(),
     userId: owner.id,
     email,
@@ -448,6 +510,7 @@ export async function requestClaim(
     expiresAt,
     approvedAt: null,
   });
+  if (!stored) return ALREADY_CLAIMED;
 
   const summary = await deps.db.workspaceSummary(owner.id);
   await sendQuietly(() =>
@@ -497,7 +560,8 @@ export interface ClaimSummary {
 
 /**
  * Resolve a raw claim token to its pending claim + workspace summary, or null
- * when the token is unknown, expired, or already used.
+ * when the token is unknown, expired, or already used, or its workspace is
+ * already permanent.
  */
 export async function validateClaimToken(
   db: ClaimDb,
@@ -509,7 +573,7 @@ export async function validateClaimToken(
     return null;
   }
   const owner = await db.getUserById(claim.userId);
-  if (!owner) return null;
+  if (!owner || !isProvisionalOwner(owner)) return null;
   const summary = await db.workspaceSummary(claim.userId);
   if (!summary) return null;
   return {
@@ -527,6 +591,13 @@ export async function validateClaimToken(
 export type ApproveClaimResult =
   | { ok: true; userId: string; email: string; reconciled: boolean }
   | { ok: false; reason: "invalid" | "busy"; message: string };
+
+const INVALID_CLAIM: ApproveClaimResult = {
+  ok: false,
+  reason: "invalid",
+  message:
+    "this claim link is invalid, expired, or already used — ask your agent to request a new claim",
+};
 
 /**
  * Deduplicate a slug against a set of already-taken slugs by appending `-2`,
@@ -587,7 +658,8 @@ export function claimSlug(slug: string, taken: Set<string>, prefixes: readonly s
  *    placeholder name, stamp approved_at, delete the user's other pending
  *    claims.
  *
- * Single-use: a consumed/expired/unknown token never approves.
+ * Single-use: a consumed/expired/unknown/superseded token never approves, and
+ * no token approves once the workspace is permanent.
  */
 export async function approveClaim(
   db: ClaimDb,
@@ -596,17 +668,15 @@ export async function approveClaim(
 ): Promise<ApproveClaimResult> {
   const claim = await db.getClaimByHash(await hashClaimToken(token));
   if (!claim || claim.approvedAt !== null || claim.expiresAt.getTime() <= now.getTime()) {
-    return {
-      ok: false,
-      reason: "invalid",
-      message:
-        "this claim link is invalid, expired, or already used — ask your agent to request a new claim",
-    };
+    return INVALID_CLAIM;
   }
   const owner = await db.getUserById(claim.userId);
   if (!owner) {
     return { ok: false, reason: "invalid", message: "the workspace this claim belongs to is gone" };
   }
+  // A claim never touches an account that is already permanent. Both write
+  // paths re-check this (and that the claim is still pending) in their batch.
+  if (!isProvisionalOwner(owner)) return INVALID_CLAIM;
 
   const existing = await db.findUserByEmail(claim.email);
 
@@ -633,7 +703,7 @@ export async function approveClaim(
         taken.add(deduped); // reserve so sibling vaults don't collide with each other
         if (deduped !== v.slug) vaultRenames.push({ vaultId: v.id, slug: deduped });
       }
-      const moved = await db.reconcile({
+      const outcome = await db.reconcile({
         provisionalUserId: owner.id,
         existingUserId: existing.id,
         claimId: claim.id,
@@ -641,7 +711,8 @@ export async function approveClaim(
         vaultRenames,
         at: now,
       });
-      if (moved) return { ok: true, userId: existing.id, email: claim.email, reconciled: true };
+      if (outcome === "refused") return INVALID_CLAIM;
+      if (outcome === "moved") return { ok: true, userId: existing.id, email: claim.email, reconciled: true };
     }
     // Nothing moved and the link is still unused.
     return {
@@ -655,7 +726,14 @@ export async function approveClaim(
   const name = owner.name === UNCLAIMED_WORKSPACE_NAME
     ? claim.email.split("@")[0] || claim.email
     : owner.name;
-  await db.approve({ userId: owner.id, claimId: claim.id, email: claim.email, name, at: now });
+  const promoted = await db.approve({
+    userId: owner.id,
+    claimId: claim.id,
+    email: claim.email,
+    name,
+    at: now,
+  });
+  if (!promoted) return INVALID_CLAIM;
   return { ok: true, userId: owner.id, email: claim.email, reconciled: false };
 }
 

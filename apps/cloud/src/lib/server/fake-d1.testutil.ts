@@ -73,9 +73,9 @@ export function fakeD1(opts: { through?: number } = {}): {
             async raw<T>() {
               return (stmt.reader ? stmt.raw(true).all(...values) : (stmt.run(...values), [])) as T[];
             },
-            /** Synchronous run, for batch(). */
+            /** Synchronous run, for batch(): `results` holds a RETURNING clause's rows. */
             runSync() {
-              return stmt.run(...values);
+              return stmt.reader ? { results: stmt.all(...values) } : stmt.run(...values);
             },
           };
         },

@@ -25,7 +25,7 @@ import {
 } from "@brainz/contracts";
 import { slugify } from "@brainz/engine";
 import type { D1Database } from "@cloudflare/workers-types";
-import { approveClaim, claimDbFrom, hashClaimToken, mintClaimToken } from "#lib/server/claim.ts";
+import { approveClaim, claimDbFrom, hashClaimToken, mintClaimToken, placeholderEmail } from "#lib/server/claim.ts";
 import { createDb } from "#lib/server/db.ts";
 import { fakeD1, seedOwner } from "#lib/server/fake-d1.testutil.ts";
 import * as personalVaults from "../vaults/+server";
@@ -390,7 +390,10 @@ describe("races", () => {
     const token = mintClaimToken();
     const db = claimDbFrom(createDb(d1 as unknown as D1Database));
     const now = new Date();
-    await db.insertClaim({
+    d1.db
+      .prepare(`UPDATE user SET email = ?, expires_at = ? WHERE id = 'agent'`)
+      .run(placeholderEmail("agent"), now.getTime() + 60_000);
+    await db.replacePendingClaims({
       id: "claim",
       userId: "agent",
       email: "u1@example.com",
