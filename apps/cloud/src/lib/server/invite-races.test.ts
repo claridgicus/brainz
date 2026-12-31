@@ -10,11 +10,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("$app/server", () => ({ getRequestEvent: () => ({}) }));
 
 import { createDb } from "./db.js";
-import { fakeD1, seedOwner } from "./fake-d1.testutil.js";
+import { applyMigration, fakeD1, seedOwner } from "./fake-d1.testutil.js";
 import {
   acceptInvite,
   createInvite,
-  hashInviteToken,
   inviteDbFrom,
   listInvites,
   resendInvite,
@@ -124,7 +123,7 @@ describe("an accept already past its read", () => {
 
   it("grants nothing once a resend replaced its token", async () => {
     const { id, token } = await invite("editor");
-    beforeNextBatch(() => resendInvite(deps(), { vaultId: V, inviteId: id }));
+    beforeNextBatch(() => resendInvite(deps(), { vaultId: V, inviteId: id, resentByUserId: "alice" }));
     expect(await accept(token)).toMatchObject(INVALID);
     expect(danasRole()).toBeUndefined();
     expect(await accept(tokenOf(emailed[1]))).toMatchObject({ ok: true, role: "editor" });
@@ -157,7 +156,7 @@ describe("a revoke or resend overtaken by an accept", () => {
         return read;
       },
     };
-    expect(await resendInvite(deps(racing), { vaultId: V, inviteId: id })).toMatchObject({ ok: false, status: 404 });
+    expect(await resendInvite(deps(racing), { vaultId: V, inviteId: id, resentByUserId: "alice" })).toMatchObject({ ok: false, status: 404 });
     expect(emailed).toHaveLength(1);
   });
 
@@ -203,21 +202,6 @@ describe("one live invite per address", () => {
     expect(danasRole()).toBeUndefined();
   });
 
-  it("accepting one uses up a second link left from before creates were atomic", async () => {
-    const { id, token } = await invite("editor");
-    const leftover = "a".repeat(64);
-    d1.db
-      .prepare(
-        `INSERT INTO vault_invite SELECT 'leftover', vault_id, email, 'owner', ?, invited_by, created_at, expires_at, NULL
-           FROM vault_invite WHERE id = ?`,
-      )
-      .run(await hashInviteToken(leftover), id);
-    expect(await accept(token)).toMatchObject({ ok: true, role: "editor" });
-    await removeBy("alice", "dana");
-    expect(await accept(leftover)).toMatchObject(INVALID);
-    expect(danasRole()).toBeUndefined();
-  });
-
   it("a create overtaken by an accept stores and emails nothing", async () => {
     const { token } = await invite("editor");
     const racing: InviteDb = {
@@ -247,7 +231,7 @@ describe("an invite lasts only while its inviter is an owner", () => {
     expect(await accept(token)).toMatchObject(INVALID);
     expect(danasRole()).toBeUndefined();
     expect(await listInvites(db, V, NOW)).toEqual([]);
-    expect(await resendInvite(deps(), { vaultId: V, inviteId: id })).toMatchObject({ ok: false, status: 404 });
+    expect(await resendInvite(deps(), { vaultId: V, inviteId: id, resentByUserId: "alice" })).toMatchObject({ ok: false, status: 404 });
     // Another owner can invite the same address again.
     expect(await accept((await invite("viewer", "alice")).token)).toMatchObject({ ok: true, role: "viewer" });
   });
@@ -289,23 +273,62 @@ describe("an invite lasts only while its inviter is an owner", () => {
     expect(await accept(alices)).toMatchObject({ ok: true, role: "viewer" });
   });
 
-  it("a resend emails nothing when the inviter is demoted meanwhile", async () => {
-    const { id } = await invite("editor", "bob");
+  it.each(["bob", "alice"])("a resend emails nothing when %s, who sent or is resending it, is demoted meanwhile", async (demoted) => {
+    const { id, token } = await invite("editor", "bob");
     const racing: InviteDb = {
       ...db,
       getInviteById: async (vaultId, inviteId) => {
         const read = await db.getInviteById(vaultId, inviteId);
-        await setRole("bob", "editor");
+        await setRole(demoted, "editor");
         return read;
       },
     };
-    expect(await resendInvite(deps(racing), { vaultId: V, inviteId: id })).toMatchObject({ ok: false, status: 404 });
+    const resent = await resendInvite(deps(racing), { vaultId: V, inviteId: id, resentByUserId: "alice" });
+    expect(resent).toMatchObject({ ok: false, status: 404 });
     expect(emailed).toHaveLength(1);
+    // Bob's link still works if it was only alice who lost the role.
+    expect((await accept(token)).ok).toBe(demoted === "alice");
   });
 
   it("another owner's removal leaves it alone", async () => {
     const { token } = await invite("editor", "alice");
     await removeBy("alice", "bob");
     expect(await accept(token)).toMatchObject({ ok: true, role: "editor" });
+  });
+});
+
+describe("migration 0021 on invites left by the old code", () => {
+  /** A pending invite in the pre-0021 schema, where nothing stops duplicates. */
+  function plant(old: ReturnType<typeof fakeD1>, id: string, email: string, invitedBy: string, createdAt: number, acceptedAt: number | null = null) {
+    old.db
+      .prepare(`INSERT INTO vault_invite VALUES (?, ?, ?, 'owner', ?, ?, ?, 9e15, ?)`)
+      .run(id, V, email, `hash-${id}`, invitedBy, createdAt, acceptedAt);
+  }
+
+  it("keeps only the newest live one per address, and enforces that from then on", () => {
+    const old = fakeD1({ through: 20 });
+    seedOwner(old, "alice", V);
+    seedOwner(old, "bob", "bobs");
+    seedOwner(old, "dana", "danas");
+    const join = old.db.prepare(`INSERT INTO vault_member (id, vault_id, user_id, role, created_at) VALUES (?, ?, ?, ?, 1)`);
+    join.run("m1", V, "alice", "owner");
+    join.run("m2", V, "bob", "editor"); // was an owner when he sent his invites
+    join.run("m3", V, "dana", "viewer");
+
+    plant(old, "used", "dana@example.com", "alice", 1, 2);
+    plant(old, "leftover-of-a-member", "dana@example.com", "alice", 2);
+    plant(old, "of-a-former-owner", "x@example.com", "bob", 1);
+    plant(old, "older", "eve@example.com", "alice", 1);
+    plant(old, "newer", "eve@example.com", "alice", 2);
+    plant(old, "same-ms-a", "fay@example.com", "alice", 1);
+    plant(old, "same-ms-b", "fay@example.com", "alice", 1);
+    plant(old, "replaced", "gil@example.com", "alice", 1);
+    plant(old, "by-a-former-owner", "gil@example.com", "bob", 2);
+
+    applyMigration(old, 21);
+    const left = old.db.prepare(`SELECT id FROM vault_invite ORDER BY id`).pluck().all();
+    expect(left).toEqual(["newer", "same-ms-b", "used"]);
+    expect(() => plant(old, "again", "eve@example.com", "alice", 3)).toThrow(/UNIQUE/);
+    plant(old, "after-leaving", "dana@example.com", "alice", 3); // an accepted one doesn't count
   });
 });

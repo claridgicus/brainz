@@ -35,7 +35,7 @@
  */
 import type { RequestEvent } from "@sveltejs/kit";
 import type { VaultInvite, VaultRole } from "@brainz/contracts";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
 import { HttpError, requirePlatform } from "./api-util";
 import { isProductionEnv } from "./auth";
 // One token implementation system-wide: 32 random bytes hex + SHA-256 at rest
@@ -103,18 +103,16 @@ export interface InviteDb {
   deletePendingInvite(vaultId: string, inviteId: string): Promise<boolean>;
   /**
    * Resend: swap in a fresh token hash + expiry (single stored token), if the
-   * invite is still unaccepted and its inviter an owner; false when nothing
-   * was changed.
+   * invite is still unaccepted and both its inviter and the resending user are
+   * owners; false when nothing was changed.
    */
-  refreshInviteToken(inviteId: string, tokenHash: string, expiresAt: Date): Promise<boolean>;
+  refreshInviteToken(inviteId: string, resentBy: string, tokenHash: string, expiresAt: Date): Promise<boolean>;
   /**
    * Create the membership (with the invite's role) and stamp the invite
    * consumed, as one atomic step that does nothing unless the invite is live:
    * it still has this token, is unaccepted and unexpired, and its inviter is
    * still an owner. A user who is already a member keeps their role; the
-   * invite is still consumed. Any other pending invite for the same (vault,
-   * email) is deleted: overlapping creates used to be able to leave one.
-   * True when a membership was created.
+   * invite is still consumed. True when a membership was created.
    */
   acceptLive(args: {
     inviteId: string;
@@ -127,10 +125,12 @@ export interface InviteDb {
   guard: GuardDeps;
 }
 
+/** SQL condition: the user is an owner of the vault. */
+const isOwner = (vaultId: SQL | string, userId: SQL | string) => sql`EXISTS (
+  SELECT 1 FROM vault_member o WHERE o.vault_id = ${vaultId} AND o.user_id = ${userId} AND o.role = 'owner')`;
+
 /** SQL condition on a `vault_invite` row: its inviter is still an owner of the vault. */
-const INVITER_IS_OWNER = sql`EXISTS (
-  SELECT 1 FROM vault_member o
-   WHERE o.vault_id = vault_invite.vault_id AND o.user_id = vault_invite.invited_by AND o.role = 'owner')`;
+const INVITER_IS_OWNER = isOwner(sql`vault_invite.vault_id`, sql`vault_invite.invited_by`);
 
 /** Wire the invite domain to the D1 control plane. */
 export function inviteDbFrom(db: Db): InviteDb {
@@ -179,9 +179,7 @@ export function inviteDbFrom(db: Db): InviteDb {
       return rows.length > 0 ? (rows[0].role as VaultRole) : null;
     },
     replacePendingInvite: async (row) => {
-      const inviterIsOwner = sql`EXISTS (
-        SELECT 1 FROM vault_member o
-         WHERE o.vault_id = ${row.vaultId} AND o.user_id = ${row.invitedBy} AND o.role = 'owner')`;
+      const inviterIsOwner = isOwner(row.vaultId, row.invitedBy);
       const [, inserted] = await db.batch([
         db
           .delete(schema.vaultInvite)
@@ -245,19 +243,26 @@ export function inviteDbFrom(db: Db): InviteDb {
         .returning({ id: schema.vaultInvite.id });
       return deleted.length > 0;
     },
-    refreshInviteToken: async (inviteId, tokenHash, expiresAt) => {
+    refreshInviteToken: async (inviteId, resentBy, tokenHash, expiresAt) => {
       const updated = await db
         .update(schema.vaultInvite)
         .set({ tokenHash, expiresAt })
-        .where(and(eq(schema.vaultInvite.id, inviteId), isNull(schema.vaultInvite.acceptedAt), INVITER_IS_OWNER))
+        .where(
+          and(
+            eq(schema.vaultInvite.id, inviteId),
+            isNull(schema.vaultInvite.acceptedAt),
+            INVITER_IS_OWNER,
+            isOwner(sql`vault_invite.vault_id`, resentBy),
+          ),
+        )
         .returning({ id: schema.vaultInvite.id });
       return updated.length > 0;
     },
     acceptLive: async ({ inviteId, tokenHash, memberId, userId, at }) => {
       const live = sql`vault_invite.id = ${inviteId} AND vault_invite.token_hash = ${tokenHash}
         AND vault_invite.accepted_at IS NULL AND vault_invite.expires_at > ${at.getTime()} AND ${INVITER_IS_OWNER}`;
-      // One D1 batch = one implicit transaction: nothing interleaves, so every
-      // statement sees the same invite.
+      // One D1 batch = one implicit transaction: nothing interleaves, so both
+      // statements see the same invite.
       const [inserted] = await db.batch([
         db
           .insert(schema.vaultMember)
@@ -266,10 +271,6 @@ export function inviteDbFrom(db: Db): InviteDb {
           .onConflictDoNothing()
           .returning({ id: schema.vaultMember.id }),
         db.update(schema.vaultInvite).set({ acceptedAt: at }).where(live),
-        db.delete(schema.vaultInvite).where(sql`vault_invite.accepted_at IS NULL AND EXISTS (
-          SELECT 1 FROM vault_invite a
-           WHERE a.id = ${inviteId} AND a.token_hash = ${tokenHash} AND a.accepted_at = ${at.getTime()}
-             AND a.vault_id = vault_invite.vault_id AND a.email = vault_invite.email)`),
       ]);
       return inserted.length > 0;
     },
@@ -435,7 +436,7 @@ export async function revokeInvite(
  */
 export async function resendInvite(
   deps: InviteDeps,
-  args: { vaultId: string; inviteId: string },
+  args: { vaultId: string; inviteId: string; resentByUserId: string },
 ): Promise<InviteCreateResult> {
   const now = deps.now();
   const invite = await deps.db.getInviteById(args.vaultId, args.inviteId);
@@ -453,7 +454,8 @@ export async function resendInvite(
 
   const token = mintInviteToken();
   const expiresAt = new Date(now.getTime() + INVITE_TTL_MS);
-  if (!(await deps.db.refreshInviteToken(invite.id, await hashInviteToken(token), expiresAt))) {
+  const tokenHash = await hashInviteToken(token);
+  if (!(await deps.db.refreshInviteToken(invite.id, args.resentByUserId, tokenHash, expiresAt))) {
     return { ok: false, status: 404, message: "invite not found" };
   }
 

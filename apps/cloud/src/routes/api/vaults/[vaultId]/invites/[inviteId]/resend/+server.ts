@@ -6,7 +6,7 @@
 import { json } from "@sveltejs/kit";
 import { guarded, HttpError } from "#lib/server/api-util.ts";
 import { inviteDepsFrom, resendInvite } from "#lib/server/invites.ts";
-import { requireVaultAccess } from "#lib/server/vault-access.ts";
+import { requireUser, requireVaultAccess } from "#lib/server/vault-access.ts";
 
 export const POST = guarded(async (event) => {
   const { vault } = await requireVaultAccess(event, event.params.vaultId!, {
@@ -17,6 +17,7 @@ export const POST = guarded(async (event) => {
   const result = await resendInvite(deps, {
     vaultId: vault.id,
     inviteId: event.params.inviteId!,
+    resentByUserId: requireUser(event).id,
   });
   if (!result.ok) throw new HttpError(result.status, result.message);
   return json({ invite: result.invite, url: result.url });

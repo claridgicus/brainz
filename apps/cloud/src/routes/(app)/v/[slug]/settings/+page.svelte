@@ -51,6 +51,11 @@
 	const ownerCount = $derived((members ?? []).filter((m) => m.role === "owner").length);
 	const isLastOwner = (m: VaultMember) => m.role === "owner" && ownerCount <= 1;
 
+	/** Someone who stops being an owner loses the pending invites they sent: show what is left. */
+	async function reloadInvites() {
+		invites = await api.listInvites(vault.id).catch(() => invites);
+	}
+
 	/** Optimistic role change with rollback — the server's error message (e.g.
 	 * the last-owner guard) is surfaced verbatim. */
 	async function changeRole(m: VaultMember, next: VaultRole) {
@@ -62,6 +67,7 @@
 		try {
 			const updated = await api.updateMemberRole(vault.id, m.userId, next);
 			members = (members ?? []).map((x) => (x.userId === m.userId ? updated : x));
+			if (m.role === "owner") await reloadInvites();
 		} catch (err) {
 			members = snapshot;
 			memberError = errMsg(err, "Failed to change role.");
@@ -83,6 +89,7 @@
 			}
 			members = (members ?? []).filter((x) => x.userId !== target.userId);
 			removeMemberTarget = null;
+			if (target.role === "owner") await reloadInvites();
 		} catch (err) {
 			removeMemberError = errMsg(err, "Failed to remove member.");
 		} finally {

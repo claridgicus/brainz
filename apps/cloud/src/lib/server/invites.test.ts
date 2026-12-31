@@ -109,9 +109,9 @@ function fakeDb(overrides: Partial<FakeState> = {}) {
       );
       return state.invites.length < before;
     },
-    refreshInviteToken: async (inviteId, tokenHash, expiresAt) => {
-      const row = state.invites.find((i) => i.id === inviteId && i.acceptedAt === null);
-      if (!row) return false;
+    refreshInviteToken: async (inviteId, resentBy, tokenHash, expiresAt) => {
+      const row = state.invites.find((i) => i.id === inviteId && i.acceptedAt === null && live(i));
+      if (!row || state.members.get(resentBy) !== "owner") return false;
       Object.assign(row, { tokenHash, expiresAt });
       return true;
     },
@@ -261,7 +261,7 @@ describe("resendInvite", () => {
     const later = new Date(NOW.getTime() + 1000);
     const resent = await resendInvite(
       { db, mailer, origin: "https://brainz.brownmatter.ai", ip: "203.0.113.7", now: () => later },
-      { vaultId: VAULT.id, inviteId: created.invite.id },
+      { vaultId: VAULT.id, inviteId: created.invite.id, resentByUserId: OWNER.id },
     );
     expect(resent.ok).toBe(true);
     if (!resent.ok) return;
@@ -282,13 +282,14 @@ describe("resendInvite", () => {
     if (!created.ok) throw new Error("setup failed");
 
     expect(
-      await resendInvite(deps(db, mailer), { vaultId: VAULT.id, inviteId: "nope" }),
+      await resendInvite(deps(db, mailer), { vaultId: VAULT.id, inviteId: "nope", resentByUserId: OWNER.id }),
     ).toMatchObject({ ok: false, status: 404 });
 
     state.emailCount = MAGIC_LINK_EMAIL_LIMIT;
     const throttled = await resendInvite(deps(db, mailer), {
       vaultId: VAULT.id,
       inviteId: created.invite.id,
+      resentByUserId: OWNER.id,
     });
     expect(throttled).toMatchObject({ ok: false, status: 429 });
     // The stored token was NOT rotated on the throttled attempt.
