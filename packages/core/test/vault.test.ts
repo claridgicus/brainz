@@ -328,6 +328,27 @@ describe("cloudflare embeddings", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it("backfill never sends the old text of a note that no longer parses", async () => {
+    const dir = await makeCloudflareDir();
+    const before = await Vault.open(dir); // no credentials: indexed, not embedded
+    const file = before.getConcept("b")!.filePath;
+    const oldBody = before.getConcept("b")!.body.trim();
+    before.close();
+    await writeFile(file, "---\nid: b\ntitle: [broken\n---\nRewritten.\n");
+    stubCreds();
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string | URL, init?: RequestInit) => {
+      const { text } = JSON.parse(String(init?.body)) as { text: string[] };
+      sent.push(...text);
+      return okResponse(text);
+    }));
+    const vault = await Vault.open(dir);
+    cleanups.push(async () => vault.close());
+    expect(vault.embeddingStatus).toBe("ready");
+    expect(sent).toHaveLength(2); // the other two notes
+    expect(sent.join()).not.toContain(oldBody);
+  });
+
   it("reindex on an open vault retries a provider that failed earlier", async () => {
     stubCreds();
     const fetchSpy = vi.fn(async (_url: string | URL, init?: RequestInit) =>
@@ -558,6 +579,14 @@ describe("upsertConcept", () => {
     const saved = await vault.upsertConcept({ id: "b", title: "B", tags: ["core"] });
     expect(saved.tags).toEqual(["core"]);
     expect(saved.body.trim()).toBe("Edited by someone else, see [[a]].");
+  });
+
+  it("an upsert without a body keeps leading blank lines", async () => {
+    const vault = await makeVault(GRAPH);
+    const file = vault.getConcept("a")!.filePath;
+    await writeFile(file, "---\nid: a\ntitle: Alpha\n---\n\n\nAlpha links [[b]].\n");
+    for (const tags of [["one"], ["two"]]) await vault.upsertConcept({ id: "a", title: "Alpha", tags });
+    expect(await readFile(file, "utf8")).toMatch(/\n---\n\n\nAlpha links \[\[b\]\]\.\n$/);
   });
 
   it("of two take_task calls at once on a folder vault, one wins", async () => {

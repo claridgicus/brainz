@@ -222,7 +222,7 @@ Every tool in every registry (`MCP_TOOLS`, `PUBLIC_MCP_TOOLS`, `CLOUD_MCP_TOOLS`
 
 ```
 brainz init [dir] [--git [--standalone]]  # scaffold vault + config + sample note; --git also puts it on git (--standalone inside another repository, like migrate)
-brainz add <title> [--type --product --tags --body|--stdin]  # on an existing note, no body given keeps the body it has when the write lands
+brainz add <title> [--type --product --tags --body|--stdin]  # on an existing note, no body given keeps the note's body
 brainz search <query> [--mode --product --limit]
 brainz show <id>
 brainz related <id> [--depth]

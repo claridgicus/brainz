@@ -567,10 +567,33 @@ export class Vault {
     let after = "";
     while (this.#embeddingStatus === "ready") {
       const missing = this.#missingEmbeddings(after);
-      await this.#embedPending(missing);
+      await this.#embedPending(await this.#stillCurrent(missing));
       if (missing.length < EMBED_MISSING_BATCH) return;
       after = missing[missing.length - 1].id;
     }
+  }
+
+  /**
+   * Those whose stored note is still the indexed content. A note that no longer
+   * parses keeps its old row, and text since removed from it must not be sent out.
+   */
+  async #stillCurrent(pending: PendingEmbedding[]): Promise<PendingEmbedding[]> {
+    const tree = this.#git ? await this.#treeOf(this.#gitStateGet("indexed_commit")) : null;
+    const pathOf = this.#db.prepare("SELECT file_path FROM concepts WHERE id = ?");
+    const current: PendingEmbedding[] = [];
+    for (const p of pending) {
+      const row = pathOf.get(p.id) as { file_path: string } | undefined;
+      if (!row) continue;
+      try {
+        const hash = this.#git
+          ? tree && (await readPath(this.#git.repo.objects, tree, this.#rel(row.file_path)))?.sha
+          : sha256(await fsp.readFile(row.file_path, "utf8"));
+        if (hash === p.hash) current.push(p);
+      } catch {
+        /* unreadable or gone: nothing to embed */
+      }
+    }
+    return current;
   }
 
   /** The next concepts after id `after` whose stored vector is absent or from older content. */
@@ -1287,9 +1310,9 @@ export class Vault {
       filePath = existing.filePath;
       held = await fsp.readFile(filePath, "utf8");
       if (!readable(held)) throw new Error(unreadableNote(id, this.#rel(filePath)));
-      const doc = parseNodeDoc(held);
+      const doc = readFrontmatter(held);
       data = doc.frontmatter; // preserve unknown keys
-      storedBody = doc.body;
+      storedBody = doc.content; // as written, leading blank lines included
     } else {
       // The id names the file, so only a slug may: "../x" would leave the vault.
       if (slugify(id) !== id) throw new Error(`invalid concept id ${JSON.stringify(id)}: a new id must be a slug (lowercase letters, digits and dashes)`);

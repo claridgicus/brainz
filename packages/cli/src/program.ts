@@ -516,7 +516,7 @@ export function buildProgram(ctx: Ctx): Command {
         "",
         "Next steps:",
         ...(inPlace ? [] : [`  cd ${dirArg ?? dir}`]),
-        '  brainz add "My First Concept" --body "..."',
+        '  brainz add "My First Concept" --body "..." --part-of welcome',
         "  brainz search welcome",
         "  brainz context --query welcome",
         "  brainz mcp    # expose the vault to agents over MCP",

@@ -126,6 +126,10 @@ describe("brainz init", () => {
     expect(config.name).toBe(path.basename(dir));
     expect(config.embedding).toEqual({ provider: "cloudflare" });
     expect(res.out).toContain("CLOUDFLARE_ACCOUNT_ID");
+    // The suggested first concept is linked, so the orphan guard accepts it.
+    expect(res.out).toContain('brainz add "My First Concept" --body "..." --part-of welcome');
+    const add = await run(["add", "My First Concept", "--body", "...", "--part-of", "welcome", "--vault", dir]);
+    expect(add.code).toBe(0);
   });
 
   it("skips existing files on re-run", async () => {
