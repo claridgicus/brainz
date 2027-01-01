@@ -119,6 +119,9 @@ describe("brainz init", () => {
     expect(existsSync(path.join(dir, "concepts", "welcome.md"))).toBe(true);
     expect(existsSync(path.join(dir, ".gitignore"))).toBe(true);
     expect(res.out).toContain("Next steps");
+    // The steps start with `cd <dir>`, so a --vault <dir> after it would point inside itself.
+    expect(res.out).toContain(`cd ${dir}`);
+    expect(res.out).not.toContain("--vault");
     const config = JSON.parse(await readFile(path.join(dir, "brainz.config.json"), "utf8"));
     expect(config.name).toBe(path.basename(dir));
     expect(config.embedding).toEqual({ provider: "cloudflare" });
@@ -277,6 +280,18 @@ describe("brainz add / show", () => {
     // rejects a type outside the 10-type ontology
     const bad = await run(["add", "Nope", "--vault", dir, "--type", "banana", "--body", "x"]);
     expect(bad.code).toBe(1);
+  });
+
+  it("add on an existing note keeps its body unless one is given", async () => {
+    const dir = await makeDir();
+    await run(["init", dir]);
+    const body = async () => JSON.parse((await run(["show", "billing", "--vault", dir, "--json"])).out).body.trim();
+    await run(["add", "Billing", "--vault", dir, "--part-of", "welcome", "--body", "Keep me."]);
+    const res = await run(["add", "Billing", "--vault", dir, "--tags", "core"]);
+    expect(res.out).toContain("updated");
+    expect(await body()).toBe("Keep me.");
+    await run(["add", "Billing", "--vault", dir, "--body", ""]);
+    expect(await body()).toBe("");
   });
 
   it("reads the body from stdin with --stdin", async () => {
@@ -538,13 +553,26 @@ describe("brainz hook", () => {
     expect(settings.permissions).toEqual({ allow: ["Bash(ls:*)"] });
     expect(settings.hooks.SessionStart).toEqual([
       mine,
-      { hooks: [{ type: "command", command: "cat .claude/brainz-session.md" }] },
+      { hooks: [{ type: "command", command: 'cat "$CLAUDE_PROJECT_DIR/.claude/brainz-session.md"' }] },
     ]);
 
     // Idempotent: a second install adds nothing.
     const second = await run(["hook", "--install", "--dir", dir, "--json"]);
     expect(JSON.parse(second.out).settingsChanged).toBe(false);
     expect(JSON.parse(await readFile(settingsPath, "utf8"))).toEqual(settings);
+  });
+
+  it("--install upgrades the older relative hook in place", async () => {
+    const dir = await makeDir();
+    await mkdir(path.join(dir, ".claude"), { recursive: true });
+    const settingsPath = path.join(dir, ".claude", "settings.json");
+    const old = { hooks: [{ type: "command", command: "cat .claude/brainz-session.md", timeout: 5 }] };
+    await writeFile(settingsPath, JSON.stringify({ hooks: { SessionStart: [old] } }));
+    const res = await run(["hook", "--install", "--dir", dir, "--json"]);
+    expect(JSON.parse(res.out).settingsChanged).toBe(true);
+    expect(JSON.parse(await readFile(settingsPath, "utf8")).hooks.SessionStart).toEqual([
+      { hooks: [{ type: "command", command: 'cat "$CLAUDE_PROJECT_DIR/.claude/brainz-session.md"', timeout: 5 }] },
+    ]);
   });
 
   it("--install refuses to clobber an unparseable settings.json", async () => {

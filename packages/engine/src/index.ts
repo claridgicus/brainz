@@ -53,6 +53,7 @@ export {
   ONBOARDING_SUMMARY_ID,
   onboardingPlaybook,
   computeCoverage,
+  isThinCoverage,
 } from "./onboard.js";
 export type { OnboardingPlaybookOptions, Coverage, CoverageConcept } from "./onboard.js";
 
@@ -266,6 +267,7 @@ export {
   SESSION_HOOK_CLIENTS,
   SESSION_PRIMER_PATH,
   claudeCodeSessionHook,
+  LEGACY_SESSION_HOOK_COMMAND,
   serverInstructions,
   sessionHookPlaybook,
   sessionInstructions,

@@ -124,13 +124,16 @@ export interface SessionHookPlaybookOptions {
   serverName?: string;
 }
 
+/** The command earlier versions installed: relative, so it missed the primer once the session left the repo root. */
+export const LEGACY_SESSION_HOOK_COMMAND = `cat ${SESSION_PRIMER_PATH}`;
+
 /** The Claude Code `SessionStart` hook entry the playbook asks the agent to merge into settings. */
 export function claudeCodeSessionHook(): {
   hooks: { SessionStart: { hooks: { type: "command"; command: string }[] }[] };
 } {
   return {
     hooks: {
-      SessionStart: [{ hooks: [{ type: "command", command: `cat ${SESSION_PRIMER_PATH}` }] }],
+      SessionStart: [{ hooks: [{ type: "command", command: `cat "$CLAUDE_PROJECT_DIR/${SESSION_PRIMER_PATH}"` }] }],
     },
   };
 }
@@ -164,7 +167,7 @@ ${primer}
     parts.push(`## Claude Code
 
 1. Write the primer above to \`${SESSION_PRIMER_PATH}\` (overwrite if present).
-2. Merge this into \`.claude/settings.json\` (create the file if missing). Keep every existing key and any existing \`SessionStart\` entries — only add the Brainz entry, and only if an entry with this exact command isn't already there:
+2. Merge this into \`.claude/settings.json\` (create the file if missing). Keep every existing key and any existing \`SessionStart\` entries — only add the Brainz entry, and only if an entry with this exact command isn't already there. If an entry runs the older \`${LEGACY_SESSION_HOOK_COMMAND}\`, change its command to this one instead:
 
 \`\`\`json
 ${JSON.stringify(claudeCodeSessionHook(), null, 2)}

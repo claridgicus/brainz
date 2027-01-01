@@ -32,6 +32,7 @@ import {
   SYNC_STALENESS_NUDGE,
   TASK_COMPLETE_NOTICE,
   computeCoverage,
+  isThinCoverage,
   createTaskResultFields,
   showsDone,
   isSyncStale,
@@ -47,12 +48,6 @@ import type { WireConcept } from "./vault-do";
 export const SERVER_NAME = "brainz-cloud";
 export const SERVER_VERSION = "0.2.0";
 
-/**
- * Coverage gate for `onboard {action:"complete"}`: reject completion when more
- * than this fraction of the caller's reported source areas have zero concepts.
- * At >40% uncovered the graph is too thin to seal — keep indexing first.
- */
-export const THIN_COVERAGE_UNCOVERED_FRACTION = 0.4;
 
 type TextContent = { type: "text"; text: string };
 export type ToolResult = { content: TextContent[]; isError?: boolean };
@@ -503,8 +498,7 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
           let coverageNote: string | undefined;
           if (areaList && areaList.length > 0) {
             coverage = computeCoverage(concepts, areaList);
-            const uncoveredFraction = coverage.uncovered.length / (areaList.length || 1);
-            if (uncoveredFraction > THIN_COVERAGE_UNCOVERED_FRACTION) {
+            if (isThinCoverage(coverage)) {
               return fail(
                 "onboarding looks incomplete — these areas have no concepts yet: " +
                   `${coverage.uncovered.join(", ")} (${coverage.coveragePct}% covered). ` +
@@ -611,8 +605,7 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
           let coverageNote: string | undefined;
           if (areaList && areaList.length > 0) {
             coverage = computeCoverage(concepts, areaList);
-            const uncoveredFraction = coverage.uncovered.length / (areaList.length || 1);
-            if (uncoveredFraction > THIN_COVERAGE_UNCOVERED_FRACTION) {
+            if (isThinCoverage(coverage)) {
               return fail(
                 "sync looks incomplete — these areas have no concepts yet: " +
                   `${coverage.uncovered.join(", ")} (${coverage.coveragePct}% covered). ` +

@@ -440,6 +440,16 @@ describe("onboarding (onboard tool + nudge)", () => {
     expect(status.onboarded).toBe(false);
   });
 
+  it("repeated areas don't dilute the coverage gate", async () => {
+    const result = await callTool("onboard", {
+      action: "complete",
+      summary: "Barely indexed.",
+      areaList: ["packages/nope", "./packages/nope/", "packages/nope/**"],
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("0% covered");
+  });
+
   it("status reports un-onboarded with counts", async () => {
     const status = await callJson("onboard", { action: "status" });
     expect(status.onboarded).toBe(false);
