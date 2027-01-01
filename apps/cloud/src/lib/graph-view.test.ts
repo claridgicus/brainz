@@ -21,6 +21,7 @@ import {
 	parseFilterMode,
 	planEdges,
 	radiusForTypeDegree,
+	legendTypes,
 	registryView,
 	roundAnchors,
 	serializeAnchors,
@@ -56,6 +57,14 @@ const rect = { width: 100, height: 100 };
 const identity: ViewTransform = { x: 0, y: 0, k: 1 };
 
 const node = (id: string, x: number, y: number, r = 5): PositionedNode => ({ id, x, y, r });
+
+describe("legendTypes", () => {
+	it("lists what renders, and pending once even when a custom type is named pending", () => {
+		const entry = (key: string, order: number, hidden = false): ConceptTypeEntry => ({ key, label: key, color: "#111111", weight: 50, order, hidden, builtin: false });
+		expect(legendTypes([entry("risk", 0), entry("secret", 1, true), entry("pending", 2)])).toEqual(["risk", "pending"]);
+		expect(legendTypes([])).toContain("domain");
+	});
+});
 
 describe("defaultVisibleTypes", () => {
 	it("is the ~5 high-signal structural types, all valid palette types", () => {

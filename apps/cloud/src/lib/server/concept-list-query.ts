@@ -12,7 +12,7 @@ export const listQuerySchema = z.object({
   product: z.string().optional(),
   // Any string, like upsert / MCP list_concepts / REST search: vaults have
   // custom types too. An unknown type matches nothing.
-  type: z.string().optional(),
+  type: z.string().min(1).optional(),
   tag: z.string().optional(),
   /** Only concepts not accessed since then (ISO day/date-time or "30d"; SPEC.md "Last accessed"). */
   notAccessedSince: z.string().optional(),

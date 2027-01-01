@@ -328,6 +328,21 @@ describe("cloudflare embeddings", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it("reindex on an open vault retries a provider that failed earlier", async () => {
+    stubCreds();
+    const fetchSpy = vi.fn(async (_url: string | URL, init?: RequestInit) =>
+      okResponse((JSON.parse(String(init?.body)) as { text: string[] }).text),
+    );
+    fetchSpy.mockRejectedValueOnce(new Error("offline"));
+    vi.stubGlobal("fetch", fetchSpy);
+    const vault = await Vault.open(await makeCloudflareDir());
+    cleanups.push(async () => vault.close());
+    expect(vault.embeddingStatus).toBe("unavailable");
+    await vault.reindex();
+    expect(vault.embeddingStatus).toBe("ready");
+    expect((await vault.search({ query: "storage", mode: "semantic" }))[0]?.concept.id).toBe("b");
+  });
+
   it("API error (non-2xx) → reindex still succeeds and degrades to keyword-only", async () => {
     stubCreds();
     vi.stubGlobal(

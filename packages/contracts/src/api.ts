@@ -665,7 +665,7 @@ export const searchQuerySchema = z.object({
   q: z.string().min(1),
   mode: searchModeSchema.default("hybrid"),
   /** Built-in or custom; an unknown one matches nothing. */
-  type: z.string().optional(),
+  type: z.string().min(1).optional(),
   product: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(50).default(10),
   /** Only concepts not accessed since then (ISO day/date-time or "30d"). */

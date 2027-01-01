@@ -98,6 +98,11 @@ export function registryView(entries: readonly ConceptTypeEntry[]): TypeRegistry
 	return { rank, maxRank, order, visible, weight, size };
 }
 
+/** The types a legend lists: those that render, then `pending` (once, if the vault has a type by that name). */
+export function legendTypes(entries: readonly ConceptTypeEntry[]): string[] {
+	return [...new Set([...registryView(entries).visible, "pending"])];
+}
+
 /** The view used when a caller has no registry. */
 export const BUILTIN_VIEW: TypeRegistryView = registryView([]);
 

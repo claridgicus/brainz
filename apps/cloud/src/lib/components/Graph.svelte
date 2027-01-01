@@ -1056,8 +1056,11 @@
 		}
 		eligibleEdges = extra ? graph.edges.filter((e) => eligible.has(e.from) && eligible.has(e.to)) : filtered.edges;
 		if (filterMode === "auto") {
+			// Clusters count (and a clicked wedge shows) types the zoom still hides,
+			// never the ones the vault hides.
+			const hidden = new Set(registry.filter((t) => t.hidden).map((t) => t.key));
 			const all = filterGraph(graph, { focus });
-			clusterable = new Set(all.nodes.map((n) => n.id));
+			clusterable = new Set(all.nodes.filter((n) => !hidden.has(n.type)).map((n) => n.id));
 			for (const id of eligible) clusterable.add(id);
 			clusterableEdges = graph.edges.filter((e) => clusterable.has(e.from) && clusterable.has(e.to));
 		} else {

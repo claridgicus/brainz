@@ -524,7 +524,7 @@ export class Vault {
   async reindex(): Promise<void> {
     if (this.#git) {
       await this.#gitRefresh();
-      await this.#embedPending(this.#missingEmbeddings());
+      await this.#embedMissing();
       return;
     }
     const files = this.#scanMarkdownFiles();
@@ -544,7 +544,18 @@ export class Vault {
     for (const row of rows) {
       if (!seen.has(row.file_path)) this.#removeConcept(row.id);
     }
-    await this.#embedPending(this.#missingEmbeddings());
+    await this.#embedMissing();
+  }
+
+  /** Embed what has no current vector, giving a provider that failed earlier another try. */
+  async #embedMissing(): Promise<void> {
+    const missing = this.#missingEmbeddings();
+    if (missing.length > 0 && this.#embeddingStatus === "unavailable" && this.#embedderPromise) {
+      this.#embedderEpoch++;
+      this.#embedderPromise = null;
+      this.#embeddingStatus = embeddingStatusFor(this.#config);
+    }
+    await this.#embedPending(missing);
   }
 
   /** Concepts whose stored vector is absent or from older content. */
@@ -799,9 +810,9 @@ export class Vault {
       where.push("concepts.product = ?");
       binds.push(opts.product);
     }
-    for (const tag of opts.tags ?? []) {
-      where.push("EXISTS (SELECT 1 FROM json_each(concepts.tags) WHERE value = ?)");
-      binds.push(tag);
+    if (opts.tags && opts.tags.length > 0) {
+      where.push("NOT EXISTS (SELECT 1 FROM json_each(?) WHERE value NOT IN (SELECT value FROM json_each(concepts.tags)))");
+      binds.push(JSON.stringify(opts.tags));
     }
     if (opts.hideDone) where.push("NOT (concepts.type = 'task' AND concepts.task_status IS 'done')");
     return { where: where.join(" AND ") || "1", binds };
@@ -839,7 +850,7 @@ export class Vault {
     return hits;
   }
 
-  /** Returns null when embeddings are unavailable (caller falls back to keyword). */
+  /** Returns null when embeddings are unavailable, or nothing is embedded yet (caller falls back to keyword). */
   async #semanticSearch(query: string, limit: number, opts: SearchOptions): Promise<SearchHit[] | null> {
     const epoch = this.#embedderEpoch;
     const embedder = await this.#getEmbedder();
@@ -858,6 +869,7 @@ export class Vault {
          FROM embeddings JOIN concepts ON concepts.id = embeddings.id WHERE ${filter.where}`,
       )
       .all(...filter.binds) as { id: string; vector: Buffer }[];
+    if (rows.length === 0) return null;
     const scored: { id: string; score: number }[] = [];
     for (const row of rows) {
       scored.push({ id: row.id, score: cosineSim(queryVec, unpackVector(row.vector)) });

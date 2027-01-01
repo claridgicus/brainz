@@ -1,7 +1,7 @@
 /** VaultDO search: filters inside the query, and recovery after a failed embed. */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { VaultDO } from "./vault-do";
-import { freshVault } from "./vault-do-fixtures.testutil";
+import { VaultDO } from "./vault-do.js";
+import { freshVault } from "./vault-do-fixtures.testutil.js";
 
 afterEach(() => vi.useRealTimers());
 
@@ -24,7 +24,10 @@ describe("search filters", () => {
       await vault.upsertConcept({
         id: "b", title: "Other", body: `One invoice mention. [[root]] ${"filler text ".repeat(60)}`, product: "b", tags: ["rare"],
       });
-      for (const filter of [{ product: "b" }, { tags: ["rare"] }, { hideDone: true }]) {
+      const at = new Date().toISOString();
+      for (let i = 0; i < 60; i++) fake.db.prepare("INSERT OR REPLACE INTO concept_access (id, at, by) VALUES (?, ?, 'reader')").run(`a${i}`, at);
+      const filters = [{ product: "b" }, { tags: ["rare"] }, { tags: Array(1001).fill("rare") }, { hideDone: true }, { notAccessedSince: "1d" }];
+      for (const filter of filters) {
         const { hits } = await vault.search({ query: "invoice", limit: 5, ...filter });
         expect(hits.map((h) => h.id), JSON.stringify(filter)).toEqual(["b"]);
       }
@@ -57,4 +60,15 @@ it("a failed query embed pauses semantic search for a minute, then recovers", as
   const { hits } = await vault.search({ query: "anything", mode: "semantic" });
   expect(hits.map((h) => h.id)).toEqual(["root"]);
   expect(vault.stats().embeddings).toBe("ready");
+});
+
+it("semantic search falls back to keywords while nothing is embedded", async () => {
+  vi.useFakeTimers();
+  const run = vi.fn(async () => ({ data: [[1, 0]] }));
+  const { vault } = await freshVault({ AI: { run } });
+  run.mockRejectedValueOnce(new Error("down"));
+  await vault.upsertConcept({ id: "invoice", title: "Invoice", body: "x", type: "domain" }, { allowOrphan: true });
+  vi.advanceTimersByTime(61_000);
+  const { hits } = await vault.search({ query: "invoice", mode: "semantic" });
+  expect(hits.map((h) => h.id)).toEqual(["invoice"]);
 });

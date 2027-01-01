@@ -260,8 +260,6 @@ const EMBEDDING_MODEL = "@cf/baai/bge-base-en-v1.5";
 const EMBED_RATE_LIMIT_PER_HOUR = 1000;
 /** How long search stays keyword-only after a failed model call before a query tries again. */
 const EMBED_RETRY_MS = 60_000;
-/** SQLite's LIMIT for "every row", also usable as a slice end. */
-const NO_LIMIT = 0x7fffffff;
 const EMBED_RATE_WINDOW_MS = 60 * 60 * 1000;
 
 /** Embedding availability recorded in DO meta (mirrors contracts EMBEDDING_STATUSES). */
@@ -2952,10 +2950,7 @@ export class VaultDO {
   async #searchWith(opts: SearchArgs, memo?: Map<string, Float32Array | null>): Promise<{ hits: WireHit[] }> {
     const mode = opts.mode ?? "hybrid";
     const limit = opts.limit ?? 10;
-    const cutoff =
-      opts.notAccessedSince !== undefined ? parseNotAccessedSince(opts.notAccessedSince) : undefined;
-    // The access filter runs after ranking, so it has to see every match.
-    const fetchN = cutoff !== undefined ? NO_LIMIT : Math.max(limit * 3, 50);
+    const fetchN = Math.max(limit * 3, 50);
     const query = opts.query ?? "";
 
     let hits: InternalHit[];
@@ -2975,12 +2970,8 @@ export class VaultDO {
       }
     }
 
-    const filtered = hits
-      .filter((h) => cutoff === undefined || isNotAccessedSince(h.meta, cutoff))
-      .slice(0, limit);
-
     return {
-      hits: filtered.map((h) => ({
+      hits: hits.slice(0, limit).map((h) => ({
         id: h.meta.id,
         title: h.meta.title,
         type: h.meta.type,
@@ -3006,9 +2997,13 @@ export class VaultDO {
       where.push("concept.product = ?");
       binds.push(opts.product);
     }
-    for (const tag of opts.tags ?? []) {
-      where.push("EXISTS (SELECT 1 FROM json_each(concept.tags_json) WHERE value = ?)");
-      binds.push(tag);
+    if (opts.tags && opts.tags.length > 0) {
+      where.push("NOT EXISTS (SELECT 1 FROM json_each(?) WHERE value NOT IN (SELECT value FROM json_each(concept.tags_json)))");
+      binds.push(JSON.stringify(opts.tags));
+    }
+    if (opts.notAccessedSince !== undefined) {
+      where.push("NOT EXISTS (SELECT 1 FROM concept_access WHERE concept_access.id = concept.id AND concept_access.at >= ?)");
+      binds.push(parseNotAccessedSince(opts.notAccessedSince));
     }
     if (opts.hideDone) where.push("NOT (concept.type = 'task' AND concept.task_status IS 'done')");
     return { where: where.join(" AND ") || "1", binds };
@@ -3068,7 +3063,7 @@ export class VaultDO {
     return scored.slice(0, limit);
   }
 
-  /** null → embeddings unavailable (caller falls back to keyword). */
+  /** null → embeddings unavailable, or nothing embedded yet (caller falls back to keyword). */
   async #semanticSearch(
     query: string,
     limit: number,
@@ -3085,6 +3080,7 @@ export class VaultDO {
         ...filter.binds,
       )
       .toArray();
+    if (rows.length === 0) return null;
     const scored: { id: string; score: number }[] = rows.map((row) => ({
       id: row.concept_id,
       score: cosineSim(queryVec, unpackVector(row.vector)),

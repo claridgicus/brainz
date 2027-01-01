@@ -10,7 +10,7 @@
 	import {
 		defaultVisibleTypes,
 		type FilterMode,
-		registryView,
+		legendTypes,
 	} from "#lib/graph-view.ts";
 	import ConceptPanel from "#lib/components/ConceptPanel.svelte";
 	import Graph from "#lib/components/Graph.svelte";
@@ -43,7 +43,7 @@
 	// manual chip UI — it stays in auto mode from the default type set.
 	const filterMode: FilterMode = "auto";
 	/** The vault's types the graph can show (custom ones included), then pending. */
-	const legendTypes = $derived([...registryView(graph.types ?? []).visible, "pending"]);
+	const legend = $derived(legendTypes(graph.types ?? []));
 	// svelte-ignore state_referenced_locally
 	let enabledTypes = $state<string[]>(defaultVisibleTypes(graph.types));
 	// svelte-ignore state_referenced_locally
@@ -122,7 +122,7 @@
 			<SearchBox search={(q) => api.search(q)} onpick={navigate} colors={typeColors} />
 
 			<div class="legend" role="group" aria-label="Node types">
-				{#each legendTypes as t (t)}
+				{#each legend as t (t)}
 					<span class="chip" class:off={!isTypeShown(t)} title={t}>
 						<span class="dot" style="background:{colorForType(t, typeColors)}; color:{colorForType(t, typeColors)}"></span>{t}
 					</span>

@@ -31,11 +31,14 @@ describe("renderMarkdown", () => {
   });
 
   it("neutralizes entity-encoded schemes, which the browser would decode", () => {
-    for (const colon of ["&#58;", "&#x3a;", "&colon;"]) {
-      const html = renderMarkdown(`[click](javascript${colon}alert(1))`);
-      expect(html).toContain(`href="javascript&amp;${colon.slice(1)}alert(1)"`);
+    for (const url of ["javascript&#58;x", "javascript&#x3a;x", "javascript&#58x", "javascript&colon;x", "java&#9;script:x", "java&Tab;script:x", "&#1;javascript:x", "&#106;avascript:x"]) {
+      expect(renderMarkdown(`[click](${url})`), url).toContain('href="#"');
     }
-    expect(renderMarkdown("[q](https://a.b/?x=1&y=2) https://c.d/?x=1&y=2")).toContain('href="https://c.d/?x=1&amp;y=2"');
+  });
+
+  it("keeps links with character references in them", () => {
+    expect(renderMarkdown("[doc](/docs/a&#32;b)")).toContain('href="/docs/a&#32;b"');
+    expect(renderMarkdown("[q](https://a.b/?x=1&amp;y=2)")).toContain('href="https://a.b/?x=1&amp;y=2"');
   });
 
   it("leaves wiki-links inside code alone", () => {

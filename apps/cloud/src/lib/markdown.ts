@@ -23,8 +23,24 @@ export function escapeHtml(text: string): string {
 
 const SAFE_SCHEMES = new Set(["http", "https", "mailto"]);
 
+const NAMED_REFS: Record<string, string> = { amp: "&", colon: ":", Tab: "\t", NewLine: "\n" };
+
+/**
+ * The URL a browser sees in an href: marked leaves character references in, and
+ * the browser decodes them. Only the named ones that can spell a scheme matter here.
+ */
+function decodeRefs(href: string): string {
+  return href.replace(/&(?:#x([0-9a-f]+)|#([0-9]+)|(amp|colon|Tab|NewLine));?/gi, (ref, hex?: string, dec?: string, name?: string) => {
+    if (name) return NAMED_REFS[name] ?? ref;
+    const code = hex ? parseInt(hex, 16) : Number(dec);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : "\ufffd";
+  });
+}
+
 function isSafeUrl(href: string): boolean {
-  const m = /^\s*([a-z][a-z0-9+.-]*):/i.exec(href);
+  // Browsers also drop tabs and newlines anywhere, and leading control characters.
+  const url = decodeRefs(href).replace(/[\t\r\n]/g, "").replace(/^[\0-\x20]+/, "");
+  const m = /^([a-z][a-z0-9+.-]*):/i.exec(url);
   return m === null || SAFE_SCHEMES.has((m[1] as string).toLowerCase());
 }
 
@@ -57,10 +73,7 @@ const md = new Marked({
   walkTokens(token) {
     if (token.type === "link" || token.type === "image") {
       const t = token as Tokens.Link | Tokens.Image;
-      // marked leaves entities in hrefs alone, and the browser decodes them: escape
-      // "&" so "javascript&#58;…" stays the relative URL that was checked. Autolinks
-      // arrive with "&amp;" already.
-      t.href = isSafeUrl(t.href) ? t.href.replace(/&(?!amp;)/g, "&amp;") : "#";
+      if (!isSafeUrl(t.href)) t.href = "#";
     }
   },
 });

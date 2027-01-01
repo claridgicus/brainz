@@ -7,5 +7,6 @@ describe("concepts list query filter", () => {
     for (const type of ["concept", "epic", "risk-item"]) {
       expect(listQuerySchema.parse({ type }).type).toBe(type);
     }
+    expect(listQuerySchema.safeParse({ type: "" }).success).toBe(false); // an empty filter must not mean "any"
   });
 });
