@@ -339,7 +339,7 @@ describe("git-backed writes", () => {
     const vault = await open(dir);
 
     await expect(vault.upsertConcept({ id: "ledger", title: "L", body: "b\n", type: "concept" })).rejects.toThrow(
-      /ledger\.md already exists and can't be read \(frontmatter must be YAML/,
+      /ledger\.md already exists and its frontmatter can't be read/,
     );
     const refused = await vault.createTask({ title: "Billing", body: "new\n" }, { allowOrphan: true });
     expect(refused).toMatchObject({ ok: false, conflict: { conflict: "exists" } });
@@ -363,7 +363,6 @@ describe("git-backed writes", () => {
     db.prepare(
       `INSERT INTO concepts (id, title, type, status, file_path, body, hash) VALUES ('old', 'old', 'concept', 'active', ?, 'keep me', ?)`,
     ).run(file, createHash("sha256").update(JSON_NOTE("old")).digest("hex"));
-    db.pragma("user_version = 0");
     db.prepare("UPDATE git_state SET value = '2' WHERE key = 'history_rules'").run();
     db.close();
     const vault = await open(dir);
@@ -381,8 +380,46 @@ describe("git-backed writes", () => {
       writeFileSync(file, JSON_NOTE("ledger"));
       return view();
     };
-    await expect(vault.upsertConcept({ id: "ledger", title: "L", body: "b\n", type: "concept" })).rejects.toThrow(/saved by someone else/);
+    await expect(vault.upsertConcept({ id: "ledger", title: "L", body: "b\n", type: "concept" })).rejects.toThrow(/is in the way/);
     expect(readFileSync(file, "utf8")).toBe(JSON_NOTE("ledger"));
+  });
+
+  it("an edit that turns the note JavaScript while it is being upserted stays", async () => {
+    const dir = tmp();
+    writeFileSync(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "t", embedding: { provider: "none" } }));
+    const vault = await open(dir);
+    await vault.upsertConcept({ id: "ledger", title: "L", body: "b\n", type: "concept" });
+    const file = path.join(dir, "concepts", "ledger.md");
+    const view = vault.orphanView.bind(vault);
+    vault.orphanView = () => {
+      writeFileSync(file, JSON_NOTE("ledger"));
+      return view();
+    };
+    await expect(vault.upsertConcept({ id: "ledger", title: "L", body: "c\n", type: "concept" })).rejects.toThrow(/is in the way/);
+    expect(readFileSync(file, "utf8")).toBe(JSON_NOTE("ledger"));
+  });
+
+  it("a create never follows a symlink out of the vault, nor quotes the file in its way", async () => {
+    const outside = path.join(tmp(), "secret.md");
+    const secret = "---\nid: secret-id\ntitle: Secret title\n---\n\nsecret body\n";
+    writeFileSync(outside, secret);
+    const dir = tmp();
+    writeFileSync(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "t", embedding: { provider: "none" } }));
+    mkdirSync(path.join(dir, "concepts"));
+    symlinkSync(outside, path.join(dir, "concepts", "ledger.md"));
+    writeFileSync(path.join(dir, "concepts", "other.md"), secret);
+    const vault = await open(dir);
+    for (const id of ["ledger", "other"]) {
+      const err = await vault
+        .upsertConcept({ id, title: "L", body: "[[secret-id]]\n", type: "concept" })
+        .then(() => null, (e: Error) => e);
+      expect(err?.message).toMatch(/can't write/);
+      expect(err?.message).not.toMatch(/secret/i);
+    }
+    const task = await vault.createTask({ title: "Ledger", body: "new\n" }, { allowOrphan: true });
+    expect(task.ok).toBe(false);
+    expect(JSON.stringify(task)).not.toMatch(/secret/i);
+    expect(readFileSync(outside, "utf8")).toBe(secret);
   });
 
   it("a git vault's create sees an unreadable file that isn't committed yet", async () => {
@@ -420,12 +457,18 @@ describe("git-backed writes", () => {
     if (!hasGit) return;
     const { dir, vault } = await gitVault();
     await vault.upsertConcept({ id: "a", title: "A", body: "one\n", type: "concept" });
+    writeFileSync(path.join(dir, "concept", "old.md"), JSON_NOTE("old"));
+    await vault.reindex();
     vault.close();
     const branch = git(dir, "symbolic-ref", "--short", "HEAD");
     git(dir, "checkout", "-q", "--detach");
     git(dir, "branch", "-D", branch);
     const db = new Database(path.join(dir, ".brainz", "index.db"));
     db.prepare("UPDATE git_state SET value = '2' WHERE key = 'history_rules'").run();
+    // The earlier rules indexed this one too; it goes, the rest stays.
+    db.prepare(
+      `INSERT INTO concepts (id, title, type, status, file_path, body, hash) VALUES ('old', 'old', 'concept', 'active', ?, 'keep me', ?)`,
+    ).run(path.join(dir, "concept", "old.md"), git(dir, "rev-parse", "HEAD:concept/old.md"));
     db.close();
     expect((await open(dir)).listConcepts().map((c) => c.id)).toEqual(["a"]);
   });
@@ -455,6 +498,8 @@ describe("git-backed writes", () => {
     mkdirSync(path.join(dir, "archive"));
     mkdirSync(path.join(dir, "notes"));
     writeFileSync(path.join(dir, "archive", "billing.md"), JSON_NOTE("billing"));
+    mkdirSync(path.join(dir, "attic"));
+    writeFileSync(path.join(dir, "attic", "billing.md"), "---\ntitle: [broken\n---\nkeep me\n");
     writeFileSync(path.join(dir, "notes", "ledger.md"), "---\nid: billing\ntitle: Billing\n---\n\none\n");
     await vault.reindex();
     const base = vault.rev!;

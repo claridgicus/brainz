@@ -135,6 +135,16 @@ function yamlOnly(markdown: string): string {
   return text.includes("\n") ? markdown : `${markdown}\n`;
 }
 
+/** Whether a note may be parsed at all: false when its opening fence names a language other than YAML. */
+export function hasYamlFrontmatter(markdown: string): boolean {
+  try {
+    yamlOnly(markdown);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Parse a markdown note (frontmatter + body) into meta, body, wiki-links and typed relations. */
 export function parseNote(markdown: string, opts: ParseNoteOptions): ParsedNote {
   const { data, content } = matter(yamlOnly(markdown));

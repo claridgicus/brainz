@@ -4,12 +4,6 @@ import { ACCESS_TABLE_SQL, DECISION_ACK_TABLE_SQL } from "@brainz/engine";
 const BUSY_TIMEOUT_MS = 5000;
 
 /**
- * The rules notes are parsed by, kept as the index's `user_version`. Raise it
- * whenever the same text would index differently, so an older index re-parses.
- */
-const NOTE_RULES = 1;
-
-/**
  * Open a SQLite file several processes (MCP stdio, CLI, web) share: WAL, and
  * a busy timeout that waits out a writer. Switching a new file to WAL can
  * fail with SQLITE_BUSY at once, without the busy timeout applying, when
@@ -116,12 +110,6 @@ export function openDb(path: string): Database.Database {
     }
   }
   if (added) db.exec(`UPDATE concepts SET hash = ''`);
-  // The note rules changed (v1: YAML frontmatter only): re-parse every note once.
-  db.transaction(() => {
-    if ((db.pragma("user_version", { simple: true }) as number) >= NOTE_RULES) return;
-    db.exec(`UPDATE concepts SET hash = ''`);
-    db.pragma(`user_version = ${NOTE_RULES}`);
-  }).immediate();
   // Git-backed vaults (SPEC.md "Vault format"): the committed part of a
   // task's lane, and the index's position in history. `git_commit` lists the
   // first-parent commits the index has applied, oldest first; `git_event`

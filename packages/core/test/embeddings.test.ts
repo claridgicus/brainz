@@ -4,7 +4,12 @@
  * vault.test.ts; these pin the provider factory itself.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
+import Database from "better-sqlite3";
 import { CLOUDFLARE_BATCH_SIZE, createEmbedder } from "../src/embeddings.js";
+import { Vault } from "../src/index.js";
 
 beforeEach(() => {
   vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "");
@@ -128,5 +133,26 @@ describe("cloudflare embedder HTTP contract", () => {
     vi.stubGlobal("fetch", vi.fn(async () => cfResponse([[1, 2]])));
     const embedder = await createEmbedder({ provider: "cloudflare" });
     await expect(embedder!.embed(["a", "b"])).rejects.toThrow(/unexpected/);
+  });
+});
+
+describe("semantic search", () => {
+  it("vectors left from concepts no longer indexed don't crowd out the hits", async () => {
+    stubCreds();
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: { body: string }) => cfResponse((JSON.parse(init.body).text as string[]).map(() => [1, 1]))));
+    const dir = mkdtempSync(path.join(tmpdir(), "brainz-emb-"));
+    try {
+      writeFileSync(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "t", embedding: { provider: "cloudflare" } }));
+      const vault = await Vault.open(dir);
+      await vault.upsertConcept({ id: "good", title: "Good", body: "b\n", type: "concept" });
+      const db = new Database(path.join(dir, ".brainz", "index.db"));
+      db.exec("INSERT INTO embeddings (id, vector, hash) SELECT 'gone', vector, 'x' FROM embeddings WHERE id = 'good'");
+      db.close();
+      const hits = await vault.search({ query: "anything", mode: "semantic", limit: 1 });
+      expect(hits.map((h) => h.concept.id)).toEqual(["good"]);
+      vault.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
