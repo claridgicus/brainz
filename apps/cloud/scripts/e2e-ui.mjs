@@ -1418,6 +1418,19 @@ async function decisionsJourney() {
     step("decisions: a free-text answer clears the last one", (await shows([])) !== null, browserDiagnostics());
     step("decisions: the asker reads the text", (await one.read(third.id))?.answer?.text === "Yes, after the migration.");
     shot("empty");
+
+    // Someone else answers while this page can't refetch, so it still shows the request.
+    const fifth = await two.ask("Keep the old route for a month?");
+    await shows([fifth.id]);
+    agentBrowser(["network", "route", "**/api/decisions*", "--abort"]);
+    const beaten = await api("POST", `/api/vaults/${two.vault.id}/decisions/${fifth.id}/answer`, { body: { option: "keep" } });
+    agentBrowser(["click", `${card(fifth.id)} [data-option="split"]`]);
+    await browserUntil(`!!document.querySelector('${card(fifth.id)} .error-text')`);
+    agentBrowser(["network", "unroute"]);
+    agentBrowser(["click", "main > .error-text button"]);
+    await shows([]);
+    const told = await browserUntil(`document.querySelector('[data-testid="lost"]')?.textContent.includes("Keep the old route for a month?")`);
+    step("decisions: an answer someone else beat is still reported once its card has gone", beaten.status === 200 && told !== null, browserDiagnostics());
   } finally {
     spawnSync(AGENT_BROWSER, ["--session", "brainz-e2e-ui", "close"]);
     for (const a of agents) await api("DELETE", `/api/vaults/${a.vault.id}`);

@@ -52,15 +52,16 @@ self.addEventListener("pushsubscriptionchange", (event) => {
       const sub = event.newSubscription ?? (options && (await self.registration.pushManager.subscribe(options)));
       if (!sub) return;
       const { endpoint, keys } = sub.toJSON();
-      const res =
-        replaces &&
-        (await fetch("/api/push", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ endpoint, keys, label: "Renewed device", replaces }),
-        }).catch(() => null));
-      // Turned off from elsewhere, signed out, or unknown: never on here alone.
-      if (!res || !res.ok) return void (await sub.unsubscribe());
+      if (!replaces) return void (await sub.unsubscribe());
+      const res = await fetch("/api/push", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ endpoint, keys, label: "Renewed device", replaces }),
+      }).catch(() => null);
+      // No answer, or a server error: the next signed-in page tries again (dropStrayPush), from the endpoint remembered here.
+      if (!res || res.status === 429 || res.status >= 500) return void (await remembered.put("/push-endpoint", new Response(replaces)));
+      // Turned off from elsewhere, or signed out: never on here alone.
+      if (!res.ok) return void (await sub.unsubscribe());
       await remembered.put("/push-endpoint", new Response(endpoint));
     })(),
   );

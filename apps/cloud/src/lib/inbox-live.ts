@@ -2,7 +2,8 @@
  * The open inbox's live connection (SPEC-CLOUD.md "Decision inbox"): one
  * WebSocket per vault, up to LIVE_VAULT_CAP. A message only says that the
  * vault's pending requests changed; the page refetches. Dropped sockets
- * reconnect with backoff. A socket that opens counts as a change, since one may
+ * reconnect with backoff; one the vault closed because the person has too many
+ * inboxes open stays away for a while, and the page polls. A socket that opens counts as a change, since one may
  * have been missed before it.
  */
 
@@ -10,15 +11,19 @@ export const LIVE_VAULT_CAP = 25;
 const PING_MS = 45_000;
 const RETRY_MIN_MS = 1_000;
 const RETRY_MAX_MS = 60_000;
+/** VaultDO's close code for a person's oldest socket when they open too many. */
+const TOO_MANY = 1013;
+const TOO_MANY_RETRY_MS = 10 * 60_000;
 
 type Socket = Pick<WebSocket, "close" | "send"> & {
   onopen: (() => void) | null;
   onmessage: ((ev: { data: unknown }) => void) | null;
-  onclose: (() => void) | null;
+  onclose: ((ev: { code: number }) => void) | null;
 };
 
 export interface LiveOptions {
-  onChange: () => void;
+  /** With the vault when it said so itself; without when a socket opened. */
+  onChange: (vaultId?: string) => void;
   /** Every vault is connected (so polling can stop), or not any more. */
   onStatus?: (live: boolean) => void;
   connect?: (vaultId: string) => Socket;
@@ -42,6 +47,7 @@ export class InboxLive {
   #conns = new Map<string, Conn>();
   #wanted = 0;
   #live = false;
+  #stopped = false;
   #ping: ReturnType<typeof setInterval>;
 
   constructor(opts: LiveOptions) {
@@ -53,6 +59,7 @@ export class InboxLive {
 
   /** Follow these vaults, the first LIVE_VAULT_CAP of them; already followed ones stay connected. */
   follow(vaultIds: readonly string[]): void {
+    if (this.#stopped) return; // a refresh that outlived the page
     this.#wanted = vaultIds.length;
     const ids = new Set(vaultIds.slice(0, LIVE_VAULT_CAP));
     for (const [id, c] of this.#conns) if (!ids.has(id)) this.#drop(id, c);
@@ -66,6 +73,7 @@ export class InboxLive {
   }
 
   stop(): void {
+    this.#stopped = true;
     clearInterval(this.#ping);
     for (const [id, c] of this.#conns) this.#drop(id, c);
   }
@@ -80,11 +88,12 @@ export class InboxLive {
       this.#report();
     };
     socket.onmessage = (ev) => {
-      if (ev.data === "changed") this.#opts.onChange();
+      if (ev.data === "changed") this.#opts.onChange(id);
     };
-    socket.onclose = () => {
+    socket.onclose = ({ code }) => {
       c.open = false;
-      const wait = Math.min(RETRY_MAX_MS, RETRY_MIN_MS * 2 ** c.tries++) * (0.5 + Math.random() / 2);
+      const backoff = Math.min(RETRY_MAX_MS, RETRY_MIN_MS * 2 ** c.tries++);
+      const wait = (code === TOO_MANY ? TOO_MANY_RETRY_MS : backoff) * (0.5 + Math.random() / 2);
       c.timer = setTimeout(() => this.#open(id, c), wait);
       this.#report();
     };

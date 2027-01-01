@@ -37,7 +37,26 @@ const call = async (vaultId: string, method: string, args: unknown = {}) => {
 const client = (vaultId: string) => ({ inboxDecisions: async (hidden: string[]) => (await call(vaultId, "inboxDecisions", { hidden })).json });
 const ask = async (vaultId: string, question: string, extra = {}) =>
   (await call(vaultId, "askDecision", { question, askedBy: "lane", governs: ["root"], ...extra })).json.decision;
-const inbox = (user: string, now = new Date()) => loadInbox(db, client, user, now);
+const inbox = (user: string, now = new Date(), changed: string[] = []) => loadInbox(db, client, user, now, changed);
+/** D1 writes fail until the returned function is called. */
+const breakD1 = () => {
+  const batch = d1.batch;
+  const writes = vi.fn(async () => Promise.reject(new Error("D1 down")));
+  d1.batch = writes;
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  return { writes, mend: () => ((d1.batch = batch), log.mockRestore()) };
+};
+/** Advance to the vault's alarm and run it, as the runtime does. */
+const fireAlarm = async (vaultId: string) => {
+  const { vault, fake } = vaults[vaultId]!;
+  vi.setSystemTime(Math.max(Date.now(), fake.alarm()!));
+  await vault.alarm();
+};
+const openSocket = (vaultId: string) => {
+  const socket = { sent: [] as string[], send(m: string) { this.sent.push(m); }, close() {} };
+  vaults[vaultId]!.fake.sockets.push(socket);
+  return socket;
+};
 const indexed = () => d1.db.prepare(`SELECT vault_id, decision_id FROM pending_decision ORDER BY 1, 2`).all();
 
 const addUser = (id: string) =>
@@ -59,7 +78,10 @@ beforeEach(async () => {
   addMember("a", "ed", "editor");
   addMember("a", "vi", "viewer");
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe("the inbox", () => {
   it("lists pending requests of every vault the user owns or edits, oldest first; viewers and strangers get none", async () => {
@@ -106,16 +128,77 @@ describe("the inbox", () => {
     expect((await inbox("james")).vaults.map((v) => v.ref).sort()).toEqual(["a", "beta"]);
   });
 
-  it("repairs the index on the vault's next call of any kind after a failed D1 write, without failing the ask", async () => {
-    const batch = d1.batch;
-    d1.batch = async () => Promise.reject(new Error("D1 down"));
-    vi.spyOn(console, "error").mockImplementationOnce(() => {});
+  it("repairs the index on the alarm after failed D1 writes, waiting longer each time and telling open inboxes once", async () => {
+    await call("a", "stats");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const socket = openSocket("a");
+    const dream = vaults.a!.fake.alarm()!;
+    const { writes, mend } = breakD1();
     const one = await ask("a", "First?");
     expect(one.state).toBe("pending");
+    const waits: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      // What the told page does: it reads the vault, which must not start another round.
+      expect((await inbox("james", new Date(), ["a"])).items.map((x) => x.decision.id)).toEqual([one.id]);
+      expect(writes).toHaveBeenCalledTimes(i + 1);
+      waits.push(vaults.a!.fake.alarm()! - Date.now());
+      // A restart between tries keeps the count, the time and who was told.
+      vaults.a = await freshVault({ DB: d1 }, vaults.a!.fake);
+      await fireAlarm("a");
+    }
+    expect(waits).toEqual([5_000, 10_000, 20_000, 40_000]);
+    expect(socket.sent).toEqual(["changed"]);
     expect(indexed()).toEqual([]);
-    d1.batch = batch;
-    await call("a", "stats");
+    mend();
+    await fireAlarm("a");
     expect(indexed()).toEqual([{ vault_id: "a", decision_id: one.id }]);
+    expect(socket.sent).toEqual(["changed", "changed"]);
+    expect(vaults.a!.fake.alarm()).toBe(dream); // the dream kept its time
+    await call("a", "stats");
+    expect(socket.sent).toHaveLength(2);
+  });
+
+  it("tries at once when the requests change again during an outage, and tells open inboxes of that change", async () => {
+    await call("a", "stats");
+    const socket = openSocket("a");
+    const { writes, mend } = breakD1();
+    const one = await ask("a", "First?");
+    await call("a", "answerDecision", { id: one.id, text: "Yes" });
+    expect(writes).toHaveBeenCalledTimes(2);
+    expect(socket.sent).toEqual(["changed", "changed"]);
+    mend();
+    const two = await ask("a", "Second?");
+    expect(indexed()).toEqual([{ vault_id: "a", decision_id: two.id }]);
+  });
+
+  it("indexes a request whose vault restarted before its D1 write", async () => {
+    await call("a", "stats");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    // Committed, then the instance is gone: only the class method runs, not the sync after it.
+    const { decision } = await vaults.a!.vault.askDecision({ question: "First?", askedBy: "lane", governs: ["root"] } as never);
+    expect(indexed()).toEqual([]);
+    vaults.a = await freshVault({ DB: d1 }, vaults.a!.fake);
+    await fireAlarm("a");
+    expect(indexed()).toEqual([{ vault_id: "a", decision_id: decision.id }]);
+  });
+
+  it("keeps a request marked that came while an earlier update was out", async () => {
+    await call("a", "stats");
+    const batch = d1.batch;
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    d1.batch = async (...args) => (await gate, batch.apply(d1, args));
+    const first = ask("a", "First?");
+    await new Promise((r) => setTimeout(r, 20)); // its D1 write is out
+    await vaults.a!.vault.askDecision({ question: "Second?", askedBy: "lane", governs: ["root"] } as never);
+    release();
+    await first;
+    d1.batch = batch;
+    expect(indexed()).toHaveLength(1);
+    expect(vaults.a!.fake.alarm()).toBeLessThanOrEqual(Date.now() + 10_000);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    await fireAlarm("a");
+    expect(indexed()).toHaveLength(2);
   });
 
   it("indexes requests that were pending before the index existed", async () => {
@@ -126,21 +209,12 @@ describe("the inbox", () => {
     expect(indexed()).toEqual([{ vault_id: "a", decision_id: one.id }]);
   });
 
-  it("shows a request no vault call has indexed yet: one from before the index, and one whose D1 write failed", async () => {
+  it("shows a request from before the index that no vault call has indexed yet", async () => {
     const one = await ask("a", "First?");
     d1.db.exec(`DELETE FROM pending_decision; DELETE FROM inbox_indexed`);
     vaults.a!.fake.db.prepare(`DELETE FROM meta WHERE key = 'inbox_pending'`).run();
     expect((await inbox("james")).items.map((i) => i.decision.id)).toEqual([one.id]);
     expect(indexed()).toEqual([{ vault_id: "a", decision_id: one.id }]);
-
-    const batch = d1.batch;
-    d1.batch = async () => Promise.reject(new Error("D1 down"));
-    vi.spyOn(console, "error").mockImplementationOnce(() => {});
-    const two = await ask("b", "Second?");
-    d1.batch = batch;
-    // What an opening inbox does (the upgrade itself needs workerd).
-    await vaults.b!.vault.fetch(new Request("https://vault-do/live", { headers: { [VAULT_ID_HEADER]: "b" } }));
-    expect((await inbox("james")).items.map((i) => i.decision.id)).toEqual([one.id, two.id]);
   });
 
   it("asks only vaults with pending requests once the index knows them", async () => {
@@ -163,8 +237,7 @@ describe("the inbox", () => {
   });
 
   it("tells open inboxes only that something changed, and only when it did", async () => {
-    const socket = { sent: [] as string[], send(m: string) { this.sent.push(m); }, close() {} };
-    vaults.a!.fake.sockets.push(socket);
+    const socket = openSocket("a");
     const one = await ask("a", "First?", { key: "k" });
     await ask("a", "First?", { key: "k" });
     await call("a", "upsertConcept", { id: "root", title: "Root 2", type: "domain", body: "" });
@@ -300,12 +373,11 @@ describe("push devices", () => {
     const send = vi.fn(async () => new Response(null, { status: 201 }));
     vi.stubGlobal("fetch", send);
     await ask("a", "First?");
-    const batch = d1.batch;
-    d1.batch = async () => Promise.reject(new Error("D1 down"));
-    vi.spyOn(console, "error").mockImplementationOnce(() => {});
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { mend } = breakD1();
     await ask("a", "Second?");
-    d1.batch = batch;
-    await call("a", "stats");
+    mend();
+    await fireAlarm("a");
     await Promise.all(vaults.a.fake.background);
     expect(indexed()).toHaveLength(2);
     expect(send).toHaveBeenCalledTimes(2);

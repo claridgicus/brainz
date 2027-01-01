@@ -15,6 +15,8 @@
 		error = null,
 		highlighted = false,
 		selected = false,
+		text = "",
+		ontext,
 		note = "",
 		onnote,
 		onanswer,
@@ -30,7 +32,10 @@
 		/** Opened from a notification. */
 		highlighted?: boolean;
 		selected?: boolean;
-		/** Kept by the page, so approving several sends it too. */
+		/** The unsent answer. Kept by the page, as the note is: a card can go and come back with a failed read of its vault. */
+		text?: string;
+		ontext: (text: string) => void;
+		/** Approving several sends it too. */
 		note?: string;
 		onnote: (note: string) => void;
 		onanswer: (answer: { option?: string; text?: string; note?: string }) => void;
@@ -46,7 +51,6 @@
 	const ref = $derived(vault?.ref ?? item.vaultId);
 	const from = $derived([d.lane, d.repo, d.askedBy].filter((x, i, all) => x && all.indexOf(x) === i) as string[]);
 
-	let text = $state("");
 	let choosingLater = $state(false);
 	// svelte-ignore state_referenced_locally
 	let noteOpen = $state(note !== "");
@@ -126,7 +130,8 @@
 				class="textarea"
 				rows="1"
 				maxlength="4000"
-				bind:value={text}
+				value={text}
+				oninput={(ev) => ontext(ev.currentTarget.value)}
 				placeholder={d.options.length > 0 ? "Or answer in your own words" : "Your answer"}
 				aria-label="Answer in your own words"
 			></textarea>

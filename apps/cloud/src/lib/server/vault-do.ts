@@ -503,6 +503,12 @@ function withoutLane(row: ConceptRow): ConceptRow {
   return row.lane_json == null ? row : { ...row, lane_json: null };
 }
 
+/** A stored concept that is a decision request still waiting for its answer. */
+function isPendingRequest(type: string | undefined, fieldsJson: string | null | undefined): boolean {
+  const request = type === undefined ? null : decisionRequestOf(type, fieldsJson);
+  return !!request && !request.answer;
+}
+
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
@@ -514,8 +520,11 @@ function json(data: unknown, status = 200): Response {
 declare const WebSocketPair: new () => { 0: WebSocket; 1: WebSocket };
 declare const WebSocketRequestResponsePair: new (request: string, response: string) => import("@cloudflare/workers-types").WebSocketRequestResponsePair;
 
-/** Writes that can change which decision requests are pending. (Dreams never touch a request.) */
-const INBOX_WRITES = new Set(["askDecision", "answerDecision", "upsertConcept", "deleteConcept"]);
+/** When the alarm finishes an inbox index update the vault didn't live to finish. */
+const INBOX_REPAIR_MS = 10_000;
+/** Waits between failed inbox index updates: doubling from the first to the last. */
+const INBOX_RETRY_MIN_MS = 5_000;
+const INBOX_RETRY_MAX_MS = 10 * 60_000;
 /** Asks older than this are not news: no notification when the inbox index catches up. */
 const PUSH_FRESH_MS = 10 * 60_000;
 /** Live sockets one person may hold on a vault (tabs and devices); the oldest is closed for a new one. */
@@ -530,6 +539,8 @@ export class VaultDO {
   #accessThrottle = new AccessThrottle();
   /** Inbox updates run one after another, so an older pending set never overwrites a newer one. */
   #inboxTail: Promise<void> = Promise.resolve();
+  /** A transaction marked the inbox index out of date: arm its repair when it commits. */
+  #inboxMarked = false;
 
   constructor(state: DurableObjectState, env: unknown) {
     this.#state = state;
@@ -538,8 +549,13 @@ export class VaultDO {
     state.blockConcurrencyWhile(async () => {
       this.#initSchema();
       // Dreaming is unattended: make sure an enabled vault always has its alarm.
-      if (this.#dreamEnabled() && (await state.storage.getAlarm()) === null) {
-        await this.#scheduleDream();
+      const armed = await state.storage.getAlarm();
+      if (this.#dreamEnabled() && this.#metaGet("dream_alarm") === null) {
+        // Armed before the alarm was shared with the inbox: that time is the dream's.
+        if (armed === null) await this.#scheduleDream();
+        else this.#metaSet("dream_alarm", String(armed));
+      } else if (armed === null && (this.#metaGet("dream_alarm") ?? this.#metaGet("inbox_alarm")) !== null) {
+        await this.#armAlarm();
       }
     });
   }
@@ -1130,12 +1146,12 @@ export class VaultDO {
     if (vaultId && this.#metaGet("vault_id") !== vaultId) this.#metaSet("vault_id", vaultId);
     if (method === "live") {
       // Repair first: the inbox refetches as soon as its socket opens.
-      await this.#syncInbox(method);
+      await this.#syncInbox();
       return this.#openLive(request);
     }
     const response = await this.#dispatch(method, request);
     // A destroyed vault has no tables left to read.
-    if (method !== "destroy") await this.#syncInbox(method);
+    if (method !== "destroy") await this.#syncInbox();
     return response;
   }
 
@@ -1398,7 +1414,14 @@ export class VaultDO {
    */
   #atomic<T>(fn: () => T): T {
     const storage = this.#state.storage as unknown as { transactionSync?: <R>(f: () => R) => R };
-    return storage.transactionSync ? storage.transactionSync(fn) : fn();
+    this.#inboxMarked = false;
+    const out = storage.transactionSync ? storage.transactionSync(fn) : fn();
+    if (this.#inboxMarked) {
+      // No await since the write, so the alarm is stored together with it.
+      this.#metaSet("inbox_alarm", String(Date.now() + INBOX_REPAIR_MS));
+      this.#armAlarm().catch((err: unknown) => console.error("[inbox] alarm not set:", err));
+    }
+    return out;
   }
 
   /**
@@ -1587,6 +1610,7 @@ export class VaultDO {
 
     this.#rebuildEdges(id, relations, body);
     this.#updateFts(id, title, body, tags);
+    if (isPendingRequest(existing?.type, existing?.fields_json) !== isPendingRequest(type, fieldsJson)) this.#markInbox();
     this.#recordTaskDiff(before, this.#taskState(id), now, ctx);
     if (retypedAway) {
       // The feed sees the lane cleared, and its history keeps no host or path.
@@ -1614,6 +1638,7 @@ export class VaultDO {
     const existing = this.#getRow(id);
     if (!existing) return { ok: true, deleted: false };
     const before = this.#taskState(id);
+    if (isPendingRequest(existing.type, existing.fields_json)) this.#markInbox();
     // Whatever the concept is now (a task retyped to a story keeps its id's
     // lane history), drop the host and path details from that history.
     this.#scrubLaneHistory(id);
@@ -2299,50 +2324,91 @@ export class VaultDO {
   // --------------------------------------------- decision inbox (SPEC-CLOUD)
 
   /**
-   * After `method`: when the pending requests changed, update the inbox index
-   * in D1, tell open inboxes and notify devices of new asks. Meta keeps the
-   * ids last published (`inbox_pending`; absent = never) and, while a D1 write
-   * is out or has failed, `inbox_behind`: the next call of any kind, or an
-   * inbox connecting, then repairs the index. Never fails the call it follows.
+   * The pending requests changed: the D1 index is out of date until an update
+   * that started after this has gone through. Part of the write's own
+   * transaction, so a restart can't lose it. A new marker each time, so an
+   * update never clears the marker of a write that came while it was out.
    */
-  #syncInbox(method: string): Promise<void> {
-    if (this.#metaGet("inbox_pending") !== null && this.#metaGet("inbox_behind") === null && !INBOX_WRITES.has(method)) return Promise.resolve();
+  #markInbox(): void {
+    this.#metaSet("inbox_behind", crypto.randomUUID());
+    this.#inboxMarked = true;
+  }
+
+  /**
+   * Bring the inbox index in D1 up to date if it is behind (`inbox_behind`) or
+   * was never written (no `inbox_pending`, the ids last published), tell open
+   * inboxes and notify devices of new asks. Runs after every call, before an
+   * inbox connects and on the alarm. After a failure it waits longer each time,
+   * unless the requests changed again. Never fails the call it follows.
+   */
+  #syncInbox(): Promise<void> {
+    const mark = this.#metaGet("inbox_behind");
+    if (mark === null && this.#metaGet("inbox_pending") !== null) return Promise.resolve();
+    const failed = this.#inboxFailed();
+    if (failed && failed.mark === mark && Date.now() < failed.retryAt) return Promise.resolve();
     this.#inboxTail = this.#inboxTail
-      .then(() => this.#publishInbox(method))
+      .then(() => this.#publishInbox())
       .catch((err: unknown) => console.error("[inbox] update failed:", err));
     return this.#inboxTail;
   }
 
-  async #publishInbox(method: string): Promise<void> {
+  /** The last inbox update, if it failed: for which marker, how many failed in a row, when to try again, and the ids open inboxes were told of. */
+  #inboxFailed(): { mark: string; tries: number; retryAt: number; told: string } | null {
+    return JSON.parse(this.#metaGet("inbox_failed") ?? "null");
+  }
+
+  async #publishInbox(): Promise<void> {
     const db = this.#env.DB as unknown as InboxDb | undefined;
     const vaultId = this.#metaGet("vault_id");
-    if (!db || !vaultId) return;
+    if (!db || !vaultId) return this.#setInboxAlarm(null);
     const stored = this.#metaGet("inbox_pending");
+    let mark = this.#metaGet("inbox_behind");
+    if (mark === null) {
+      if (stored !== null) return; // the update before this one covered it
+      this.#metaSet("inbox_behind", (mark = crypto.randomUUID()));
+    }
     const known = stored === null ? null : (JSON.parse(stored) as string[]);
-    const behind = this.#metaGet("inbox_behind") !== null;
-    // An edit or delete can only end a request already known; with none, skip the scan.
-    if (!behind && known?.length === 0 && (method === "upsertConcept" || method === "deleteConcept")) return;
     // For a pending request, `at` is when it was asked.
     const pending = this.#sql
       .exec<{ id: string; askedAt: string }>(`SELECT id, at AS askedAt FROM ${REQUESTS} WHERE NOT answered ORDER BY ${REQUEST_ORDER}`)
       .toArray();
-    const ids = pending.map((d) => d.id);
-    if (!behind && known && JSON.stringify(known) === JSON.stringify(ids)) return;
-    this.#metaSet("inbox_behind", "1");
+    const ids = JSON.stringify(pending.map((d) => d.id));
+    const failed = this.#inboxFailed();
     try {
       await publishPending(db, vaultId, pending);
-      this.#metaSet("inbox_pending", JSON.stringify(ids));
-      this.#sql.exec(`DELETE FROM meta WHERE key = 'inbox_behind'`);
-    } finally {
-      this.#tellInboxes();
+    } catch (err) {
+      const tries = (failed?.tries ?? 0) + 1;
+      const retryAt = Date.now() + Math.min(INBOX_RETRY_MAX_MS, INBOX_RETRY_MIN_MS * 2 ** (tries - 1));
+      this.#metaSet("inbox_failed", JSON.stringify({ mark, tries, retryAt, told: ids }));
+      // Open inboxes read a vault that spoke directly, so they needn't wait for
+      // the index. Once per change: telling them of each retry would make them
+      // refetch for as long as D1 is down.
+      if (ids !== (failed?.told ?? stored)) this.#tellInboxes();
+      await this.#setInboxAlarm(retryAt);
+      throw err;
     }
+    this.#metaDelete("inbox_failed");
+    this.#metaSet("inbox_pending", ids);
+    this.#sql.exec(`DELETE FROM meta WHERE key = 'inbox_behind' AND value = ?`, mark);
+    if (failed || ids !== stored) this.#tellInboxes();
+    // A write that came meanwhile keeps its own alarm.
+    if (this.#metaGet("inbox_behind") === null) await this.#setInboxAlarm(null);
     const fresh = pending
       .filter((d) => !known?.includes(d.id) && Date.now() - Date.parse(d.askedAt) < PUSH_FRESH_MS)
-      .map((d) => this.#requestById(d.id));
+      .flatMap((d) => (this.#getRow(d.id) ? [this.#requestById(d.id)] : []))
+      .filter((d) => d.state === "pending");
     if (fresh.length === 0) return;
     this.#state.waitUntil(
       sendDecisionPush(db, this.#env, vaultId, fresh).catch((err: unknown) => console.error("[push] failed:", err)),
     );
+  }
+
+  /** When the alarm repairs the inbox index next; null = nothing to repair. */
+  async #setInboxAlarm(at: number | null): Promise<void> {
+    if (at === null && this.#metaGet("inbox_alarm") === null) return;
+    if (at === null) this.#metaDelete("inbox_alarm");
+    else this.#metaSet("inbox_alarm", String(at));
+    await this.#armAlarm();
   }
 
   /** Accept an inbox's WebSocket. Hibernating: an idle open inbox costs no DO time. */
@@ -2354,6 +2420,8 @@ export class VaultDO {
     const { 0: client, 1: server } = new WebSocketPair();
     this.#state.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     this.#state.acceptWebSocket(server as never, [tag]);
+    // D1 doesn't have this vault's requests yet: have the page ask the vault itself.
+    if (this.#metaGet("inbox_behind") !== null) server.send("changed");
     return new Response(null, { status: 101, webSocket: client } as ResponseInit);
   }
 
@@ -3614,33 +3682,59 @@ export class VaultDO {
     }
   }
 
-  /** Arm the alarm: soon while a sweep is in flight (the next day when it is paused), else one cadence after the last dream (or failed try). */
+  /**
+   * A vault has one alarm, shared by the dream (`dream_alarm`) and the inbox
+   * index's repair (`inbox_alarm`): set it for whichever is due first.
+   */
+  #armAlarm(): Promise<void> {
+    const due = [this.#metaGet("dream_alarm"), this.#metaGet("inbox_alarm")].filter((at) => at !== null).map(Number);
+    return due.length > 0 ? this.#state.storage.setAlarm(Math.min(...due)) : this.#state.storage.deleteAlarm();
+  }
+
+  /** When the next dream step is due: soon while a sweep is in flight (the next day when it is paused), else one cadence after the last dream (or failed try). */
   async #scheduleDream(): Promise<void> {
     if (!this.#dreamEnabled()) {
-      await this.#state.storage.deleteAlarm();
-      return;
+      this.#metaDelete("dream_alarm");
+      return this.#armAlarm();
     }
     const now = Date.now();
     const flight = this.#dreamCheckpoint();
-    if (flight) {
-      await this.#state.storage.setAlarm(Math.max(now + DREAM_CONTINUE_MS, Date.parse(flight.resumeAt ?? "") || 0));
-      return;
-    }
+    if (flight) return this.#setDreamAlarm(Math.max(now + DREAM_CONTINUE_MS, Date.parse(flight.resumeAt ?? "") || 0));
     const tries = [this.#metaGet("last_dream_at"), this.#metaGet("dream_failed_at")]
       .map((at) => Date.parse(at ?? ""))
       .filter(Number.isFinite);
     const due = nextDreamDue(tries.length > 0 ? Math.max(...tries) : null, now, this.#dreamSettings());
-    await this.#state.storage.setAlarm(Math.max(due, now + 60_000));
+    return this.#setDreamAlarm(Math.max(due, now + 60_000));
   }
 
-  /** DO alarm: advance the nightly dream by one bounded step, then re-arm. */
+  #setDreamAlarm(at: number): Promise<void> {
+    this.#metaSet("dream_alarm", String(at));
+    return this.#armAlarm();
+  }
+
+  /** DO alarm: repair the inbox index if that is due, then the dream if that is. */
   async alarm(): Promise<void> {
-    if (!this.#dreamEnabled()) return;
+    const now = Date.now();
+    const due = (key: string): boolean => Number(this.#metaGet(key) ?? Infinity) <= now;
+    // A dream that isn't due yet keeps its time when the inbox's came first.
+    const inboxOnly = due("inbox_alarm") && !due("dream_alarm");
+    if (due("inbox_alarm")) {
+      // Moved on first, so that whatever happens next it is never due again at once.
+      this.#metaSet("inbox_alarm", String(now + INBOX_RETRY_MAX_MS));
+      await this.#syncInbox();
+      if (this.#metaGet("inbox_behind") === null) this.#metaDelete("inbox_alarm");
+    }
+    if (inboxOnly) return this.#armAlarm();
+    await this.#dreamAlarm();
+  }
+
+  /** Advance the nightly dream by one bounded step, then re-arm. */
+  async #dreamAlarm(): Promise<void> {
+    if (!this.#dreamEnabled()) return this.#scheduleDream();
     const lease = this.#takeDreamLease();
     if (!lease) {
       // A run is advancing the sweep: it re-arms the alarm when it is done.
-      await this.#state.storage.setAlarm(Date.now() + DREAM_BUSY_MS);
-      return;
+      return this.#setDreamAlarm(Date.now() + DREAM_BUSY_MS);
     }
     try {
       await this.#underDreamLease(lease, () => this.#dreamStep("alarm", lease));
@@ -3649,7 +3743,9 @@ export class VaultDO {
     }
     // An empty vault stops waking up; its next access re-arms the alarm.
     const concepts = Number(this.#sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM concept`).one().n);
-    if (concepts > 0 || this.#dreamCheckpoint()) await this.#scheduleDream();
+    if (concepts > 0 || this.#dreamCheckpoint()) return this.#scheduleDream();
+    this.#metaDelete("dream_alarm");
+    await this.#armAlarm();
   }
 
   #rowToDreamConcept(row: ConceptRow): DreamConcept {
@@ -4089,7 +4185,7 @@ export class VaultDO {
   async dreamStatus(): Promise<DreamStatusResult> {
     const settings = this.#dreamSettings();
     const enabled = settings.enabled;
-    const alarm = enabled ? await this.#state.storage.getAlarm() : null;
+    const alarm = enabled ? Number(this.#metaGet("dream_alarm") ?? 0) : 0;
     const flight = this.#dreamCheckpoint();
     const lastEntry = this.#latestEntry();
     const choice = await this.#dreamChoice(settings);
@@ -4099,7 +4195,7 @@ export class VaultDO {
       cadenceHours: settings.cadenceHours,
       settings,
       lastDreamAt: this.#metaGet("last_dream_at"),
-      nextDreamAt: alarm === null ? null : new Date(alarm).toISOString(),
+      nextDreamAt: alarm > Date.now() ? new Date(alarm).toISOString() : null,
       inFlight: flight ? { id: flight.id, phase: flight.phase, startedAt: flight.startedAt } : null,
       // Light-only mode never calls an LLM, whatever would be available.
       llm: lightOnly ? null : (choice.llm?.name ?? null),

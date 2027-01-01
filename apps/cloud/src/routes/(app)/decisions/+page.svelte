@@ -16,6 +16,8 @@
 
 	/** While not every vault has a live socket. */
 	const POLL_MS = 60_000;
+	/** Even then every so often: a vault joined elsewhere has no socket here yet. */
+	const LIVE_POLL_EVERY = 5;
 	/** Answers sent at once by "Approve". */
 	const BATCH = 4;
 
@@ -31,17 +33,26 @@
 	let opened = $state<string | null>(null);
 	const busy = new SvelteSet<string>();
 	const selected = new SvelteSet<string>();
-	const errors = new SvelteMap<string, string>();
+	const errors = new SvelteMap<string, { question: string; message: string }>();
+	// What was typed outlives its card: one failed read of a vault takes its cards away for a moment.
 	const notes = new SvelteMap<string, string>();
+	const texts = new SvelteMap<string, string>();
 
 	const split = $derived(splitInbox(inbox?.items ?? [], now));
 	const vaults = $derived(new Map(inbox?.vaults.map((v) => [v.id, v])));
 	const approvable = $derived(split.waiting.filter((i) => recommendedOf(i)));
 	const picked = $derived(approvable.filter((i) => selected.has(itemKey(i))));
-	const openedGone = $derived(opened !== null && inbox !== null && !inbox.items.some((i) => itemKey(i) === opened));
+	const shown = $derived(new Set(inbox?.items.map(itemKey)));
+	/** Refusals whose card has gone, such as an answer someone else beat. */
+	const lost = $derived([...errors].filter(([key]) => !shown.has(key)));
+	const openedMissing = $derived(
+		opened !== null && inbox !== null && !shown.has(opened) && !inbox.unavailable.includes(opened.split(":")[0]!),
+	);
 
 	let connection: InboxLive | null = null;
 	let latest = 0;
+	/** Vaults that said they changed: read them even if the index has nothing for them yet. */
+	const spoke = new Set<string>();
 
 	/** The badge follows the list, unless a vault is missing from it. */
 	function countWaiting(): void {
@@ -53,16 +64,12 @@
 	async function refresh(): Promise<void> {
 		const mine = ++latest;
 		try {
-			const next = await api.inbox();
+			const next = await api.inbox(spoke);
 			if (mine !== latest) return; // a newer read is on its way
 			inbox = next;
 			now = Date.now();
 			failed = false;
 			countWaiting();
-			const keys = new Set(next.items.map(itemKey));
-			for (const k of [...selected]) if (!keys.has(k)) selected.delete(k);
-			for (const k of [...errors.keys()]) if (!keys.has(k)) errors.delete(k);
-			for (const k of [...notes.keys()]) if (!keys.has(k)) notes.delete(k);
 			connection?.follow(next.vaults.map((v) => v.id));
 		} catch {
 			if (mine === latest) failed = true;
@@ -73,6 +80,9 @@
 	function remove(key: string): void {
 		if (inbox) inbox = { ...inbox, items: inbox.items.filter((i) => itemKey(i) !== key) };
 		selected.delete(key);
+		notes.delete(key);
+		texts.delete(key);
+		if (opened === key) opened = null;
 	}
 
 	async function act(item: InboxItem, run: () => Promise<unknown>): Promise<boolean> {
@@ -84,7 +94,8 @@
 			await run();
 			return true;
 		} catch (err) {
-			errors.set(key, err instanceof ApiError ? err.message : "That didn't go through. Check your connection and try again.");
+			const message = err instanceof ApiError ? err.message : "Couldn't confirm that went through. Check your connection and try again.";
+			errors.set(key, { question: item.decision.question, message });
 			return false;
 		} finally {
 			busy.delete(key);
@@ -139,16 +150,18 @@
 	onMount(() => {
 		let pending: ReturnType<typeof setTimeout> | undefined;
 		/** One refetch for a burst of changes. */
-		const changed = () => {
+		const changed = (vaultId?: string) => {
+			if (vaultId !== undefined) spoke.add(vaultId);
 			clearTimeout(pending);
 			pending = setTimeout(() => void refresh(), 150);
 		};
 		connection = new InboxLive({ onChange: changed, onStatus: (on) => (live = on) });
 		connection.follow(inbox?.vaults.map((v) => v.id) ?? []);
+		let ticks = 0;
 		const poll = setInterval(() => {
 			now = Date.now();
 			countWaiting();
-			if (!live && document.visibilityState === "visible") changed();
+			if ((!live || ++ticks % LIVE_POLL_EVERY === 0) && document.visibilityState === "visible") changed();
 		}, POLL_MS);
 		const visible = () => {
 			if (document.visibilityState === "visible") changed();
@@ -184,9 +197,11 @@
 			{now}
 			vault={vaults.get(item.vaultId)}
 			busy={busy.has(key)}
-			error={errors.get(key) ?? null}
+			error={errors.get(key)?.message ?? null}
 			highlighted={opened === key}
 			selected={selected.has(key)}
+			text={texts.get(key) ?? ""}
+			ontext={(t) => texts.set(key, t)}
 			note={notes.get(key) ?? ""}
 			onnote={(n) => notes.set(key, n)}
 			onanswer={(a) => void answerOne(item, a)}
@@ -224,8 +239,18 @@
 			Couldn't read {inbox.unavailable.map((id) => vaults.get(id)?.name ?? "a vault").join(", ")}. Its requests are missing below.
 		</p>
 	{/if}
-	{#if openedGone}
-		<p class="muted" role="status">That request is no longer waiting: someone answered or removed it.</p>
+	{#each lost as [key, e] (key)}
+		<p class="error-text" role="alert" data-testid="lost">
+			“{e.question}” is no longer in this list. {e.message}
+			<button type="button" class="btn btn-sm" onclick={() => errors.delete(key)}>Dismiss</button>
+		</p>
+	{/each}
+	{#if openedMissing && inbox}
+		<p class="muted" role="status">
+			{inbox.more > 0
+				? "That request isn't in the list below. If it is still waiting, it will show as you answer these."
+				: "That request is no longer waiting for you: someone answered or removed it, or you can't answer in its vault any more."}
+		</p>
 	{/if}
 
 	{#if inbox}

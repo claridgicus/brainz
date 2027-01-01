@@ -59,6 +59,8 @@ export async function loadInbox(
   vaults: DurableObjectNamespace | ((vaultId: string) => Pick<VaultClient, "inboxDecisions">),
   userId: string,
   now: Date,
+  /** Vaults that said they changed: read them even when the index has nothing for them, since its update may have failed. */
+  changed: readonly string[] = [],
 ): Promise<InboxResponse> {
   const clientOf = typeof vaults === "function" ? vaults : (id: string) => vaultClient(vaults, id);
   // Every membership: a slug shared with a vault the user only views is ambiguous too.
@@ -85,7 +87,7 @@ export async function loadInbox(
 
   const mine = members.filter((v) => v.answers);
   // A vault the index doesn't know yet is asked too; that call makes it publish its rows.
-  const queue = mine.filter((v) => v.pending > 0 || !v.indexed);
+  const queue = mine.filter((v) => v.pending > 0 || !v.indexed || changed.includes(v.id));
   const items: InboxItem[] = [];
   const unavailable: string[] = [];
   let more = 0;

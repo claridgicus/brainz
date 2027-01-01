@@ -1,5 +1,5 @@
 /** This browser's Web Push subscription (SPEC-CLOUD.md "Decision inbox"). Browser only. */
-import type { Api } from "#lib/api.ts";
+import { ApiError, type Api } from "#lib/api.ts";
 import { deviceLabel } from "#lib/device-label.ts";
 
 const WORKER = "/sw.js";
@@ -53,20 +53,40 @@ export async function enablePush(api: Api, publicKey: string): Promise<boolean> 
     await old.unsubscribe();
     sub = await pushManager.subscribe(options);
   }
-  const { endpoint, keys } = sub.toJSON();
   try {
-    await api.savePushDevice({
-      endpoint: endpoint ?? "",
-      keys: { p256dh: keys?.["p256dh"] ?? "", auth: keys?.["auth"] ?? "" },
-      label: deviceLabel(navigator.userAgent),
-    });
+    await api.savePushDevice(deviceOf(sub));
   } catch (err) {
     await sub.unsubscribe(); // never on here but unknown to the server
     throw err;
   }
-  // Some browsers don't tell the service worker which subscription a new one replaces.
-  await caches.open("push").then((c) => c.put("/push-endpoint", new Response(endpoint)), () => {});
+  await remember(sub);
   return true;
+}
+
+function deviceOf(sub: PushSubscription) {
+  const { endpoint, keys } = sub.toJSON();
+  return {
+    endpoint: endpoint ?? "",
+    keys: { p256dh: keys?.["p256dh"] ?? "", auth: keys?.["auth"] ?? "" },
+    label: deviceLabel(navigator.userAgent),
+  };
+}
+
+/** The endpoint the server has for this browser. Some browsers don't tell the service worker which subscription a new one replaces. */
+async function remember(sub: PushSubscription): Promise<void> {
+  try {
+    await (await caches.open("push")).put("/push-endpoint", new Response(sub.endpoint));
+  } catch {
+    /* no storage: a renewal then needs the browser to name the old one */
+  }
+}
+
+async function remembered(): Promise<string | undefined> {
+  try {
+    return await (await (await caches.open("push")).match("/push-endpoint"))?.text();
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -95,11 +115,20 @@ export async function forgetPush(api: Api): Promise<void> {
 /**
  * Stop here when this browser's subscription isn't one of the signed-in
  * account's devices: it was turned off from elsewhere, or belongs to whoever
- * was signed in before.
+ * was signed in before. Unless its renewal (static/sw.js) never reached the
+ * server: then finish that, and stop only if the server refuses it.
  */
 export async function dropStrayPush(api: Api): Promise<void> {
   const [sub, id] = await Promise.all([subscription(), thisDeviceId()]);
   if (!sub || !id) return;
   const { devices } = await api.pushDevices();
-  if (!devices.some((d) => d.id === id)) await stopHere(sub);
+  if (devices.some((d) => d.id === id)) return;
+  const replaces = await remembered();
+  if (!replaces || replaces === sub.endpoint) return stopHere(sub);
+  try {
+    await api.savePushDevice({ ...deviceOf(sub), replaces });
+    await remember(sub);
+  } catch (err) {
+    if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 429) await stopHere(sub);
+  }
 }

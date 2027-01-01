@@ -384,9 +384,10 @@ export function createApi(fetchFn: Fetch) {
         body: move,
       });
     },
-    /** The decision inbox (SPEC-CLOUD.md "Decision inbox"): pending requests in every vault the user owns or edits. */
-    inbox(): Promise<InboxResponse> {
-      return request(inboxResponseSchema, "/api/decisions");
+    /** The decision inbox (SPEC-CLOUD.md "Decision inbox"): pending requests in every vault the user owns or edits. `changed`: vaults to read whatever the index says. */
+    inbox(changed: Iterable<string> = []): Promise<InboxResponse> {
+      const ids = [...changed].map(enc).join(",");
+      return request(inboxResponseSchema, `/api/decisions${ids && `?changed=${ids}`}`);
     },
     async inboxCount(): Promise<number> {
       return (await request(inboxCountSchema, "/api/decisions/count")).pending;

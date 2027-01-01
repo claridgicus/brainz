@@ -4,7 +4,7 @@ import { InboxLive, LIVE_VAULT_CAP } from "./inbox-live";
 class FakeSocket {
   onopen: (() => void) | null = null;
   onmessage: ((ev: { data: unknown }) => void) | null = null;
-  onclose: (() => void) | null = null;
+  onclose: ((ev: { code: number }) => void) | null = null;
   closed = false;
   sent: string[] = [];
   constructor(readonly vault: string) {}
@@ -53,13 +53,14 @@ describe("InboxLive", () => {
     expect(onChange).toHaveBeenCalledTimes(2);
     sockets[0]!.onmessage!({ data: "changed" });
     expect(onChange).toHaveBeenCalledTimes(3);
+    expect(onChange).toHaveBeenLastCalledWith("a");
   });
 
   it("reconnects a dropped socket and treats the reconnect as a change", () => {
     live.follow(["a"]);
     sockets[0]!.onopen!();
     onChange.mockClear();
-    sockets[0]!.onclose!();
+    sockets[0]!.onclose!({ code: 1006 });
     expect(onStatus).toHaveBeenLastCalledWith(false);
     vi.advanceTimersByTime(1000);
     expect(sockets).toHaveLength(2);
@@ -82,6 +83,18 @@ describe("InboxLive", () => {
     live.stop();
     expect(sockets.every((s) => s.closed)).toBe(true);
     vi.advanceTimersByTime(120_000);
+    live.follow(["a"]); // a refresh that was out when the page closed
     expect(sockets).toHaveLength(3);
+  });
+
+  it("doesn't fight for a socket the vault closed for having too many", () => {
+    live.follow(["a"]);
+    sockets[0]!.onopen!();
+    sockets[0]!.onclose!({ code: 1013 });
+    expect(onStatus).toHaveBeenLastCalledWith(false);
+    vi.advanceTimersByTime(4 * 60_000);
+    expect(sockets).toHaveLength(1);
+    vi.advanceTimersByTime(6 * 60_000);
+    expect(sockets).toHaveLength(2);
   });
 });

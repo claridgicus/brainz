@@ -6,6 +6,10 @@
   "main": "src/do-worker.ts",
   "compatibility_date": "2026-06-01",
   "compatibility_flags": ["nodejs_compat"],
+  // The same local D1 as vite's (one database_id, one .wrangler/state): the vault keeps the decision inbox's index there.
+  "d1_databases": [
+    { "binding": "DB", "database_name": "brainz", "database_id": "<REPLACE-WITH-YOUR-D1-DATABASE-ID>", "migrations_dir": "drizzle" }
+  ],
   "durable_objects": {
     "bindings": [{ "name": "VAULT_DO", "class_name": "VaultDO" }]
   },
