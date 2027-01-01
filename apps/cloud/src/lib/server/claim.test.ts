@@ -12,10 +12,12 @@
  *              slug collision deduped), expired, reuse, single-use
  *   decline  — pending claim deleted, workspace left to expire
  */
+import type { D1Database } from "@cloudflare/workers-types";
 import { describe, expect, it } from "vitest";
 import {
   approveClaim,
   CLAIM_TTL_MS,
+  claimDbFrom,
   declineClaim,
   claimSlug,
   dedupeSlug,
@@ -33,6 +35,8 @@ import {
   type ClaimRow,
   type ProvisionalVault,
 } from "./claim";
+import { createDb } from "./db.js";
+import { fakeD1 } from "./fake-d1.testutil.js";
 import { MAGIC_LINK_EMAIL_LIMIT, MAGIC_LINK_IP_LIMIT } from "./rate-limit";
 import type { Mailer } from "./mailer";
 
@@ -613,25 +617,26 @@ describe("approveClaim", () => {
     expect(state.reconciles[0].vaultRenames).toEqual([{ vaultId: "vault-1", slug: "claimed-nf-notes" }]);
   });
 
-  it("existing email matched case-insensitively (James@… vs james@…)", async () => {
-    const { db, state } = fakeDb();
-    registerUser(state, "james", "James@Example.com");
-    const { mailer, sent } = fakeMailer();
-    // Agent supplies a differently-cased address; requestClaim lowercases it.
-    await requestClaim(deps(db, mailer), { userId: "user-1", email: "JAMES@example.com" });
-    const token = tokenFrom(sent[0].url!);
-    const result = await approveClaim(db, token, NOW, LIMITS);
-    expect(result).toMatchObject({ ok: true, userId: "james", reconciled: true });
-    expect(state.vaults.get("vault-1")!.ownerId).toBe("james");
-    expect(state.users.has("user-1")).toBe(false);
-  });
-
   it("unknown token → invalid", async () => {
     const { db } = await pendingClaim();
     expect(await approveClaim(db, mintClaimToken(), NOW, LIMITS)).toMatchObject({
       ok: false,
       reason: "invalid",
     });
+  });
+});
+
+// -------------------------------------------------------------- claimDbFrom
+
+describe("claimDbFrom (real SQL)", () => {
+  it("finds an account whose stored address is mixed-case", async () => {
+    const d1 = fakeD1();
+    d1.db
+      .prepare(`INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at) VALUES ('james', 'James', 'James@Example.com', 1, 0, 0)`)
+      .run();
+    const db = claimDbFrom(createDb(d1 as unknown as D1Database));
+    expect(await db.findUserByEmail("JAMES@example.com")).toEqual({ id: "james" });
+    expect(await db.findUserByEmail("other@example.com")).toBeNull();
   });
 });
 

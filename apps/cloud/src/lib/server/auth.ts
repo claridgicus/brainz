@@ -115,6 +115,30 @@ export function shouldMarkEmailVerified(user: { emailVerified?: boolean | null }
   return user.emailVerified !== true;
 }
 
+/** The part of Better Auth's endpoint context the session hook uses. */
+interface SessionHookContext {
+  path?: string;
+  context: {
+    internalAdapter: {
+      findUserById(id: string): Promise<{ emailVerified?: boolean | null } | null>;
+      updateUser(id: string, data: { emailVerified: boolean }): Promise<unknown>;
+    };
+  };
+}
+
+/**
+ * The session.create.before hook. Only the magic-link verify endpoint proves
+ * inbox control: any other session-creating path (OAuth callback, etc.) leaves
+ * emailVerified untouched.
+ */
+export async function markVerifiedOnMagicLink(userId: string, ctx: SessionHookContext | null | undefined): Promise<void> {
+  if (!ctx || !isMagicLinkVerify(ctx) || !userId) return;
+  const found = await ctx.context.internalAdapter.findUserById(userId);
+  if (found && shouldMarkEmailVerified(found)) {
+    await ctx.context.internalAdapter.updateUser(userId, { emailVerified: true });
+  }
+}
+
 /** Reviewer passwords are operator-generated; anything shorter is refused. */
 export const REVIEWER_MIN_PASSWORD_LENGTH = 20;
 
@@ -207,17 +231,7 @@ export function createAuth(
       session: {
         create: {
           async before(session, ctx) {
-            // Only the magic-link verify endpoint proves inbox control. On any
-            // other session-creating path (OAuth callback, etc.) leave
-            // emailVerified untouched.
-            if (ctx && isMagicLinkVerify(ctx) && session.userId) {
-              const found = await ctx.context.internalAdapter.findUserById(session.userId);
-              if (found && shouldMarkEmailVerified(found)) {
-                await ctx.context.internalAdapter.updateUser(session.userId, {
-                  emailVerified: true,
-                });
-              }
-            }
+            await markVerifiedOnMagicLink(session.userId, ctx);
             // Return nothing → the session is created unchanged.
           },
         },

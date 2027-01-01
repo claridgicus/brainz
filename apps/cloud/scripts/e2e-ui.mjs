@@ -44,6 +44,8 @@ const BROWSER = AGENT_BROWSER !== null;
 
 const appDir = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const PORT = await pickPort(Number(process.env.E2E_UI_PORT ?? 8791), { label: "UI E2E wrangler dev" });
+// Its own inspector port: the backend E2E starts a wrangler dev at the same time.
+const INSPECTOR_PORT = await pickPort(9429, { label: "UI E2E inspector", quiet: true });
 const BASE = `http://127.0.0.1:${PORT}`;
 const STATE_DIR = path.join(appDir, ".wrangler", "e2e-ui-state");
 
@@ -1251,7 +1253,7 @@ async function main() {
   const dev = spawn(
     "npx",
     [
-      "wrangler", "dev", "--local", "--port", String(PORT), "--persist-to", STATE_DIR, "--show-interactive-dev-session=false",
+      "wrangler", "dev", "--local", "--port", String(PORT), "--inspector-port", String(INSPECTOR_PORT), "--persist-to", STATE_DIR, "--show-interactive-dev-session=false",
       "--var", "VAULT_CREATE_RATE_LIMIT:100",
     ],
     { cwd: appDir, stdio: ["ignore", "pipe", "pipe"] },

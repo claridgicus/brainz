@@ -20,9 +20,13 @@
  * (click re-centres at 5k, walk, 2 hops, Esc back).
  *
  * Run: node scripts/e2e-graph.mjs   (E2E_GRAPH_SKIP_BUILD=1 reuses a build).
+ * The checks are cut into PARTS that share nothing but the build, each run in
+ * its own process and Chrome. The parts of one PHASE run at the same time; the
+ * frame budgets get a phase to themselves, so no other Chrome slows them.
+ * E2E_GRAPH_PART=<name> runs one part alone.
  * Without Chrome the run fails (E2E_UI_ALLOW_SKIP=1 skips it knowingly).
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { findChrome, launch, serveDir } from "../bench/graph/cdp.mjs";
@@ -30,6 +34,21 @@ import { ensureAgentBrowser, installAgentBrowserChrome, requireTool } from "../.
 
 const appDir = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** The independent parts of the suite, and which run together. */
+const PARTS = {
+	sphere: [sphereAndFrameBudgets],
+	map: [forceMap],
+	scenes: [radialLayout, reshapeExportAndEgo, queuedLayouts],
+	jumps: [jumps],
+};
+// Three Chromes at a time: a fourth starves them all on CI's four cores.
+const PHASES = [["sphere"], ["map", "scenes", "jumps"]];
+const partName = process.env.E2E_GRAPH_PART;
+if (partName && !Object.hasOwn(PARTS, partName)) {
+	console.error(`e2e-graph: unknown part "${partName}" (one of: ${Object.keys(PARTS).join(", ")})`);
+	process.exit(2);
+}
 
 let passed = 0;
 let failed = 0;
@@ -68,6 +87,39 @@ if (!process.env.E2E_GRAPH_SKIP_BUILD) {
 	if (res.status !== 0) process.exit(res.status ?? 1);
 }
 
+/** Run one part in its own process; its output is printed whole once it ends. */
+function runPart(name) {
+	return new Promise((resolve) => {
+		const startedAt = Date.now();
+		const child = spawn(process.execPath, [fileURLToPath(import.meta.url)], {
+			env: { ...process.env, E2E_GRAPH_PART: name, E2E_GRAPH_SKIP_BUILD: "1" },
+			stdio: ["ignore", "pipe", "pipe", "ipc"],
+		});
+		const out = [];
+		let counts = null;
+		child.stdout.on("data", (d) => out.push(d));
+		child.stderr.on("data", (d) => out.push(d));
+		child.on("message", (m) => (counts = m));
+		child.on("error", (err) => out.push(Buffer.from(`${err.stack}\n`)));
+		child.on("close", (code) => {
+			console.log(`\n== part ${name} (${((Date.now() - startedAt) / 1000).toFixed(1)}s) ==`);
+			process.stdout.write(Buffer.concat(out));
+			// A part that crashed reports no counts, or exits non-zero: never a pass.
+			const ok = code === 0 && counts !== null && counts.failed === 0;
+			if (!ok) console.error(`e2e-graph: part ${name} FAILED (exit ${code})`);
+			resolve({ passed: counts?.passed ?? 0, failed: ok ? 0 : Math.max(1, counts?.failed ?? 0) });
+		});
+	});
+}
+if (!partName) {
+	const results = [];
+	for (const phase of PHASES) results.push(...(await Promise.all(phase.map(runPart))));
+	const sum = (key) => results.reduce((n, r) => n + r[key], 0);
+	// process.exit() drops output still queued on a pipe: wait for the last line to go.
+	await new Promise((r) => process.stdout.write(`\ne2e-graph: ${sum("passed")} passed, ${sum("failed")} failed\n`, r));
+	process.exit(sum("failed") === 0 ? 0 : 1);
+}
+
 const server = await serveDir(path.join(appDir, "bench", "graph", "dist"));
 const page = await launch({ width: 1400, height: 900 });
 const errors = [];
@@ -76,6 +128,23 @@ page.on("Runtime.exceptionThrown", (p) => errors.push(p.exceptionDetails.excepti
 const SVG = `document.querySelector('svg[aria-label="Concept graph"]')`;
 const stats = () => page.evaluate(`({ ...${SVG}.dataset })`);
 const scale = () => page.evaluate(`parseFloat(${SVG}.querySelector('g').getAttribute('transform').split('scale(')[1])`);
+/**
+ * Wait `ms`, then until the graph has come to rest: settled, and the same view
+ * and node set in four samples 100ms apart. A busy box finishes an expansion
+ * or a glide later than any fixed wait allows for; a graph still moving after
+ * 10s fails the part.
+ */
+async function rest(ms) {
+	await sleep(ms);
+	let prev = null;
+	for (let i = 0, same = 0; same < 3; i++) {
+		if (i === 100) throw new Error(`the graph never came to rest (settled,rendered,bubbles,expanded,transform: ${prev})`);
+		const now = await page.evaluate(`(() => { const s = ${SVG}; const d = s.dataset; return [d.settled, d.rendered, d.bubbles, d.expanded, s.querySelector('g').getAttribute('transform')].join(); })()`);
+		same = now === prev && now.startsWith("1,") ? same + 1 : 0;
+		prev = now;
+		await sleep(100);
+	}
+}
 /** Wheel at the viewport centre: steps < 0 zooms in. */
 const wheel = (steps) =>
 	page.evaluate(`(() => {
@@ -87,7 +156,7 @@ async function zoomTo(k) {
 	const cur = await scale();
 	const steps = Math.round(Math.log(k / cur) / 0.0022 / 60);
 	await wheel(-steps);
-	await sleep(700); // trailing throttled LOD pass
+	await rest(700); // trailing throttled LOD pass
 }
 /** Click a button of the cluster expand control by its label, then let the LOD pass run. */
 /**
@@ -130,7 +199,7 @@ async function clickCtl(label) {
 	const pt = await page.evaluate(`(() => { const b = [...document.querySelectorAll('.expand-ctl button')].find((x) => x.textContent.trim() === ${JSON.stringify(label)}); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
 	if (!pt) throw new Error(`no expand control button "${label}"`);
 	await page.click(pt.x, pt.y);
-	await sleep(900);
+	await rest(900);
 }
 async function open(query) {
 	await page.navigate(`${server.url}/?${query}`);
@@ -142,7 +211,33 @@ async function open(query) {
 	await sleep(400);
 }
 
-try {
+/** Poll until `ok(sample)` holds (null on timeout). */
+async function until(fn, ok, tries = 100) {
+	for (let i = 0; i < tries; i++) {
+		const v = await fn();
+		if (ok(v)) return v;
+		await sleep(100);
+	}
+	return null;
+}
+
+/** The Gource scene and its state. */
+const G = `document.querySelector('[data-testid="gource-scene"]')`;
+const gs = () => page.evaluate(`(() => { const d = ${G}?.dataset; return d ? { loaded: d.loaded, mode: d.mode, playing: d.playing, concepts: Number(d.concepts), open: Number(d.openTasks), lanes: Number(d.liveLanes), t: Number(d.t) } : null; })()`);
+
+/** How far a node is from the canvas centre, with the canvas width and the panel state. */
+const offCentre = (id) =>
+	page.evaluate(`(() => {
+		const svg = ${SVG};
+		const g = svg?.querySelector('g.node[data-id="${id}"] circle.mark');
+		if (!svg || !g) return null;
+		const a = g.getBoundingClientRect(), b = svg.getBoundingClientRect();
+		return { off: Math.round(Math.hypot(a.x + a.width / 2 - (b.x + b.width / 2), a.y + a.height / 2 - (b.y + b.height / 2))), w: Math.round(b.width), panel: !!document.querySelector('.bench-panel') };
+	})()`);
+/** The feature the ?focus= checks open on. */
+const focusTarget = () => page.evaluate(`window.__bench.graph().nodes.find((n, i) => i > 100 && n.type === "feature")?.id ?? ""`);
+
+async function forceMap() {
 	console.log("clustered overview (2000 concepts, all types)");
 	await open("n=2000&mode=all");
 	let s = await stats();
@@ -199,7 +294,7 @@ try {
 		return { id: g.el.dataset.cluster, x: g.r.x + g.r.width / 2, y: g.r.y + g.r.height / 2 };
 	})()`);
 	await page.click(target.x, target.y);
-	await sleep(1200);
+	await rest(1200);
 	s = await stats();
 	step("clicking a bubble expands that cluster", s.expanded.split(",").includes(target.id), `expanded=${s.expanded}`);
 	const members = await page.evaluate(`[...document.querySelectorAll('g.node')].map((g) => g.dataset.id)`);
@@ -208,7 +303,7 @@ try {
 	step("an expanded cluster draws its hull", (await page.evaluate(`!!document.querySelector('g.hull[data-cluster="${target.id}"]')`)) === true);
 	step("rendered nodes stay within the budget", Number(s.rendered) <= 400, `rendered=${s.rendered}`);
 	await wheel(25);
-	await sleep(800);
+	await rest(800);
 	s = await stats();
 	step("zooming out collapses clicked clusters again", s.expanded === "" && s.rendered === "0", `expanded=${s.expanded || "∅"} rendered=${s.rendered}`);
 
@@ -272,7 +367,7 @@ try {
 	})()`);
 	step("target starts hidden", (await page.evaluate(`!!document.querySelector('g.node[data-id="${hidden.id}"]')`)) === false);
 	await page.evaluate(`window.__bench.select(${JSON.stringify(hidden.id)})`);
-	await sleep(1200);
+	await rest(1200);
 	const sel = await page.evaluate(`(() => {
 		const el = document.querySelector('g.node[data-id="${hidden.id}"]');
 		const r = el?.getBoundingClientRect();
@@ -324,7 +419,7 @@ try {
 
 	console.log("?focus= on a clustered vault (2000 concepts), the panel opening on mount");
 	await open("n=2000&mode=all");
-	const focusId = await page.evaluate(`window.__bench.graph().nodes.find((n, i) => i > 100 && n.type === "feature")?.id ?? ""`);
+	const focusId = await focusTarget();
 	await open(`n=2000&mode=all&focus=${focusId}&panel=1`);
 	// The panel opens after the Graph's first centring and shrinks the canvas;
 	// the node must end up centred in the narrower canvas (poll, the view animates).
@@ -346,24 +441,6 @@ try {
 	step("?focus= centres the focused node in the canvas left beside the panel", centred?.ok === true, `${focusId}: ${centred?.why}`);
 
 	console.log("search after ?focus= wins over the initial centre hold");
-	/** Distance of a node from the canvas centre, with the canvas width (null: not rendered). */
-	const offCentre = (id) =>
-		page.evaluate(`(() => {
-			const svg = ${SVG};
-			const g = svg?.querySelector('g.node[data-id="${id}"] circle.mark');
-			if (!svg || !g) return null;
-			const a = g.getBoundingClientRect(), b = svg.getBoundingClientRect();
-			return { off: Math.round(Math.hypot(a.x + a.width / 2 - (b.x + b.width / 2), a.y + a.height / 2 - (b.y + b.height / 2))), w: Math.round(b.width), panel: !!document.querySelector('.bench-panel') };
-		})()`);
-	/** Poll until `ok(sample)` holds (null on timeout). */
-	async function until(fn, ok, tries = 100) {
-		for (let i = 0; i < tries; i++) {
-			const v = await fn();
-			if (ok(v)) return v;
-			await sleep(100);
-		}
-		return null;
-	}
 	// Close the panel: the canvas widens and the hold keeps A centred in it.
 	await page.evaluate("window.__bench.close()");
 	const wideA = await until(() => offCentre(focusId), (v) => v !== null && !v.panel && v.w > 1300 && v.off < 30);
@@ -392,14 +469,14 @@ try {
 	const before2 = await discs();
 	// Blocked/stale storage: a relayout would start from scratch and move every disc.
 	await page.evaluate(`localStorage.clear(); window.__bench.refresh()`);
-	await sleep(900);
+	await rest(900);
 	const after2 = await discs();
 	const moved = Object.keys(before2).filter((k) => after2[k] !== undefined && after2[k] !== before2[k]);
 	step("refreshing the data leaves every cluster disc where it was", Object.keys(before2).length > 0 && moved.length === 0, `${moved.length} of ${Object.keys(before2).length} moved`);
 	// An agent adds 30 concepts to an existing community: its disc grows, and the map must re-settle so no discs overlap.
 	const grownBefore = await page.evaluate(`window.__bench.discs().find((d) => d.id === '@c:domain-0')?.R ?? 0`);
 	await page.evaluate(`window.__bench.grow('domain-0', 30)`);
-	await sleep(900);
+	await rest(900);
 	const grown = await page.evaluate(`(() => {
 		const ds = window.__bench.discs();
 		const me = ds.find((d) => d.id === '@c:domain-0');
@@ -464,7 +541,10 @@ try {
 	const proxiedLoad = await settledFresh();
 	const structureFrom = await page.evaluate(`${SVG}?.dataset.structureFrom ?? null`);
 	step("a deeply reactive graph's layout structure still comes from the worker", proxiedLoad !== null && structureFrom === "worker", JSON.stringify({ ...proxiedLoad, structureFrom }));
+}
 
+async function radialLayout() {
+	let s;
 	console.log("radial layout: small vault (100 concepts)");
 	await open("n=100&mode=all&layout=radial");
 	s = await stats();
@@ -588,7 +668,7 @@ try {
 	await open("n=100&mode=all&layout=radial");
 	const fpt = await page.evaluate(`(() => { const r = document.querySelector('g.node[data-id="domain-0"] circle.mark').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
 	await page.click(fpt.x, fpt.y);
-	await sleep(500);
+	await rest(500);
 	const dimmed = await page.evaluate(`(() => {
 		const dim = [...document.querySelectorAll('path.edge.dim')];
 		return { n: dim.length, maxOpacity: Math.max(0, ...dim.map((p) => Number(getComputedStyle(p).opacity))) };
@@ -649,13 +729,16 @@ try {
 	step("selecting the leaf mounts it inside the node budget, the middle collapsed to '… N hops'", chainSel !== null && chainSel.rendered <= 400 && chainSel.path === 1000 && /^… \d+ hops$/.test(chainSel.gap) && chainSel.pinkEdges >= 1, JSON.stringify(chainSel ?? (await chainState())));
 
 	console.log("radial: ?focus= centres beside the panel (2000 concepts)");
+	await open("n=2000&mode=all&layout=radial");
+	const focusId = await focusTarget();
 	await open(`n=2000&mode=all&layout=radial&focus=${focusId}&panel=1`);
 	const rc = await until(() => offCentre(focusId), (v) => v !== null && v.panel && v.w < 1100 && v.off < 30);
 	step("radial ?focus= centres the focused node in the canvas beside the panel", rc !== null, `${focusId}: ${JSON.stringify(await offCentre(focusId))}`);
+}
 
+async function sphereAndFrameBudgets() {
 	console.log("gource: a 5k vault replays its history (synthetic, 24 agents) within the frame budget");
 	await page.navigate(`${server.url}/?n=5000&view=gource&mode=replay&speed=100`);
-	const G = `document.querySelector('[data-testid="gource-scene"]')`;
 	// The sphere is WebGL: on a box without a GPU it renders in software (SwiftShader/llvmpipe),
 	// which measures a CPU rasteriser, not the scene. There the budget only proves it keeps
 	// drawing; the real numbers come from perf:graph --layouts gource on a GPU (60fps at 5k on a T4).
@@ -663,7 +746,6 @@ try {
 	const softwareGL = /swiftshader|llvmpipe|software/i.test(glRenderer);
 	const budget = (gpuMs) => (softwareGL ? 100 : gpuMs);
 	console.log(`  (WebGL renderer: ${glRenderer}${softwareGL ? " — software, loose frame budget" : ""})`);
-	const gs = () => page.evaluate(`(() => { const d = ${G}?.dataset; return d ? { loaded: d.loaded, mode: d.mode, playing: d.playing, concepts: Number(d.concepts), open: Number(d.openTasks), lanes: Number(d.liveLanes), t: Number(d.t) } : null; })()`);
 	const g0 = await until(gs, (v) => v !== null && v.loaded === "true" && v.t > 0, 200);
 	step("the scene loads its history and parks at the window's start", g0 !== null && g0.mode === "replay" && g0.playing === "false", JSON.stringify(g0));
 	// The entry intro plays once on mount (~1.5s), then hands over; a poll's refresh never replays it.
@@ -738,11 +820,28 @@ try {
 	await sleep(800);
 	const liveFrames = await page.evaluate(`new Promise((resolve) => { const f = []; let last = 0; const loop = (t) => { if (last) f.push(t - last); last = t; if (f.length < 90) requestAnimationFrame(loop); else { f.sort((a, b) => a - b); resolve({ n: f.length, p50: f[Math.floor(f.length / 2)], p95: f[Math.floor(f.length * 0.95)] }); } }; requestAnimationFrame(loop); })`);
 	step(`5k live holds its frame budget (median frame ≤ ${budget(20)}ms)`, liveFrames.p50 <= budget(20), JSON.stringify(liveFrames));
+}
 
+/**
+ * Runs before the page's own scripts: requestAnimationFrame ticks a virtual
+ * 60Hz clock as fast as the CPU allows, so an eased glide is sampled every
+ * 16.7ms of its own time whatever the box's speed, without waiting it out.
+ */
+const VIRTUAL_CLOCK = `{ let now = performance.now(), id = 0, due = false; const waiting = new Map(); const tick = new MessageChannel();
+	performance.now = () => now;
+	window.requestAnimationFrame = (fn) => { waiting.set(++id, fn); if (!due) { due = true; tick.port2.postMessage(0); } return id; };
+	window.cancelAnimationFrame = (n) => void waiting.delete(n);
+	tick.port1.onmessage = () => { due = false; now += 1000 / 60; const fns = [...waiting.values()]; waiting.clear(); for (const fn of fns) fn(now); }; }`;
+
+async function reshapeExportAndEgo() {
+	const { identifier: clock } = await page.send("Page.addScriptToEvaluateOnNewDocument", { source: VIRTUAL_CLOCK });
 	console.log("gource: the clicked concept and its label stay on screen while a filter change reshapes the sphere (2500 concepts)");
 	await page.navigate(`${server.url}/?n=2500&view=gource&shape=product`);
 	await until(() => page.evaluate(`(() => { const d = ${G}?.dataset; return d ? d.loaded === "true" && d.intro === "false" : false; })()`), (v) => v === true, 200);
+	// These checks read where the scene puts things, never its pixels: skip the rasterising
+	// (software GL in CI). three updates the matrices toScreen() reads inside render(): keep that.
 	const watchSetup = `(() => { const el = ${G}, r = el.gourceRenderer;
+		r.renderer.render = (scene, camera) => { scene.updateMatrixWorld(); camera.updateMatrixWorld(); };
 		window.__outer = (type) => { const top = r.live.at(-1); return r.points.filter((p) => p.type === type && p.level === top).map((p) => p.id); };
 		// Where the concept's dot and label box (18px tall, centred 16px above it) are, in canvas px.
 		window.__spot = (id) => { const i = r.index.get(id); if (i === undefined) return null; const p = r.toScreen(r.worldPos(id)); const z = r.camera.position.z - r.worldPos(id).z;
@@ -783,6 +882,7 @@ try {
 		out.push(await __watch(__outer("task")[5], () => window.__bench.types(["task"]))); window.__bench.focus(null); await __idle(); } return out; })()`);
 	step("folding three or four shells into one keeps a clicked task on screen in every frame", onScreen(toOne, false) && toOne.map((r) => r.shells.join()).join(" ") === "3,1 4,1", brief(toOne));
 
+	await page.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: clock }); // the recorder needs real time
 	console.log("gource: exporting a replay shorter than a recording's minimum (60 days at 1000× ≈ 1.4s) still produces a video");
 	await page.navigate(`${server.url}/?n=300&view=gource&mode=replay&speed=1000`);
 	await until(gs, (v) => v !== null && v.loaded === "true", 200);
@@ -812,7 +912,9 @@ try {
 	await page.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
 	const gone = await until(() => page.evaluate(`${E} === null`), (v) => v === true);
 	step("Esc returns to the full graph", gone === true);
+}
 
+async function jumps() {
 	console.log("search jump into a far cluster not laid out yet (2000 concepts)");
 	await open("n=2000&layout=force");
 	const FAR_ID = `(() => { const ds = window.__bench.discs(); const g = window.__bench.graph();
@@ -912,7 +1014,9 @@ try {
 			JSON.stringify({ ...got, same, routes: [before.routes.length, away, after.routes.length], ties: [before.ties.length, after.ties.length], trunks: [before.trunks.length, after.trunks.length] }));
 	}
 	await page.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: earlyScript });
+}
 
+async function queuedLayouts() {
 	console.log("a pan right after a save waits for the new map (2000 concepts)");
 	await open("n=2000&layout=force");
 	const dom2 = await page.evaluate(`window.__bench.graph().nodes.find((n) => n.type === 'domain').id`);
@@ -1006,10 +1110,14 @@ try {
 	const late = await edgeEnds();
 	step("layouts landing for clusters no longer on show re-route once, late, and leave every edge end in place", theirs.length > 0 && armed && rested === true && late.length > 0 && late.every((e) => e.own), JSON.stringify({ clusters: theirs.length, armed, rested, ends: late.length, atConcept: late.filter((e) => e.own).length }));
 	await page.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: holdScript });
+}
 
+try {
+	for (const checks of PARTS[partName]) await checks();
 	step("no uncaught page errors", errors.length === 0, errors.slice(0, 3).join(" | "));
 } finally {
 	await page.close();
 	server.close();
 }
-console.log(`\ne2e-graph: ${passed} passed, ${failed} failed`);
+console.log(`\npart ${partName}: ${passed} passed, ${failed} failed`);
+if (process.send) process.send({ passed, failed }, () => process.disconnect());

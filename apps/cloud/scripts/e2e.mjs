@@ -97,6 +97,8 @@ const appDir = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 // E2E_PORT or 8788, else the next free port: an unrelated listener there
 // must not need a manual override.
 const PORT = await pickPort(Number(process.env.E2E_PORT ?? 8788), { label: "backend E2E wrangler dev" });
+// Its own inspector port: the UI E2E starts a wrangler dev at the same time.
+const INSPECTOR_PORT = await pickPort(9329, { label: "backend E2E inspector", quiet: true });
 const BASE = `http://127.0.0.1:${PORT}`;
 const STATE_DIR = path.join(appDir, ".wrangler", "e2e-state");
 // Directory-reviewer account (Wave OA), provisioned straight into D1 before boot.
@@ -287,7 +289,7 @@ async function main() {
   // --local: remote bindings (Workers AI) disabled so no Cloudflare login is
   // needed; the vault degrades to keyword-only search, which we assert.
   // BYOK_ENCRYPTION_KEY: the dream-key round trip needs the secret.
-  const DEV_ARGS = ["wrangler", "dev", "--local", "--port", String(PORT), "--persist-to", STATE_DIR, "--show-interactive-dev-session=false", "--var", "BYOK_ENCRYPTION_KEY:e2e-byok-secret", "--var", "OAUTH_REFRESH_GRACE_SECONDS:3"];
+  const DEV_ARGS = ["wrangler", "dev", "--local", "--port", String(PORT), "--inspector-port", String(INSPECTOR_PORT), "--persist-to", STATE_DIR, "--show-interactive-dev-session=false", "--var", "BYOK_ENCRYPTION_KEY:e2e-byok-secret", "--var", "OAUTH_REFRESH_GRACE_SECONDS:3"];
   let devLog = "";
   function startDev() {
     // detached → own process group, so stopDev can kill wrangler AND its

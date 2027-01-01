@@ -7,7 +7,6 @@ import {
 	clearAnchorsFromNodes,
 	defaultVisibleTypes,
 	deserializeAnchors,
-	effectiveVisibleTypes,
 	filterModeStorageKey,
 	focusRevealSet,
 	isDimmed,
@@ -152,23 +151,6 @@ describe("typesVisibleAtZoom", () => {
 	it("honours a custom type list", () => {
 		const vis = typesVisibleAtZoom(LOD_MAX_SCALE, { types: ["domain", "task"] });
 		expect([...vis].sort()).toEqual(["domain", "task"]);
-	});
-});
-
-describe("effectiveVisibleTypes", () => {
-	const lod = new Set(["domain", "feature"]);
-	const manual = new Set(["task", "glossary", "domain"]);
-	it("uses the LOD set in auto mode (chips ignored)", () => {
-		expect(effectiveVisibleTypes("auto", lod, manual)).toEqual(["domain", "feature"]);
-	});
-	it("uses the manual chip set in manual mode (LOD ignored)", () => {
-		// order follows ALL_TYPES, not insertion order
-		const eff = effectiveVisibleTypes("manual", lod, manual);
-		expect(new Set(eff)).toEqual(new Set(["domain", "task", "glossary"]));
-	});
-	it("returns a stable ALL_TYPES-ordered array", () => {
-		const eff = effectiveVisibleTypes("auto", new Set(ALL_TYPES), new Set());
-		expect(eff).toEqual([...ALL_TYPES]);
 	});
 });
 

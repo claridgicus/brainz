@@ -248,22 +248,6 @@ export function typesVisibleAtZoom(scale: number, opts: TypesVisibleAtZoomOpts =
 /** Graph filter modes: LOD-driven ("auto") vs chip-driven ("manual"). */
 export type FilterMode = "auto" | "manual";
 
-/**
- * Resolve the EFFECTIVE visible-type set from the current mode: in "auto" the
- * LOD set (from `typesVisibleAtZoom`) drives visibility; in "manual" the user's
- * chip selection does. Returned as a fresh array (stable order = ALL_TYPES) so
- * it can seed the existing enabled-types state without surprises.
- */
-export function effectiveVisibleTypes(
-	mode: FilterMode,
-	lodSet: Set<string>,
-	manualSet: Set<string>,
-	types: readonly string[] = ALL_TYPES,
-): string[] {
-	const chosen = mode === "auto" ? lodSet : manualSet;
-	return types.filter((t) => chosen.has(t));
-}
-
 // ------------------------------------------------------- type size + clustering
 // Nodes are sized by concept type (generality) so the graph reads as nested
 // scopes: broad, structural types are large; leaf/detail types are small. Same-

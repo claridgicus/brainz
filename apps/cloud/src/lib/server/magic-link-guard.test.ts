@@ -14,7 +14,6 @@ import {
   MAGIC_LINK_REQUEST_PATH,
   throttleResponse,
   type GuardDeps,
-  type GuardResult,
 } from "./magic-link-guard";
 import { MAGIC_LINK_EMAIL_LIMIT, MAGIC_LINK_IP_LIMIT, rateWindowStart } from "./rate-limit";
 
@@ -54,7 +53,7 @@ function seededStore(counts: { email?: number; ip?: number }) {
 }
 
 describe("guardMagicLinkRequest", () => {
-  it("records the attempt FIRST, then counts (TOCTOU-safe order)", async () => {
+  it("records an allowed attempt once per bucket, under the normalized email", async () => {
     const { deps, rows } = fakeStore();
     // Under both limits: recorded + not throttled. The recorded email is
     // normalized (lowercased + trimmed).
@@ -93,32 +92,21 @@ describe("guardMagicLinkRequest", () => {
     expect(res.throttled).toBe(true);
   });
 
-  it("CONCURRENT requests over the cap can never exceed it (TOCTOU acceptance)", async () => {
-    // A correct atomic limiter treats each request's record+count as ONE unit:
-    // request K in commit order records the Kth row, then counts and sees ≥ K.
-    // So requests 1..cap see counts 1..cap (allowed) and the rest see > cap
-    // (throttled) — no interleaving can admit more than `cap`. The OLD
-    // count-then-insert code let every concurrent request read the SAME
-    // pre-insert count and all pass; this is the acceptance test against that.
-    //
-    // We stand in for D1's atomicity by serializing each guard CALL (its
-    // record-then-count runs as an indivisible critical section), then fire all
-    // N in parallel to prove the guard itself never over-admits.
+  it("CONCURRENT requests can never exceed the cap: each records before it counts", async () => {
     const { deps, rows } = fakeStore();
-    let chain: Promise<GuardResult> = Promise.resolve({ throttled: false });
-    const guardAtomically = (): Promise<GuardResult> => {
-      const run = chain.then(() =>
-        guardMagicLinkRequest(deps, { email: "victim@example.com", ip: "1.2.3.4" }),
-      );
-      chain = run.catch(() => ({ throttled: true }));
-      return run;
+    const { record } = deps;
+    // The write lands a tick later, as D1's does, so the calls interleave: a guard
+    // that counted first would see an empty window in every one of them.
+    deps.record = async (e) => {
+      await Promise.resolve();
+      await record(e);
     };
-
     const N = MAGIC_LINK_EMAIL_LIMIT + 10;
-    const outcomes = await Promise.all(Array.from({ length: N }, () => guardAtomically()));
-    const accepted = outcomes.filter((o) => !o.throttled).length;
-    // Exactly the cap pass — never more (the TOCTOU acceptance), never fewer.
-    expect(accepted).toBe(MAGIC_LINK_EMAIL_LIMIT);
+    const outcomes = await Promise.all(
+      Array.from({ length: N }, () => guardMagicLinkRequest(deps, { email: "victim@example.com", ip: "1.2.3.4" })),
+    );
+    // Not "exactly the cap": they may all see each other's rows, and then none passes.
+    expect(outcomes.filter((o) => !o.throttled).length).toBeLessThanOrEqual(MAGIC_LINK_EMAIL_LIMIT);
     // Every attempt is recorded (rate limiting counts attempts, even throttled).
     expect(rows.filter((r) => r.ip === "1.2.3.4")).toHaveLength(N);
   });

@@ -20,8 +20,10 @@ const cloudDir = path.join(root, "apps", "cloud");
 /**
  * @typedef {{key: string, pattern: RegExp}} StepCount  the suite's baseline
  *   key, and a regex whose first group is its passed-step count
- * @typedef {{name: string, cmd: string, args: string[], cwd?: string, env?: Record<string,string>, count?: StepCount, browser?: boolean}} Step
+ * @typedef {{name: string, cmd: string, args: string[], cwd?: string, env?: Record<string,string>, count?: StepCount, browser?: boolean, parallel?: string}} Step
  *   `browser`: the step drives Chrome (test:all checks for one first)
+ *   `parallel`: neighbouring steps with the same key share nothing they write,
+ *   and run at the same time (batches())
  */
 
 /** @type {Step} */
@@ -32,8 +34,17 @@ const typecheck = {
 };
 
 /** @type {Step} */
+const coreUnit = {
+  // On its own: core's git tests are half the unit time.
+  name: "unit tests (packages/core)",
+  cmd: "npm",
+  args: ["test", "-w", "@brainz/core"],
+  parallel: "unit",
+};
+
+/** @type {Step} */
 const unit = {
-  name: "unit tests (packages/* + apps/cloud + demos)",
+  name: "unit tests (the other packages + apps/cloud + demos)",
   cmd: "npm",
   args: [
     "test",
@@ -41,13 +52,13 @@ const unit = {
     // check — it runs as its own step after the build.
     "-w", "@brainz/engine",
     "-w", "@brainz/contracts",
-    "-w", "@brainz/core",
     "-w", "@brainz/mcp-server",
     "-w", "@brainz/cli",
     "-w", "@brainz/web",
     "-w", "@brainz/cloud",
     "-w", "@brainz/demos",
   ],
+  parallel: "unit",
 };
 
 /** @type {Step} */
@@ -55,6 +66,7 @@ const integrations = {
   name: "integration tests (Claude plugins)",
   cmd: "npm",
   args: ["run", "test:integrations"],
+  parallel: "unit",
 };
 
 /** @type {Step} */
@@ -93,6 +105,8 @@ const backendE2e = {
   cmd: "npm",
   args: ["run", "e2e", "-w", "@brainz/cloud"],
   count: COUNTS.backend,
+  // Each E2E has its own ports, wrangler dev and state dir; both only read the build.
+  parallel: "e2e",
 };
 
 /** @type {Step} */
@@ -104,6 +118,7 @@ const uiE2e = {
   // The build step before it already produced .svelte-kit/cloudflare/_worker.js.
   env: { E2E_UI_SKIP_BUILD: "1" },
   count: COUNTS.ui,
+  parallel: "e2e",
   browser: true,
 };
 
@@ -134,6 +149,7 @@ const buildPackages = {
 /** The whole gate, in order, fail-fast. */
 export const FULL_STEPS = [
   typecheck,
+  coreUnit,
   unit,
   integrations,
   gateScripts,
@@ -153,7 +169,7 @@ export const FULL_STEPS = [
  */
 export const GROUPS = {
   static: { prep: [], steps: [typecheck, marketingCheck] },
-  unit: { prep: [buildPackages], steps: [unit, integrations, gateScripts] },
+  unit: { prep: [buildPackages], steps: [coreUnit, unit, integrations, gateScripts] },
   e2e: { prep: [], steps: [build, marketingCheckBuild, backendE2e, uiE2e] },
   graph: { prep: [buildPackages], steps: [graphE2e] },
 };
@@ -192,4 +208,20 @@ export function selectSteps(scope, group) {
   const g = GROUPS[group];
   if (!g) throw new Error(`unknown --group "${group}" (one of: ${Object.keys(GROUPS).join(", ")})`);
   return [...g.prep, ...g.steps];
+}
+
+/**
+ * Cut steps into the batches test:all runs one after another: a batch is one
+ * step, or neighbours that share a `parallel` key.
+ * @param {Step[]} steps
+ * @returns {Step[][]}
+ */
+export function batches(steps) {
+  const out = [];
+  for (const step of steps) {
+    const last = out.at(-1);
+    if (last && step.parallel && last[0].parallel === step.parallel) last.push(step);
+    else out.push([step]);
+  }
+  return out;
 }

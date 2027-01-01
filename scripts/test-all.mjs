@@ -14,7 +14,9 @@
  *                         (scripts/e2e-graph.mjs)
  *
  * Any failing step exits non-zero and prints a summary. Steps run fail-fast:
- * later steps are reported as "skipped".
+ * later steps are reported as "skipped". Neighbouring steps that share nothing
+ * they write run at the same time (`parallel` in scripts/gate-steps.mjs); each
+ * prints its output whole when it ends, and a failure lets the others finish.
  *
  * Step-count floor: each E2E suite's "N passed" line is read from its output
  * and checked against scripts/e2e-baseline.json. A suite that passes with
@@ -43,7 +45,7 @@ import { fileURLToPath } from "node:url";
 import { requireNode } from "./require-node.mjs";
 import { requireAgentBrowser } from "./e2e-preflight.mjs";
 import { checkCount } from "./gate-count.mjs";
-import { GROUPS, selectSteps } from "./gate-steps.mjs";
+import { batches, GROUPS, selectSteps } from "./gate-steps.mjs";
 
 const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const cloudDir = path.join(root, "apps", "cloud");
@@ -91,44 +93,48 @@ if (scope !== "marketing") console.log(`-- ${ensureDevVars()}\n`);
 
 /**
  * Runs one step. A counted step's output is teed (streamed through and kept)
- * so its passed-step count can be read; the rest inherit stdio.
- * @returns {Promise<{code: number | null, output: string}>}
+ * so its passed-step count can be read; the rest inherit stdio. With `hold`
+ * (it runs beside other steps) nothing is streamed: all of it is in `held`.
+ * @returns {Promise<{code: number | null, output: string, held: Buffer[]}>}
  */
-function runStep(step) {
+function runStep(step, hold) {
   return new Promise((resolve) => {
+    const held = [];
     const child = spawn(step.cmd, step.args, {
       cwd: step.cwd ?? root,
-      stdio: step.count ? ["inherit", "pipe", "pipe"] : "inherit",
+      stdio: hold ? ["ignore", "pipe", "pipe"] : step.count ? ["inherit", "pipe", "pipe"] : "inherit",
       env: { ...process.env, ...(step.env ?? {}) },
     });
     let output = "";
-    if (step.count) {
+    if (hold || step.count) {
       child.stdout.on("data", (d) => {
-        process.stdout.write(d);
-        output += d;
+        if (hold) held.push(d);
+        else process.stdout.write(d);
+        if (step.count) output += d;
       });
-      child.stderr.on("data", (d) => process.stderr.write(d));
+      child.stderr.on("data", (d) => (hold ? held.push(d) : process.stderr.write(d)));
     }
     child.on("error", (err) => {
       console.error(`${step.cmd}: ${err.message}`);
-      resolve({ code: 1, output });
+      resolve({ code: 1, output, held });
     });
-    child.on("close", (code) => resolve({ code, output }));
+    child.on("close", (code) => resolve({ code, output, held }));
   });
 }
 
 const results = [];
 let failedStep = null;
 
-for (const step of steps) {
-  if (failedStep) {
-    results.push({ name: step.name, status: "skipped", ms: 0 });
-    continue;
-  }
-  console.log(`\n──── ${step.name} ────`);
+/** Runs a step, checks its count and prints its result's header (and held output). */
+async function gateStep(step, hold) {
+  if (!hold) console.log(`\n──── ${step.name} ────`);
   const startedAt = Date.now();
-  const res = await runStep(step);
+  const res = await runStep(step, hold);
   const ms = Date.now() - startedAt;
+  if (hold) {
+    console.log(`\n──── ${step.name} ────`);
+    process.stdout.write(Buffer.concat(res.held));
+  }
   let ok = res.code === 0;
   let note = "";
   if (ok && step.count) {
@@ -140,8 +146,18 @@ for (const step of steps) {
       console.error(`\n✗ ${step.name}: ${problem}`);
     }
   }
-  results.push({ name: step.name, status: ok ? "pass" : "FAIL", ms, note });
-  if (!ok) failedStep = step.name;
+  if (!ok) failedStep ??= step.name;
+  return { name: step.name, status: ok ? "pass" : "FAIL", ms, note };
+}
+
+for (const batch of batches(steps)) {
+  if (failedStep) {
+    results.push(...batch.map((step) => ({ name: step.name, status: "skipped", ms: 0 })));
+    continue;
+  }
+  const hold = batch.length > 1;
+  if (hold) console.log(`\n──── at the same time: ${batch.map((s) => s.name).join("; ")} ────`);
+  results.push(...(await Promise.all(batch.map((step) => gateStep(step, hold)))));
 }
 
 console.log("\n== test:all summary ==");

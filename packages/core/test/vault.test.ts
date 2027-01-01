@@ -137,6 +137,9 @@ describe("search", () => {
     const vault = await makeVault(GRAPH);
     const byTitle = await vault.search({ query: "Gamma", mode: "keyword" });
     expect(byTitle[0]?.concept.id).toBe("c");
+    // "y" is only ever a tag (of c): nothing but the indexed tags can match it.
+    const byTag = await vault.search({ query: "y", mode: "keyword" });
+    expect(byTag.map((h) => h.concept.id)).toEqual(["c"]);
   });
 
   it("sanitizes hostile queries instead of passing them to MATCH", async () => {
@@ -675,17 +678,16 @@ describe("sync state", () => {
   it("completeSync APPENDS to the summary concept (running log) and stamps lastSyncedAt", async () => {
     const vault = await makeVault(GRAPH);
     await vault.completeOnboarding("Initial: indexed the product.");
-    const firstSync = vault.lastSyncedAt;
-
-    expect(firstSync).not.toBeNull();
+    const old = "2020-01-01T00:00:00.000Z";
+    await vault.setLastSyncedAt(old);
     const saved = await vault.completeSync("Re-synced auth after the refactor.");
     expect(saved.id).toBe("product-onboarding-summary");
     // Both the prior body and the new note survive (never overwrite).
     expect(saved.body).toContain("Initial: indexed the product.");
     expect(saved.body).toContain("Re-synced auth after the refactor.");
     expect(saved.body).toContain("## Sync ");
-    // last_synced_at is (re)stamped by the sync.
-    expect(vault.lastSyncedAt).not.toBeNull();
+    // last_synced_at is re-stamped by the sync, over the old one.
+    expect(Date.parse(vault.lastSyncedAt!)).toBeGreaterThan(Date.parse(old));
     await expect(vault.completeSync("   ")).rejects.toThrow(/summary/);
   });
 });

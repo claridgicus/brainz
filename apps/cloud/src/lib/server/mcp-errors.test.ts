@@ -3,6 +3,10 @@
  * open: link_concepts (happy + 404), get_related 404, DO failures surfacing
  * as isError (never protocol errors), and get_context budget/truncation
  * passthrough with explicit ids.
+ *
+ * Failures are matched whole, "Error: " included: the MCP SDK also turns a
+ * thrown error into isError, but with the bare message, so only the prefix
+ * shows that the handler's own guarded() caught it.
  */
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -150,7 +154,7 @@ describe("link_concepts", () => {
       arguments: { from: "nope", to: "b" },
     });
     expect(result.isError).toBe(true);
-    expect(texts(result)[0]).toContain('no concept with id "nope"');
+    expect(texts(result)[0]).toBe('Error: no concept with id "nope"');
   });
 });
 
@@ -159,7 +163,7 @@ describe("get_related error paths", () => {
     const client = await connect(vaultWith({}));
     const result = await client.callTool({ name: "get_related", arguments: { id: "ghost" } });
     expect(result.isError).toBe(true);
-    expect(texts(result)[0]).toContain("ghost");
+    expect(texts(result)[0]).toBe('Error: no concept with id "ghost"');
   });
 
   it("non-404 DO failures also become isError (guarded), never thrown", async () => {
@@ -172,7 +176,7 @@ describe("get_related error paths", () => {
     );
     const result = await client.callTool({ name: "get_related", arguments: { id: "x" } });
     expect(result.isError).toBe(true);
-    expect(texts(result)[0]).toContain("vault storage unavailable");
+    expect(texts(result)[0]).toBe("Error: vault storage unavailable");
   });
 });
 
@@ -190,7 +194,7 @@ describe("DO failures on other tools stay inside the MCP boundary", () => {
       arguments: { title: " ", body: "x" },
     });
     expect(result.isError).toBe(true);
-    expect(texts(result)[0]).toContain("title");
+    expect(texts(result)[0]).toBe("Error: title must be a non-empty string");
   });
 
   it("create_task DO failure (e.g. a concurrent create) → isError, never thrown", async () => {
@@ -203,7 +207,7 @@ describe("DO failures on other tools stay inside the MCP boundary", () => {
     );
     const result = await client.callTool({ name: "create_task", arguments: { title: "T", body: "x" } });
     expect(result.isError).toBe(true);
-    expect(texts(result)[0]).toContain("never overwrites");
+    expect(texts(result)[0]).toBe('Error: a concept with id "t" was created concurrently; create_task never overwrites');
   });
 
   it("vault_stats failure → isError", async () => {
@@ -216,7 +220,7 @@ describe("DO failures on other tools stay inside the MCP boundary", () => {
     );
     const result = await client.callTool({ name: "vault_stats", arguments: {} });
     expect(result.isError).toBe(true);
-    expect(texts(result)[0]).toContain("D1 exploded");
+    expect(texts(result)[0]).toBe("Error: D1 exploded");
   });
 });
 
