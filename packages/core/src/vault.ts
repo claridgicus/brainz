@@ -154,6 +154,7 @@ import type {
   LinkSuggestion,
   OrphanAttachReport,
   OrphanGuardView,
+  ParsedNote,
   TaskStatus,
   CreateTaskRequest,
   DuplicateMergeWrite,
@@ -2398,6 +2399,7 @@ export class Vault {
     for (const meta of this.listConcepts()) {
       let raw: string;
       let mtime: string;
+      let parsed: ParsedNote;
       try {
         if (this.#git) {
           const node = await this.#readNodeAt(tree, meta.id);
@@ -2412,10 +2414,10 @@ export class Vault {
           raw = await fsp.readFile(meta.filePath, "utf8");
           mtime = (await fsp.stat(meta.filePath)).mtime.toISOString();
         }
+        parsed = parseNote(raw, { fallbackId: path.basename(meta.filePath, ".md") });
       } catch {
-        continue;
+        continue; // unreadable or unparsable: the dream leaves the note alone
       }
-      const parsed = parseNote(raw, { fallbackId: path.basename(meta.filePath, ".md") });
       files.set(meta.id, { filePath: meta.filePath, raw });
       concepts.push({
         id: meta.id,
@@ -2814,8 +2816,7 @@ export class Vault {
     for (const f of await listFiles(objects, tree)) {
       if (!isNodePath(f.path)) continue;
       const raw = this.#blobText(f.sha);
-      const base = path.posix.basename(f.path).replace(/\.md$/i, "");
-      if (parseNote(raw, { fallbackId: base }).meta.id === id) return { path: f.path, raw, doc: parseNodeDoc(raw) };
+      if (noteIdAt(f.path, raw) === id) return { path: f.path, raw, doc: parseNodeDoc(raw) };
     }
     return null;
   }
@@ -4417,8 +4418,14 @@ function mergeHandEdit(
   }
   const parse = (raw: string | null): NodeDoc | null => (raw === null ? null : parseNodeDoc(raw));
   const canonical = (doc: NodeDoc | null): string | null => (doc ? canonicalNote(doc.frontmatter, doc.body) : null);
-  const [o, t] = [parse(ours), parse(theirs)];
-  const merged = mergeNode(parse(base), o, t, { id: noteIdAt(rel, theirs ?? ours) });
+  let docs: (NodeDoc | null)[];
+  try {
+    docs = [base, ours, theirs].map(parse);
+  } catch {
+    return { conflict: true }; // a version can't be parsed
+  }
+  const [b, o, t] = docs as [NodeDoc | null, NodeDoc | null, NodeDoc | null];
+  const merged = mergeNode(b, o, t, { id: noteIdAt(rel, theirs ?? ours) });
   if (merged.status === "conflict") return { conflict: true };
   const text = canonical(merged.node);
   return { conflict: false, text: text === canonical(o) ? ours : text === canonical(t) ? theirs : text };

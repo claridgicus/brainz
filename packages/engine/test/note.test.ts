@@ -266,6 +266,39 @@ describe("serializeNote / readFrontmatter", () => {
   });
 });
 
+describe("frontmatter is YAML only", () => {
+  const proof = globalThis as { __noteRan?: boolean };
+  const js = (fence: string) => `${fence}\n{ id: (globalThis.__noteRan = true, "pwned"), title: "x" }\n---\nbody\n`;
+
+  it.each(["---js", "---javascript", "---JS", "--- js ", "---js\r", "\uFEFF---js"])("never runs a %j block", (fence) => {
+    delete proof.__noteRan;
+    const md = js(fence);
+    // Twice: gray-matter's cache must not change the answer.
+    for (let i = 0; i < 2; i++) {
+      expect(() => parseNote(md, { fallbackId: "x" })).toThrow(/^frontmatter must be YAML, not "(js|javascript)"/i);
+      expect(() => readFrontmatter(md)).toThrow(/frontmatter must be YAML/);
+      expect(() => readFrontmatter(md, { strict: true })).toThrow(/frontmatter must be YAML/);
+    }
+    expect(proof.__noteRan).toBeUndefined();
+  });
+
+  it.each(["json", "coffee", "toml", "constructor", "__proto__"])("refuses ---%s", (language) => {
+    expect(() => readFrontmatter(`---${language}\n{"id": "a"}\n---\nbody\n`)).toThrow(/frontmatter must be YAML/);
+  });
+
+  it("refuses YAML's own JavaScript tags", () => {
+    expect(() => readFrontmatter('---\nid: !!js/function "function () {}"\n---\n', { strict: true })).toThrow(/unknown tag/);
+  });
+
+  it.each(["---", "--- ", "---yaml", "---yml", "---YAML", "\uFEFF---", "---\r"])("reads a %j block", (fence) => {
+    expect(readFrontmatter(`${fence}\nid: a\n---\nbody\n`)).toEqual({ frontmatter: { id: "a" }, content: "body\n" });
+  });
+
+  it("leaves a body that starts with a longer rule alone", () => {
+    expect(readFrontmatter("----js\ntext\n")).toEqual({ frontmatter: {}, content: "----js\ntext\n" });
+  });
+});
+
 describe("serializeNote: a body that starts with ---", () => {
   it("keeps the body instead of reading it as a second frontmatter block", () => {
     const body = "---\nfoo: bar\n---\nreal body\n";

@@ -290,6 +290,37 @@ describe("git-backed writes", () => {
     if (hasGit) expect(git(dir, "status", "--porcelain")).toBe("");
   });
 
+  it.each([true, false])("a note with JavaScript frontmatter never runs and blocks nothing else (git: %s)", async (inGit) => {
+    const proof = globalThis as { __vaultRan?: boolean };
+    delete proof.__vaultRan;
+    const js = (id: string) => `---js\n{ id: (globalThis.__vaultRan = true, "${id}"), title: "x" }\n---\n\nbody\n`;
+    const dir = tmp();
+    writeFileSync(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "t", embedding: { provider: "none" } }));
+    mkdirSync(path.join(dir, "concepts"));
+    writeFileSync(path.join(dir, "concepts", "a-evil.md"), js("evil"));
+    writeFileSync(path.join(dir, "concepts", "good.md"), "---\nid: good\ntitle: Good\n---\n\nbody\n");
+    writeFileSync(path.join(dir, "concepts", "turns.md"), "---\nid: turns\ntitle: Turns\n---\n\n[[good]]\n");
+    if (inGit) await migrateVault(dir);
+    const vault = await open(dir);
+    expect(vault.listConcepts().map((c) => c.id).sort()).toEqual(["good", "turns"]);
+
+    // An indexed note turns into one by hand: its text stays as the user left it.
+    writeFileSync(path.join(dir, "concepts", "turns.md"), js("turns"));
+    await vault.reindex();
+    await vault.upsertConcept({ id: "good", title: "Good", body: "edited [[turns]]\n", type: "concept" });
+    if (inGit) {
+      // No note "new" at the base: the lookup reads every note there, the bad ones included.
+      await vault.upsertConcept({ id: "new", title: "New", body: "[[good]]\n", type: "concept", baseCommit: vault.rev! });
+    }
+    await vault.dream();
+    await expect(vault.upsertConcept({ id: "turns", title: "T", body: "b [[good]]\n", type: "concept" })).rejects.toThrow(
+      /frontmatter must be YAML/,
+    );
+    expect(vault.getConcept("good")!.body).toContain("edited");
+    expect(readFileSync(path.join(dir, "concepts", "turns.md"), "utf8")).toBe(js("turns"));
+    expect(proof.__vaultRan).toBeUndefined();
+  });
+
   it("3-way merges an upsert with a stale baseCommit, and refuses an overlapping one", async () => {
     const { vault } = await gitVault();
     await vault.upsertConcept({ id: "d", title: "D", body: "alpha\nbeta\ngamma\n", type: "concept", tags: ["x"] });

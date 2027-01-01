@@ -1,6 +1,5 @@
 import type { CliValidateJson, CliValidationIssue } from "@brainz/contracts";
-import { slugify, Vault } from "@brainz/core";
-import matter from "gray-matter";
+import { readFrontmatter, slugify, Vault } from "@brainz/core";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -62,7 +61,7 @@ export async function validateVault(dir: string): Promise<ValidationResult> {
     }
     let data: Record<string, unknown>;
     try {
-      data = matter(raw).data as Record<string, unknown>;
+      data = readFrontmatter(raw, { strict: true }).frontmatter;
     } catch (e) {
       const detail = (e as Error).message.split("\n")[0];
       errors.push({ file: rel(file), message: `unparseable frontmatter: ${detail}` });

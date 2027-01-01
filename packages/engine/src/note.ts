@@ -110,8 +110,24 @@ export function asStringArray(value: unknown): string[] {
   return [];
 }
 
+/**
+ * Refuse a note whose opening fence names a language other than YAML.
+ * gray-matter picks its parser from that line, and its `---js` parser `eval`s
+ * the block, so this must run before every `matter(text)` call: a note is
+ * data from whoever wrote the vault and must never run.
+ */
+function assertYamlFrontmatter(markdown: string): void {
+  const text = markdown.replace(/^\uFEFF/, ""); // gray-matter drops the BOM first
+  if (!text.startsWith("---") || text[3] === "-") return; // no frontmatter
+  const language = matter.language(text).name; // gray-matter's own reading of the fence
+  if (/^(ya?ml)?$/i.test(language)) return;
+  const shown = language.length > 40 ? `${language.slice(0, 40)}…` : language;
+  throw new Error(`frontmatter must be YAML, not ${JSON.stringify(shown)}: open it with a plain "---" line`);
+}
+
 /** Parse a markdown note (frontmatter + body) into meta, body, wiki-links and typed relations. */
 export function parseNote(markdown: string, opts: ParseNoteOptions): ParsedNote {
+  assertYamlFrontmatter(markdown);
   const { data, content } = matter(markdown);
   const fm = data as Record<string, unknown>;
 
@@ -195,12 +211,14 @@ export function parseNote(markdown: string, opts: ParseNoteOptions): ParsedNote 
  *
  * Broken YAML throws the first time only: gray-matter caches a text before
  * parsing it, and then reads it as having no frontmatter. `strict` skips the
- * cache, so it always throws.
+ * cache, so it always throws. Frontmatter in another language (`---js`)
+ * always throws.
  */
 export function readFrontmatter(markdown: string, opts: { strict?: boolean } = {}): {
   frontmatter: Record<string, unknown>;
   content: string;
 } {
+  assertYamlFrontmatter(markdown);
   const parsed = opts.strict ? matter(markdown, {}) : matter(markdown); // any options object skips the cache
   return { frontmatter: { ...(parsed.data as Record<string, unknown>) }, content: parsed.content };
 }

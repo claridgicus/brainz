@@ -53,6 +53,8 @@ Body is markdown. Inline [[jwt-tokens]] wiki-links create edges of
 relation "references". [[jwt-tokens|display text]] also supported.
 ```
 
+Frontmatter is YAML only: the opening line is `---` (`---yaml` and `---yml` also work). Any other language after the dashes (`---js`, `---json`, …) is never evaluated. The note counts as having bad frontmatter: it isn't indexed, and `brainz validate` reports it as an error.
+
 Edge types: `references` (inline links) plus any key under `relations:` (conventional: `depends_on`, `part_of`, `constrains`, `supersedes`, `related_to`). Edges are directed; traversal may follow both directions.
 
 ### Git-backed vaults
