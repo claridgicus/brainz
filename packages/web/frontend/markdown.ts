@@ -6,7 +6,7 @@
 // [[id|label]] become internal anchors (href "#concept:<id>") that main.ts
 // intercepts for in-app navigation.
 
-import { Marked, type Tokens } from "marked";
+import { Marked, type TokenizerAndRendererExtension, type Tokens } from "marked";
 
 const ESCAPES: Record<string, string> = {
   "&": "&amp;",
@@ -27,10 +27,26 @@ function isSafeUrl(href: string): boolean {
   return m === null || SAFE_SCHEMES.has((m[1] as string).toLowerCase());
 }
 
+/** [[id]] / [[id|label]] as an inline token, so links inside code stay literal. */
+const wikiLink: TokenizerAndRendererExtension = {
+  name: "wikiLink",
+  level: "inline",
+  start: (src) => src.indexOf("[["),
+  tokenizer(src) {
+    const m = /^\[\[([^\]|]+?)(?:\|([^\]]+?))?\]\]/.exec(src);
+    if (!m) return undefined;
+    const id = (m[1] as string).trim();
+    return { type: "wikiLink", raw: m[0], id, label: (m[2] ?? id).trim() };
+  },
+  renderer: (t) =>
+    `<a href="#concept:${escapeHtml(t["id"] as string)}">${escapeHtml(t["label"] as string)}</a>`,
+};
+
 const md = new Marked({
   gfm: true,
   breaks: false,
   useNewRenderer: true,
+  extensions: [wikiLink],
   renderer: {
     // Never emit raw HTML from note bodies.
     html(token: Tokens.HTML | Tokens.Tag): string {
@@ -40,24 +56,17 @@ const md = new Marked({
   walkTokens(token) {
     if (token.type === "link" || token.type === "image") {
       const t = token as Tokens.Link | Tokens.Image;
-      if (!isSafeUrl(t.href)) t.href = "#";
+      // marked leaves entities in hrefs alone, and the browser decodes them: escape
+      // "&" so "javascript&#58;…" stays the relative URL that was checked. Autolinks
+      // arrive with "&amp;" already.
+      t.href = isSafeUrl(t.href) ? t.href.replace(/&(?!amp;)/g, "&amp;") : "#";
     }
   },
 });
 
-const WIKI_LINK = /\[\[([^\]|]+?)(?:\|([^\]]+?))?\]\]/g;
-
-/** Convert [[id]] / [[id|label]] into markdown links to "#concept:<id>". */
-export function expandWikiLinks(source: string): string {
-  return source.replace(WIKI_LINK, (_m, id: string, label?: string) => {
-    const target = id.trim();
-    return `[${(label ?? target).trim()}](#concept:${target})`;
-  });
-}
-
 /** Render note markdown to HTML with raw HTML escaped and URLs sanitized. */
 export function renderMarkdown(source: string): string {
-  return md.parse(expandWikiLinks(source), { async: false }) as string;
+  return md.parse(source, { async: false }) as string;
 }
 
 export { escapeHtml };

@@ -1,8 +1,8 @@
 /** Sanitize a ?next= redirect target: same-origin relative paths only. */
 export function safeNextPath(raw: string | null, fallback = "/dashboard"): string {
   if (!raw) return fallback;
-  if (!raw.startsWith("/") || raw.startsWith("//") || raw.startsWith("/\\")) return fallback;
-  return raw;
+  // URL parsers drop tab/CR/LF, so "/\t/evil" would resolve as "//evil".
+  return /^\/(?![/\\])[^\t\r\n]*$/.test(raw) ? raw : fallback;
 }
 
 /**

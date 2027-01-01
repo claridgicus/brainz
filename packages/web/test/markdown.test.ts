@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { expandWikiLinks, renderMarkdown } from "../frontend/markdown.js";
+import { renderMarkdown } from "../frontend/markdown.js";
 
 describe("renderMarkdown sanitization", () => {
   it("renders plain markdown", () => {
@@ -33,10 +33,24 @@ describe("renderMarkdown sanitization", () => {
   });
 
   it("turns wiki-links into internal concept anchors", () => {
-    expect(expandWikiLinks("see [[jwt-tokens]] and [[lead|Leads]]"))
-      .toBe("see [jwt-tokens](#concept:jwt-tokens) and [Leads](#concept:lead)");
-    const html = renderMarkdown("see [[jwt-tokens]]");
+    const html = renderMarkdown("see [[jwt-tokens]] and [[lead|Leads]]");
+    expect(html).toContain('<a href="#concept:lead">Leads</a>');
     expect(html).toContain('href="#concept:jwt-tokens"');
     expect(html).toContain(">jwt-tokens</a>");
+  });
+
+  it("neutralizes entity-encoded schemes, which the browser would decode", () => {
+    for (const colon of ["&#58;", "&#x3a;", "&colon;"]) {
+      const html = renderMarkdown(`[click](javascript${colon}alert(1))`);
+      expect(html).toContain(`href="javascript&amp;${colon.slice(1)}alert(1)"`);
+    }
+    expect(renderMarkdown("[q](https://a.b/?x=1&y=2) https://c.d/?x=1&y=2")).toContain('href="https://c.d/?x=1&amp;y=2"');
+  });
+
+  it("leaves wiki-links inside code alone", () => {
+    const html = renderMarkdown("`[[a-b]]`\n\n```\n[[c-d]]\n```");
+    expect(html).toContain("<code>[[a-b]]</code>");
+    expect(html).toContain("[[c-d]]");
+    expect(html).not.toContain("#concept:");
   });
 });

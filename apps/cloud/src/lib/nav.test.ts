@@ -10,6 +10,8 @@ describe("safeNextPath", () => {
     expect(safeNextPath("https://evil.example")).toBe("/dashboard");
     expect(safeNextPath("//evil.example")).toBe("/dashboard");
     expect(safeNextPath("/\\evil.example")).toBe("/dashboard");
+    // URL parsers drop these, leaving "//evil.example".
+    for (const c of ["\t", "\n", "\r"]) expect(safeNextPath(`/${c}/evil.example`)).toBe("/dashboard");
   });
 });
 

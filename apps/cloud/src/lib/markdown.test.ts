@@ -1,6 +1,6 @@
 // Sanitization contract for concept bodies — mirrors packages/web's rules.
 import { describe, expect, it } from "vitest";
-import { expandWikiLinks, renderMarkdown } from "./markdown";
+import { renderMarkdown } from "./markdown";
 
 describe("renderMarkdown", () => {
   it("escapes raw HTML instead of executing it", () => {
@@ -29,11 +29,19 @@ describe("renderMarkdown", () => {
     expect(html).toContain('href="#concept:auth-system"');
     expect(html).toContain(">the auth note</a>");
   });
-});
 
-describe("expandWikiLinks", () => {
-  it("supports labeled and unlabeled forms", () => {
-    expect(expandWikiLinks("[[a-b]]")).toBe("[a-b](#concept:a-b)");
-    expect(expandWikiLinks("[[a-b|Label]]")).toBe("[Label](#concept:a-b)");
+  it("neutralizes entity-encoded schemes, which the browser would decode", () => {
+    for (const colon of ["&#58;", "&#x3a;", "&colon;"]) {
+      const html = renderMarkdown(`[click](javascript${colon}alert(1))`);
+      expect(html).toContain(`href="javascript&amp;${colon.slice(1)}alert(1)"`);
+    }
+    expect(renderMarkdown("[q](https://a.b/?x=1&y=2) https://c.d/?x=1&y=2")).toContain('href="https://c.d/?x=1&amp;y=2"');
+  });
+
+  it("leaves wiki-links inside code alone", () => {
+    const html = renderMarkdown("`[[a-b]]`\n\n```\n[[c-d]]\n```");
+    expect(html).toContain("<code>[[a-b]]</code>");
+    expect(html).toContain("[[c-d]]");
+    expect(html).not.toContain("#concept:");
   });
 });
