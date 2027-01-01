@@ -684,9 +684,8 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
         const edges = vault.edges();
         const domainOf = (id: string): string[] =>
           edges.filter((e) => e.from === id && e.relation === "part_of").map((e) => e.to);
-        const tasks = vault
-          .listConcepts({ type: "task" })
-          .filter((m) => {
+        const tasks = vault.oldestFirst(
+          vault.listConcepts({ type: "task" }).filter((m) => {
             const status = m.taskStatus ?? "open";
             if (taskStatus && status !== taskStatus) return false;
             // No status or state asked: open and taken only, unless includeDone (SPEC.md "Done tasks are hidden").
@@ -694,11 +693,8 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
             if (state && m.state !== state) return false;
             if (domain && !domainOf(m.id).includes(domain)) return false;
             return true;
-          })
-          .sort(
-            (a, b) =>
-              (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id),
-          );
+          }),
+        );
         // Decision flow counts (SPEC.md "Decision flow"), present when non-zero.
         const graph = vault.decisionGraph();
         return ok({
@@ -866,7 +862,7 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
         annotations: { title: tool.title, ...tool.annotations },
       },
       async (args: Record<string, unknown>) => {
-        // A git vault: see what other processes committed before every call.
+        // See what other processes (or an editor) wrote before every call.
         try {
           await vault.refresh();
         } catch (err) {

@@ -522,13 +522,32 @@ export class Vault {
       await this.#gitRefresh();
       return;
     }
+    await this.#indexFolder();
+  }
+
+  /**
+   * What each note's file looked like when #indexFolder last read it. Cleared
+   * when a concept leaves the index: its file may come back, or a second file
+   * may hold its id, with a stat that never moved.
+   */
+  #fileStamps = new Map<string, string>();
+
+  /** Index a folder vault's notes and drop the gone ones; with `changedOnly`, read only files whose stat moved. */
+  async #indexFolder(changedOnly = false): Promise<void> {
     const files = this.#scanMarkdownFiles();
     const pending: PendingEmbedding[] = [];
     const seen = new Set<string>();
     for (const file of files) {
       seen.add(file);
       try {
-        this.#indexFile(file, pending);
+        // Stat before the read: a save in between is a new stamp next time.
+        const st = fs.statSync(file);
+        const stamp = `${st.mtimeMs}:${st.ctimeMs}:${st.size}`;
+        if (changedOnly && this.#fileStamps.get(file) === stamp) continue;
+        const raw = fs.readFileSync(file, "utf8");
+        // Only once read: a failed read is tried again next time.
+        this.#fileStamps.set(file, stamp);
+        this.#indexNote(file, raw, sha256(raw), pending);
       } catch {
         // Unreadable/unparsable file: skip rather than crash the whole reindex.
       }
@@ -537,10 +556,10 @@ export class Vault {
     const rows = this.#db
       .prepare("SELECT id, file_path FROM concepts")
       .all() as Pick<ConceptRow, "id" | "file_path">[];
-    for (const row of rows) {
-      if (!seen.has(row.file_path)) this.#removeConcept(row.id);
-    }
+    const gone = rows.filter((row) => !seen.has(row.file_path));
+    for (const row of gone) this.#removeConcept(row.id);
     await this.#embedPending(pending);
+    if (changedOnly && gone.length > 0) await this.#indexFolder(true);
   }
 
   /** Reindex a single file (or remove its rows if the file is gone). */
@@ -662,6 +681,7 @@ export class Vault {
   }
 
   #removeConcept(id: string): void {
+    this.#fileStamps.clear();
     const row = this.#db
       .prepare("SELECT rowid FROM concepts WHERE id = ?")
       .get(id) as { rowid: number } | undefined;
@@ -1225,7 +1245,8 @@ export class Vault {
 
   async #upsertConceptLocked(
     input: UpsertInput & { baseCommit?: string },
-    opts: { allowOrphan?: boolean; lifecycle?: boolean } & TransitionContext,
+    /** `editBody` (folder vaults): the new body, made from the one in the file as this write reads it. */
+    opts: { allowOrphan?: boolean; lifecycle?: boolean; editBody?: (stored: string) => string } & TransitionContext,
   ): Promise<Concept & { autoLinked?: { id: string; relation: string }; rev?: string }> {
     const title = input.title?.trim();
     if (!title) throw new Error("upsertConcept requires a non-empty title");
@@ -1238,11 +1259,14 @@ export class Vault {
     let filePath: string;
     let data: Record<string, unknown>;
     let held: string | null; // the file as it is now, if there is one
+    let newBody = input.body;
     if (existing) {
       filePath = existing.filePath;
       held = await fsp.readFile(filePath, "utf8");
       if (!readable(held)) throw new Error(unreadableNote(id, this.#rel(filePath)));
-      data = readFrontmatter(held).frontmatter; // preserve unknown keys
+      const note = readFrontmatter(held);
+      data = note.frontmatter; // preserve unknown keys
+      if (opts.editBody) newBody = opts.editBody(note.content);
     } else {
       filePath = path.join(this.dir, "concepts", `${id}.md`);
       held = readRegularFile(filePath);
@@ -1250,7 +1274,7 @@ export class Vault {
       data = {};
     }
 
-    const body = input.body.endsWith("\n") ? input.body : `${input.body}\n`;
+    const body = ensureNewline(newBody);
     // Typed fields (SPEC.md "Typed concept schemas"): the resulting map and
     // body must satisfy the resulting type's schema, else nothing is written.
     // Lifecycle writes keep the stored values and skip the check.
@@ -1262,9 +1286,8 @@ export class Vault {
     // Absent `fields` leaves the frontmatter key exactly as stored (even a
     // hand-written value that isn't a map); only an explicit input writes it.
     this.#applyUpsertFields(data, { ...input, fields: input.fields === undefined ? undefined : fields }, id, title);
-    const now = new Date().toISOString();
-    if (!existing && data.createdAt === undefined) data.createdAt = now;
-    data.updatedAt = now;
+    // No updatedAt: the file's mtime dates the last write, hand edits included.
+    if (!existing && data.createdAt === undefined) data.createdAt = new Date().toISOString();
 
     // Frontmatter may hold a single string per relation (`part_of: auth`): normalised like parseNote.
     const relationsOf = () =>
@@ -1380,7 +1403,7 @@ export class Vault {
       const note = args.note?.trim();
       const saved = await this.#upsertConceptLocked(
         { id: task.id, title: task.title, body: task.body, state: target.id, ...lifecycle },
-        { by, lifecycle: true, ...(note ? { note } : {}) },
+        { by, lifecycle: true, editBody: (stored) => stored, ...(note ? { note } : {}) },
       );
       return { task: saved, from, to: target.id };
     });
@@ -1533,6 +1556,14 @@ export class Vault {
     return born === undefined ? m : { ...m, createdAt: born };
   }
 
+  /** Tasks by creation, then id: the order list_tasks shows and take_task claims in. */
+  oldestFirst(tasks: ConceptMeta[]): ConceptMeta[] {
+    return tasks
+      .map((m) => ({ m, at: this.#datedMeta(m).createdAt ?? "" }))
+      .sort((a, b) => a.at.localeCompare(b.at) || a.m.id.localeCompare(b.m.id))
+      .map(({ m }) => m);
+  }
+
   #recordTaskDiff(
     before: { meta: ConceptMeta; edges: Edge[]; snap: TaskSnapshot | null } | null,
     after: { meta: ConceptMeta; snap: TaskSnapshot | null } | null,
@@ -1673,8 +1704,6 @@ export class Vault {
     watcher.on("add", schedule);
     watcher.on("change", schedule);
     watcher.on("unlink", schedule);
-    // Without a listener a watch error (e.g. no inotify watches left) would end the process.
-    watcher.on("error", (err) => console.warn(`brainz: watching ${this.dir} failed:`, err));
     // A git vault also follows its branch: commits from other processes (or
     // a human's git commit) move the ref without touching a note here.
     let poll: NodeJS.Timeout | null = null;
@@ -2235,7 +2264,7 @@ export class Vault {
       }
       const data: Record<string, unknown> = {};
       this.#applyUpsertFields(data, { ...fields, id }, id, title);
-      data.createdAt = data.updatedAt = new Date().toISOString();
+      data.createdAt = new Date().toISOString();
       const before = this.#taskState(id);
       // The orphan invariant, re-checked right before the write (no await in
       // between): a link target deleted since the guard's check must not
@@ -3774,12 +3803,15 @@ export class Vault {
   }
 
   /**
-   * Bring the index and the settings up to the branch head (git vaults; a no-op otherwise).
-   * Long-running readers (the MCP server, the web app) call it before a read
-   * so writes from other processes are seen.
+   * Bring the index and the settings up to the branch head (git vaults), or
+   * the index up to the note files as they are now (folder vaults). The MCP
+   * server calls it before every tool call, so writes from other processes,
+   * an editor or git pull are seen.
    */
   async refresh(): Promise<void> {
     if (this.#git) await this.#syncIndex();
+    // Behind our own writes, which may have a file half written.
+    else await this.#serialized(() => this.#indexFolder(true));
   }
 
   /** Merge a change into the vault settings (brainz.config.json); a commit in a git vault. */
@@ -4135,9 +4167,8 @@ export class Vault {
   }
 
   /**
-   * A folder vault's task as its file stands now: the note is re-read first,
-   * so a write that carries the body over never drops an edit made outside
-   * this process. Call it inside the write chain.
+   * A folder vault's task as its file stands now, so a claim another process
+   * wrote is seen. Call it inside the write chain.
    */
   async #freshTask(id: string): Promise<Concept> {
     const indexed = this.getConcept(id);
@@ -4149,8 +4180,8 @@ export class Vault {
   }
 
   /**
-   * take_task on a folder vault: check, then write, one claim at a time in
-   * this process (no cross-process atomicity; see SPEC.md "Known limitations").
+   * take_task on a folder vault: check, then write, one claim at a time on
+   * this Vault (not atomic across processes or a second open; see SPEC.md "Known limitations").
    */
   async #legacyTake(id: string | undefined, takenBy: string): Promise<{ task: Concept; priorMark: string | undefined }> {
     return this.#serialized(async () => {
@@ -4168,16 +4199,16 @@ export class Vault {
         taskStatus: "taken",
         takenBy,
         takenAt: new Date().toISOString(),
-      }, { lifecycle: true });
+      }, { lifecycle: true, editBody: (stored) => stored });
       return { task, priorMark };
     });
   }
 
   /** The oldest open task whose file still says so. */
   async #nextOpenTask(): Promise<Concept> {
-    const open = this.listConcepts({ type: "task" })
-      .filter((m) => (m.taskStatus ?? "open") === "open")
-      .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id));
+    const open = this.oldestFirst(
+      this.listConcepts({ type: "task" }).filter((m) => (m.taskStatus ?? "open") === "open"),
+    );
     for (const m of open) {
       await this.#reindexFile(m.filePath);
       const task = this.getConcept(m.id);
@@ -4196,11 +4227,11 @@ export class Vault {
         return this.#upsertConceptLocked({
           id: concept.id,
           title: concept.title,
-          body: `${outcomeBase(concept.body)}\n## Outcome\n\n${text}\n`,
+          body: concept.body,
           type: "task",
           taskStatus: "done",
           doneAt: new Date().toISOString(),
-        }, { lifecycle: true });
+        }, { lifecycle: true, editBody: (stored) => `${outcomeBase(stored)}\n## Outcome\n\n${text}\n` });
       });
     }
     return this.#commit<Concept>(async (ctx) => {

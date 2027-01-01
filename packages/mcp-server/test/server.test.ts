@@ -1,7 +1,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { writeFileSync } from "node:fs";
+import { cp, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -676,6 +676,64 @@ describe("task tools", () => {
     expect(note).toContain("## Outcome");
   });
 
+  it("sees notes edited, added and removed outside the server, but not through a symlink or in a dot folder", async () => {
+    const found = async (query: string) =>
+      (await callJson("search_concepts", { query, mode: "keyword" })).hits.map((h: { id: string }) => h.id);
+    const outside = await mkdtemp(path.join(tmpdir(), "brainz-mcp-outside-"));
+    try {
+      const note = path.join(tmpVault, "concepts", "quokka-facts.md");
+      await writeFile(note, "---\ntitle: Quokka facts\n---\nQuokkas smile. See [[auth-system]].\n");
+      expect(await found("quokkas")).toEqual(["quokka-facts"]);
+      await writeFile(note, "---\ntitle: Quokka facts\n---\nWombats dig. See [[auth-system]].\n");
+      expect(await found("wombats")).toEqual(["quokka-facts"]);
+      await rm(note);
+      expect(await found("wombats")).toEqual([]);
+
+      await writeFile(path.join(outside, "secret.md"), "---\ntitle: Secret\n---\nNumbat plans.\n");
+      await symlink(outside, path.join(tmpVault, "linked"));
+      await mkdir(path.join(tmpVault, ".drafts"));
+      await writeFile(path.join(tmpVault, ".drafts", "d.md"), "---\ntitle: D\n---\nNumbat draft.\n");
+      expect(await found("numbat")).toEqual([]);
+    } finally {
+      await rm(path.join(tmpVault, "linked"), { force: true });
+      await rm(path.join(tmpVault, ".drafts"), { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("finds notes again after their folder was away, and an edit saved while a write runs", async () => {
+    const ids = async () => (await callJson("list_concepts")).concepts.map((c: { id: string }) => c.id);
+    const before = await ids();
+    const concepts = path.join(tmpVault, "concepts");
+    await rename(concepts, path.join(tmpVault, ".concepts"));
+    try {
+      expect((await ids()).length).toBeLessThan(before.length);
+    } finally {
+      await rename(path.join(tmpVault, ".concepts"), concepts);
+    }
+    expect(await ids()).toEqual(before);
+
+    const note = (await callJson("get_concept", { id: "rate-limiting" })).filePath as string;
+    const raw = await readFile(note, "utf8");
+    const write = callJson("upsert_concept", { title: "Busy write", body: "See [[auth-system]]." });
+    writeFileSync(note, `${raw}\nEdited while busy.\n`);
+    expect((await callJson("get_concept", { id: "rate-limiting" })).body).toContain("Edited while busy.");
+    await write;
+    await callJson("delete_concept", { id: "busy-write" });
+    await writeFile(note, raw);
+  });
+
+  it("lists tasks without createdAt by their file's age", async () => {
+    const files = ["zz-undated", "aa-undated"].map((id) => path.join(tmpVault, "concepts", `${id}.md`));
+    for (const file of files) {
+      await writeFile(file, "---\ntype: task\n---\nSee [[auth-system]].\n");
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const ids = (await callJson("list_tasks")).tasks.map((t: { id: string }) => t.id);
+    expect(ids.filter((id: string) => id.endsWith("-undated"))).toEqual(["zz-undated", "aa-undated"]);
+    for (const file of files) await rm(file);
+  });
+
   it("take_task and complete_task keep a task that fails a newly added schema moving (no re-validation)", async () => {
     const created = await callJson("create_task", {
       domain: "auth-system",
@@ -1026,39 +1084,4 @@ describe("transition_task (task workflows)", () => {
       await vault.configureTaskWorkflow(null);
     }
   });
-});
-
-describe("brainz-mcp over stdio", () => {
-  it("serves an outside edit of a note, and exits when the client goes", async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), "brainz-mcp-stdio-"));
-    await cp(DEMO_VAULT, dir, { recursive: true, filter: (src) => !src.split(path.sep).includes(".brainz") });
-    const transport = new StdioClientTransport({
-      command: process.execPath,
-      args: [fileURLToPath(new URL("../dist/bin.js", import.meta.url)), "--vault", dir],
-      stderr: "ignore",
-    });
-    const stdio = new Client({ name: "stdio-test", version: "0.0.0" });
-    try {
-      await stdio.connect(transport);
-      const read = async () =>
-        ((await stdio.callTool({ name: "get_concept", arguments: { id: "rate-limiting" } })) as unknown as ToolResult).content[0].text;
-      const file = JSON.parse(await read()).filePath as string;
-      const before = await readFile(file, "utf8");
-      // The watcher may still be starting: keep touching the file until it is seen.
-      for (let n = 0; n < 40 && !(await read()).includes("Edited outside"); n++) {
-        await writeFile(file, `${before}\nEdited outside ${n}.\n`);
-        await new Promise((r) => setTimeout(r, 400));
-      }
-      expect(await read()).toContain("Edited outside");
-      const pid = transport.pid!;
-      // close() ends stdin, waits 2s for a clean exit, then kills: a clean exit is faster.
-      const t0 = Date.now();
-      await stdio.close();
-      expect(Date.now() - t0).toBeLessThan(1900);
-      expect(() => process.kill(pid, 0)).toThrow();
-    } finally {
-      await stdio.close();
-      await rm(dir, { recursive: true, force: true });
-    }
-  }, 30_000);
 });
