@@ -9,7 +9,7 @@ import {
 } from "@brainz/contracts";
 import type { D1Database } from "@cloudflare/workers-types";
 import type { Db } from "./db";
-import { hashApiKey as sha256Hex, randomToken } from "./api-keys";
+import { hashApiKey as sha256Hex } from "./api-keys";
 import { applyMigration, fakeD1, seedOwner } from "./fake-d1.testutil";
 import { membersDbFrom } from "./members";
 import {
@@ -41,6 +41,7 @@ import {
   registerClient,
   memberRemovalStatements,
   prepareGrantsForVaultDelete,
+  randomToken,
   resolveAccessToken,
   s256,
   validateAuthorizeRequest,

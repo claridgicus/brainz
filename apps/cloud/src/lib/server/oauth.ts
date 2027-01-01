@@ -33,7 +33,7 @@ import {
   type ConnectedApp,
   type VaultRole,
 } from "@brainz/contracts";
-import { hashApiKey as sha256Hex, randomToken } from "./api-keys";
+import { hashApiKey as sha256Hex } from "./api-keys";
 import { OPENAI_EGRESS_IPV4, OPENAI_EGRESS_IPV6 } from "./openai-egress";
 import { expandIpv6, rateLimitBucket } from "./rate-limit";
 import { readCapped } from "./read-capped";
@@ -202,6 +202,20 @@ export function wwwAuthenticate(issuer: string, opts: { invalidToken?: string } 
 }
 
 // ------------------------------------------------------------ randomness
+
+const BASE62 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+/** `prefix` + `length` unbiased base62 chars (rejection sampling). */
+export function randomToken(prefix: string, length = 40): string {
+  let out = prefix;
+  while (out.length < prefix.length + length) {
+    for (const b of crypto.getRandomValues(new Uint8Array(length))) {
+      // 248 = 4 × 62: reject the tail so every char is equally likely.
+      if (b < 248 && out.length < prefix.length + length) out += BASE62[b % 62];
+    }
+  }
+  return out;
+}
 
 /** BASE64URL(SHA-256(verifier)) — the RFC 7636 S256 transform. */
 export async function s256(verifier: string): Promise<string> {

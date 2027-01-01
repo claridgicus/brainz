@@ -40,6 +40,9 @@ import * as members from "../vaults/[vaultId]/members/+server";
 import * as code from "./code/+server";
 import * as token from "./token/+server";
 
+// auth.ts imports $app/server, which exists only in the SvelteKit runtime.
+vi.mock("$app/server", () => ({ getRequestEvent: () => ({}) }));
+
 type Handler = (event: RequestEvent) => Promise<Response>;
 interface Opts {
   user?: string;

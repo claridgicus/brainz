@@ -21,8 +21,10 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import type { RequestEvent } from "@sveltejs/kit";
 import type { DeviceCodeResponse, DeviceToken, DeviceTokenError, DeviceTokenResponse } from "@brainz/contracts";
-import { hashApiKey, parseBearer, randomToken } from "./api-keys";
+import { hashApiKey, parseBearer } from "./api-keys";
 import { HttpError, requirePlatform } from "./api-util";
+// An import cycle through vault-access; safe, as no module in it calls another while loading.
+import { randomToken } from "./oauth";
 import { rateLimitBucket, RATE_WINDOW_MS } from "./rate-limit";
 
 export const DEVICE_TOKEN_PREFIX = "bzd_";
