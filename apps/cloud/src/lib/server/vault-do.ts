@@ -2952,19 +2952,20 @@ export class VaultDO {
     const limit = opts.limit ?? 10;
     const fetchN = Math.max(limit * 3, 50);
     const query = opts.query ?? "";
+    const filter = this.#filterSql(opts);
 
     let hits: InternalHit[];
     if (mode === "keyword") {
-      hits = this.#keywordSearch(query, fetchN, opts);
+      hits = this.#keywordSearch(query, fetchN, filter);
     } else {
-      const semantic = await this.#semanticSearch(query, fetchN, memo, opts);
+      const semantic = await this.#semanticSearch(query, fetchN, memo, filter);
       if (semantic === null) {
         // Embeddings unavailable: hybrid/semantic silently fall back to keyword.
-        hits = this.#keywordSearch(query, fetchN, opts);
+        hits = this.#keywordSearch(query, fetchN, filter);
       } else if (mode === "semantic") {
         hits = semantic;
       } else {
-        hits = rrfFuse(this.#keywordSearch(query, fetchN, opts), semantic, (h) => h.meta.id).map(
+        hits = rrfFuse(this.#keywordSearch(query, fetchN, filter), semantic, (h) => h.meta.id).map(
           (e) => ({ ...e.item, score: e.score }),
         );
       }
@@ -2986,7 +2987,7 @@ export class VaultDO {
    * run inside the queries, not after the top `limit`, so concepts they drop
    * can't crowd the wanted ones out of the window.
    */
-  #filterSql(opts: SearchArgs): { where: string; binds: string[] } {
+  #filterSql(opts: SearchArgs): SearchFilter {
     const where: string[] = [];
     const binds: string[] = [];
     if (opts.type) {
@@ -3009,10 +3010,9 @@ export class VaultDO {
     return { where: where.join(" AND ") || "1", binds };
   }
 
-  #keywordSearch(query: string, limit: number, opts: SearchArgs): InternalHit[] {
+  #keywordSearch(query: string, limit: number, filter: SearchFilter): InternalHit[] {
     const terms = tokenize(query);
     if (terms.length === 0) return [];
-    const filter = this.#filterSql(opts);
     if (this.#fts) {
       const ftsQuery = terms.map((t) => `"${t.replace(/"/g, "")}"`).join(" OR ");
       try {
@@ -3068,11 +3068,10 @@ export class VaultDO {
     query: string,
     limit: number,
     memo: Map<string, Float32Array | null> | undefined,
-    opts: SearchArgs,
+    filter: SearchFilter,
   ): Promise<InternalHit[] | null> {
     const queryVec = await this.#embedQuery(query, memo);
     if (!queryVec) return null;
-    const filter = this.#filterSql(opts);
     const rows = this.#sql
       .exec<{ concept_id: string; vector: ArrayBuffer }>(
         `SELECT embedding.concept_id AS concept_id, embedding.vector AS vector
@@ -4721,6 +4720,12 @@ interface InternalHit {
   meta: ConceptMeta;
   score: number;
   snippet: string;
+}
+
+/** Search filters as a SQL condition and its values. */
+interface SearchFilter {
+  where: string;
+  binds: string[];
 }
 
 export interface SearchArgs {

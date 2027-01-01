@@ -12,6 +12,7 @@ import {
   TYPE_COLORS,
   TYPE_PAINT,
   typeColorsFromRegistry,
+  withoutHiddenTypes,
 } from "./graph-data";
 
 const edges = [
@@ -49,6 +50,14 @@ describe("filterGraph", () => {
     const out = filterGraph(graph, { focus: neighborhood(edges, "b", 1) });
     expect(out.nodes.map((n) => n.id).sort()).toEqual(["a", "b", "c"]);
     expect(out.edges).toHaveLength(2);
+  });
+});
+
+describe("withoutHiddenTypes", () => {
+  it("drops the types a vault hides, but keeps unresolved links under a hidden custom type named pending", () => {
+    const entry = (key: string): ConceptTypeEntry => ({ key, label: key, color: "#111111", weight: 50, order: 0, hidden: true, builtin: false });
+    const real = { ...graph, nodes: [...graph.nodes, { id: "e", title: "E", type: "pending", tags: [], degree: 0 }] };
+    expect(withoutHiddenTypes(real, [entry("decision"), entry("pending")]).nodes.map((n) => n.id)).toEqual(["a", "b", "d"]);
   });
 });
 

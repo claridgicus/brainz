@@ -38,6 +38,7 @@ describe("renderMarkdown", () => {
 
   it("keeps links with character references in them", () => {
     expect(renderMarkdown("[doc](/docs/a&#32;b)")).toContain('href="/docs/a&#32;b"');
+    expect(renderMarkdown("[s](research&colonial/archive)")).toContain('href="research&colonial/archive"');
     expect(renderMarkdown("[q](https://a.b/?x=1&amp;y=2)")).toContain('href="https://a.b/?x=1&amp;y=2"');
   });
 

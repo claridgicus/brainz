@@ -29,7 +29,7 @@ const NAMED_REFS: Record<string, string> = { amp: "&", colon: ":", Tab: "\t", Ne
  * the browser decodes them. Only the named ones that can spell a scheme matter here.
  */
 function decodeRefs(href: string): string {
-  return href.replace(/&(?:#x([0-9a-f]+)|#([0-9]+)|(amp|colon|Tab|NewLine));?/gi, (ref, hex?: string, dec?: string, name?: string) => {
+  return href.replace(/&(?:#x([0-9a-f]+);?|#([0-9]+);?|(amp|colon|Tab|NewLine);)/gi, (ref, hex?: string, dec?: string, name?: string) => {
     if (name) return NAMED_REFS[name] ?? ref;
     const code = hex ? parseInt(hex, 16) : Number(dec);
     return code <= 0x10ffff ? String.fromCodePoint(code) : "\ufffd";

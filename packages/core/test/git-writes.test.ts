@@ -327,6 +327,16 @@ describe("create_task duplicate merges on a git vault", () => {
 });
 
 describe("the near-duplicate check on a git vault", () => {
+  it("an upsert without a body keeps the body another writer just committed", async () => {
+    const { dir, vault } = await gitVault(DREAM_FILES);
+    const other = await Vault.open(dir);
+    cleanups.push(() => other.close());
+    await other.upsertConcept({ id: "auth", title: "Auth", body: "Body B.\n" });
+    const saved = await vault.upsertConcept({ id: "auth", title: "Auth", tags: ["core"] });
+    expect(saved.tags).toEqual(["core"]);
+    expect(saved.body.trim()).toBe("Body B.");
+  });
+
   it("re-runs against the new head when another writer commits a near-duplicate under it", async () => {
     const { dir, vault } = await gitVault();
     await vault.upsertConcept({ id: "ops", title: "Ops", type: "domain", body: "Operations." });

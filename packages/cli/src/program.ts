@@ -567,9 +567,9 @@ export function buildProgram(ctx: Ctx): Command {
       ) => {
         const g = getGlobals(cmd);
         await withVault(g.vaultDir, async (vault) => {
-          const existing = vault.getConcept(slugify(title));
-          // No body given: an update keeps the note's own (`--body ""` clears it).
-          const body = opts.stdin ? await ctx.readStdin() : (opts.body ?? existing?.body ?? "");
+          // Undefined: an update keeps the note's own body (`--body ""` clears it).
+          const body = opts.stdin ? await ctx.readStdin() : opts.body;
+          const existed = vault.getConcept(slugify(title)) !== null;
           const { autoLinked, rev: _rev, ...saved } = await vault.upsertConcept({
             title,
             body,
@@ -598,7 +598,7 @@ export function buildProgram(ctx: Ctx): Command {
           const relPath = path.relative(process.cwd(), saved.filePath);
           const linked = autoLinked ? ` (auto-linked ${autoLinked.relation} ${autoLinked.id})` : "";
           ctx.out(
-            `${pc.green("✓")} ${existing ? "updated" : "created"} ${pc.cyan(saved.id)} → ${relPath}${linked}\n`,
+            `${pc.green("✓")} ${existed ? "updated" : "created"} ${pc.cyan(saved.id)} → ${relPath}${linked}\n`,
           );
         });
       },

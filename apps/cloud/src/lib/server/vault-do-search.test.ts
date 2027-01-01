@@ -34,6 +34,11 @@ describe("search filters", () => {
     });
   }
 
+  it("refuses a bad access date even when the query has nothing to search for", async () => {
+    const { vault } = await freshVault();
+    await expect(vault.search({ query: "!!!", mode: "keyword", notAccessedSince: "bad" })).rejects.toThrow(/notAccessedSince/);
+  });
+
   it("a custom type filters like a built-in one", async () => {
     const { vault } = await freshVault();
     vault.createType({ key: "risk-item", label: "Risk item", color: "#ff0000", weight: 60 });

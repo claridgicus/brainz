@@ -151,6 +151,12 @@ export interface FilterOptions {
   focus?: Set<string> | null;
 }
 
+/** The graph without the types its vault hides. Unresolved links (`pending` nodes) have no vault type, so they stay. */
+export function withoutHiddenTypes(graph: GraphPayload, registry: readonly ConceptTypeEntry[]): GraphPayload {
+  const hidden = new Set(registry.filter((t) => t.hidden).map((t) => t.key));
+  return hidden.size === 0 ? graph : { ...graph, nodes: graph.nodes.filter((n) => n.pending || !hidden.has(n.type)) };
+}
+
 /** Apply type + focus filters; edges survive only if both endpoints do. */
 export function filterGraph(graph: GraphPayload, opts: FilterOptions): GraphPayload {
   const keep = (n: GraphNode): boolean => {

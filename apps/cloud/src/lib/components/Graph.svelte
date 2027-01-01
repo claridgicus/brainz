@@ -41,6 +41,7 @@
 		filterGraph,
 		neighborhood,
 		typeColorsFromRegistry,
+		withoutHiddenTypes,
 	} from "#lib/graph-data.ts";
 	import {
 		anchorStorageKey,
@@ -1033,7 +1034,9 @@
 		const focus = focusId ? neighborhood(graph.edges, focusId, 2) : null;
 		// LOD (auto) or the chips (manual) decide the ELIGIBLE type set; the LOD pass
 		// then picks which of those eligible nodes are actually in the DOM.
-		const filtered = filterGraph(graph, { types: effectiveTypeSet(), focus });
+		// Auto zoom never shows (or counts in a cluster) the types the vault hides.
+		const shown = filterMode === "auto" ? withoutHiddenTypes(graph, registry) : graph;
+		const filtered = filterGraph(shown, { types: effectiveTypeSet(), focus });
 		eligible = new Set(filtered.nodes.map((n) => n.id));
 		// Sticky click-focus reveals the focused node's 1-hop neighbors even if
 		// their type is toggled off — union those revealed nodes back in.
@@ -1056,11 +1059,8 @@
 		}
 		eligibleEdges = extra ? graph.edges.filter((e) => eligible.has(e.from) && eligible.has(e.to)) : filtered.edges;
 		if (filterMode === "auto") {
-			// Clusters count (and a clicked wedge shows) types the zoom still hides,
-			// never the ones the vault hides.
-			const hidden = new Set(registry.filter((t) => t.hidden).map((t) => t.key));
-			const all = filterGraph(graph, { focus });
-			clusterable = new Set(all.nodes.filter((n) => !hidden.has(n.type)).map((n) => n.id));
+			const all = filterGraph(shown, { focus });
+			clusterable = new Set(all.nodes.map((n) => n.id));
 			for (const id of eligible) clusterable.add(id);
 			clusterableEdges = graph.edges.filter((e) => clusterable.has(e.from) && clusterable.has(e.to));
 		} else {

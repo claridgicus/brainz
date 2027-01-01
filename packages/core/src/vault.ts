@@ -388,8 +388,17 @@ interface ConceptRow {
   lane_json?: string | null;
 }
 
-/** SQLite's LIMIT for "every row", also usable as a slice end. */
-const NO_LIMIT = 0x7fffffff;
+/** An upsert; without a `body` the note keeps the one it has when the write lands. */
+type ConceptWrite = Omit<UpsertInput, "body"> & { body?: string; baseCommit?: string };
+
+/** Notes whose text is loaded and embedded at a time when filling in missing vectors. */
+const EMBED_MISSING_BATCH = 200;
+
+/** Search filters as a SQL condition and its values. */
+interface SearchFilter {
+  where: string;
+  binds: string[];
+}
 
 interface PendingEmbedding {
   id: string;
@@ -549,25 +558,30 @@ export class Vault {
 
   /** Embed what has no current vector, giving a provider that failed earlier another try. */
   async #embedMissing(): Promise<void> {
-    const missing = this.#missingEmbeddings();
-    if (missing.length > 0 && this.#embeddingStatus === "unavailable" && this.#embedderPromise) {
+    const provider = this.#config.embedding?.provider;
+    if (this.#embeddingStatus === "unavailable" && (provider === "cloudflare" || provider === "local")) {
       this.#embedderEpoch++;
       this.#embedderPromise = null;
       this.#embeddingStatus = embeddingStatusFor(this.#config);
     }
-    await this.#embedPending(missing);
+    let after = "";
+    while (this.#embeddingStatus === "ready") {
+      const missing = this.#missingEmbeddings(after);
+      await this.#embedPending(missing);
+      if (missing.length < EMBED_MISSING_BATCH) return;
+      after = missing[missing.length - 1].id;
+    }
   }
 
-  /** Concepts whose stored vector is absent or from older content. */
-  #missingEmbeddings(): PendingEmbedding[] {
-    if ((this.#config.embedding?.provider ?? "none") === "none") return [];
+  /** The next concepts after id `after` whose stored vector is absent or from older content. */
+  #missingEmbeddings(after: string): PendingEmbedding[] {
     return this.#db
       .prepare(
         `SELECT c.id AS id, c.title || char(10, 10) || c.body AS text, c.hash AS hash
          FROM concepts c LEFT JOIN embeddings e ON e.id = c.id
-         WHERE e.hash IS NOT c.hash ORDER BY c.id`,
+         WHERE e.hash IS NOT c.hash AND c.id > ? ORDER BY c.id LIMIT ?`,
       )
-      .all() as PendingEmbedding[];
+      .all(after, EMBED_MISSING_BATCH) as PendingEmbedding[];
   }
 
   /** Reindex a single file (or remove its rows if the file is gone). */
@@ -768,30 +782,25 @@ export class Vault {
   async search(opts: SearchOptions): Promise<SearchHit[]> {
     const mode = opts.mode ?? "hybrid";
     const limit = opts.limit ?? 10;
-    const cutoff =
-      opts.notAccessedSince !== undefined ? parseNotAccessedSince(opts.notAccessedSince) : undefined;
-    // Access times may live outside the index (meta.db), so that filter runs
-    // after ranking and has to see every match.
-    const fetchN = cutoff !== undefined ? NO_LIMIT : Math.max(limit * 3, 50);
+    const fetchN = Math.max(limit * 3, 50);
+    const filter = this.#filterSql(opts);
 
     let hits: SearchHit[];
     if (mode === "keyword") {
-      hits = this.#keywordSearch(opts.query, fetchN, opts);
+      hits = this.#keywordSearch(opts.query, fetchN, filter);
     } else {
-      const semantic = await this.#semanticSearch(opts.query, fetchN, opts);
+      const semantic = await this.#semanticSearch(opts.query, fetchN, filter);
       if (semantic === null) {
         // Embeddings unavailable: hybrid/semantic silently fall back to keyword.
-        hits = this.#keywordSearch(opts.query, fetchN, opts);
+        hits = this.#keywordSearch(opts.query, fetchN, filter);
       } else if (mode === "semantic") {
         hits = semantic;
       } else {
-        hits = this.#fuse(this.#keywordSearch(opts.query, fetchN, opts), semantic);
+        hits = this.#fuse(this.#keywordSearch(opts.query, fetchN, filter), semantic);
       }
     }
 
-    return hits
-      .filter((h) => cutoff === undefined || isNotAccessedSince(h.concept, cutoff))
-      .slice(0, limit);
+    return hits.slice(0, limit);
   }
 
   /**
@@ -799,7 +808,7 @@ export class Vault {
    * run inside the queries, not after the top `limit`, so concepts they drop
    * can't crowd out the ones asked for.
    */
-  #filterSql(opts: SearchOptions): { where: string; binds: string[] } {
+  #filterSql(opts: SearchOptions): SearchFilter {
     const where: string[] = [];
     const binds: string[] = [];
     if (opts.type) {
@@ -815,16 +824,24 @@ export class Vault {
       binds.push(JSON.stringify(opts.tags));
     }
     if (opts.hideDone) where.push("NOT (concepts.type = 'task' AND concepts.task_status IS 'done')");
+    if (opts.notAccessedSince !== undefined) {
+      // Access times may live outside the index (meta.db): pass in the ids to leave out.
+      const recent = this.#side
+        .prepare("SELECT id FROM concept_access WHERE at >= ?")
+        .pluck()
+        .all(parseNotAccessedSince(opts.notAccessedSince));
+      where.push("concepts.id NOT IN (SELECT value FROM json_each(?))");
+      binds.push(JSON.stringify(recent));
+    }
     return { where: where.join(" AND ") || "1", binds };
   }
 
-  #keywordSearch(query: string, limit: number, opts: SearchOptions): SearchHit[] {
+  #keywordSearch(query: string, limit: number, filter: SearchFilter): SearchHit[] {
     // Never pass raw user input to MATCH: build an FTS query from tokenized,
     // quoted terms only.
     const terms = (query.match(/[\p{L}\p{N}_]+/gu) ?? []).slice(0, 32);
     if (terms.length === 0) return [];
     const ftsQuery = terms.map((t) => `"${t.replace(/"/g, "")}"`).join(" OR ");
-    const filter = this.#filterSql(opts);
     const rows = this.#db
       .prepare(
         `SELECT concepts_fts.rowid AS rowid, bm25(concepts_fts) AS rank,
@@ -851,7 +868,7 @@ export class Vault {
   }
 
   /** Returns null when embeddings are unavailable, or nothing is embedded yet (caller falls back to keyword). */
-  async #semanticSearch(query: string, limit: number, opts: SearchOptions): Promise<SearchHit[] | null> {
+  async #semanticSearch(query: string, limit: number, filter: SearchFilter): Promise<SearchHit[] | null> {
     const epoch = this.#embedderEpoch;
     const embedder = await this.#getEmbedder();
     if (!embedder) return null;
@@ -862,7 +879,6 @@ export class Vault {
       this.#embedderFailed(epoch);
       return null;
     }
-    const filter = this.#filterSql(opts);
     const rows = this.#db
       .prepare(
         `SELECT embeddings.id AS id, embeddings.vector AS vector
@@ -1228,7 +1244,7 @@ export class Vault {
    * fails a newly added schema can still move through its lifecycle.
    */
   async upsertConcept(
-    input: UpsertInput & { baseCommit?: string },
+    input: ConceptWrite,
     opts: { allowOrphan?: boolean; lifecycle?: boolean } & TransitionContext = {},
   ): Promise<Concept & { autoLinked?: { id: string; relation: string }; rev?: string }> {
     return this.#serialized(() => this.#upsertConceptLocked(input, opts));
@@ -1252,7 +1268,7 @@ export class Vault {
   }
 
   async #upsertConceptLocked(
-    input: UpsertInput & { baseCommit?: string },
+    input: ConceptWrite,
     opts: { allowOrphan?: boolean; lifecycle?: boolean } & TransitionContext,
   ): Promise<Concept & { autoLinked?: { id: string; relation: string }; rev?: string }> {
     const title = input.title?.trim();
@@ -1266,11 +1282,14 @@ export class Vault {
     let filePath: string;
     let data: Record<string, unknown>;
     let held: string | null; // the file as it is now, if there is one
+    let storedBody = "";
     if (existing) {
       filePath = existing.filePath;
       held = await fsp.readFile(filePath, "utf8");
       if (!readable(held)) throw new Error(unreadableNote(id, this.#rel(filePath)));
-      data = readFrontmatter(held).frontmatter; // preserve unknown keys
+      const doc = parseNodeDoc(held);
+      data = doc.frontmatter; // preserve unknown keys
+      storedBody = doc.body;
     } else {
       // The id names the file, so only a slug may: "../x" would leave the vault.
       if (slugify(id) !== id) throw new Error(`invalid concept id ${JSON.stringify(id)}: a new id must be a slug (lowercase letters, digits and dashes)`);
@@ -1282,7 +1301,7 @@ export class Vault {
       data = {};
     }
 
-    const body = input.body.endsWith("\n") ? input.body : `${input.body}\n`;
+    const body = ensureNewline(input.body ?? storedBody);
     // Typed fields (SPEC.md "Typed concept schemas"): the resulting map and
     // body must satisfy the resulting type's schema, else nothing is written.
     // Lifecycle writes keep the stored values and skip the check.
@@ -1418,7 +1437,7 @@ export class Vault {
   }
 
   /** Write an upsert's fields into frontmatter `data` (undefined keeps, null clears claim/dates/estimate). */
-  #applyUpsertFields(data: Record<string, unknown>, input: UpsertInput, id: string, title: string): void {
+  #applyUpsertFields(data: Record<string, unknown>, input: ConceptWrite, id: string, title: string): void {
     // Read before the type is overwritten: a new note, or one retyped to task, creates the task.
     const wasTask = data.type === "task";
     const before = { type: data.type, task_status: data.task_status };
@@ -3866,7 +3885,7 @@ export class Vault {
   // ------------------------------------------------------------- git writes
 
   async #gitUpsert(
-    input: UpsertInput & { baseCommit?: string },
+    input: ConceptWrite,
     id: string,
     title: string,
     opts: { allowOrphan?: boolean } & TransitionContext,
@@ -3883,7 +3902,7 @@ export class Vault {
    */
   async #gitUpsertPlan(
     ctx: PlanCtx,
-    input: UpsertInput & { baseCommit?: string },
+    input: ConceptWrite,
     id: string,
     title: string,
     opts: { allowOrphan?: boolean; lifecycle?: boolean } & TransitionContext,
@@ -3896,7 +3915,7 @@ export class Vault {
         this.#applyUpsertFields(data, input, id, title);
         if (!from && data.createdAt === undefined) data.createdAt = now;
         data.updatedAt = now;
-        return { frontmatter: data, body: ensureNewline(input.body) };
+        return { frontmatter: data, body: ensureNewline(input.body ?? from?.body ?? "") };
       };
       let next = build(cur?.doc ?? null);
       if (input.baseCommit !== undefined) {

@@ -341,6 +341,11 @@ describe("cloudflare embeddings", () => {
     await vault.reindex();
     expect(vault.embeddingStatus).toBe("ready");
     expect((await vault.search({ query: "storage", mode: "semantic" }))[0]?.concept.id).toBe("b");
+    fetchSpy.mockRejectedValueOnce(new Error("offline"));
+    await vault.search({ query: "storage" }); // every vector is current, the query fails
+    expect(vault.embeddingStatus).toBe("unavailable");
+    await vault.reindex();
+    expect(vault.embeddingStatus).toBe("ready");
   });
 
   it("API error (non-2xx) → reindex still succeeds and degrades to keyword-only", async () => {
@@ -544,6 +549,15 @@ describe("upsertConcept", () => {
     const vault = await makeVault({ ...GRAPH, "foo.md": held });
     await expect(vault.upsertConcept({ id: "foo", title: "Foo", body: "[[a]]" })).rejects.toThrow("already holds another concept");
     expect(await readFile(path.join(vault.dir, "concepts", "foo.md"), "utf8")).toBe(held);
+  });
+
+  it("an upsert without a body keeps the one in the file, even if the index is behind", async () => {
+    const vault = await makeVault(GRAPH);
+    const file = vault.getConcept("b")!.filePath;
+    await writeFile(file, note({ id: "b", title: "B", relations: { depends_on: ["c"] } }, "Edited by someone else, see [[a]]."));
+    const saved = await vault.upsertConcept({ id: "b", title: "B", tags: ["core"] });
+    expect(saved.tags).toEqual(["core"]);
+    expect(saved.body.trim()).toBe("Edited by someone else, see [[a]].");
   });
 
   it("of two take_task calls at once on a folder vault, one wins", async () => {
