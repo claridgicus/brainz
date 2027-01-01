@@ -4,7 +4,7 @@
 	import type { ApiConcept, ConceptTypeEntry } from "@brainz/contracts";
 	import { CONCEPT_TYPES } from "@brainz/contracts";
 	import type { UpsertConceptBody } from "#lib/api.ts";
-	import { renderMarkdown } from "#lib/markdown.ts";
+	import { renderMarkdown } from "@brainz/engine/markdown";
 
 	let {
 		initial = null,

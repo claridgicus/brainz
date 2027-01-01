@@ -17,6 +17,8 @@ import {
   prefResponseSchema,
   prefsResponseSchema,
   apiConceptSchema,
+  type conceptUpsertRequestSchema,
+  type taskCreateRequestSchema,
   conceptUpsertResponseSchema,
   burndownResponseSchema,
   type BurndownResultWire,
@@ -95,25 +97,8 @@ export class ApiError extends Error {
   }
 }
 
-export interface UpsertConceptBody {
-  id?: string;
-  title: string;
-  body: string;
-  /** A concept-type registry key (built-in or custom). An unknown/removed type
-   * falls back to "concept" server-side (registry-based validation, Wave TR). */
-  type?: string;
-  status?: "active" | "draft" | "deprecated";
-  product?: string;
-  tags?: string[];
-  codeAreas?: string[];
-  taskStatus?: "open" | "taken" | "done";
-  /** Iterations/milestones: start / end (target) day YYYY-MM-DD; null clears. */
-  startDate?: string | null;
-  endDate?: string | null;
-  /** Tasks: story points; null clears. */
-  estimate?: number | null;
-  relations?: Record<string, string[]>;
-}
+/** A `type` is a registry key (built-in or custom); an unknown one is stored as "concept" (Wave TR). */
+export type UpsertConceptBody = z.input<typeof conceptUpsertRequestSchema>;
 
 /** GET .../burndown query (see SPEC.md "Burndown"). */
 export interface BurndownQuery {
@@ -128,37 +113,12 @@ export interface BurndownQuery {
 
 export type Burndown = BurndownResultWire;
 
-export interface CreateTaskBody {
-  title: string;
-  body: string;
-  domain?: string;
-  epic?: string;
-  realizes?: string[];
-  governedBy?: string[];
-  codeAreas?: string[];
-  tags?: string[];
-  /** Fold this report into an existing task (SPEC.md "create_task guard"). */
-  duplicateOf?: string;
-  reopen?: boolean;
-  /** Create despite a conflict (unique id, related_to the candidates). */
-  force?: boolean;
-}
+export type CreateTaskBody = z.input<typeof taskCreateRequestSchema>;
 
-export interface VaultStats {
-  concepts: number;
-  edges: number;
-  products: string[];
-  tags: string[];
-  byType: Record<string, number>;
-  onboarded: boolean;
-  openTasks: number;
-  /** Concepts with no edge to or from another existing concept (done tasks count like any concept). */
-  orphans: number;
-  orphanIds: string[];
-  embeddings: "ready" | "unavailable" | "rate-limited";
+export type VaultStats = z.infer<typeof statsResponseSchema> & {
   /** From the x-brainz-keyword-index response header. */
   keywordIndex: "fts5" | "like";
-}
+};
 
 export type Task = TaskMeta;
 export type { TaskCreateResponse };

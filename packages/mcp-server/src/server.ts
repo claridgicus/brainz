@@ -13,8 +13,12 @@ import {
 import {
   ONBOARDING_NUDGE,
   SYNC_STALENESS_NUDGE,
-  computeCoverage,
+  checkCompletion,
+  compareTasks,
+  coverageReport,
+  isClaimFresh,
   isSyncStale,
+  normalizeDay,
   onboardingPlaybook,
   sessionHookPlaybook,
   sessionInstructions,
@@ -50,13 +54,6 @@ export function localFeedUnsupported(what: string): string {
 
 export const SERVER_NAME = "brainz";
 export const SERVER_VERSION = "0.1.0";
-
-/**
- * Coverage gate for `onboard {action:"complete"}`: reject completion when more
- * than this fraction of the caller's reported source areas have zero concepts
- * (mirrors apps/cloud's onboard tool).
- */
-export const THIN_COVERAGE_UNCOVERED_FRACTION = 0.4;
 
 /**
  * Resolve the vault directory from CLI args / environment:
@@ -447,10 +444,7 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
           // duplicating concepts. Return a guard notice pointing at the update
           // paths instead (SPEC-CLOUD.md: "onboarding once per project").
           if (vault.onboardedAt != null) {
-            const parsed = new Date(vault.onboardedAt);
-            const date = Number.isNaN(parsed.getTime())
-              ? vault.onboardedAt
-              : parsed.toISOString().slice(0, 10);
+            const date = normalizeDay(vault.onboardedAt) ?? vault.onboardedAt;
             return fail(
               `already onboarded on ${date} — re-running start risks duplicate concepts; ` +
                 "use list_concepts/upsert_concept to update, or the task tools",
@@ -469,78 +463,32 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
           if (!summary?.trim()) {
             return fail('onboard {action: "complete"} requires a non-empty `summary`');
           }
-          // Guard against the "onboarded but empty" dead state, and surface
-          // quality signals on success (mirrors apps/cloud's onboard tool).
+          // The completion gate (engine checkCompletion): nothing indexed, or too
+          // many of the caller's source areas uncovered, is refused.
           const stats = vault.stats();
-          if (stats.concepts === 0) {
-            return fail(
-              "cannot complete onboarding: the vault has no concepts — index the product first",
-            );
-          }
-          const concepts = vault.listConcepts();
-          const conceptsLackingCodeAreas = concepts.filter(
-            (c) => !c.codeAreas || c.codeAreas.length === 0,
-          ).length;
-          // Coverage gate: refuse to seal a thin graph when the caller reported
-          // its source areas; warn (don't block) when it can't be judged.
-          let coverage: ReturnType<typeof computeCoverage> | undefined;
-          let coverageNote: string | undefined;
-          if (areaList && areaList.length > 0) {
-            coverage = computeCoverage(concepts, areaList);
-            const uncoveredFraction = coverage.uncovered.length / (areaList.length || 1);
-            if (uncoveredFraction > THIN_COVERAGE_UNCOVERED_FRACTION) {
-              return fail(
-                "onboarding looks incomplete — these areas have no concepts yet: " +
-                  `${coverage.uncovered.join(", ")} (${coverage.coveragePct}% covered). ` +
-                  "Keep indexing each uncovered area, then complete.",
-              );
-            }
-          } else {
-            coverageNote =
-              "no areaList supplied — coverage was not verified; " +
-              "pass the repo's source areas to have completion coverage-gated.";
-          }
+          const check = checkCompletion("onboard", vault.listConcepts(), areaList);
+          if (!check.ok) return fail(check.message);
           const saved = await vault.completeOnboarding(summary);
           return ok({
             ok: true,
             onboarded: true,
             summaryConceptId: saved.id,
             conceptCount: stats.concepts,
-            conceptsLackingCodeAreas,
+            conceptsLackingCodeAreas: check.conceptsLackingCodeAreas,
             hasDomainConcepts: (stats.byType.domain ?? 0) > 0,
             byType: stats.byType,
-            // Report only the wire coverage fields (drop the helper's internal
-            // conceptCount — the top-level conceptCount already carries it).
-            ...(coverage
-              ? {
-                  coverage: {
-                    covered: coverage.covered,
-                    uncovered: coverage.uncovered,
-                    coveragePct: coverage.coveragePct,
-                  },
-                }
-              : {}),
-            ...(coverageNote ? { coverageNote } : {}),
+            ...(check.coverage ? { coverage: check.coverage } : {}),
+            ...(check.coverageNote ? { coverageNote: check.coverageNote } : {}),
           });
         }
         // status — counts, plus a coverage report when an areaList is supplied.
         const stats = vault.stats();
-        if (areaList && areaList.length > 0) {
-          const { covered, uncovered, coveragePct } = computeCoverage(
-            vault.listConcepts(),
-            areaList,
-          );
-          return ok({
-            onboarded: stats.onboarded,
-            conceptCount: stats.concepts,
-            byType: stats.byType,
-            coverage: { covered, uncovered, coveragePct },
-          });
-        }
+        const coverage = coverageReport(vault.listConcepts(), areaList);
         return ok({
           onboarded: stats.onboarded,
           conceptCount: stats.concepts,
           byType: stats.byType,
+          ...(coverage ? { coverage } : {}),
         });
       }),
 
@@ -563,34 +511,11 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
           if (!summary?.trim()) {
             return fail('sync {action: "complete"} requires a non-empty `summary`');
           }
+          // The completion gate (engine checkCompletion): nothing indexed, or too
+          // many of the caller's source areas uncovered, is refused.
           const stats = vault.stats();
-          if (stats.concepts === 0) {
-            return fail(
-              "cannot complete sync: the vault has no concepts — onboard the product first",
-            );
-          }
-          const concepts = vault.listConcepts();
-          const conceptsLackingCodeAreas = concepts.filter(
-            (c) => !c.codeAreas || c.codeAreas.length === 0,
-          ).length;
-          // Coverage-gate the seal exactly like onboard complete.
-          let coverage: ReturnType<typeof computeCoverage> | undefined;
-          let coverageNote: string | undefined;
-          if (areaList && areaList.length > 0) {
-            coverage = computeCoverage(concepts, areaList);
-            const uncoveredFraction = coverage.uncovered.length / (areaList.length || 1);
-            if (uncoveredFraction > THIN_COVERAGE_UNCOVERED_FRACTION) {
-              return fail(
-                "sync looks incomplete — these areas have no concepts yet: " +
-                  `${coverage.uncovered.join(", ")} (${coverage.coveragePct}% covered). ` +
-                  "Keep indexing each uncovered area, then complete.",
-              );
-            }
-          } else {
-            coverageNote =
-              "no areaList supplied — coverage was not verified; " +
-              "pass the repo's source areas to have completion coverage-gated.";
-          }
+          const check = checkCompletion("sync", vault.listConcepts(), areaList);
+          if (!check.ok) return fail(check.message);
           // Append to the running sync log + stamp the new drift baseline.
           const saved = await vault.completeSync(summary);
           return ok({
@@ -598,44 +523,24 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
             lastSyncedAt: vault.lastSyncedAt ?? new Date().toISOString(),
             summaryConceptId: saved.id,
             conceptCount: stats.concepts,
-            conceptsLackingCodeAreas,
+            conceptsLackingCodeAreas: check.conceptsLackingCodeAreas,
             byType: stats.byType,
-            ...(coverage
-              ? {
-                  coverage: {
-                    covered: coverage.covered,
-                    uncovered: coverage.uncovered,
-                    coveragePct: coverage.coveragePct,
-                  },
-                }
-              : {}),
-            ...(coverageNote ? { coverageNote } : {}),
+            ...(check.coverage ? { coverage: check.coverage } : {}),
+            ...(check.coverageNote ? { coverageNote: check.coverageNote } : {}),
           });
         }
         // status — onboarded state, last sync, staleness, counts, + coverage.
         const stats = vault.stats();
         const baseline = vault.lastSyncedAt ?? vault.onboardedAt;
         const stale = isSyncStale(stats.onboarded, baseline);
-        if (areaList && areaList.length > 0) {
-          const { covered, uncovered, coveragePct } = computeCoverage(
-            vault.listConcepts(),
-            areaList,
-          );
-          return ok({
-            onboarded: stats.onboarded,
-            lastSyncedAt: baseline,
-            stale,
-            conceptCount: stats.concepts,
-            byType: stats.byType,
-            coverage: { covered, uncovered, coveragePct },
-          });
-        }
+        const coverage = coverageReport(vault.listConcepts(), areaList);
         return ok({
           onboarded: stats.onboarded,
           lastSyncedAt: baseline,
           stale,
           conceptCount: stats.concepts,
           byType: stats.byType,
+          ...(coverage ? { coverage } : {}),
         });
       }),
 
@@ -695,10 +600,14 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
             if (domain && !domainOf(m.id).includes(domain)) return false;
             return true;
           })
-          .sort(
-            (a, b) =>
-              (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id),
-          );
+          .sort(compareTasks);
+        // Flag the claims take_task would reclaim: git vaults only, a folder
+        // vault refuses a taken task however old its claim is (SPEC.md).
+        const now = Date.now();
+        const taskOut = (t: ConceptMeta) =>
+          vault.isGit && t.taskStatus === "taken" && !isClaimFresh(t.takenAt, t.lane, now)
+            ? { ...compactMeta(t), staleClaim: true }
+            : compactMeta(t);
         // Decision flow counts (SPEC.md "Decision flow"), present when non-zero.
         const graph = vault.decisionGraph();
         return ok({
@@ -706,9 +615,9 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
           workflow: vault.taskWorkflow(),
           tasks: tasks.map((t) => {
             const d = vault.taskDecisions(t.id, { graph });
-            if (!d || d.decisionsTotal === 0) return compactMeta(t);
+            if (!d || d.decisionsTotal === 0) return taskOut(t);
             return {
-              ...compactMeta(t),
+              ...taskOut(t),
               decisionCount: d.decisionsTotal,
               ...(d.decisionsSince.length > 0 ? { newDecisionCount: d.decisionsSince.length } : {}),
             };

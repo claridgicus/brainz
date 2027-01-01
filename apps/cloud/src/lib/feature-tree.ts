@@ -7,11 +7,10 @@
 // from child to parent. Roll-ups count each node's burndown scope closure
 // (`scopeClosure`, @brainz/engine), so a node's numbers match the board's
 // epic lanes and the burndown for the same scope.
-import type { GraphPayload, TaskMeta } from "@brainz/contracts";
+import type { GraphPayload, TaskMeta, TaskStatus } from "@brainz/contracts";
 import { MEMBERSHIP_RELATIONS } from "@brainz/engine";
 import {
 	type EpicRollup,
-	type Status,
 	epicRollup,
 	statusOf,
 } from "../routes/(app)/v/[slug]/board/board-lanes";
@@ -49,7 +48,7 @@ export interface TreeNode {
 	rollup: TreeRollup;
 	state: TreeState;
 	/** Set on task nodes: their own status and claim. */
-	task?: { status: Status; takenBy?: string; blocked: boolean };
+	task?: { status: TaskStatus; takenBy?: string; blocked: boolean };
 }
 
 export interface FeatureTree {

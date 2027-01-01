@@ -56,3 +56,17 @@ export function isDoneTask(c: { type: string; taskStatus?: string | null }): boo
 export function showsDone(args: { includeDone?: boolean; taskStatus?: string }): boolean {
   return args.includeDone === true || args.taskStatus === "done";
 }
+
+/** The task list's order: oldest `createdAt` first (a task without one before all others), then id. */
+export function compareTasks(
+  a: { id: string; createdAt?: string | null },
+  b: { id: string; createdAt?: string | null },
+): number {
+  return (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id);
+}
+
+/** A task body with its outcome appended as an `## Outcome` section (complete_task). */
+export function appendOutcome(body: string, outcome: string): string {
+  const base = body.endsWith("\n") ? body.replace(/\n+$/, "\n") : `${body}\n`;
+  return `${base}\n## Outcome\n\n${outcome.trim()}\n`;
+}

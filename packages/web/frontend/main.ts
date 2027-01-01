@@ -10,47 +10,33 @@ import {
   type SimulationLinkDatum,
   type SimulationNodeDatum,
 } from "d3-force";
-import { filterGraph, graphUrl, neighborhood } from "./graph-data.js";
+import { BUILTIN_CONCEPT_TYPES, PENDING_TYPE_COLOR } from "@brainz/contracts/concept-types";
 import {
-  cullEdge,
-  defaultEnabledTypes,
+  filterGraph,
   focusRevealSet,
   isDimmed,
   isEdgeDimmed,
+  neighborhood,
+} from "@brainz/engine/graph-view";
+import { escapeHtml, renderMarkdown } from "@brainz/engine/markdown";
+import {
+  cullEdge,
+  defaultEnabledTypes,
+  graphUrl,
   isInViewport,
   radiusForTypeDegree,
   typeClusterCenter,
   viewportRect,
   type ViewportRect,
 } from "./graph-view.js";
-import { renderMarkdown, escapeHtml } from "./markdown.js";
-import type {
-  ApiEdge,
-  ApiNode,
-  ConceptDetail,
-  GraphPayload,
-  SearchHitPayload,
-  StatsPayload,
-} from "./types.js";
+import type { Edge, GraphNode, GraphPayload } from "@brainz/contracts";
+import type { ConceptDetail, SearchHitPayload, StatsPayload } from "./types.js";
 
 // ---------------------------------------------------------------- constants
 
 const TYPE_COLORS: Record<string, string> = {
-  concept: "#4f9cf9",
-  domain: "#f472b6",
-  feature: "#34d399",
-  story: "#a3e635",
-  spec: "#2dd4bf",
-  workflow: "#fb923c",
-  task: "#f59e0b",
-  decision: "#fbbf24",
-  constraint: "#f87171",
-  pattern: "#a78bfa",
-  glossary: "#22d3ee",
-  iteration: "#818cf8",
-  milestone: "#e879f9",
-  epic: "#fb7185",
-  pending: "#6b7280",
+  ...Object.fromEntries(BUILTIN_CONCEPT_TYPES.map((t) => [t.key, t.color])),
+  pending: PENDING_TYPE_COLOR,
 };
 const ALL_TYPES = Object.keys(TYPE_COLORS);
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -61,7 +47,7 @@ const CULL_PAD = 120;
 
 interface SimNode extends SimulationNodeDatum {
   id: string;
-  data: ApiNode;
+  data: GraphNode;
   r: number;
 }
 type SimLink = SimulationLinkDatum<SimNode> & { relation: string };
@@ -569,9 +555,9 @@ function badge(text: string, cls = "", dotColor?: string): string {
   return `<span class="badge ${cls}">${dot}${escapeHtml(text)}</span>`;
 }
 
-const nodeById = (id: string): ApiNode | undefined => graph.nodes.find((n) => n.id === id);
+const nodeById = (id: string): GraphNode | undefined => graph.nodes.find((n) => n.id === id);
 
-function edgeRow(e: ApiEdge, otherId: string, dir: "→" | "←"): string {
+function edgeRow(e: Edge, otherId: string, dir: "→" | "←"): string {
   const other = nodeById(otherId);
   const pending = !other || other.pending;
   const label = other ? other.title : otherId;
@@ -625,7 +611,7 @@ async function selectNode(id: string): Promise<void> {
   }
 }
 
-function renderPanelEdges(outgoing: ApiEdge[], incoming: ApiEdge[]): void {
+function renderPanelEdges(outgoing: Edge[], incoming: Edge[]): void {
   const parts: string[] = [];
   if (outgoing.length > 0) {
     parts.push(`<h3>Outgoing (${outgoing.length})</h3>`);
@@ -693,7 +679,7 @@ function setupSearch(): void {
       searchResults.innerHTML = hits
         .map(
           (h, i) => `<div class="search-hit${i === activeIdx ? " active" : ""}" data-idx="${i}">
-            <div class="hit-title"><span class="dot" style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${TYPE_COLORS[h.concept.type] ?? "#6b7280"};margin-right:6px"></span>${escapeHtml(h.concept.title)} <span style="color:var(--text-dim);font-size:11px">${escapeHtml(h.concept.type)}</span></div>
+            <div class="hit-title"><span class="dot" style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${TYPE_COLORS[h.concept.type] ?? PENDING_TYPE_COLOR};margin-right:6px"></span>${escapeHtml(h.concept.title)} <span style="color:var(--text-dim);font-size:11px">${escapeHtml(h.concept.type)}</span></div>
             <div class="hit-snippet">${escapeHtml(h.snippet)}</div>
           </div>`,
         )

@@ -10,6 +10,18 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./types": {
+      "types": "./dist/types.d.ts",
+      "default": "./dist/types.js"
+    },
+    "./graph-view": {
+      "types": "./dist/graph-view.d.ts",
+      "default": "./dist/graph-view.js"
+    },
+    "./markdown": {
+      "types": "./dist/markdown.d.ts",
+      "default": "./dist/markdown.js"
     }
   },
   "files": [
@@ -24,7 +36,8 @@
     "typecheck": "tsc -b"
   },
   "dependencies": {
-    "gray-matter": "^4.0.3"
+    "gray-matter": "^4.0.3",
+    "marked": "^13.0.3"
   },
   "devDependencies": {
     "@types/node": "^20.17.0",

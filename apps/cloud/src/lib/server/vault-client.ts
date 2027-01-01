@@ -50,9 +50,14 @@ import type {
   ConceptTypeEntry,
   ConceptTypeUpdateRequest,
   GraphPayload,
+  TaskMeta,
   TypeSchemaViolations,
   ToolConceptMeta,
+  completeTaskOutputSchema,
+  statsResponseSchema,
+  takeTaskOutputSchema,
 } from "@brainz/contracts";
+import type { z } from "zod";
 
 export class VaultDoError extends Error {
   status: number;
@@ -68,41 +73,12 @@ export class VaultDoError extends Error {
   }
 }
 
-export interface VaultStatsResult {
-  concepts: number;
-  edges: number;
-  products: string[];
-  tags: string[];
-  byType: Record<string, number>;
-  onboarded: boolean;
-  openTasks: number;
-  /** Concepts linked to nothing and their ids (capped). */
-  orphans: number;
-  orphanIds: string[];
-  embeddings: "ready" | "unavailable" | "rate-limited";
-  keywordIndex: "fts5" | "like";
-  /** Start of the last completed dream sweep (null if never). */
-  lastDreamAt?: string | null;
-}
+export type VaultStatsResult = z.infer<typeof statsResponseSchema> & { keywordIndex: "fts5" | "like" };
 
-export interface TakeTaskResult {
-  task: ToolConceptMeta & { createdAt?: string; updatedAt?: string };
-  body: string;
-  context: {
-    markdown: string;
-    included: string[];
-    truncated: boolean;
-    approxTokens: number;
-  };
-}
+/** take_task's result: the claimed task, its briefing and its inherited decisions (SPEC.md "Decision flow"). */
+export type TakeTaskWithDecisions = z.infer<typeof takeTaskOutputSchema>;
 
-/** take_task also carries the task's inherited decisions (SPEC.md "Decision flow"). */
-export type TakeTaskWithDecisions = TakeTaskResult & TaskDecisionFields;
-
-export interface CompleteTaskResult extends DecisionNudge {
-  task: ToolConceptMeta & { createdAt?: string; updatedAt?: string };
-  reminder: string;
-}
+export type CompleteTaskResult = z.infer<typeof completeTaskOutputSchema>;
 
 export interface VaultClient {
   /** Refused (VaultDoError 409, conflict JSON in the message) when it would raise the orphan count. */
@@ -127,18 +103,12 @@ export interface VaultClient {
     count: number;
     /** The vault's task workflow (always sent by the VaultDO). */
     workflow?: TaskWorkflow;
-    tasks: (ToolConceptMeta & {
-      createdAt?: string;
-      updatedAt?: string;
-      staleClaim?: boolean;
-      decisionCount?: number;
-      newDecisionCount?: number;
-    })[];
+    tasks: TaskMeta[];
   }>;
   takeTask(args?: { id?: string; takenBy?: string; actor?: string }): Promise<TakeTaskWithDecisions>;
   completeTask(args: { id: string; outcome: string; actor?: string }): Promise<CompleteTaskResult>;
   reopenTask(args: { id: string; actor?: string }): Promise<{
-    task: ToolConceptMeta & { createdAt?: string; updatedAt?: string };
+    task: TaskMeta;
   }>;
   /** create_task through the guard; a refusal resolves (ok: false), it does not throw. */
   createTask(req: CreateTaskRequest, opts?: { actor?: string }): Promise<CreateTaskOutcome<WireConcept>>;

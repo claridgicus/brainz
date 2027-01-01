@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { CONCEPT_TYPES, SEARCH_MODES, graphResponseSchema } from "@brainz/contracts";
 import { Vault } from "@brainz/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
@@ -60,6 +61,8 @@ describe("GET /api/graph", () => {
       expect(p.degree).toBeGreaterThan(0);
     }
 
+    graphResponseSchema.parse(body);
+
     // Every node has the documented shape.
     for (const n of body.nodes) {
       expect(typeof n.id).toBe("string");
@@ -102,6 +105,15 @@ describe("GET /api/concept/:id", () => {
 });
 
 describe("GET /api/search", () => {
+  it("accepts every concept type and search mode of the contract", async () => {
+    for (const type of CONCEPT_TYPES) {
+      expect((await fetch(`${baseUrl}/api/search?q=lead&mode=keyword&type=${type}`)).status).toBe(200);
+    }
+    for (const mode of SEARCH_MODES) {
+      expect((await fetch(`${baseUrl}/api/search?q=lead&mode=${mode}`)).status).toBe(200);
+    }
+  });
+
   it("returns hits for a query", async () => {
     const res = await fetch(`${baseUrl}/api/search?q=lead+scoring`);
     expect(res.status).toBe(200);

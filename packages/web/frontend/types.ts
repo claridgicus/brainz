@@ -1,28 +1,6 @@
-// API payload shapes as consumed by the frontend (mirrors src/app.ts output).
-
-export interface ApiNode {
-  id: string;
-  title: string;
-  type: string; // concept type or "pending"
-  product?: string;
-  tags: string[];
-  degree: number;
-  pending?: boolean;
-  /** Linked to nothing (SPEC.md "Orphan guard"): the "Show orphans" filter. */
-  orphan?: boolean;
-  taskStatus?: "open" | "taken" | "done";
-}
-
-export interface ApiEdge {
-  from: string;
-  to: string;
-  relation: string;
-}
-
-export interface GraphPayload {
-  nodes: ApiNode[];
-  edges: ApiEdge[];
-}
+// The payloads only this viewer's API has (src/app.ts). Shared shapes (graph
+// nodes and edges) come from @brainz/contracts.
+import type { Edge } from "@brainz/contracts";
 
 export interface ConceptDetail {
   id: string;
@@ -34,7 +12,7 @@ export interface ConceptDetail {
   codeAreas?: string[];
   body: string;
   neighbors: { id: string; title: string; type: string; distance: number }[];
-  edges: { outgoing: ApiEdge[]; incoming: ApiEdge[] };
+  edges: { outgoing: Edge[]; incoming: Edge[] };
 }
 
 export interface StatsPayload {

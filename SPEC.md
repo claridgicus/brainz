@@ -160,7 +160,7 @@ export function migrateVault(dir: string, opts?: { standalone?: boolean; embedde
 
 ### Index & search internals
 
-- SQLite via `better-sqlite3`; tables `concepts`, `edges`, FTS5 table `concepts_fts(title, body, tags)`, `embeddings(id, vector BLOB /* float32 */)`. Content hash per file to skip unchanged notes on reindex.
+- SQLite via `better-sqlite3`; tables `concepts`, `edges`, FTS5 table `concepts_fts(title, body, tags)`, `embeddings(id, vector BLOB /* float32 */)`. Content hash per file to skip unchanged notes on reindex; a concept is embedded again only when its title, body or the configured model changes (engine `embeddingText` is the cloud's recipe too). The index skips a note file whose frontmatter it can't read (one indexed before keeps its last readable version), and `brainz validate` reports it. Every new note gets a `createdAt`, which orders the task list (oldest first, then id).
 - **Keyword**: FTS5 bm25. **Semantic**: cosine over embeddings, computed in JS (fine ≤ ~10k nodes). **Hybrid**: reciprocal-rank-fusion of the two lists.
 - Embeddings pluggable: `cloudflare` (default; Workers AI REST API `POST /accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/baai/bge-base-en-v1.5`, auth `Bearer CLOUDFLARE_API_TOKEN`, 768-dim — the SAME model Brainz Cloud uses, so vectors are portable between local vaults and brainz.brownmatter.ai; batch texts per request where the API allows) | `local` (`@xenova/transformers`, `Xenova/all-MiniLM-L6-v2`, lazy-loaded, fully offline) | `none`. If the configured provider fails (offline, missing `CLOUDFLARE_ACCOUNT_ID`/`CLOUDFLARE_API_TOKEN`, absent optional package), **degrade gracefully to keyword-only** — never crash. `embeddingStatus` reflects it. (History: an `openai` provider shipped in v1 and was removed in favor of `cloudflare` — a vault config still saying `openai` should be treated as `cloudflare`-with-warning or `none`, not a crash.)
 - `assembleContext`: seed nodes (search hits or ids) → expand graph to `depth` → rank (seed score, then distance) → concatenate as `## <title> (<id>)` sections until `tokenBudget`; set `truncated` if cut.
@@ -234,6 +234,8 @@ brainz create-task <title> [--body|--stdin --domain --epic --realizes --governed
 brainz transition <id> <to> [--note --by]  # move a task to another workflow state (see Task workflows)
 brainz decision ask|list|get|answer       # not supported on local vaults yet: exits 1 saying so (see Decision requests)
 brainz workflow [--set <file.json> | --reset]  # show / replace / reset the vault's task workflow
+brainz onboard [--status | --complete --summary "…"] [--areas a,b]  # onboarding playbook / progress / completion
+brainz sync [--status | --complete --summary "…"] [--areas a,b]     # drift playbook / sync state / record a sync
 brainz mcp [--vault dir]               # run MCP stdio server
 brainz web [--vault dir --port 4680]   # run graph-view web app
 brainz login [--server <url> --name <name>]  # sign this machine in to Brainz Cloud; prints a code, never opens a browser
@@ -244,6 +246,8 @@ brainz service-key create --prefix <p> --out <file> [--name --scopes a,b]  # ser
 ```
 
 The last five talk to Brainz Cloud and touch no local vault: SPEC-CLOUD.md "Terminal device login".
+
+`onboard --complete` and `sync --complete` follow the MCP tools' completion gate (engine `checkCompletion`, the one rule for the stdio server, the cloud and the CLI): an empty vault is refused, and so is one where more than 40% of the `--areas` (the repo's top-level source areas) have no concept. Without `--areas` it completes and says coverage was not verified.
 
 Global `--vault <dir>` (default cwd). Human-readable output; `--json` flag for machine output. Each `--json` shape is a schema in `@brainz/contracts` (`packages/contracts/src/cli.ts`): `init` prints `cliInitJsonSchema` (`{dir, created, skipped}` plus `git: {branch, commit}` with `--git`), `migrate` prints `cliMigrateJsonSchema` (`{status: "migrated"|"already", dir, branch, commit, historyCommits, events, concepts, edges}`) and `task-events` prints `cliTaskEventsJsonSchema` (the `task_events` output). `transition` prints `cliTransitionJsonSchema` (`{task, from, to}`, the `transition_task` output) and `workflow` prints `cliWorkflowJsonSchema` (`{workflow, isDefault}`).
 
@@ -257,6 +261,7 @@ Global `--vault <dir>` (default cwd). Human-readable output; `--json` flag for m
 
 - Never throw raw exceptions across the MCP boundary — return `isError` content.
 - All ids are slugs: lowercase alnum + dashes; `slugify()` lives in core.
+- Wiki-links are `[[id]]` or `[[id|label]]` (an empty label counts as none), one grammar for the graph's edges and both viewers (engine `WIKI_LINK_PATTERN`); one inside a code span or fenced block is text, neither an edge nor a link.
 - Wiki-links to unknown ids are allowed (they're "pending" concepts); `validate` reports them as warnings, not errors.
 
 ## Known limitations
@@ -312,7 +317,7 @@ A task's `lane` is a structured field (VaultDO column `lane_json`; `lane` on eve
 
 ### Lease and stale rules
 
-- A claim's **heartbeat** is the later of `takenAt` and `lane.updatedAt` (engine `claimHeartbeat`). The cloud's claim TTL (30 min: `staleClaim` on `list_tasks`, reclaimable by `take_task`) is measured from it (a claim with neither is stale: engine `isClaimStale` = `!isClaimFresh`), so **a runner keeps its lease by calling `set_lane` at least every 30 minutes** while a worker is alive (any call, e.g. `set_lane {id, lane: {head}}` from its watch loop).
+- A claim's **heartbeat** is the later of `takenAt` and `lane.updatedAt` (engine `claimHeartbeat`). The claim TTL of the cloud and of git-backed local vaults (30 min: `staleClaim` on `list_tasks`, reclaimable by `take_task`; a folder vault has neither) is measured from it (a claim with neither is stale: engine `isClaimStale` = `!isClaimFresh`), so **a runner keeps its lease by calling `set_lane` at least every 30 minutes** while a worker is alive (any call, e.g. `set_lane {id, lane: {head}}` from its watch loop).
 - A runner owns the tasks whose `lane.runner` and `lane.machine` are its own. It never edits another runner's lane. A task `taken` with a fresh heartbeat and someone else's lane is left alone.
 - **Stale** = heartbeat older than the runner's lease (`leaseMinutes`, default 60; never less than the 30-minute claim TTL). The owning runner then checks its worker (peek): alive ⇒ heartbeat; gone ⇒ relaunch, or release the task (`released` row above) once the user agrees. A different runner may release someone else's stale task only after the user agrees.
 - A task re-taken after a stale claim belongs to the new taker: it overwrites the lane with its own `set_lane` (fields it doesn't know it clears with `null`).

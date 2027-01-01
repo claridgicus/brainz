@@ -133,7 +133,7 @@ domain and `realized_by` features; a spec `governs` what it constrains).
 
 ```
 brainz init [dir]                      # scaffold vault + config + sample note
-brainz onboard [--status | --complete --summary "..."]   # onboarding playbook / progress / completion
+brainz onboard [--status | --complete --summary "..."] [--areas a,b]   # onboarding playbook / progress / completion
 brainz hook [--client claude-code|other] [--install [--dir <repo>]]   # session-hook playbook / install the Claude Code SessionStart hook
 brainz add <title> [--type --product --tags --code-areas --body|--stdin]
 brainz create-task <title> [--body|--stdin --domain --epic --realizes --governed-by --tags --code-areas]

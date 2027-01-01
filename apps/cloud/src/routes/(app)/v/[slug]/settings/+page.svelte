@@ -11,6 +11,7 @@
 		VaultMember,
 		VaultRole,
 	} from "@brainz/contracts";
+	import { slugify } from "@brainz/engine";
 	import { ApiError, createApi, roleOf } from "#lib/api.ts";
 	import ConnectedAppList from "#lib/components/ConnectedAppList.svelte";
 	import CopyButton from "#lib/components/CopyButton.svelte";
@@ -137,13 +138,7 @@
 	let newTypeColor = $state("#a78bfa");
 	let newTypeWeight = $state(40);
 	let addingType = $state(false);
-	const newTypeKeyPreview = $derived(
-		newTypeLabel
-			.trim()
-			.toLowerCase()
-			.replace(/[^a-z0-9]+/g, "-")
-			.replace(/^-+|-+$/g, ""),
-	);
+	const newTypeKeyPreview = $derived(slugify(newTypeLabel));
 
 	async function addType(e: SubmitEvent) {
 		e.preventDefault();

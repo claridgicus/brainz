@@ -2,6 +2,8 @@
 	import Seo from "#lib/components/Seo.svelte";
 	import { AGENT_MCP_URL, APP_URL, MCP_URL, SIGNUP_URL, SITE_URL, SKILL_URL } from "#lib/links.ts";
 
+	let { data } = $props();
+
 	const title = "Docs — Get started with Brainz";
 	const description =
 		"Wire Brainz into your agents in minutes: hosted remote MCP at brainz.brownmatter.ai or the local-first CLI over stdio. Every MCP tool, documented.";
@@ -73,269 +75,6 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
     }
   }
 }`;
-
-	// Names, titles, and descriptions lifted verbatim from the MCP tool registry
-	// (packages/contracts/src/mcp.ts — the wire-shape source of truth).
-	const tools = [
-		{
-			name: "search_concepts",
-			title: "Search concepts",
-			description:
-				"Search the product knowledge vault by free-text query. Useful when you need product knowledge " +
-				"but don't yet know which concept ids exist. Returns ranked hits (id, title, type, score, " +
-				"snippet) only; get_concept returns one full note and get_context an assembled briefing. An " +
-				"empty hit list means nothing matched.",
-		},
-		{
-			name: "get_concept",
-			title: "Get concept",
-			description:
-				"Fetch one concept by exact id: full markdown body, metadata, and its direct graph neighbors " +
-				"(each with the relation that connects it). Use after search_concepts or when another note " +
-				"wiki-links an id you need in full. The neighbors list tells you what to fetch next. If you " +
-				"don't know the id, use search_concepts instead.",
-		},
-		{
-			name: "get_related",
-			title: "Get related concepts",
-			description:
-				"Walk the knowledge graph outward from a concept and return everything within `depth` hops, with " +
-				"distance and the edge path that reached it. Use to map the blast radius before changing a " +
-				"feature (what depends on it, what constrains it, which decisions apply) or to discover " +
-				"structure that keyword search misses. Filter by relation names (e.g. depends_on) to follow only " +
-				"one kind of edge.",
-		},
-		{
-			name: "get_context",
-			title: "Assemble context bundle",
-			description:
-				"Assemble a markdown briefing of the concepts most relevant to a query and/or explicit ids, " +
-				"expanded through the graph and trimmed to a token budget. The briefing is self-contained, so it " +
-				"can be handed to another agent or pasted into a prompt as-is. The final JSON line reports which " +
-				"concept ids were included, whether the bundle was truncated, and its approximate token count. " +
-				"Provide at least one of `query` or `ids`.",
-		},
-		{
-			name: "upsert_concept",
-			title: "Create or update concept",
-			description:
-				"Write a concept note into the vault (creates or overwrites the markdown file, then reindexes " +
-				"it). Use to capture new product knowledge discovered during a task — a decision made, a " +
-				"constraint hit, a pattern adopted — so future agents can find it. Omit `id` to derive a slug " +
-				"from the title; pass an existing id to update that note. Body is markdown; [[wiki-links]] to " +
-				"other concept ids create graph edges. Returns the saved concept's metadata.",
-		},
-		{
-			name: "delete_concept",
-			title: "Delete concept",
-			description:
-				"Remove a concept from the vault and all of its outgoing edges. Use to clear a note that is " +
-				"wrong, obsolete, or junk (e.g. a probe or test node that shouldn't be in the graph). " +
-				"Idempotent: deleting an id that doesn't exist is a no-op success (deleted:false), not an error. " +
-				"Deletion is permanent — prefer upsert_concept to correct a note you want to keep. Returns { " +
-				"deleted, id }.",
-		},
-		{
-			name: "link_concepts",
-			title: "Link concepts",
-			description:
-				"Add a typed, directed edge between two existing concepts by editing the `from` note's " +
-				"frontmatter (e.g. lead-scoring depends_on contact-model). Use when you notice a relationship " +
-				"the vault is missing. Both concepts should already exist; use upsert_concept first if not.",
-		},
-		{
-			name: "list_concepts",
-			title: "List concepts",
-			description:
-				"Enumerate concept metadata (no bodies), optionally filtered by product, type, or a single tag. " +
-				"Use to get the lay of the land in an unfamiliar vault, to audit what exists (e.g. all decisions " +
-				"for a product), or when search vocabulary isn't matching. For content, follow up with " +
-				"get_concept or get_context.",
-		},
-		{
-			name: "vault_stats",
-			title: "Vault stats",
-			description:
-				"Summarize the vault: counts of concepts and edges, the products and tags in use, a breakdown by " +
-				"concept type, and whether semantic search is available. Useful for gauging how much knowledge " +
-				"is here and which product/tag filters exist.",
-		},
-		{
-			name: "onboard",
-			title: "Onboard this vault",
-			description:
-				"Index an existing product's codebase into this vault. {action: \"start\"} returns the onboarding " +
-				"playbook: a method for surveying the codebase and recording its product knowledge (domains, " +
-				"features, stories, specs, workflows, decisions, constraints) as concepts via upsert_concept, " +
-				"each anchored to the code with codeAreas. {action: \"status\", areaList} reports onboarded state, " +
-				"concept counts and, given your repo's source areas (Brainz can't read the repo), which areas " +
-				"are covered or uncovered. {action: \"complete\", summary, areaList} marks the vault onboarded and " +
-				"stores the summary; it is rejected while too many areas are uncovered. Until onboarding " +
-				"completes, search_concepts and get_context results include a one-line note saying so.",
-		},
-		{
-			name: "sync",
-			title: "Sync this vault to the current code",
-			description:
-				"Re-index an onboarded vault after the code changes (drift). {action: \"start\"} returns the sync " +
-				"playbook: the vault's last_synced_at, a coverage map over the concepts' code_areas, and a " +
-				"method for re-indexing only what changed (you run git — Brainz can't read the repo — and pass " +
-				"back changedPaths + areaList): update stale concepts in place, add concepts or tasks for new " +
-				"work, and report coverage gaps. {action: \"status\", areaList} reports onboarded state, last sync " +
-				"time, staleness, concept counts and coverage. {action: \"complete\", summary, areaList} stamps " +
-				"last_synced_at and appends the summary to the product-onboarding-summary concept (a running " +
-				"sync log). After ~14 days without a sync, get_context and search results include a one-line " +
-				"note saying so.",
-		},
-		{
-			name: "list_tasks",
-			title: "List tasks",
-			description:
-				"List the vault's work pile: `task`-type concepts with their lifecycle (open/taken/done), oldest " +
-				"first, including who has taken each one (takenBy). Filter by taskStatus or by the domain the " +
-				"tasks are part_of. Read-only; take_task is what claims a task.",
-		},
-		{
-			name: "burndown",
-			title: "Task burndown",
-			description:
-				"Burndown and flow metrics for the vault's tasks, computed from their recorded history. `scope` is " +
-				"a concept id (an iteration, milestone, feature, domain or any concept tasks are part_of / realize, " +
-				"including nested containers) or `tag:<tag>`; omit it for every task. Returns, for the window: open " +
-				"vs done over time with an ideal line when the scope has start/end dates, scope changes, velocity " +
-				"per iteration or week, a projected completion date with an optimistic/pessimistic range, lead and " +
-				"cycle time per agent label, and claims held longer than `staleAfterHours`. `metrics` limits the " +
-				"sections returned. Read-only.",
-		},
-		{
-			name: "task_events",
-			title: "Task event feed",
-			description:
-				"Read the vault's task events in the order they were recorded: created, taken, released, done, " +
-				"reopened, scope_added / scope_removed (tags, epics, iterations), estimated, deleted, edited " +
-				"(task fields changed), decision (a decision or constraint linked to the task, or to a feature, " +
-				"epic or domain the task is in, was created, edited, linked, unlinked or deleted) and lane (set_lane / clear_lane). Pass the returned " +
-				"`cursor` back as `since` to get only what happened after it; `hasMore` means another page is " +
-				"ready. `reset: true` means `since` is no longer valid: no events are returned, and `cursor` is " +
-				"the current head. `tags` and `epic` filter by the task. Read-only.",
-		},
-		{
-			name: "set_lane",
-			title: "Set a task's lane",
-			description:
-				"Record where and how a task is being worked: merges `lane` (branch, worktree, runner, machine, " +
-				"terminal, head, review {verdict, sha}, gate {status, sha}) into the task's lane and stamps " +
-				"lane.updatedAt, which serves as the lease heartbeat. `state` (running, review, stuck, pr) sets " +
-				"the tag job-<state> and removes the other job-* tags. Title, body and lifecycle are unchanged. " +
-				"Returns the task.",
-		},
-		{
-			name: "clear_lane",
-			title: "Clear a task's lane",
-			description:
-				"Remove a task's lane and its job-running / job-review / job-stuck / job-pr tags, for example " +
-				"after landing or releasing it. Title, body and lifecycle are unchanged. Returns the task.",
-		},
-		{
-			name: "take_task",
-			title: "Take a task off the pile",
-			description:
-				"Claim a task and get its briefing in one call. Pass an `id` to claim a specific task, or omit " +
-				"it to claim the next open task (oldest open by createdAt then id). Atomically flips the task to " +
-				"\"taken\" and records takenBy/takenAt; errors if it's already taken or done. Returns the task and " +
-				"a get_context-style briefing for its part_of domain plus the concepts it realizes / is " +
-				"governed_by (with code_areas). It also lists the decisions and constraints the task inherits " +
-				"from itself and its ancestors (feature, epic, domain), newest first, each naming where it came " +
-				"from. complete_task marks it done.",
-		},
-		{
-			name: "complete_task",
-			title: "Complete a task",
-			description:
-				"Mark a task done. Sets taskStatus=done + doneAt and appends `outcome` to the task body as an " +
-				"Outcome section. The result notes that upsert_concept can record what changed.",
-		},
-		{
-			name: "session_hook",
-			title: "Install the Brainz session hook",
-			description:
-				"Return setup steps for adding a Brainz primer to a repository's agent configuration: the primer " +
-				"text plus the edits that install it, as a Claude Code SessionStart hook in " +
-				".claude/settings.json or as a marked block in AGENTS.md / another rules file. Brainz can't " +
-				"write to the repo; the steps are for you to apply when your user wants that setup. Re-applying " +
-				"them replaces the previous primer rather than duplicating it.",
-		},
-		{
-			name: "dream",
-			title: "Dream (nightly consolidation)",
-			description:
-				"Dreaming: a scheduled consolidation sweep over this vault. Light stages what changed since the " +
-				"last dream (near-duplicate concepts, finished task outcomes, hygiene counts); REM asks an LLM " +
-				"for proposals; deep applies the ones that pass threshold gates: merges duplicates (edges " +
-				"redirected, the other tombstoned), promotes outcome knowledge into concepts, adds missing " +
-				"links, and files a task for each contradiction. A sweep that would touch too much of the vault " +
-				"is rejected; every applied dream keeps preimages and can be reverted. {action: \"status\"} shows " +
-				"schedule + last dream; {action: \"run\"} dreams now; {action: \"diary\"} reads the Dream Diary; " +
-				"{action: \"revert\", id} undoes one dream; {action: \"configure\", ...} sets the schedule, mode " +
-				"(apply, propose, light-only), phases, thresholds, caps, a stricter loss rail and the LLM choice; " +
-				"{action: \"apply\", id, proposals?} decides a proposed dream. Without an LLM only light runs.",
-		},
-		{
-			name: "create_task",
-			title: "Create a task",
-			description:
-				"Turn a finding into first-class work: creates a `task`-type concept with taskStatus=open and " +
-				"the given relations — part_of a domain and/or an epic, `realizes` stories/features, `governed_by` specs — plus " +
-				"codeAreas pointing at where the work lands. Use when you discover work that isn't reflected in " +
-				"the codebase yet (a gap, a needed fix, a follow-up). The task then shows up in list_tasks / " +
-				"take_task and on the Kanban board.",
-		},
-		{
-			name: "ack_decisions",
-			title: "Acknowledge a task's decisions",
-			description:
-				"Mark the decisions a task inherits as read: the ones new since it was taken (or last " +
-				"acknowledged) stop being flagged new on take_task, get_concept and the board. Returns the ids " +
-				"that were new.",
-		},
-		{
-			name: "ask_decision",
-			title: "Ask for a decision",
-			description:
-				"File a question for a person to decide and return its id at once, without waiting for the answer. " +
-				"Takes the `question`, `options` ({id, label, detail}) with an optional `recommended` one, `blocks` " +
-				"(ids of the tasks waiting on it), `governs` (other concepts it will apply to), `context` links and " +
-				"`urgency`. The request is stored as a pending `decision` concept; once answered it is an active " +
-				"decision that the tasks it governs inherit, and task_events carries a `decision_answered` event. " +
-				"Asking again with the same askedBy and `key` (or the same question text) returns the existing request " +
-				"with `existing: true`. Like any new concept it must link to an existing one, through `blocks`, " +
-				"`governs` or a wiki-link in `details`; an unlinked one is refused with suggested links. Cloud vaults only for now.",
-		},
-		{
-			name: "get_decision",
-			title: "Get a decision request",
-			description:
-				"Fetch one decision request by id: its state (pending or answered), question, options, and once " +
-				"answered the `answer` (the option's id or free text, note, who answered and when). Cloud vaults only for now. Read-only.",
-		},
-		{
-			name: "list_decisions",
-			title: "List decision requests",
-			description:
-				"List the vault's decision requests: pending ones oldest first, then answered ones newest first. " +
-				"`state`, `since`, `askedBy` and `lane` narrow the list. Decisions recorded without a request are not " +
-				"included (list_concepts with type decision lists every decision). Cloud vaults only for now. Read-only.",
-		},
-		{
-			name: "answer_decision",
-			title: "Answer a decision request",
-			description:
-				"Record the answer to a pending decision request: `option` (one of its option ids) or `text`, with an " +
-				"optional `note`. The request becomes an active decision, its title gains the answer, the tasks it " +
-				"governs inherit it, and a `decision_answered` event is recorded. A request is answered once: the same " +
-				"answer again changes nothing, and a different one is refused with the standing answer. Cloud vaults only for now.",
-		},
-	];
 </script>
 
 <Seo
@@ -483,8 +222,8 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
 			vaults and create up to 10 an hour.
 		</li>
 		<li>
-			<strong>Your role decides the tools, on every call.</strong> Owners and editors get sixteen
-			vault tools: every tool in <a href="#tools">the table below</a> except
+			<strong>Your role decides the tools, on every call.</strong> Owners and editors get
+			every vault tool in <a href="#tools">the table below</a> except
 			<code>session_hook</code>. Viewers get six read tools (<code>search_concepts</code>,
 			<code>get_concept</code>, <code>get_related</code>, <code>get_context</code>,
 			<code>list_concepts</code>, <code>vault_stats</code>), so a viewer's connection is
@@ -637,7 +376,7 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
 
 	<h2 id="tools">The MCP tools</h2>
 	<p>
-		These names and descriptions are the exact text your orchestrator sees — lifted from the tool
+		These names and descriptions are the exact text your orchestrator sees — read from the tool
 		registry that both the hosted and local servers register from, so they never drift.
 	</p>
 	<div class="table-wrap">
@@ -649,7 +388,7 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
 				</tr>
 			</thead>
 			<tbody>
-				{#each tools as tool (tool.name)}
+				{#each data.tools as tool (tool.name)}
 					<tr>
 						<td>
 							<code>{tool.name}</code>
@@ -665,8 +404,9 @@ npx brainz context --query "billing" --budget 800 --vault my-vault`;
 		One convention worth knowing: <code>get_context</code> responds with two text blocks — first the
 		assembled markdown briefing (paste it straight into a subagent prompt), then a single-line JSON
 		footer <code>&lbrace; included, truncated, approxTokens &rbrace;</code>. Every other tool
-		responds with one JSON text block — except <code>onboard &lbrace;"action": "start"&rbrace;</code>,
-		which returns the playbook as one markdown block.
+		responds with one JSON text block — except the playbooks (<code>onboard</code> and
+		<code>sync</code> with <code>&lbrace;"action": "start"&rbrace;</code>, and
+		<code>session_hook</code>), which come back as one markdown block.
 	</p>
 
 	<h2 id="next">Where to go next</h2>

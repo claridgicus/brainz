@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as path from "node:path";
+import { CONCEPT_TYPES, SEARCH_MODES } from "@brainz/contracts";
 import type { ConceptType, SearchOptions, Vault } from "@brainz/core";
 import { buildGraph } from "./graph.js";
 
@@ -16,23 +17,8 @@ const CONTENT_TYPES: Record<string, string> = {
   ".txt": "text/plain; charset=utf-8",
 };
 
-const MODES = new Set(["hybrid", "keyword", "semantic"]);
-const TYPES = new Set([
-  "concept",
-  "domain",
-  "feature",
-  "story",
-  "spec",
-  "workflow",
-  "task",
-  "decision",
-  "constraint",
-  "pattern",
-  "glossary",
-  "iteration",
-  "milestone",
-  "epic",
-]);
+const MODES: ReadonlySet<string> = new Set(SEARCH_MODES);
+const TYPES: ReadonlySet<string> = new Set(CONCEPT_TYPES);
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
   const text = JSON.stringify(body);

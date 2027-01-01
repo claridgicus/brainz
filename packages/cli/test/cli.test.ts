@@ -6,6 +6,8 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  CONCEPT_TYPES,
+  SEARCH_MODES,
   burndownResultSchema,
   dreamDiaryOutputSchema,
   dreamRunOutputSchema,
@@ -488,6 +490,22 @@ describe("brainz validate", () => {
       result.errors.some((e: { message: string }) => e.message.includes("unparseable frontmatter")),
     ).toBe(true);
   });
+
+  it("reports every broken file and counts none of them as a concept", async () => {
+    const dir = await makeDir();
+    await mkdir(path.join(dir, "concepts"), { recursive: true });
+    await writeFile(path.join(dir, "brainz.config.json"), '{"name":"bad-fm","embedding":{"provider":"none"}}\n');
+    // The same broken text twice: the YAML reader must not remember the first one.
+    const broken = "---\ntitle: [unclosed-twice\nstatus active\n---\n\nbody\n";
+    await writeFile(path.join(dir, "concepts", "one.md"), broken);
+    await writeFile(path.join(dir, "concepts", "two.md"), broken);
+    await writeFile(path.join(dir, "concepts", "ok.md"), "---\n---\n\nNo frontmatter keys.\n");
+    const res = await run(["validate", "--vault", dir, "--json"]);
+    expect(res.code).toBe(1);
+    const result = JSON.parse(res.out);
+    expect(result.errors.map((e: { file?: string }) => e.file)).toEqual(["concepts/one.md", "concepts/two.md"]);
+    expect(result.concepts).toBe(1);
+  });
 });
 
 describe("brainz hook", () => {
@@ -537,6 +555,41 @@ describe("brainz hook", () => {
     expect(res.err).toContain("not valid JSON");
     expect(await readFile(path.join(dir, ".claude", "settings.json"), "utf8")).toBe("{ not json");
     expect(existsSync(path.join(dir, ".claude", "brainz-session.md"))).toBe(false);
+  });
+});
+
+describe("concept types and search modes", () => {
+  it("add and search offer exactly the contract's lists", async () => {
+    const add = await run(["add", "--help"]);
+    for (const type of CONCEPT_TYPES) expect(add.out).toContain(`"${type}"`);
+    const search = await run(["search", "--help"]);
+    for (const mode of SEARCH_MODES) expect(search.out).toContain(`"${mode}"`);
+  });
+});
+
+describe("onboard / sync coverage gate (--areas)", () => {
+  it.each(["onboard", "sync"])("%s --complete refuses too many uncovered areas and reports the coverage", async (cmd) => {
+    const dir = await makeDir();
+    await writeFile(path.join(dir, "brainz.config.json"), '{"name":"gate","embedding":{"provider":"none"}}\n');
+    await mkdir(path.join(dir, "concepts"), { recursive: true });
+    await writeFile(path.join(dir, "concepts", "a.md"), "---\nid: a\ntitle: A\ntype: domain\ncode_areas: [packages/a]\n---\n\nA\n");
+    const complete = (...rest: string[]) => run([cmd, "--complete", "--summary", "Indexed.", "--vault", dir, ...rest]);
+
+    const refused = await complete("--areas", "packages/a,packages/b");
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain("packages/b (50% covered)");
+
+    const status = await run([cmd, "--status", "--areas", "packages/a,packages/b", "--vault", dir, "--json"]);
+    expect(JSON.parse(status.out).coverage).toEqual({ covered: ["packages/a"], uncovered: ["packages/b"], coveragePct: 50 });
+
+    const passed = await complete("--areas", "packages/a", "--json");
+    expect(passed.code).toBe(0);
+    expect(JSON.parse(passed.out).coverage.coveragePct).toBe(100);
+
+    // Without areas it still completes, and says nothing was checked.
+    const unchecked = await complete();
+    expect(unchecked.code).toBe(0);
+    expect(unchecked.err).toContain("--areas");
   });
 });
 

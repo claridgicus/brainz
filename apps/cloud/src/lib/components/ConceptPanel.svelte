@@ -6,7 +6,7 @@
 	import { TYPE_PAINT, colorForType } from "#lib/graph-data.ts";
 	import { TASK_CLAIM_TTL_MS, claimHeartbeat, isClaimFresh } from "@brainz/engine";
 	import type { PathEntry } from "#lib/graph-radial.ts";
-	import { renderMarkdown } from "#lib/markdown.ts";
+	import { renderMarkdown } from "@brainz/engine/markdown";
 	import { lastAccessedLine } from "#lib/last-accessed.ts";
 
 	let {

@@ -114,4 +114,15 @@ describe("stdio MCP on a git-backed vault", () => {
     expect(parsed.success).toBe(true);
     expect((await callJson("get_concept", { id: "rev-probe" })).body).toBe("ONE\ntwo\nthree\nfour\n");
   });
+
+  it("list_tasks flags a claim take_task would reclaim", async () => {
+    const relations = { part_of: ["auth-system"] };
+    const old = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+    await vault.upsertConcept({ id: "claim-old", title: "Old claim", body: "x", type: "task", taskStatus: "taken", takenBy: "gone", takenAt: old, relations });
+    await vault.upsertConcept({ id: "claim-new", title: "New claim", body: "x", type: "task", taskStatus: "taken", takenBy: "here", takenAt: new Date().toISOString(), relations });
+    const { tasks } = await callJson("list_tasks", { taskStatus: "taken" });
+    const byId = new Map(tasks.map((t: any) => [t.id, t.staleClaim]));
+    expect(byId.get("claim-old")).toBe(true);
+    expect(byId.get("claim-new")).toBeUndefined();
+  });
 });

@@ -16,6 +16,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, extname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { MCP_TOOLS } from "@brainz/contracts";
 
 const buildDir = fileURLToPath(new URL("../build", import.meta.url));
 
@@ -100,8 +101,8 @@ for (const page of ["index.html", "docs.html"]) {
 }
 
 // --- 1c. onboarding, the task queue, and teams are documented ----------------
-// Docs carry the "Onboard your product" section, list the onboard + task tools
-// in the tools table, and document vault membership.
+// Docs carry the "Onboard your product" section, list every tool of the MCP
+// registry with its exact title and description, and document vault membership.
 {
 	const docs = htmlFiles.find((f) => f.endsWith("/docs.html") || f.endsWith("\\docs.html"));
 	if (docs) {
@@ -109,14 +110,19 @@ for (const page of ["index.html", "docs.html"]) {
 		if (!html.includes('id="onboard"')) {
 			errors.push("docs.html: missing the #onboard section");
 		}
-		if (!html.includes("Onboard this vault")) {
-			errors.push("docs.html: onboard tool missing from the tools table");
+		const text = html
+			.replaceAll("&lt;", "<")
+			.replaceAll("&gt;", ">")
+			.replaceAll("&quot;", '"')
+			.replaceAll("&#39;", "'")
+			.replaceAll("&amp;", "&");
+		for (const tool of MCP_TOOLS) {
+			if (!text.includes(`>${tool.name}</code>`) || !text.includes(`>${tool.title}</div>`) || !text.includes(tool.description)) {
+				errors.push(`docs.html: the tools table doesn't show ${tool.name} as the MCP registry has it`);
+			}
 		}
 		if (!html.includes("The MCP tools")) {
 			errors.push("docs.html: tools section heading should say The MCP tools");
-		}
-		if (!html.includes("take_task")) {
-			errors.push("docs.html: missing take_task — the task tools must be documented");
 		}
 		if (!html.includes('id="teams"')) {
 			errors.push("docs.html: missing the #teams (vault membership) section");

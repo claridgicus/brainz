@@ -12,9 +12,10 @@
  *
  * Pure and Workers-safe: no clock reads, no fs, no node-only APIs.
  */
+import { TASK_STATUSES } from "./types.js";
 import type { TaskRef, TaskRefKind, TaskStatus } from "./types.js";
 
-export const TASK_BUCKETS: readonly TaskStatus[] = ["open", "taken", "done"];
+export const TASK_BUCKETS: readonly TaskStatus[] = TASK_STATUSES;
 export const TASK_REF_KINDS: readonly TaskRefKind[] = ["workitem", "pr", "preview", "url"];
 
 /** One workflow state: its id, an optional display label, and its lifecycle bucket. */

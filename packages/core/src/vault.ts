@@ -21,7 +21,9 @@ import {
   normalizeAccessor,
   parseNotAccessedSince,
   advanceSweep,
+  appendOutcome,
   assembleContext,
+  compareTasks,
   computeBurndown,
   diffTaskEvents,
   missingTaskHistory,
@@ -32,6 +34,7 @@ import {
   decideEntry,
   diaryEntry,
   dreamId,
+  embeddingText,
   dreamOptionsFromSettings,
   isEmptySweep,
   hasAttachProposals,
@@ -200,6 +203,7 @@ import { GitRepo, type StageChange, damagedGitError, ignoredPaths, inspectGitDir
 import { openMetaDb, readLaneMeta, stateGet, stateSet, writeLaneMeta, type LaneMeta } from "./meta-db.js";
 import { dropStaleClaim } from "./claim.js";
 import { serializeDreamConcept, type LocalDreamOp, type LocalDreamRecord } from "./dream.js";
+import { fallbackIdFor, scanMarkdownFiles } from "./files.js";
 import { createEmbedder, type Embedder, type EmbeddingConfig } from "./embeddings.js";
 
 interface VaultConfig {
@@ -511,7 +515,7 @@ export class Vault {
       await this.#gitRefresh();
       return;
     }
-    const files = this.#scanMarkdownFiles();
+    const files = scanMarkdownFiles(this.dir);
     const pending: PendingEmbedding[] = [];
     const seen = new Set<string>();
     for (const file of files) {
@@ -562,7 +566,7 @@ export class Vault {
       .get(filePath) as { id: string; hash: string } | undefined;
     if (existing && existing.hash === hash) return; // unchanged: skip
 
-    const fallbackId = path.basename(filePath).replace(/\.md$/i, "");
+    const fallbackId = fallbackIdFor(filePath);
     const { meta, body, wikiLinks, relations, frontmatter, fields } = parseNote(raw, { fallbackId });
     const concept: Concept = { ...meta, filePath, body };
     const lane = normalizeLane(frontmatter.lane);
@@ -630,13 +634,17 @@ export class Vault {
       if (to !== concept.id) insertEdge.run(concept.id, to, "references");
     }
 
-    // Queue embedding only when content changed since the stored vector.
-    if ((this.#config.embedding?.provider ?? "none") !== "none") {
+    // Queue embedding only when the embedded text or the model changed since the
+    // stored vector: a new link, tag or claim leaves title and body, so the vector.
+    const embedding = this.#config.embedding;
+    if (embedding && embedding.provider !== "none") {
       const emb = this.#db
         .prepare("SELECT hash FROM embeddings WHERE id = ?")
         .get(concept.id) as { hash: string } | undefined;
-      if (!emb || emb.hash !== hash) {
-        pending.push({ id: concept.id, text: `${concept.title}\n\n${concept.body}`, hash });
+      const text = embeddingText(concept);
+      const textHash = sha256([embedding.provider, embedding.model ?? "", text].join("\n"));
+      if (!emb || emb.hash !== textHash) {
+        pending.push({ id: concept.id, text, hash: textHash });
       }
     }
   }
@@ -656,26 +664,6 @@ export class Vault {
       this.#db.prepare("DELETE FROM decision_ack WHERE task = ?").run(id);
       this.#accessThrottle.forget(id);
     }
-  }
-
-  #scanMarkdownFiles(): string[] {
-    const out: string[] = [];
-    const walk = (dir: string): void => {
-      let entries: fs.Dirent[];
-      try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const entry of entries) {
-        if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) walk(full);
-        else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) out.push(full);
-      }
-    };
-    walk(this.dir);
-    return out.sort();
   }
 
   // -------------------------------------------------------------- embeddings
@@ -1222,7 +1210,7 @@ export class Vault {
       data = readFrontmatter(raw).frontmatter; // preserve unknown keys
     } else {
       filePath = path.join(this.dir, "concepts", `${id}.md`);
-      data = {};
+      data = { createdAt: new Date().toISOString() };
     }
 
     const body = input.body.endsWith("\n") ? input.body : `${input.body}\n`;
@@ -2189,7 +2177,7 @@ export class Vault {
         if (!unique) return { existing: (await this.#guardRecord(id))! };
         continue;
       }
-      const data: Record<string, unknown> = {};
+      const data: Record<string, unknown> = { createdAt: new Date().toISOString() };
       this.#applyUpsertFields(data, { ...fields, id }, id, title);
       const before = this.#taskState(id);
       // The orphan invariant, re-checked right before the write (no await in
@@ -2814,8 +2802,7 @@ export class Vault {
     for (const f of await listFiles(objects, tree)) {
       if (!isNodePath(f.path)) continue;
       const raw = this.#blobText(f.sha);
-      const base = path.posix.basename(f.path).replace(/\.md$/i, "");
-      if (parseNote(raw, { fallbackId: base }).meta.id === id) return { path: f.path, raw, doc: parseNodeDoc(raw) };
+      if (noteIdAt(f.path, raw) === id) return { path: f.path, raw, doc: parseNodeDoc(raw) };
     }
     return null;
   }
@@ -3529,7 +3516,7 @@ export class Vault {
     const worktree = new Map<string, string>();
     // A note git ignores is not the vault's: never committed as a hand edit.
     // (A tracked one stays: git never reports tracked paths as ignored.)
-    const scanned = this.#scanMarkdownFiles();
+    const scanned = scanMarkdownFiles(this.dir);
     const configPath = path.join(this.dir, CONFIG_FILE);
     if (fs.lstatSync(configPath, { throwIfNoEntry: false })?.isFile()) scanned.push(configPath);
     const ignored = ignoredPaths(this.dir, g.repo.dirs, scanned.map((f) => this.#rel(f)));
@@ -4011,7 +3998,7 @@ export class Vault {
             const status = m.taskStatus ?? "open";
             return status === "open" || (status === "taken" && !isClaimFresh(m.takenAt, m.lane, now));
           })
-          .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id));
+          .sort(compareTasks);
         if (claimable.length === 0) throw new Error("no open tasks to take");
         target = claimable[0].id;
       }
@@ -4063,7 +4050,7 @@ export class Vault {
     } else {
       const open = this.listConcepts({ type: "task" })
         .filter((m) => (m.taskStatus ?? "open") === "open")
-        .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id));
+        .sort(compareTasks);
       if (open.length === 0) throw new Error("no open tasks to take");
       target = open[0];
     }
@@ -4091,7 +4078,7 @@ export class Vault {
       return this.upsertConcept({
         id: concept.id,
         title: concept.title,
-        body: `${outcomeBase(concept.body)}\n## Outcome\n\n${text}\n`,
+        body: appendOutcome(concept.body, text),
         type: "task",
         taskStatus: "done",
         doneAt: new Date().toISOString(),
@@ -4108,7 +4095,7 @@ export class Vault {
       this.#applyUpsertFields(data, { title: note.meta.title, body: cur.doc.body, taskStatus: "done", doneAt: at }, id, note.meta.title);
       data.updatedAt = at;
       return {
-        writes: [{ path: cur.path, content: canonicalNote(data, `${outcomeBase(cur.doc.body)}\n## Outcome\n\n${text}\n`) }],
+        writes: [{ path: cur.path, content: canonicalNote(data, appendOutcome(cur.doc.body, text)) }],
         op: "complete",
         actor: note.meta.takenBy ?? this.actor,
         summary: `Complete ${id}`,
@@ -4329,11 +4316,6 @@ export class MergeConflictError extends Error {
   }
 }
 
-/** A task body ready for an appended section: trailing blank lines collapsed to one newline. */
-function outcomeBase(body: string): string {
-  return body.endsWith("\n") ? body.replace(/\n+$/, "\n") : `${body}\n`;
-}
-
 /** When a file was created on this disk (its mtime where the filesystem doesn't say), ISO. */
 export function fileBirth(filePath: string): string | undefined {
   try {
@@ -4417,8 +4399,14 @@ function mergeHandEdit(
   }
   const parse = (raw: string | null): NodeDoc | null => (raw === null ? null : parseNodeDoc(raw));
   const canonical = (doc: NodeDoc | null): string | null => (doc ? canonicalNote(doc.frontmatter, doc.body) : null);
-  const [o, t] = [parse(ours), parse(theirs)];
-  const merged = mergeNode(parse(base), o, t, { id: noteIdAt(rel, theirs ?? ours) });
+  let docs: (NodeDoc | null)[];
+  try {
+    docs = [base, ours, theirs].map(parse);
+  } catch {
+    return { conflict: true }; // a version can't be parsed
+  }
+  const [b, o, t] = docs as [NodeDoc | null, NodeDoc | null, NodeDoc | null];
+  const merged = mergeNode(b, o, t, { id: noteIdAt(rel, theirs ?? ours) });
   if (merged.status === "conflict") return { conflict: true };
   const text = canonical(merged.node);
   return { conflict: false, text: text === canonical(o) ? ours : text === canonical(t) ? theirs : text };
@@ -4440,7 +4428,7 @@ function mergePreferring(rel: string, base: string | null, other: string, winner
     if (configDistance(merged, w) === 0) return winner;
     return configDistance(merged, o) === 0 ? other : `${JSON.stringify(merged, null, 2)}\n`;
   }
-  const parse = (raw: string): NodeDoc => parseNodeDoc(raw, { strict: true });
+  const parse = (raw: string): NodeDoc => parseNodeDoc(raw);
   const [o, w] = [parse(other), parse(winner)];
   const merged = mergeNode(base === null ? null : parse(base), o, w, { prefer: "theirs", wholeLists });
   if (merged.status === "conflict" || merged.node === null) return winner; // neither happens with `prefer` and both sides present

@@ -1,28 +1,9 @@
 import matter from "gray-matter";
 import { slugify } from "./slugify.js";
 import { normalizeRefs } from "./workflow.js";
+import { CONCEPT_STATUSES, CONCEPT_TYPES, TASK_STATUSES } from "./types.js";
 import type { ConceptMeta, ConceptStatus, ConceptType, TaskStatus } from "./types.js";
-
-export const CONCEPT_TYPES: readonly ConceptType[] = [
-  "concept",
-  "domain",
-  "feature",
-  "story",
-  "spec",
-  "workflow",
-  "task",
-  "decision",
-  "constraint",
-  "pattern",
-  "glossary",
-  "iteration",
-  "milestone",
-  "epic",
-];
-
-const CONCEPT_STATUSES: readonly ConceptStatus[] = ["active", "draft", "deprecated"];
-
-const TASK_STATUSES: readonly TaskStatus[] = ["open", "taken", "done"];
+import { WIKI_LINK_PATTERN } from "./wiki-link.js";
 
 /** Concept metadata derivable from a note's markdown alone (no file path). */
 export type NoteMeta = Omit<ConceptMeta, "filePath">;
@@ -112,8 +93,7 @@ export function asStringArray(value: unknown): string[] {
 
 /** Parse a markdown note (frontmatter + body) into meta, body, wiki-links and typed relations. */
 export function parseNote(markdown: string, opts: ParseNoteOptions): ParsedNote {
-  const { data, content } = matter(markdown);
-  const fm = data as Record<string, unknown>;
+  const { frontmatter: fm, content } = readFrontmatter(markdown);
 
   const rawId = typeof fm.id === "string" ? fm.id.trim() : "";
   const id = rawId || slugify(opts.fallbackId);
@@ -193,15 +173,15 @@ export function parseNote(markdown: string, opts: ParseNoteOptions): ParsedNote 
  * (leading newline preserved) — for read-modify-write flows that must keep
  * unknown frontmatter keys and byte-identical bodies.
  *
- * Broken YAML throws the first time only: gray-matter caches a text before
- * parsing it, and then reads it as having no frontmatter. `strict` skips the
- * cache, so it always throws.
+ * Broken YAML always throws. gray-matter on its own throws the first time
+ * only: it caches a text before parsing it, and then reads it as having no
+ * frontmatter. Any options object skips that cache, so always pass one.
  */
-export function readFrontmatter(markdown: string, opts: { strict?: boolean } = {}): {
+export function readFrontmatter(markdown: string): {
   frontmatter: Record<string, unknown>;
   content: string;
 } {
-  const parsed = opts.strict ? matter(markdown, {}) : matter(markdown); // any options object skips the cache
+  const parsed = matter(markdown, {});
   return { frontmatter: { ...(parsed.data as Record<string, unknown>) }, content: parsed.content };
 }
 
@@ -311,7 +291,7 @@ export function extractWikiLinks(body: string): string[] {
   const cleaned = stripCode(body);
   const ids: string[] = [];
   const seen = new Set<string>();
-  const re = /\[\[([^[\]|]+)(?:\|[^[\]]*)?\]\]/g;
+  const re = new RegExp(WIKI_LINK_PATTERN, "g");
   let m: RegExpExecArray | null;
   while ((m = re.exec(cleaned)) !== null) {
     const target = m[1].trim();

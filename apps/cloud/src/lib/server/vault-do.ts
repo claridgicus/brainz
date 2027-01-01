@@ -32,6 +32,12 @@ import {
   normalizeAccessor,
   parseNotAccessedSince,
   advanceSweep,
+  appendOutcome,
+  asStringArray,
+  compareTasks,
+  embeddingText,
+  normalizeRelations,
+  WORKERS_AI_EMBEDDING_MODEL,
   assembleContext,
   mergeDreamConcept,
   bfsRelated,
@@ -213,11 +219,22 @@ import type {
   DreamSweepState,
   DreamTrigger,
   Edge,
+  ContextOptions,
+  RelatedOptions,
+  SearchOptions,
   TaskStatus,
   UpsertInput,
 } from "@brainz/engine";
-import type { ConceptTypeEntry, TypeSchemaViolations } from "@brainz/contracts";
-import { BUILTIN_CONCEPT_TYPES, slugifyTypeKey } from "@brainz/contracts";
+import type {
+  ApiConcept,
+  ConceptTypeEntry,
+  TypeSchemaViolations,
+  getConceptOutputSchema,
+  relatedResponseSchema,
+  searchResponseSchema,
+} from "@brainz/contracts";
+import type { z } from "zod";
+import { BUILTIN_CONCEPT_TYPES } from "@brainz/contracts";
 import {
   buildGraphPayload,
   compactMeta,
@@ -248,7 +265,6 @@ import {
 } from "./dream-budget";
 
 const SCHEMA_VERSION = 17;
-const EMBEDDING_MODEL = "@cf/baai/bge-base-en-v1.5";
 
 /**
  * Per-vault embedding rate cap (constraint-embedding-rate-cap): a rolling-hour
@@ -1007,7 +1023,7 @@ export class VaultDO {
     hidden?: boolean;
     schema?: unknown;
   }): { type: ConceptTypeEntry; violations?: TypeSchemaViolations } {
-    const key = slugifyTypeKey(input.key);
+    const key = slugify(input.key);
     if (!key) throw new Error(`could not derive a type key from ${JSON.stringify(input.key)}`);
     if (this.#getTypeRow(key)) throw new Error(`type "${key}" already exists`);
     const label = input.label?.trim() || key;
@@ -1331,7 +1347,7 @@ export class VaultDO {
     // is one synchronous section: a concurrent take_task, set_lane or edit
     // that lands during the await is read here, never overwritten by a
     // snapshot taken before it. The invariant is re-checked there.
-    const hash = await sha256Hex(`${title}\n\n${body}`);
+    const hash = await sha256Hex(embeddingText({ title, body }));
     this.#atomic(() => {
       if (opts.allowOrphan) {
         console.warn(`brainz: upsert_concept wrote "${id}" past the orphan guard (allowOrphan)`);
@@ -1346,7 +1362,7 @@ export class VaultDO {
       .exec<{ hash: string }>(`SELECT hash FROM embedding WHERE concept_id = ?`, id)
       .toArray();
     if (prev.length === 0 || prev[0].hash !== hash) {
-      await this.#tryEmbed(id, `${title}\n\n${body}`, hash);
+      await this.#tryEmbed(id, embeddingText({ title, body }), hash);
     }
 
     const saved = this.#getRow(id);
@@ -1427,19 +1443,21 @@ export class VaultDO {
     const fieldsJson = fields && typeof fields === "object" && Object.keys(fields).length > 0 ? JSON.stringify(fields) : null;
     const status: ConceptStatus =
       input.status ?? (existing?.status as ConceptStatus | undefined) ?? "active";
+    // Lists, relations and product are stored the way parseNote reads a note's
+    // frontmatter: trimmed, blanks dropped.
     const product =
-      input.product !== undefined ? input.product : (existing?.product ?? undefined);
+      input.product !== undefined ? input.product?.trim() || undefined : (existing?.product ?? undefined);
     const tags =
-      input.tags !== undefined ? input.tags : existing ? (JSON.parse(existing.tags_json) as string[]) : [];
+      input.tags !== undefined ? asStringArray(input.tags) : existing ? (JSON.parse(existing.tags_json) as string[]) : [];
     const codeAreas =
       input.codeAreas !== undefined
-        ? input.codeAreas
+        ? asStringArray(input.codeAreas)
         : existing
           ? (JSON.parse(existing.code_areas_json) as string[])
           : [];
     const relations =
       input.relations !== undefined
-        ? input.relations
+        ? normalizeRelations(input.relations)
         : existing
           ? (JSON.parse(existing.relations_json) as Record<string, string[]>)
           : {};
@@ -1604,10 +1622,12 @@ export class VaultDO {
     to: string;
     relation: string;
   }> {
-    const relation = args.relation || "related_to";
+    const relation = args.relation?.trim() || "related_to";
+    const to = args.to.trim();
+    if (!to) throw new Error("link requires a non-empty `to`");
     if (!this.#getRow(args.from)) throw new NotFoundError(`unknown concept: ${args.from}`);
-    this.#atomic(() => this.#linkNow(args.from, args.to, relation));
-    return { ok: true, from: args.from, to: args.to, relation };
+    this.#atomic(() => this.#linkNow(args.from, to, relation));
+    return { ok: true, from: args.from, to, relation };
   }
 
   /** Add one relation edge (inside the caller's synchronous section). Adding never orphans anything. */
@@ -1773,7 +1793,7 @@ export class VaultDO {
     }
     try {
       this.#recordEmbedCall(Date.now());
-      const result = (await this.#env.AI.run(EMBEDDING_MODEL, { text: [text] })) as {
+      const result = (await this.#env.AI.run(WORKERS_AI_EMBEDDING_MODEL, { text: [text] })) as {
         data?: number[][];
       };
       const vector = result?.data?.[0];
@@ -1818,7 +1838,7 @@ export class VaultDO {
     }
     try {
       this.#recordEmbedCall(Date.now());
-      const result = (await this.#env.AI.run(EMBEDDING_MODEL, { text: [query] })) as {
+      const result = (await this.#env.AI.run(WORKERS_AI_EMBEDDING_MODEL, { text: [query] })) as {
         data?: number[][];
       };
       const vector = result?.data?.[0];
@@ -1951,10 +1971,7 @@ export class VaultDO {
       .map((r) => this.#rowToMeta(r, access))
       .filter((m) => !(filter.domain && domainOf && !domainOf(m.id).includes(filter.domain)))
       .filter((m) => !filter.state || m.state === filter.state)
-      .sort(
-        (a, b) =>
-          (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id),
-      )
+      .sort(compareTasks)
       .map((m) => {
         const compact = compactMeta(m);
         const stale =
@@ -2106,9 +2123,8 @@ export class VaultDO {
       if (!row) throw new NotFoundError(`no task with id "${args.id}"`);
       if (row.type !== "task") throw new Error(`concept "${args.id}" is not a task`);
       if (!outcome) throw new Error("complete_task requires a non-empty `outcome`");
-      const base = row.body.endsWith("\n") ? row.body.replace(/\n+$/, "\n") : `${row.body}\n`;
-      const body = `${base}\n## Outcome\n\n${outcome}\n`;
-      const hash = await sha256Hex(`${row.title}\n\n${body}`);
+      const body = appendOutcome(row.body, outcome);
+      const hash = await sha256Hex(embeddingText({ title: row.title, body }));
       const now = this.#getRow(args.id);
       // Same row, compared whole (a same-millisecond write that changed only
       // the type must not slip through), and still a task at commit time.
@@ -2130,7 +2146,7 @@ export class VaultDO {
         .exec<{ hash: string }>(`SELECT hash FROM embedding WHERE concept_id = ?`, row.id)
         .toArray();
       if (prev.length === 0 || prev[0].hash !== hash) {
-        await this.#tryEmbed(row.id, `${row.title}\n\n${body}`, hash);
+        await this.#tryEmbed(row.id, embeddingText({ title: row.title, body }), hash);
       }
       break;
     }
@@ -2349,7 +2365,7 @@ export class VaultDO {
       autoLinked = { id: pick.id, relation: pick.relation };
       relations = { ...relations, [pick.relation]: [...(relations[pick.relation] ?? []), pick.id] };
     }
-    const hash = await sha256Hex(`${title}\n\n${body}`);
+    const hash = await sha256Hex(embeddingText({ title, body }));
     const outcome = this.#atomic((): { decision: DecisionRequestView; existing: boolean } => {
       const found = this.#repeatedAsk(plan.request);
       if (found) return { decision: found, existing: true };
@@ -2368,7 +2384,7 @@ export class VaultDO {
       return { decision: this.#requireRequest(id, this.#getRow(id)), existing: false };
     });
     if (outcome.existing) return outcome;
-    await this.#tryEmbed(outcome.decision.id, `${title}\n\n${body}`, hash);
+    await this.#tryEmbed(outcome.decision.id, embeddingText({ title, body }), hash);
     return { ...outcome, ...(autoLinked ? { autoLinked } : {}) };
   }
 
@@ -2393,7 +2409,7 @@ export class VaultDO {
       );
       if (!plan) return { decision: current };
       const { title, body } = plan;
-      const hash = await sha256Hex(`${title}\n\n${body}`);
+      const hash = await sha256Hex(embeddingText({ title, body }));
       const written = this.#atomic(() => {
         if (JSON.stringify(this.#getRow(args.id)) !== JSON.stringify(row)) return null;
         const fields = { ...parseFieldsJson(row!.fields_json), ...requestFields(plan.request) };
@@ -2409,7 +2425,7 @@ export class VaultDO {
         return this.#requireRequest(args.id, this.#getRow(args.id));
       });
       if (!written) continue;
-      await this.#tryEmbed(args.id, `${title}\n\n${body}`, hash);
+      await this.#tryEmbed(args.id, embeddingText({ title, body }), hash);
       return { decision: written };
     }
     throw new DecisionRequestError("conflict", `decision request "${args.id}" kept changing while answering it; try again`);
@@ -2738,7 +2754,7 @@ export class VaultDO {
         commitCreate: async (base, fields, { unique }) => {
           const title = fields.title.trim();
           const body = fields.body.endsWith("\n") ? fields.body : `${fields.body}\n`;
-          const hash = await sha256Hex(`${title}\n\n${body}`);
+          const hash = await sha256Hex(embeddingText({ title, body }));
           await this.beforeTaskCommit?.("create", base);
           const committed = this.#atomic((): { id: string } | { existing: TaskGuardRecord } | { unlinked: true } => {
             const id = unique ? firstFreeTaskId(base, (x) => this.#getRow(x) !== null) : base;
@@ -2768,7 +2784,7 @@ export class VaultDO {
             if (!before || before.type !== "task") return null;
             const write = plan(this.#guardRecord(id)!);
             const body = write.body.endsWith("\n") ? write.body : `${write.body}\n`;
-            const hash = await sha256Hex(`${write.title}\n\n${body}`);
+            const hash = await sha256Hex(embeddingText({ title: write.title, body }));
             await this.beforeTaskCommit?.("merge", id);
             const result = this.#atomic((): "gone" | "changed" | "ok" => {
               const now = this.#getRow(id);
@@ -2822,7 +2838,7 @@ export class VaultDO {
       .exec<{ hash: string }>(`SELECT hash FROM embedding WHERE concept_id = ?`, id)
       .toArray();
     if (prev.length === 0 || prev[0].hash !== row.hash) {
-      await this.#tryEmbed(id, `${row.title}\n\n${row.body}`, row.hash);
+      await this.#tryEmbed(id, embeddingText(row), row.hash);
     }
   }
 
@@ -3818,7 +3834,7 @@ export class VaultDO {
       const hash =
         cur && cur.title === merged.title && cur.body === body
           ? cur.hash
-          : await sha256Hex(`${merged.title}\n\n${body}`);
+          : await sha256Hex(embeddingText({ title: merged.title, body }));
       assertHeld();
       const now = this.#getRow(after.id);
       if (JSON.stringify(now) !== JSON.stringify(cur)) {
@@ -3939,7 +3955,7 @@ export class VaultDO {
       .exec<{ hash: string }>(`SELECT hash FROM embedding WHERE concept_id = ?`, id)
       .toArray();
     if (prev.length === 0 || prev[0].hash !== row.hash) {
-      await this.#tryEmbed(id, `${row.title}\n\n${row.body}`, row.hash);
+      await this.#tryEmbed(id, embeddingText(row), row.hash);
     }
   }
 
@@ -4647,66 +4663,12 @@ function actorOpt(actor: unknown): { actor?: string } {
   return typeof actor === "string" && actor ? { actor } : {};
 }
 
-export interface WireConcept {
-  id: string;
-  title: string;
-  type: AnyConceptType;
-  status: ConceptStatus;
-  product?: string;
-  tags: string[];
-  codeAreas?: string[];
-  taskStatus?: "open" | "taken" | "done";
-  takenBy?: string;
-  takenAt?: string;
-  doneAt?: string;
-  startDate?: string;
-  endDate?: string;
-  estimate?: number;
-  lane?: TaskLane;
-  /** Effective workflow state (tasks; SPEC.md "Task workflows"). */
-  state?: string;
-  refs?: TaskRef[];
-  createdAt?: string;
-  updatedAt?: string;
-  /** Last access (SPEC.md "Last accessed"); side metadata, never in the row. */
-  lastAccessedAt?: string;
-  lastAccessedBy?: string;
-  body: string;
-  /** Typed values (SPEC.md "Typed concept schemas"); absent when none. */
-  fields?: Record<string, unknown>;
-}
-
-export interface WireNeighbor {
-  id: string;
-  title: string;
-  type: AnyConceptType;
-  status: ConceptStatus;
-  product?: string;
-  tags: string[];
-  codeAreas?: string[];
-  relation: string;
-  direction: "out" | "in";
-}
-
-export interface WireHit {
-  id: string;
-  title: string;
-  type: AnyConceptType;
-  score: number;
-  snippet: string;
-}
-
-export interface WireRelated {
-  id: string;
-  title: string;
-  type: AnyConceptType;
-  status: ConceptStatus;
-  product?: string;
-  tags: string[];
-  codeAreas?: string[];
-  distance: number;
-  via: Edge[];
-}
+/** A concept as the DO returns it: the REST shape (contracts apiConceptSchema). */
+export type WireConcept = ApiConcept;
+type GetConceptOutput = z.infer<typeof getConceptOutputSchema>;
+export type WireNeighbor = GetConceptOutput["neighbors"][number];
+export type WireHit = z.infer<typeof searchResponseSchema>["hits"][number];
+export type WireRelated = z.infer<typeof relatedResponseSchema>["related"][number];
 
 interface InternalHit {
   meta: ConceptMeta;
@@ -4714,18 +4676,7 @@ interface InternalHit {
   snippet: string;
 }
 
-export interface SearchArgs {
-  query: string;
-  mode?: "hybrid" | "keyword" | "semantic";
-  product?: string;
-  tags?: string[];
-  type?: ConceptType;
-  limit?: number;
-  /** ISO day/date-time or "30d" (engine parseNotAccessedSince). */
-  notAccessedSince?: string;
-  /** Leave done tasks out (read surfaces set it unless asked; SPEC.md "Done tasks are hidden"). */
-  hideDone?: boolean;
-}
+export type SearchArgs = SearchOptions;
 
 export interface ListArgs {
   product?: string;
@@ -4739,24 +4690,12 @@ export interface ListArgs {
   hideDone?: boolean;
 }
 
-export interface RelatedArgs {
-  id: string;
-  depth?: number;
-  limit?: number;
-  relations?: string[];
-}
+export type RelatedArgs = RelatedOptions & { id: string };
 
-export interface ContextArgs {
-  query?: string;
-  ids?: string[];
-  product?: string;
-  depth?: number;
-  tokenBudget?: number;
+export type ContextArgs = ContextOptions & {
   /** Record the returned concepts as accessed by this label (omit: no record, e.g. public reads). */
   accessedBy?: string;
-  /** Leave done tasks out of the search seeds and the expansion (explicit `ids` are kept). */
-  hideDone?: boolean;
-}
+};
 
 /** The decision fields of a stored `decision` event's data column. */
 function decisionEventData(data: string | null): { concept?: string; change?: string } {

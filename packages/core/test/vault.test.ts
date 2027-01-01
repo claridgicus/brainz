@@ -906,3 +906,75 @@ describe("last accessed (SPEC.md \"Last accessed\")", () => {
     expect(again.getConcept("b")?.lastAccessedAt).toBeUndefined();
   });
 });
+
+describe("embedding recipe", () => {
+  it("embeds a concept again only when its title, body or model changes", async () => {
+    vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "acct");
+    vi.stubEnv("CLOUDFLARE_API_TOKEN", "tok");
+    const sent: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        const { text } = JSON.parse(init.body as string) as { text: string[] };
+        sent.push(...text);
+        return new Response(JSON.stringify({ success: true, result: { data: text.map(() => [0.1, 0.2]) } }), { status: 200 });
+      }),
+    );
+    const dir = await makeDir();
+    await writeFile(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "t", embedding: { provider: "cloudflare" } }));
+    const vault = await Vault.open(dir);
+    cleanups.push(async () => vault.close());
+    await vault.upsertConcept({ id: "a", title: "A", body: "First.", type: "domain" });
+    await vault.upsertConcept({ id: "b", title: "B", body: "Second.", relations: { part_of: ["a"] } });
+    expect(sent).toEqual(["A\n\nFirst.\n", "B\n\nSecond.\n"]);
+
+    await vault.link("a", "b", "related_to");
+    await vault.upsertConcept({ id: "b", title: "B", body: "Second.", tags: ["new"] });
+    expect(sent).toHaveLength(2);
+
+    await vault.upsertConcept({ id: "b", title: "B", body: "Changed." });
+    expect(sent.slice(2)).toEqual(["B\n\nChanged.\n"]);
+
+    // Vectors of two models can't be compared: the next write uses the new one.
+    await writeFile(
+      path.join(dir, "brainz.config.json"),
+      JSON.stringify({ name: "t", embedding: { provider: "cloudflare", model: "other-model" } }),
+    );
+    const switched = await Vault.open(dir);
+    cleanups.push(async () => switched.close());
+    await switched.upsertConcept({ id: "b", title: "B", body: "Changed.", tags: ["newer"] });
+    expect(sent.slice(3)).toEqual(["B\n\nChanged.\n"]);
+  });
+});
+
+describe("new notes carry createdAt (folder vault)", () => {
+  it("so the oldest task is taken first, not the first id", async () => {
+    const vault = await makeVault({ "d.md": note({ id: "d", title: "D", type: "domain" }, "Domain.") });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+      await vault.upsertConcept({ id: "zeta", title: "Zeta", body: "z", type: "task", relations: { part_of: ["d"] } });
+      vi.setSystemTime(new Date("2026-01-02T00:00:00Z"));
+      const created = await vault.createTask({ title: "Alpha", body: "a", domain: "d" });
+      expect(created.ok).toBe(true);
+      expect(vault.getConcept("zeta")?.createdAt).toBe("2026-01-01T00:00:00.000Z");
+      expect(vault.getConcept("alpha")?.createdAt).toBe("2026-01-02T00:00:00.000Z");
+      // A later write keeps it.
+      await vault.upsertConcept({ id: "zeta", title: "Zeta", body: "z2" });
+      expect(vault.getConcept("zeta")?.createdAt).toBe("2026-01-01T00:00:00.000Z");
+      expect((await vault.takeTask({ takenBy: "w" })).task.id).toBe("zeta");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("a note with broken frontmatter", () => {
+  it("is never indexed, however often it is read", async () => {
+    const vault = await makeVault({ "ok.md": note({ id: "ok", title: "OK" }, "Fine.") });
+    await writeFile(path.join(vault.dir, "concepts", "broken.md"), "---\ntitle: [broken\n---\nbody\n");
+    await vault.reindex();
+    await vault.reindex();
+    expect(vault.listConcepts().map((c) => c.id)).toEqual(["ok"]);
+  });
+});

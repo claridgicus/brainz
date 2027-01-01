@@ -34,13 +34,18 @@
 	import { usePrefs } from "#lib/prefs.ts";
 	import { untrack } from "svelte";
 	import {
-		ALL_TYPES,
 		adjacency,
+		filterGraph,
+		focusRevealSet,
+		isDimmed,
+		isEdgeDimmed,
+		neighborhood,
+	} from "@brainz/engine/graph-view";
+	import {
+		ALL_TYPES,
 		RELATION_COLORS,
 		colorForRelation,
 		colorForType,
-		filterGraph,
-		neighborhood,
 		typeColorsFromRegistry,
 	} from "#lib/graph-data.ts";
 	import {
@@ -48,9 +53,6 @@
 		applyAnchors,
 		clearAnchorsFromNodes,
 		deserializeAnchors,
-		focusRevealSet,
-		isDimmed,
-		isEdgeDimmed,
 		radiusForTypeDegree,
 		registryView,
 		roundAnchors,

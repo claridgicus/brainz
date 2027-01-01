@@ -320,30 +320,6 @@ export function radiusForTypeDegree(
 	return (6 + Math.sqrt(Math.max(0, degree)) * 2.4) * typeSizeScale(type, view);
 }
 
-/**
- * Cluster center (in graph coords) for a concept type: types are spread evenly
- * around a circle centered on the canvas so each type's nodes gravitate into a
- * distinct cloud. `types` fixes the ordering (index → angle); a type absent from
- * the list, or an empty list, falls back to the canvas center. `radius` defaults
- * to ~35% of the smaller canvas dimension so clouds sit apart but overlap when
- * cross-type edges pull them together.
- */
-export function typeClusterCenter(
-	type: string,
-	types: string[],
-	width: number,
-	height: number,
-	radius?: number,
-): { x: number; y: number } {
-	const cx = width / 2;
-	const cy = height / 2;
-	const i = types.indexOf(type);
-	if (i < 0 || types.length <= 1) return { x: cx, y: cy };
-	const r = radius ?? Math.min(width, height) * 0.35;
-	const angle = (i / types.length) * Math.PI * 2 - Math.PI / 2; // first type at top
-	return { x: cx + Math.cos(angle) * r, y: cy + Math.sin(angle) * r };
-}
-
 /** A viewport rectangle in *screen* (SVG-client) pixels. */
 export interface ViewportRect {
 	width: number;
@@ -463,45 +439,9 @@ export function stubEdgesFor(
 // clicking a node "focuses" it — the focused node and its DIRECT (1-hop)
 // neighbors stay full opacity while everything else dims, and those neighbors
 // are REVEALED even if their concept type is toggled off in the type filter.
-// These pure helpers compute the reveal set and the dim predicates; the Svelte
-// side owns the opacity classes + the render-set merge with viewport culling.
-
-/**
- * The focus-reveal set for a focused node: the focused id plus every node one
- * undirected hop away (edges are followed in BOTH directions). Returns an empty
- * set when nothing is focused. An isolated node (no edges) reveals only itself.
- */
-export function focusRevealSet(focusedId: string | null, edges: Edge[]): Set<string> {
-	const set = new Set<string>();
-	if (!focusedId) return set;
-	set.add(focusedId);
-	for (const e of edges) {
-		if (e.from === focusedId) set.add(e.to);
-		if (e.to === focusedId) set.add(e.from);
-	}
-	return set;
-}
-
-/**
- * Is a node dimmed under the current focus? Nothing is dimmed when no node is
- * focused (empty reveal set). While focused, a node dims iff it is NOT in the
- * reveal set (i.e. not the focused node and not a direct neighbor).
- */
-export function isDimmed(id: string, revealSet: Set<string>): boolean {
-	if (revealSet.size === 0) return false;
-	return !revealSet.has(id);
-}
-
-/**
- * Is an edge dimmed under the current focus? While focused, an edge stays full
- * opacity only if it directly connects the focused node to one of its neighbors
- * (i.e. the focused id is one of its endpoints); every other edge dims. Nothing
- * dims when no node is focused.
- */
-export function isEdgeDimmed(from: string, to: string, focusedId: string | null): boolean {
-	if (!focusedId) return false;
-	return from !== focusedId && to !== focusedId;
-}
+// @brainz/engine/graph-view computes the reveal set and the dim predicates (the
+// local viewer uses them too); the Svelte side owns the opacity classes + the
+// render-set merge with viewport culling.
 
 /**
  * Merge the viewport-culled id set with the focus-reveal set so focused-node

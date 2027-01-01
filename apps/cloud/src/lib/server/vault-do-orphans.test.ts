@@ -254,3 +254,40 @@ describe("create_task re-checks the invariant at commit (VaultDO)", () => {
     expect(vault.stats().orphans).toBe(0);
   });
 });
+
+describe("writes are stored the way a note's frontmatter is read (VaultDO)", () => {
+  it("trims tags, code areas, product and relation targets, and drops blanks", async () => {
+    const vault = await seeded();
+    await vault.upsertConcept({
+      id: "refunds",
+      title: "Refunds",
+      type: "feature",
+      body: "Money back.",
+      product: "  crm ",
+      tags: [" money ", "", "  "],
+      codeAreas: [" apps/crm/** ", ""],
+      relations: { part_of: [" billing ", " "], governs: [] },
+    });
+    const { concept } = vault.getConcept("refunds");
+    expect(concept).toMatchObject({ product: "crm", tags: ["money"], codeAreas: ["apps/crm/**"] });
+    expect(concept!.neighbors.map((n) => [n.id, n.relation])).toEqual([["billing", "part_of"]]);
+    expect(vault.graph().nodes.filter((n) => n.pending)).toEqual([]);
+
+    await vault.upsertConcept({ id: "refunds", title: "Refunds", body: "Money back.", product: "  " });
+    expect(vault.getConcept("refunds").concept!.product).toBeUndefined();
+  });
+
+  it("link trims its target and relation, and refuses a blank target", async () => {
+    const vault = await seeded();
+    expect(await vault.link({ from: "invoice-pdf", to: " auth ", relation: " depends_on " })).toMatchObject({ to: "auth", relation: "depends_on" });
+    expect(vault.graph().edges).toContainEqual({ from: "invoice-pdf", to: "auth", relation: "depends_on" });
+    await expect(vault.link({ from: "invoice-pdf", to: "  " })).rejects.toThrow(/non-empty/);
+  });
+});
+
+describe("createType (VaultDO)", () => {
+  it("slugifies an accented key like every other id", async () => {
+    const vault = await seeded();
+    expect(vault.createType({ key: "Café Décision", label: "Café", color: "#123456" }).type.key).toBe("cafe-decision");
+  });
+});
