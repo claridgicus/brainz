@@ -204,7 +204,7 @@ import { blobSha } from "./git/fs-objects.js";
 import { acquireLock } from "./git/fs-refs.js";
 import { type IndexEntry, parseIndex } from "./git/index-file.js";
 import { GitRepo, type StageChange, damagedGitError, ignoredPaths, inspectGitDir, stagedSha } from "./git/repo.js";
-import { openMetaDb, readLaneMeta, stateGet, stateSet, writeLaneMeta, type LaneMeta } from "./meta-db.js";
+import { openMetaDb, readLaneMeta, stateGet, stateSet, readClaimHeartbeat, writeClaimHeartbeat, writeLaneMeta, type LaneMeta } from "./meta-db.js";
 import { dropStaleClaim } from "./claim.js";
 import { serializeDreamConcept, type LocalDreamOp, type LocalDreamRecord } from "./dream.js";
 import { createEmbedder, type Embedder, type EmbeddingConfig } from "./embeddings.js";
@@ -903,32 +903,25 @@ export class Vault {
   #rowLane(row: ConceptRow): TaskLane | undefined {
     const committed = this.#committedLane(row);
     if (!this.#git) return committed;
-    const meta = this.#laneMeta(row.id, row.taken_at, committed);
-    if (!meta) return committed;
+    const meta: LaneMeta = readLaneMeta(this.#git.meta, row.id) ?? {};
+    const heartbeatAt = this.#heartbeat(row.id, row.task_status, row.taken_at);
     return normalizeLane({
       ...(committed ?? {}),
       ...(meta.machine ? { machine: meta.machine } : {}),
       ...(meta.worktree ? { worktree: meta.worktree } : {}),
       ...(meta.terminal ? { terminal: meta.terminal } : {}),
-      ...(meta.heartbeatAt ? { updatedAt: meta.heartbeatAt } : {}),
+      ...(heartbeatAt ? { updatedAt: heartbeatAt } : {}),
     });
   }
 
   /**
-   * A task's meta.db lane fields. A bare heartbeat (engine clearedLane) counts
-   * only for the claim it was made for: it is ignored, not deleted, once the
-   * task has another, because meta.db is shared by every branch.
+   * When a task's lane last showed life: lane_meta's heartbeat or, for a taken
+   * task, its claim's own one, whichever is later.
    */
-  #laneMeta(id: string, takenAt: string | null | undefined, committed: TaskLane | undefined): LaneMeta | undefined {
-    const meta = readLaneMeta(this.#git!.meta, id);
-    const bare = !committed && !meta?.machine && !meta?.worktree && !meta?.terminal;
-    return bare && meta?.claim !== undefined && meta.claim !== (takenAt ?? "") ? undefined : meta;
-  }
-
-  /** The claim a heartbeat written now belongs to (LaneMeta.claim). */
-  #claimOf(id: string): { claim?: string } {
-    const meta = this.#getMeta(id);
-    return meta?.taskStatus === "taken" ? { claim: meta.takenAt ?? "" } : {};
+  #heartbeat(id: string, taskStatus: string | null | undefined, takenAt: string | null | undefined): string | undefined {
+    const lane = readLaneMeta(this.#git!.meta, id)?.heartbeatAt;
+    const claim = taskStatus === "taken" ? readClaimHeartbeat(this.#git!.meta, id, takenAt) : undefined;
+    return lane && claim ? (lane > claim ? lane : claim) : (claim ?? lane);
   }
 
   #accessMap(): Map<string, { at: string; by: string }> {
@@ -4183,7 +4176,7 @@ export class Vault {
       const note = parseNote(cur.raw, { fallbackId: target });
       if (note.meta.type !== "task") throw new Error(`concept "${target}" is not a task`);
       const status = note.meta.taskStatus ?? "open";
-      const heartbeat = this.#laneMeta(target, note.meta.takenAt, normalizeLane(cur.doc.frontmatter.lane))?.heartbeatAt;
+      const heartbeat = this.#heartbeat(target, status, note.meta.takenAt);
       const stale =
         status === "taken" &&
         !isClaimFresh(note.meta.takenAt, heartbeat ? { updatedAt: heartbeat } : undefined, now);
@@ -4315,14 +4308,15 @@ export class Vault {
     // Host-private fields and the heartbeat: merged into the row as stored now.
     g.meta.transaction(() => {
       const cur = readLaneMeta(g.meta, args.id) ?? {};
-      const { claim: _old, ...kept } = cur;
-      const merged: LaneMeta = { ...kept, heartbeatAt: now, ...this.#claimOf(args.id) };
+      const merged: LaneMeta = { ...cur, heartbeatAt: now };
       for (const k of ["machine", "worktree", "terminal"] as const) {
         const v = args.lane?.[k];
         if (v === null) delete merged[k];
         else if (typeof v === "string" && v.trim()) merged[k] = v.trim().slice(0, 500);
       }
       writeLaneMeta(g.meta, args.id, merged);
+      const task = this.#getMeta(args.id);
+      if (task?.taskStatus === "taken") writeClaimHeartbeat(g.meta, args.id, task.takenAt, now);
     })();
     return this.#savedConcept(args.id);
   }
@@ -4353,9 +4347,10 @@ export class Vault {
       };
     });
     g.meta.transaction(() => {
-      const meta = this.#getMeta(id);
-      const beat = clearedLane(meta?.taskStatus, meta?.lane);
-      writeLaneMeta(g.meta, id, beat ? { heartbeatAt: beat.updatedAt, ...this.#claimOf(id) } : null);
+      const task = this.#getMeta(id);
+      const kept = clearedLane(task?.taskStatus, task?.lane)?.updatedAt;
+      if (kept) writeClaimHeartbeat(g.meta, id, task!.takenAt, kept);
+      writeLaneMeta(g.meta, id, null);
     })();
     return this.#savedConcept(id);
   }

@@ -21,8 +21,16 @@ export function openMetaDb(file: string): Database.Database {
       machine      TEXT,
       worktree     TEXT,
       terminal     TEXT,
-      heartbeat_at TEXT,
-      claim        TEXT
+      heartbeat_at TEXT
+    );
+    -- The last heartbeat of each claim on a task (claim = its takenAt, '' for
+    -- none). lane_meta has one row per task for every branch of the vault, so
+    -- a claim's lease is kept here, where no other branch's lane write touches it.
+    CREATE TABLE IF NOT EXISTS claim_heartbeat (
+      task  TEXT NOT NULL,
+      claim TEXT NOT NULL,
+      at    TEXT NOT NULL,
+      PRIMARY KEY (task, claim)
     );
     CREATE TABLE IF NOT EXISTS store_state (
       key   TEXT PRIMARY KEY,
@@ -47,15 +55,6 @@ export function openMetaDb(file: string): Database.Database {
       base_sha TEXT
     );
   `);
-  // lane_meta.claim (the claim the heartbeat was made for) came later.
-  const hasClaim = () => (db.pragma("table_info(lane_meta)") as { name: string }[]).some((c) => c.name === "claim");
-  if (!hasClaim()) {
-    try {
-      db.exec("ALTER TABLE lane_meta ADD COLUMN claim TEXT");
-    } catch (err) {
-      if (!hasClaim()) throw err; // else another process added it first
-    }
-  }
   const has = (column: string) =>
     (db.pragma("table_info(worktree_unstaged)") as { name: string }[]).some((c) => c.name === column);
   for (const [column, type] of [["index_sha", "TEXT"], ["file_wins", "INTEGER NOT NULL DEFAULT 0"]]) {
@@ -75,21 +74,18 @@ export interface LaneMeta {
   worktree?: string;
   terminal?: string;
   heartbeatAt?: string;
-  /** The `takenAt` of the claim held at that heartbeat ("" = a claim with no time); absent = the task was not taken. */
-  claim?: string;
 }
 
 export function readLaneMeta(db: Database.Database, id: string): LaneMeta | undefined {
   const row = db
-    .prepare("SELECT machine, worktree, terminal, heartbeat_at, claim FROM lane_meta WHERE id = ?")
-    .get(id) as { machine: string | null; worktree: string | null; terminal: string | null; heartbeat_at: string | null; claim: string | null } | undefined;
+    .prepare("SELECT machine, worktree, terminal, heartbeat_at FROM lane_meta WHERE id = ?")
+    .get(id) as { machine: string | null; worktree: string | null; terminal: string | null; heartbeat_at: string | null } | undefined;
   if (!row) return undefined;
   return {
     ...(row.machine ? { machine: row.machine } : {}),
     ...(row.worktree ? { worktree: row.worktree } : {}),
     ...(row.terminal ? { terminal: row.terminal } : {}),
     ...(row.heartbeat_at ? { heartbeatAt: row.heartbeat_at } : {}),
-    ...(row.claim !== null ? { claim: row.claim } : {}),
   };
 }
 
@@ -99,10 +95,29 @@ export function writeLaneMeta(db: Database.Database, id: string, meta: LaneMeta 
     return;
   }
   db.prepare(
-    `INSERT INTO lane_meta (id, machine, worktree, terminal, heartbeat_at, claim) VALUES (?, ?, ?, ?, ?, ?)
+    `INSERT INTO lane_meta (id, machine, worktree, terminal, heartbeat_at) VALUES (?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET machine = excluded.machine, worktree = excluded.worktree,
-       terminal = excluded.terminal, heartbeat_at = excluded.heartbeat_at, claim = excluded.claim`,
-  ).run(id, meta.machine ?? null, meta.worktree ?? null, meta.terminal ?? null, meta.heartbeatAt ?? null, meta.claim ?? null);
+       terminal = excluded.terminal, heartbeat_at = excluded.heartbeat_at`,
+  ).run(id, meta.machine ?? null, meta.worktree ?? null, meta.terminal ?? null, meta.heartbeatAt ?? null);
+}
+
+/** How long a claim's heartbeat is kept: well past the claim TTL, after which it counts for nothing. */
+const CLAIM_HEARTBEAT_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** The last heartbeat of the claim taken at `takenAt`. */
+export function readClaimHeartbeat(db: Database.Database, task: string, takenAt: string | null | undefined): string | undefined {
+  const row = db.prepare("SELECT at FROM claim_heartbeat WHERE task = ? AND claim = ?").get(task, takenAt ?? "") as
+    | { at: string }
+    | undefined;
+  return row?.at;
+}
+
+/** Record a heartbeat of the claim taken at `takenAt`; an older one never replaces a newer one. */
+export function writeClaimHeartbeat(db: Database.Database, task: string, takenAt: string | null | undefined, at: string): void {
+  db.prepare("DELETE FROM claim_heartbeat WHERE at < ?").run(new Date(Date.now() - CLAIM_HEARTBEAT_KEEP_MS).toISOString());
+  db.prepare(
+    "INSERT INTO claim_heartbeat (task, claim, at) VALUES (?, ?, ?) ON CONFLICT(task, claim) DO UPDATE SET at = max(at, excluded.at)",
+  ).run(task, takenAt ?? "", at);
 }
 
 export function stateGet(db: Database.Database, table: string, key: string): string | null {

@@ -42,29 +42,57 @@ describe("git vault lanes and moves", () => {
     expect(vault.getConcept("t1")!.lane).toBeUndefined();
   });
 
-  it("a kept heartbeat survives another branch where the task is open", async () => {
-    const vault = await makeVault(true);
-    await vault.upsertConcept({ id: "t1", title: "T1", body: "b", type: "task" });
-    const git = (...a: string[]) => execFileSync("git", a, { cwd: vault.dir, stdio: "pipe" });
-    git("branch", "other");
-    await vault.takeTask({ id: "t1", takenBy: "A" });
-    const set = await vault.setLane({ id: "t1", lane: { branch: "feat" } });
-    await vault.clearLane("t1");
-    const main = execFileSync("git", ["branch", "--show-current"], { cwd: vault.dir, encoding: "utf8" }).trim();
-    vault.close();
-    git("switch", "-q", "other");
+  /** Run `fn` on the vault with branch `other` checked out, then open it on its own branch again. */
+  async function visitOther(vault: Vault, fn: (other: Vault) => Promise<void>): Promise<Vault> {
+    const git = (...a: string[]) => execFileSync("git", a, { cwd: vault.dir, encoding: "utf8", stdio: "pipe" }).trim();
+    const own = git("branch", "--show-current");
     const config = path.join(vault.dir, "brainz.config.json");
     const text = await readFile(config, "utf8");
+    vault.close();
+    git("switch", "-q", "other");
     await writeFile(config, JSON.stringify({ ...JSON.parse(text), branch: "other" }));
-    const onOther = await Vault.open(vault.dir);
-    expect(onOther.getConcept("t1")!.taskStatus ?? "open").toBe("open");
-    await onOther.upsertConcept({ id: "x", title: "X", body: "b", type: "concept", relations: { related_to: ["t1"] } });
-    onOther.close();
-    git("checkout", "-q", "-f", main);
+    const other = await Vault.open(vault.dir);
+    try {
+      await fn(other);
+    } finally {
+      other.close();
+    }
+    git("checkout", "-q", "-f", own);
     await writeFile(config, text);
     const back = await Vault.open(vault.dir);
     cleanups.push(() => back.close());
-    expect(back.getConcept("t1")!.lane).toEqual({ updatedAt: set.lane!.updatedAt });
+    return back;
+  }
+
+  const t1 = { id: "t1", title: "T1", body: "b" };
+  it.each<[string, boolean, (other: Vault) => Promise<unknown>]>([
+    ["reads it", true, async () => {}],
+    ["clears its lane", true, (other) => other.clearLane("t1")],
+    ["clears its lane", false, (other) => other.clearLane("t1")],
+    ["sets and clears its lane", true, async (other) => {
+      await other.setLane({ id: "t1", lane: { machine: "box" } });
+      await other.clearLane("t1");
+    }],
+    ["takes it, then sets and clears its lane", true, async (other) => {
+      await other.takeTask({ id: "t1", takenBy: "B" });
+      await other.setLane({ id: "t1", state: "running" });
+      await other.clearLane("t1");
+    }],
+  ])("a live claim outlasts another branch where the task is open and someone %s (lane cleared first: %s)", async (_what, cleared, act) => {
+    const vault = await makeVault(true);
+    await vault.upsertConcept({ ...t1, type: "task" });
+    execFileSync("git", ["branch", "other"], { cwd: vault.dir });
+    // A claim past its TTL that only its heartbeat keeps alive.
+    const takenAt = new Date(Date.now() - 40 * 60_000).toISOString();
+    await vault.upsertConcept({ ...t1, taskStatus: "taken", takenBy: "A", takenAt });
+    const { lane } = await vault.setLane({ id: "t1", lane: { machine: "box" } });
+    if (cleared) await vault.clearLane("t1");
+    const back = await visitOther(vault, async (other) => {
+      expect(other.getConcept("t1")!.taskStatus ?? "open").toBe("open");
+      await act(other);
+    });
+    expect(back.getConcept("t1")!.lane!.updatedAt! >= lane!.updatedAt!).toBe(true);
+    await expect(back.takeTask({ id: "t1", takenBy: "B" })).rejects.toThrow(/already taken \(by A\)/);
   });
 
   it("a feature joining an epic feeds the epic's decisions to its live tasks", async () => {
