@@ -38,12 +38,9 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
 import { requireNode } from "../../../scripts/require-node.mjs";
 import { pickPort } from "../../../scripts/e2e-preflight.mjs";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
+import { appDir, createHarness } from "./e2e-lib.mjs";
 import {
   createTaskConflictSchema,
   orphanAttachReportSchema,
@@ -93,74 +90,36 @@ import { ONBOARDING_NUDGE, ONBOARDING_SUMMARY_ID } from "@brainz/engine";
 
 requireNode("The cloud backend E2E (wrangler dev)");
 
-const appDir = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 // E2E_PORT or 8788, else the next free port: an unrelated listener there
 // must not need a manual override.
 const PORT = await pickPort(Number(process.env.E2E_PORT ?? 8788), { label: "backend E2E wrangler dev" });
 // Its own inspector port: the UI E2E starts a wrangler dev at the same time.
 const INSPECTOR_PORT = await pickPort(9329, { label: "backend E2E inspector", quiet: true });
-const BASE = `http://127.0.0.1:${PORT}`;
 const STATE_DIR = path.join(appDir, ".wrangler", "e2e-state");
 // Directory-reviewer account (Wave OA), provisioned straight into D1 before boot.
 const REVIEWER_EMAIL = "reviewer@example.com";
 const REVIEWER_PASSWORD = "e2e-reviewer-password-0123456789";
 
-let passed = 0;
-let failed = 0;
 const notes = [];
 
-function step(name, ok, detail = "") {
-  const mark = ok ? "PASS" : "FAIL";
-  console.log(`  [${mark}] ${name}${detail ? ` — ${detail}` : ""}`);
-  if (ok) passed++;
-  else failed++;
-  if (!ok) process.exitCode = 1;
-}
+const {
+  BASE, counts, step,
+  jar, cookieHeader, api, postForm,
+  rpc, mcpInit, connectMcp,
+  run, resetState, startDev, stopDev, waitForReady, devLog,
+  requestMagicLink, captureLink, captureClaimLink, captureInviteLink, followLink, signInViaMagicLink,
+} = createHarness({
+  port: PORT,
+  inspectorPort: INSPECTOR_PORT,
+  stateDir: STATE_DIR,
+  // BYOK_ENCRYPTION_KEY: the dream-key round trip needs the secret.
+  vars: ["BYOK_ENCRYPTION_KEY:e2e-byok-secret", "OAUTH_REFRESH_GRACE_SECONDS:3"],
+});
 
 function assertParse(schema, data, name) {
   const result = schema.safeParse(data);
   step(name, result.success, result.success ? "" : result.error.issues[0]?.message);
   return result.success;
-}
-
-// --------------------------------------------------------------- http utils
-
-const jar = new Map();
-
-function storeCookies(res, target = jar) {
-  for (const raw of res.headers.getSetCookie?.() ?? []) {
-    const [pair] = raw.split(";");
-    const eq = pair.indexOf("=");
-    if (eq > 0) target.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
-  }
-}
-
-function cookieHeader(target = jar) {
-  return [...target.entries()].map(([k, v]) => `${k}=${v}`).join("; ");
-}
-
-// `jar: <Map>` runs the request as a different browser (tenancy probes).
-async function api(method, pathName, { body, cookie = true, bearer, jar: cookieJar = jar } = {}) {
-  // Node's fetch (undici) would otherwise send `Origin: null`, which Better
-  // Auth rejects; send a real browser-like Origin instead.
-  const headers = { origin: BASE };
-  if (body !== undefined) headers["content-type"] = "application/json";
-  if (cookie && cookieJar.size > 0) headers.cookie = cookieHeader(cookieJar);
-  if (bearer) headers.authorization = `Bearer ${bearer}`;
-  const res = await fetch(`${BASE}${pathName}`, {
-    method,
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
-  storeCookies(res, cookieJar);
-  const text = await res.text();
-  let json = null;
-  try {
-    json = text ? JSON.parse(text) : null;
-  } catch {
-    /* non-JSON */
-  }
-  return { status: res.status, json, text, headers: res.headers };
 }
 
 /**
@@ -192,12 +151,7 @@ async function deviceLoginSteps() {
     step("/device names the client that is asking", review.status === 200 && review.text.includes("e2e terminal"), `status ${review.status}`);
 
     const account = review.text.match(/name="account" value="([^"]+)"/)?.[1] ?? "";
-    const approve = (origin) =>
-      fetch(`${BASE}/device?/approve`, {
-        method: "POST",
-        headers: { origin, accept: "text/html", cookie: cookieHeader(), "content-type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ code, account }).toString(),
-      });
+    const approve = (origin) => postForm("/device?/approve", { form: new URLSearchParams({ code, account }), jar, origin });
     const crossSite = await approve("https://evil.example");
     step("a cross-site approval is refused (403)", crossSite.status === 403, `status ${crossSite.status}`);
     const approved = await approve(BASE);
@@ -212,11 +166,7 @@ async function deviceLoginSteps() {
       `status ${listed.status}`,
     );
     const { token } = JSON.parse(readFileSync(path.join(home, "brainz", "credentials"), "utf8"));
-    const mcp = await fetch(`${BASE}/mcp`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
-    });
+    const mcp = await rpc({ jsonrpc: "2.0", id: 1, method: "tools/list" }, { authorization: `Bearer ${token}` });
     step("a device token is refused by /mcp (401)", mcp.status === 401, `status ${mcp.status}`);
 
     const made = brainz("vault", "create", "cli-made", "--json");
@@ -238,32 +188,6 @@ async function deviceLoginSteps() {
   }
 }
 
-// ------------------------------------------------------------------ wrangler
-
-function run(cmd, args, opts = {}) {
-  const res = spawnSync(cmd, args, { cwd: appDir, encoding: "utf8", ...opts });
-  if (res.status !== 0) {
-    console.error(res.stdout, res.stderr);
-    throw new Error(`${cmd} ${args.join(" ")} failed (${res.status})`);
-  }
-  return res;
-}
-
-async function waitForReady(proc) {
-  const deadline = Date.now() + 60_000;
-  while (Date.now() < deadline) {
-    if (proc.exitCode !== null) throw new Error(`wrangler dev exited early (${proc.exitCode})`);
-    try {
-      const res = await fetch(`${BASE}/`, { redirect: "manual" });
-      if (res.status < 500) return;
-    } catch {
-      /* not up yet */
-    }
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  throw new Error("wrangler dev did not become ready within 60s");
-}
-
 // ----------------------------------------------------------------------- go
 
 async function main() {
@@ -276,200 +200,14 @@ async function main() {
   // The device login steps run the real CLI. Incremental: near-instant when it's built.
   run("npx", ["tsc", "-b", path.join(appDir, "..", "..", "packages", "cli")]);
 
-  rmSync(STATE_DIR, { recursive: true, force: true });
-  console.log("-- applying D1 migrations to scratch state…");
-  run("npx", ["wrangler", "d1", "migrations", "apply", "brainz", "--local", "--persist-to", STATE_DIR]);
+  resetState();
   console.log("-- provisioning the reviewer account…");
   run("node", [
     "scripts/reviewer-account.mjs", "--email", REVIEWER_EMAIL, "--password", REVIEWER_PASSWORD,
     "--local", "--persist-to", STATE_DIR,
   ]);
 
-  console.log(`-- starting wrangler dev on :${PORT}…`);
-  // --local: remote bindings (Workers AI) disabled so no Cloudflare login is
-  // needed; the vault degrades to keyword-only search, which we assert.
-  // BYOK_ENCRYPTION_KEY: the dream-key round trip needs the secret.
-  const DEV_ARGS = ["wrangler", "dev", "--local", "--port", String(PORT), "--inspector-port", String(INSPECTOR_PORT), "--persist-to", STATE_DIR, "--show-interactive-dev-session=false", "--var", "BYOK_ENCRYPTION_KEY:e2e-byok-secret", "--var", "OAUTH_REFRESH_GRACE_SECONDS:3"];
-  let devLog = "";
-  function startDev() {
-    // detached → own process group, so stopDev can kill wrangler AND its
-    // workerd child (a SIGKILLed wrangler otherwise orphans workerd on the
-    // port, and the next instance silently loses the race for it).
-    const proc = spawn("npx", DEV_ARGS, { cwd: appDir, stdio: ["ignore", "pipe", "pipe"], detached: true });
-    proc.stdout.on("data", (d) => (devLog += d));
-    proc.stderr.on("data", (d) => (devLog += d));
-    return proc;
-  }
-  // Stop wrangler dev and WAIT until the port actually closes (graceful
-  // SIGTERM first — wrangler tears workerd down itself — then a group
-  // SIGKILL as a last resort).
-  async function stopDev(proc) {
-    try {
-      process.kill(-proc.pid, "SIGTERM");
-    } catch {
-      proc.kill("SIGTERM");
-    }
-    const deadline = Date.now() + 20_000;
-    while (Date.now() < deadline) {
-      try {
-        await fetch(`${BASE}/`, { redirect: "manual" });
-      } catch {
-        return; // connection refused — port is free
-      }
-      await new Promise((r) => setTimeout(r, 250));
-    }
-    try {
-      process.kill(-proc.pid, "SIGKILL");
-    } catch {
-      proc.kill("SIGKILL");
-    }
-    await new Promise((r) => setTimeout(r, 1000));
-  }
   let dev = startDev();
-
-  const MAGIC_RE = /\/api\/auth\/magic-link\/verify\?[^\s"'<>)]+/;
-
-  // Request a magic link for `email`, returning the response + a devLog marker.
-  async function requestMagicLink(email, { extraHeaders = {} } = {}) {
-    const marker = devLog.length;
-    const res = await fetch(`${BASE}/api/auth/sign-in/magic-link`, {
-      method: "POST",
-      headers: { "content-type": "application/json", origin: BASE, ...extraHeaders },
-      body: JSON.stringify({ email, callbackURL: "/dashboard" }),
-    });
-    return { res, marker };
-  }
-
-  // Capture the magic-link URL for `email` from the mailer output after
-  // `marker`. Two mailer paths appear in `wrangler dev`:
-  //   - DevMailer (no binding): logs "[DevMailer] magic link for <email>: <url>"
-  //   - MailChannelsMailer (miniflare stubs the send_email binding): the mailer
-  //     now sends a raw-MIME EmailMessage, and miniflare logs
-  //         send_email binding called with the following message:
-  //           <path>.eml
-  //     where <path>.eml is the full raw MIME (multipart/alternative: a
-  //     text/plain + text/html part). We read that .eml, match its `To:` header
-  //     to THIS recipient, and pull the verify URL out of the MIME body.
-  async function captureLink(email, marker) {
-    const escEmail = email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const devRe = new RegExp(`\\[DevMailer\\] magic link for ${escEmail}: (\\S+)`);
-    const deadline = Date.now() + 8000;
-    while (Date.now() < deadline) {
-      const slice = devLog.slice(marker);
-      const dev = slice.match(devRe);
-      if (dev) return dev[1];
-      // MailChannels/miniflare path: each send logs the block header followed by
-      // the .eml path on a subsequent line. Read every .eml since the marker and
-      // pick the one addressed to THIS recipient.
-      for (const block of slice.split("send_email binding called")) {
-        const fileMatch = block.match(/(\S+\.eml)/);
-        if (!fileMatch) continue;
-        try {
-          const contents = readFileSync(fileMatch[1], "utf8");
-          // Confirm this .eml is for `email` (To: header, may be "<email>").
-          if (!contents.includes(email)) continue;
-          const urlMatch = contents.match(MAGIC_RE);
-          if (urlMatch) {
-            // Absolute URL in the MIME already; make relative ones absolute.
-            return urlMatch[0].startsWith("http") ? urlMatch[0] : `${BASE}${urlMatch[0]}`;
-          }
-        } catch {
-          /* file not flushed yet — retry */
-        }
-      }
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    return null;
-  }
-
-  // Capture the EMAILED claim-approval URL for `email` (Wave G). Same two
-  // mailer paths as captureLink: DevMailer logs
-  //   "[DevMailer] claim approval for <email>: <url>"
-  // and the miniflare send_email stub writes the raw MIME to a .eml file, from
-  // which we pull the /claim/<64-hex> URL (soft QP line breaks unfolded).
-  const CLAIM_RE = /https?:\/\/[^\s"'<>)]*\/claim\/[0-9a-f]{64}|\/claim\/[0-9a-f]{64}/;
-  async function captureClaimLink(email, marker) {
-    const escEmail = email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const devRe = new RegExp(`\\[DevMailer\\] claim approval for ${escEmail}: (\\S+)`);
-    const deadline = Date.now() + 8000;
-    while (Date.now() < deadline) {
-      const slice = devLog.slice(marker);
-      const dev = slice.match(devRe);
-      if (dev) return dev[1];
-      for (const block of slice.split("send_email binding called")) {
-        const fileMatch = block.match(/(\S+\.eml)/);
-        if (!fileMatch) continue;
-        try {
-          const contents = readFileSync(fileMatch[1], "utf8").replace(/=\r?\n/g, "");
-          if (!contents.includes(email)) continue;
-          const urlMatch = contents.match(CLAIM_RE);
-          if (urlMatch) {
-            return urlMatch[0].startsWith("http") ? urlMatch[0] : `${BASE}${urlMatch[0]}`;
-          }
-        } catch {
-          /* file not flushed yet — retry */
-        }
-      }
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    return null;
-  }
-
-  // Capture the EMAILED vault-invite URL for `email` (Wave M). DevMailer logs
-  //   "[DevMailer] invite for <to> to <vaultName> as <role>: <url>"
-  // and the miniflare send_email stub writes the raw MIME to a .eml, from which
-  // we pull the /invite/<64-hex> URL (soft QP line breaks unfolded).
-  // `want` (optional) skips a captured URL that doesn't contain it: wrangler
-  // can log an earlier send to the same address after `marker`, so a resend
-  // check waits for the email carrying the new token, not the first one seen.
-  const INVITE_RE = /https?:\/\/[^\s"'<>)]*\/invite\/[0-9a-f]{64}|\/invite\/[0-9a-f]{64}/;
-  async function captureInviteLink(email, marker, want) {
-    const wanted = (url) => (want ? url.includes(want) : true);
-    const escEmail = email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const devRe = new RegExp(`\\[DevMailer\\] invite for ${escEmail} to .*: (\\S+)`, "g");
-    const deadline = Date.now() + 8000;
-    while (Date.now() < deadline) {
-      const slice = devLog.slice(marker);
-      const dev = [...slice.matchAll(devRe)].map((m) => m[1]).find(wanted);
-      if (dev) return dev;
-      for (const block of slice.split("send_email binding called")) {
-        const fileMatch = block.match(/(\S+\.eml)/);
-        if (!fileMatch) continue;
-        try {
-          const contents = readFileSync(fileMatch[1], "utf8").replace(/=\r?\n/g, "");
-          if (!contents.includes(email)) continue;
-          const urlMatch = contents.match(INVITE_RE);
-          if (urlMatch && wanted(urlMatch[0])) {
-            return urlMatch[0].startsWith("http") ? urlMatch[0] : `${BASE}${urlMatch[0]}`;
-          }
-        } catch {
-          /* file not flushed yet — retry */
-        }
-      }
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    return null;
-  }
-
-  // Establish a fresh authenticated session for `email` the passwordless way —
-  // request a magic link, capture it from the mailer, follow it — and store the
-  // resulting session cookie into `targetJar`. This is the only way to create a
-  // second user ("user B") now that email+password sign-up is gone; it reuses
-  // the exact request → capture → verify mechanism the primary flow above uses.
-  async function signInViaMagicLink(email, targetJar, extraHeaders = {}) {
-    const { res, marker } = await requestMagicLink(email, { extraHeaders });
-    if (res.status !== 200) return { ok: false, status: res.status, reason: "request" };
-    const url = await captureLink(email, marker);
-    if (!url) return { ok: false, status: res.status, reason: "capture" };
-    const u = new URL(url);
-    const verified = await fetch(`${BASE}${u.pathname}${u.search}`, {
-      method: "GET",
-      redirect: "manual",
-      headers: { origin: BASE },
-    });
-    storeCookies(verified, targetJar);
-    return { ok: targetJar.size > 0, status: res.status, reason: "" };
-  }
 
   try {
     await waitForReady(dev);
@@ -486,13 +224,7 @@ async function main() {
       /\/api\/auth\/magic-link\/verify\?/.test(capturedUrl ?? ""),
     );
     // Follow it → session (unknown email → user created on verify).
-    const verifyUrl = new URL(capturedUrl);
-    const verified = await fetch(`${BASE}${verifyUrl.pathname}${verifyUrl.search}`, {
-      method: "GET",
-      redirect: "manual",
-      headers: { origin: BASE },
-    });
-    storeCookies(verified);
+    await followLink(capturedUrl);
     step("following the magic link sets a session cookie", jar.size > 0, [...jar.keys()].join(", "));
 
     // verify-email-on-signin: clicking the magic link proves email ownership,
@@ -775,11 +507,7 @@ async function main() {
     await deviceLoginSteps();
 
     // 9. MCP over HTTP with the bearer key
-    const transport = new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), {
-      requestInit: { headers: { authorization: `Bearer ${bearer}` } },
-    });
-    const mcp = new Client({ name: "brainz-e2e", version: "0.0.0" });
-    await mcp.connect(transport); // initialize handshake
+    const mcp = await connectMcp("brainz-e2e", { bearer }); // initialize handshake
     step("MCP initialize over HTTP succeeds", true);
 
     const tools = await mcp.listTools();
@@ -1377,30 +1105,19 @@ async function main() {
     // 11. revoke the key → 401
     const revoke = await api("DELETE", `/api/keys/${keyRes.json.id}`);
     step("revoke key → 204", revoke.status === 204, `status ${revoke.status}`);
-    const afterRevoke = await fetch(`${BASE}/mcp`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        accept: "application/json, text/event-stream",
-        authorization: `Bearer ${bearer}`,
-      },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "x", version: "0" } } }),
-    });
+    const afterRevoke = await mcpInit(bearer);
     step("revoked bearer on /mcp → 401", afterRevoke.status === 401, `status ${afterRevoke.status}`);
 
     // 12. /mcp serves nothing without credentials: a real MCP client can't
     // connect, and gets the 401 that starts OAuth (challenge checked in 19b).
-    const dir = new Client({ name: "brainz-e2e-directory", version: "0.0.0" });
-    const dirError = await dir.connect(new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`))).then(
+    const dirError = await connectMcp("brainz-e2e-directory").then(
       () => null,
       (err) => err,
     );
     step("an MCP client without credentials can't connect to /mcp (401)", dirError?.code === 401, String(dirError));
 
     // 12a. PUBLIC signup lives on /mcp/agent: absent auth serves signup + sign_in.
-    const pubTransport = new StreamableHTTPClientTransport(new URL(`${BASE}${AGENT_MCP_PATH}`));
-    const pub = new Client({ name: "brainz-e2e-public", version: "0.0.0" });
-    await pub.connect(pubTransport);
+    const pub = await connectMcp("brainz-e2e-public", { path: AGENT_MCP_PATH });
     step("MCP initialize WITHOUT auth on /mcp/agent succeeds (public server)", true);
 
     const pubTools = await pub.listTools();
@@ -1450,7 +1167,7 @@ async function main() {
     // emailed magic link from the DevMailer output, and that the result leaks
     // nothing about account existence.
     const signInEmail = `signin-${Date.now()}@example.com`;
-    const signInMarker = devLog.length;
+    const signInMarker = devLog().length;
     const signInRes = await pub.callTool({ name: "sign_in", arguments: { email: signInEmail } });
     const signInBlocks = signInRes.content.filter((c) => c.type === "text").map((c) => c.text);
     step(
@@ -1501,18 +1218,10 @@ async function main() {
     const claimedKey = signupPayload.apiKey;
 
     // the returned apiKey works immediately on the authenticated MCP surface
-    const agentTransport = new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), {
-      requestInit: { headers: { authorization: `Bearer ${signupPayload.apiKey}` } },
-    });
-    const agentMcp = new Client({ name: "brainz-e2e-agent", version: "0.0.0" });
-    await agentMcp.connect(agentTransport);
+    const agentMcp = await connectMcp("brainz-e2e-agent", { bearer: signupPayload.apiKey });
     const agentStats = await agentMcp.callTool({ name: "vault_stats", arguments: {} });
     const agentStatsPayload = JSON.parse(agentStats.content.find((c) => c.type === "text").text);
-    const agentPathTransport = new StreamableHTTPClientTransport(new URL(`${BASE}${AGENT_MCP_PATH}`), {
-      requestInit: { headers: { authorization: `Bearer ${signupPayload.apiKey}` } },
-    });
-    const agentPathMcp = new Client({ name: "brainz-e2e-agent-path", version: "0.0.0" });
-    await agentPathMcp.connect(agentPathTransport);
+    const agentPathMcp = await connectMcp("brainz-e2e-agent-path", { bearer: signupPayload.apiKey, path: AGENT_MCP_PATH });
     const agentPathNames = (await agentPathMcp.listTools()).tools.map((t) => t.name);
     step(
       "the signup apiKey also works on /mcp/agent (full vault toolset + claim + create_vault)",
@@ -1538,7 +1247,7 @@ async function main() {
     );
 
     const claimEmail = `claimer-${Date.now()}@example.com`;
-    const claimMarker = devLog.length;
+    const claimMarker = devLog().length;
     const claimRes = await agentMcp.callTool({ name: "claim", arguments: { email: claimEmail } });
     const claimBlocks = claimRes.content.filter((c) => c.type === "text").map((c) => c.text);
     step(
@@ -1576,12 +1285,7 @@ async function main() {
     // `accept: text/html` = the plain-browser form flow (redirects are real
     // 303s, failures real 400s); without it SvelteKit answers with the JSON
     // ActionResult envelope instead.
-    const approveRes = await fetch(`${BASE}${claimPath}?/approve`, {
-      method: "POST",
-      redirect: "manual",
-      headers: { origin: BASE, accept: "text/html", "content-type": "application/x-www-form-urlencoded" },
-      body: "",
-    });
+    const approveRes = await postForm(`${claimPath}?/approve`);
     const verifyLocation = approveRes.headers.get("location") ?? "";
     step(
       "approve action 303-redirects to the magic-link verify URL",
@@ -1590,13 +1294,7 @@ async function main() {
     );
 
     const humanJar = new Map();
-    const approveVerifyUrl = new URL(verifyLocation, BASE);
-    const approveVerified = await fetch(`${BASE}${approveVerifyUrl.pathname}${approveVerifyUrl.search}`, {
-      method: "GET",
-      redirect: "manual",
-      headers: { origin: BASE },
-    });
-    storeCookies(approveVerified, humanJar);
+    const approveVerified = await followLink(verifyLocation, humanJar);
     step(
       "following the approve redirect signs the human in (session cookie)",
       (approveVerified.status === 302 || approveVerified.status === 303) && humanJar.size > 0,
@@ -1637,12 +1335,7 @@ async function main() {
     step("agent apiKey still works after the claim is approved", statsAfterClaim.isError !== true);
 
     // Single-use: a consumed token never approves twice.
-    const approveAgain = await fetch(`${BASE}${claimPath}?/approve`, {
-      method: "POST",
-      redirect: "manual",
-      headers: { origin: BASE, accept: "text/html", "content-type": "application/x-www-form-urlencoded" },
-      body: "",
-    });
+    const approveAgain = await postForm(`${claimPath}?/approve`);
     step("re-approving a consumed claim token → 400", approveAgain.status === 400, `status ${approveAgain.status}`);
 
     // …and claiming an already-claimed workspace is an isError.
@@ -1660,7 +1353,7 @@ async function main() {
 
     // 13b. signup WITH email auto-fires the same claim request; decline path.
     const declineEmail = `decliner-${Date.now()}@example.com`;
-    const declineMarker = devLog.length;
+    const declineMarker = devLog().length;
     const signup2 = await pub.callTool({
       name: "signup",
       arguments: { vaultName: "Second Vault", email: declineEmail },
@@ -1676,23 +1369,14 @@ async function main() {
     const declineUrl = await captureClaimLink(declineEmail, declineMarker);
     step("signup-supplied email got the approval email (mailer capture)", Boolean(declineUrl));
     const declinePath = new URL(declineUrl).pathname;
-    const declineRes = await fetch(`${BASE}${declinePath}?/decline`, {
-      method: "POST",
-      headers: { origin: BASE, accept: "text/html", "content-type": "application/x-www-form-urlencoded" },
-      body: "",
-    });
+    const declineRes = await postForm(`${declinePath}?/decline`);
     const declineHtml = await declineRes.text();
     step(
       "decline action confirms nothing was attached",
       declineRes.status === 200 && /Claim declined/i.test(declineHtml),
       `status ${declineRes.status}`,
     );
-    const declinedApprove = await fetch(`${BASE}${declinePath}?/approve`, {
-      method: "POST",
-      redirect: "manual",
-      headers: { origin: BASE, accept: "text/html", "content-type": "application/x-www-form-urlencoded" },
-      body: "",
-    });
+    const declinedApprove = await postForm(`${declinePath}?/approve`);
     step("approving a declined claim → 400", declinedApprove.status === 400, `status ${declinedApprove.status}`);
 
     // 13d. RECONCILE-TO-EXISTING (identity-fork fix): when the approved email
@@ -1730,12 +1414,8 @@ async function main() {
     );
 
     // (c) the agent claims to the EXISTING human's email.
-    const reconcileTransport = new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), {
-      requestInit: { headers: { authorization: `Bearer ${reconcileSignupPayload.apiKey}` } },
-    });
-    const reconcileMcp = new Client({ name: "brainz-e2e-reconcile", version: "0.0.0" });
-    await reconcileMcp.connect(reconcileTransport);
-    const reconcileMarker = devLog.length;
+    const reconcileMcp = await connectMcp("brainz-e2e-reconcile", { bearer: reconcileSignupPayload.apiKey });
+    const reconcileMarker = devLog().length;
     const reconcileClaim = await reconcileMcp.callTool({
       name: "claim",
       arguments: { email: reconcileEmail },
@@ -1754,12 +1434,7 @@ async function main() {
       (reconcileUrl ?? "").slice(0, 70),
     );
     const reconcilePath = new URL(reconcileUrl).pathname;
-    const reconcileApprove = await fetch(`${BASE}${reconcilePath}?/approve`, {
-      method: "POST",
-      redirect: "manual",
-      headers: { origin: BASE, accept: "text/html", "content-type": "application/x-www-form-urlencoded" },
-      body: "",
-    });
+    const reconcileApprove = await postForm(`${reconcilePath}?/approve`);
     step(
       "reconcile: approve 303-redirects (signs the EXISTING human in)",
       reconcileApprove.status === 303,
@@ -1815,21 +1490,7 @@ async function main() {
     await pub.close();
 
     // 15. only ABSENT auth gets the public server — invalid bearers still 401
-    const initBody = JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "initialize",
-      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "x", version: "0" } },
-    });
-    const unknownBearer = await fetch(`${BASE}/mcp`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        accept: "application/json, text/event-stream",
-        authorization: "Bearer bz_00000000000000000000000000000000",
-      },
-      body: initBody,
-    });
+    const unknownBearer = await mcpInit("bz_00000000000000000000000000000000");
     step("unknown bearer on /mcp still → 401", unknownBearer.status === 401, `status ${unknownBearer.status}`);
     const malformedBearer = await fetch(`${BASE}/mcp`, {
       method: "POST",
@@ -2042,11 +1703,7 @@ async function main() {
     step("public token as a bearer on /api/vaults/:id/keys → 401 (never exposes keys)", tokenAsBearerKeys.status === 401, `status ${tokenAsBearerKeys.status}`);
 
     // Anonymous MCP with the public token: read tools ONLY, no writes.
-    const pubMcpTransport = new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), {
-      requestInit: { headers: { authorization: `Bearer ${pubToken}` } },
-    });
-    const pubMcp = new Client({ name: "brainz-e2e-public-read", version: "0.0.0" });
-    await pubMcp.connect(pubMcpTransport);
+    const pubMcp = await connectMcp("brainz-e2e-public-read", { bearer: pubToken });
     step("MCP connect with a public token succeeds (anonymous viewer)", true);
     const pubMcpTools = (await pubMcp.listTools()).tools.map((t) => t.name).sort();
     step(
@@ -2080,11 +1737,7 @@ async function main() {
     step("the OLD public link is dead after rotate → 404", oldTokenPage.status === 404, `status ${oldTokenPage.status}`);
     const oldTokenGraph = await api("GET", `/api/public/${pubToken}/graph`, { cookie: false });
     step("the OLD public REST token is dead after rotate → 404", oldTokenGraph.status === 404, `status ${oldTokenGraph.status}`);
-    const oldTokenMcp = await fetch(`${BASE}/mcp`, {
-      method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${pubToken}` },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "x", version: "0" } } }),
-    });
+    const oldTokenMcp = await mcpInit(pubToken);
     step("the OLD public token on /mcp is dead after rotate → 401", oldTokenMcp.status === 401, `status ${oldTokenMcp.status}`);
     const newTokenGraph = await api("GET", `/api/public/${rotatedToken}/graph`, { cookie: false });
     step("the ROTATED public REST token works → 200", newTokenGraph.status === 200, `status ${newTokenGraph.status}`);
@@ -2096,11 +1749,7 @@ async function main() {
     step("after disable, the public page → 404", disabledPage.status === 404, `status ${disabledPage.status}`);
     const disabledGraph = await api("GET", `/api/public/${rotatedToken}/graph`, { cookie: false });
     step("after disable, the public REST token → 404", disabledGraph.status === 404, `status ${disabledGraph.status}`);
-    const disabledMcp = await fetch(`${BASE}/mcp`, {
-      method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${rotatedToken}` },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "x", version: "0" } } }),
-    });
+    const disabledMcp = await mcpInit(rotatedToken);
     step("after disable, the public token on /mcp → 401", disabledMcp.status === 401, `status ${disabledMcp.status}`);
     const disabledStatus = await api("GET", `/api/vaults/${vaultId}/public`);
     step("status after disable → { enabled:false }", disabledStatus.status === 200 && disabledStatus.json?.enabled === false, JSON.stringify(disabledStatus.json));
@@ -2111,14 +1760,9 @@ async function main() {
     const reEnable = await api("POST", `/api/vaults/${vaultId}/public`);
     const rlToken = reEnable.json?.token;
     const RL_IP = "203.0.113.99";
-    const initBodyPub = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "x", version: "0" } } });
     let pubRateLimited = false;
     for (let i = 0; i < 130; i++) {
-      const r = await fetch(`${BASE}/mcp`, {
-        method: "POST",
-        headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${rlToken}`, "cf-connecting-ip": RL_IP },
-        body: initBodyPub,
-      });
+      const r = await mcpInit(rlToken, { "cf-connecting-ip": RL_IP });
       if (r.status === 429) { pubRateLimited = true; break; }
     }
     step("anonymous public MCP reads are per-IP rate-limited (429 past the cap)", pubRateLimited);
@@ -2197,18 +1841,11 @@ async function main() {
     // the magic-link rate-limit + normalization sections below depend on.
     const INVITE_IP = "203.0.113.77";
     const colleagueEmail = `colleague-${Date.now()}@example.com`;
-    const inviteMarker = devLog.length;
-    const inviteResFetch = await fetch(`${BASE}/api/vaults/${vaultId}/invites`, {
-      method: "POST",
-      headers: {
-        origin: BASE,
-        "content-type": "application/json",
-        cookie: cookieHeader(),
-        "cf-connecting-ip": INVITE_IP,
-      },
-      body: JSON.stringify({ email: colleagueEmail, role: "viewer" }),
+    const inviteMarker = devLog().length;
+    const inviteRes = await api("POST", `/api/vaults/${vaultId}/invites`, {
+      headers: { "cf-connecting-ip": INVITE_IP },
+      body: { email: colleagueEmail, role: "viewer" },
     });
-    const inviteRes = { status: inviteResFetch.status, json: await inviteResFetch.json() };
     step(
       "owner creates a viewer invite → 201 {invite, url}",
       inviteRes.status === 201 &&
@@ -2233,12 +1870,9 @@ async function main() {
       "cf-connecting-ip": INVITE_IP,
     });
     step("colleague signs in via magic link (session cookie)", colleagueLogin.ok, colleagueLogin.reason);
-    const colleagueCookie = cookieHeader(colleagueJar);
 
     // Before accepting, the colleague is a NON-member of the vault → 404.
-    const preAccept = await fetch(`${BASE}/api/vaults/${vaultId}/stats`, {
-      headers: { origin: BASE, cookie: colleagueCookie },
-    });
+    const preAccept = await api("GET", `/api/vaults/${vaultId}/stats`, { jar: colleagueJar });
     step(
       "non-member colleague probing the vault → 404 (no tenancy leak)",
       preAccept.status === 404,
@@ -2246,17 +1880,7 @@ async function main() {
     );
 
     // Accept via the invite page's form action (plain-browser 303 flow).
-    const acceptRes = await fetch(`${BASE}${invitePath}?/accept`, {
-      method: "POST",
-      redirect: "manual",
-      headers: {
-        origin: BASE,
-        accept: "text/html",
-        "content-type": "application/x-www-form-urlencoded",
-        cookie: colleagueCookie,
-      },
-      body: "",
-    });
+    const acceptRes = await postForm(`${invitePath}?/accept`, { jar: colleagueJar });
     step(
       "accepting the invite 303-redirects into the vault",
       acceptRes.status === 303 && /\/v\//.test(acceptRes.headers.get("location") ?? ""),
@@ -2264,35 +1888,28 @@ async function main() {
     );
 
     // Now a MEMBER: reads work (viewer scope) …
-    const colleagueStats = await fetch(`${BASE}/api/vaults/${vaultId}/stats`, {
-      headers: { origin: BASE, cookie: colleagueCookie },
-    });
+    const colleagueStats = await api("GET", `/api/vaults/${vaultId}/stats`, { jar: colleagueJar });
     step("accepted colleague can now read the vault (viewer)", colleagueStats.status === 200, `status ${colleagueStats.status}`);
 
     // … but WRITES are refused (viewer is read-only) → 403.
-    const viewerWrite = await fetch(`${BASE}/api/vaults/${vaultId}/concepts`, {
-      method: "POST",
-      headers: { origin: BASE, "content-type": "application/json", cookie: colleagueCookie },
-      body: JSON.stringify({ id: "viewer-should-not-write", title: "nope", type: "note", body: "x" }),
+    const viewerWrite = await api("POST", `/api/vaults/${vaultId}/concepts`, {
+      jar: colleagueJar,
+      body: { id: "viewer-should-not-write", title: "nope", type: "note", body: "x" },
     });
     step("viewer write is refused → 403 (read-only role)", viewerWrite.status === 403, `status ${viewerWrite.status}`);
 
     // Concept-type registry role gating: a viewer may READ the types …
-    const viewerTypes = await fetch(`${BASE}/api/vaults/${vaultId}/types`, {
-      headers: { origin: BASE, cookie: colleagueCookie },
-    });
+    const viewerTypes = await api("GET", `/api/vaults/${vaultId}/types`, { jar: colleagueJar });
     step("viewer can read concept types (200)", viewerTypes.status === 200, `status ${viewerTypes.status}`);
     // … but not CREATE or PATCH one (editor+).
-    const viewerCreateType = await fetch(`${BASE}/api/vaults/${vaultId}/types`, {
-      method: "POST",
-      headers: { origin: BASE, "content-type": "application/json", cookie: colleagueCookie },
-      body: JSON.stringify({ key: "sneaky", label: "Sneaky", color: "#fff" }),
+    const viewerCreateType = await api("POST", `/api/vaults/${vaultId}/types`, {
+      jar: colleagueJar,
+      body: { key: "sneaky", label: "Sneaky", color: "#fff" },
     });
     step("viewer cannot create a type → 403", viewerCreateType.status === 403, `status ${viewerCreateType.status}`);
-    const viewerPatchType = await fetch(`${BASE}/api/vaults/${vaultId}/types/domain`, {
-      method: "PATCH",
-      headers: { origin: BASE, "content-type": "application/json", cookie: colleagueCookie },
-      body: JSON.stringify({ weight: 1 }),
+    const viewerPatchType = await api("PATCH", `/api/vaults/${vaultId}/types/domain`, {
+      jar: colleagueJar,
+      body: { weight: 1 },
     });
     step("viewer cannot patch a type → 403", viewerPatchType.status === 403, `status ${viewerPatchType.status}`);
 
@@ -2313,24 +1930,13 @@ async function main() {
     );
 
     // Single-use: replaying the same accept token fails (already used → 410).
-    const replay = await fetch(`${BASE}${invitePath}?/accept`, {
-      method: "POST",
-      redirect: "manual",
-      headers: {
-        origin: BASE,
-        accept: "text/html",
-        "content-type": "application/x-www-form-urlencoded",
-        cookie: colleagueCookie,
-      },
-      body: "",
-    });
+    const replay = await postForm(`${invitePath}?/accept`, { jar: colleagueJar });
     step("replaying a consumed invite token fails (not another 303)", replay.status !== 303, `status ${replay.status}`);
 
     // Owner-only surface: the viewer cannot invite or list keys.
-    const viewerInvite = await fetch(`${BASE}/api/vaults/${vaultId}/invites`, {
-      method: "POST",
-      headers: { origin: BASE, "content-type": "application/json", cookie: colleagueCookie },
-      body: JSON.stringify({ email: "someone@example.com", role: "editor" }),
+    const viewerInvite = await api("POST", `/api/vaults/${vaultId}/invites`, {
+      jar: colleagueJar,
+      body: { email: "someone@example.com", role: "editor" },
     });
     step("viewer cannot create invites → 403 (owner-only)", viewerInvite.status === 403, `status ${viewerInvite.status}`);
 
@@ -2341,24 +1947,17 @@ async function main() {
     //      (see §17b) so the shared "local" bucket stays intact for §19.
     // ================================================================
     const ADMIN_IP = "203.0.113.78";
-    const inviteApi = (method, p, body, jar = null) =>
-      fetch(`${BASE}${p}`, {
-        method,
-        headers: {
-          origin: BASE,
-          "content-type": "application/json",
-          cookie: jar ? cookieHeader(jar) : cookieHeader(),
-          "cf-connecting-ip": ADMIN_IP,
-        },
-        body: body !== undefined ? JSON.stringify(body) : undefined,
-      }).then(async (r) => ({ status: r.status, json: await r.json().catch(() => null) }));
+    const fromAdminIp = { "cf-connecting-ip": ADMIN_IP };
 
     // --- invite an EDITOR; the list schema parses and never leaks the token.
     const editor2Email = `editor2-${Date.now()}@example.com`;
-    const editor2Marker = devLog.length;
-    const editor2Invite = await inviteApi("POST", `/api/vaults/${vaultId}/invites`, {
-      email: editor2Email.toUpperCase(), // mixed-case in → normalized at rest
-      role: "editor",
+    const editor2Marker = devLog().length;
+    const editor2Invite = await api("POST", `/api/vaults/${vaultId}/invites`, {
+      headers: fromAdminIp,
+      body: {
+        email: editor2Email.toUpperCase(), // mixed-case in → normalized at rest
+        role: "editor",
+      },
     });
     step("editor invite → 201", editor2Invite.status === 201, `status ${editor2Invite.status}`);
     assertParse(inviteCreateResponseSchema, editor2Invite.json, "invite create response parses ({invite, url})");
@@ -2385,12 +1984,7 @@ async function main() {
     );
 
     // MISMATCH first: the colleague (viewer, WRONG address) cannot take it.
-    const mismatchAccept = await inviteApi(
-      "POST",
-      `/api/invites/${editor2Token}/accept`,
-      undefined,
-      colleagueJar,
-    );
+    const mismatchAccept = await api("POST", `/api/invites/${editor2Token}/accept`, { jar: colleagueJar, headers: fromAdminIp });
     step(
       "accepting with the WRONG signed-in email → 403 naming both addresses",
       mismatchAccept.status === 403 &&
@@ -2405,12 +1999,7 @@ async function main() {
       "cf-connecting-ip": ADMIN_IP,
     });
     step("editor signs in via magic link", editor2Login.ok, editor2Login.reason);
-    const editor2Accept = await inviteApi(
-      "POST",
-      `/api/invites/${editor2Token}/accept`,
-      undefined,
-      editor2Jar,
-    );
+    const editor2Accept = await api("POST", `/api/invites/${editor2Token}/accept`, { jar: editor2Jar, headers: fromAdminIp });
     step("editor accepts the invite → 200", editor2Accept.status === 200, `status ${editor2Accept.status}`);
     assertParse(inviteAcceptResponseSchema, editor2Accept.json, "invite accept response parses");
     step(
@@ -2472,20 +2061,18 @@ async function main() {
       promoteColleague.status === 200 && promoteColleague.json?.role === "editor",
       `status ${promoteColleague.status} role=${promoteColleague.json?.role}`,
     );
-    const promotedWrite = await fetch(`${BASE}/api/vaults/${vaultId}/concepts`, {
-      method: "POST",
-      headers: { origin: BASE, "content-type": "application/json", cookie: cookieHeader(colleagueJar) },
-      body: JSON.stringify({ title: "Promoted note", body: "the promoted member can write now", relations: { related_to: ["auth-system"] } }),
+    const promotedWrite = await api("POST", `/api/vaults/${vaultId}/concepts`, {
+      jar: colleagueJar,
+      body: { title: "Promoted note", body: "the promoted member can write now", relations: { related_to: ["auth-system"] } },
     });
     step("the promoted member can write immediately → 201", promotedWrite.status === 201, `status ${promotedWrite.status}`);
     const demoteColleague = await api("PATCH", `/api/vaults/${vaultId}/members/${colleagueUserId}`, {
       body: { role: "viewer" },
     });
     step("owner demotes back to viewer → 200", demoteColleague.status === 200 && demoteColleague.json?.role === "viewer", `status ${demoteColleague.status}`);
-    const demotedWrite = await fetch(`${BASE}/api/vaults/${vaultId}/concepts`, {
-      method: "POST",
-      headers: { origin: BASE, "content-type": "application/json", cookie: cookieHeader(colleagueJar) },
-      body: JSON.stringify({ title: "Planted", body: "demoted viewer must not write" }),
+    const demotedWrite = await api("POST", `/api/vaults/${vaultId}/concepts`, {
+      jar: colleagueJar,
+      body: { title: "Planted", body: "demoted viewer must not write" },
     });
     step("the demoted member is read-only again → 403", demotedWrite.status === 403, `status ${demotedWrite.status}`);
 
@@ -2511,20 +2098,21 @@ async function main() {
     step("after leaving, the vault is 404 for the ex-editor", leftEditorRead.status === 404, `status ${leftEditorRead.status}`);
     const removeColleague = await api("DELETE", `/api/vaults/${vaultId}/members/${colleagueUserId}`);
     step("owner removes the viewer → 204", removeColleague.status === 204, `status ${removeColleague.status}`);
-    const removedColleagueRead = await fetch(`${BASE}/api/vaults/${vaultId}/stats`, {
-      headers: { origin: BASE, cookie: cookieHeader(colleagueJar) },
-    });
+    const removedColleagueRead = await api("GET", `/api/vaults/${vaultId}/stats`, { jar: colleagueJar });
     step("the removed member's access is gone → 404", removedColleagueRead.status === 404, `status ${removedColleagueRead.status}`);
 
     // --- revoke: a revoked pending invite's token is dead; double-revoke 404.
-    const revokeeInvite = await inviteApi("POST", `/api/vaults/${vaultId}/invites`, {
-      email: `revokee-${Date.now()}@example.com`,
-      role: "viewer",
+    const revokeeInvite = await api("POST", `/api/vaults/${vaultId}/invites`, {
+      headers: fromAdminIp,
+      body: {
+        email: `revokee-${Date.now()}@example.com`,
+        role: "viewer",
+      },
     });
     const revokeeToken = new URL(revokeeInvite.json.url, BASE).pathname.split("/invite/")[1];
     const revokeInv = await api("DELETE", `/api/vaults/${vaultId}/invites/${revokeeInvite.json.invite.id}`);
     step("owner revokes a pending invite → 204", revokeInv.status === 204, `status ${revokeInv.status}`);
-    const revokedAccept = await inviteApi("POST", `/api/invites/${revokeeToken}/accept`, undefined, colleagueJar);
+    const revokedAccept = await api("POST", `/api/invites/${revokeeToken}/accept`, { jar: colleagueJar, headers: fromAdminIp });
     step("a revoked token never accepts → 410", revokedAccept.status === 410, `status ${revokedAccept.status}`);
     const revokeAgain = await api("DELETE", `/api/vaults/${vaultId}/invites/${revokeeInvite.json.invite.id}`);
     step("revoking an already-revoked invite → 404", revokeAgain.status === 404, `status ${revokeAgain.status}`);
@@ -2532,17 +2120,16 @@ async function main() {
     // --- resend: ROTATES the token (old emailed link dies), re-emails, and
     //     returns a fresh one-time url.
     const resendeeEmail = `resendee-${Date.now()}@example.com`;
-    const resendeeInvite = await inviteApi("POST", `/api/vaults/${vaultId}/invites`, {
-      email: resendeeEmail,
-      role: "viewer",
+    const resendeeInvite = await api("POST", `/api/vaults/${vaultId}/invites`, {
+      headers: fromAdminIp,
+      body: {
+        email: resendeeEmail,
+        role: "viewer",
+      },
     });
     const resendeeToken1 = new URL(resendeeInvite.json.url, BASE).pathname.split("/invite/")[1];
-    const resendMarker = devLog.length;
-    const resend = await inviteApi(
-      "POST",
-      `/api/vaults/${vaultId}/invites/${resendeeInvite.json.invite.id}/resend`,
-      undefined,
-    );
+    const resendMarker = devLog().length;
+    const resend = await api("POST", `/api/vaults/${vaultId}/invites/${resendeeInvite.json.invite.id}/resend`, { headers: fromAdminIp });
     step("resend → 200 {invite, url}", resend.status === 200, `status ${resend.status}`);
     assertParse(inviteCreateResponseSchema, resend.json, "invite resend response parses ({invite, url})");
     const resendeeToken2 = new URL(resend.json.url, BASE).pathname.split("/invite/")[1];
@@ -2553,7 +2140,7 @@ async function main() {
       Boolean(resentEmailed) && resentEmailed.includes(resendeeToken2),
       (resentEmailed ?? "").slice(0, 60),
     );
-    const supersededAccept = await inviteApi("POST", `/api/invites/${resendeeToken1}/accept`, undefined, colleagueJar);
+    const supersededAccept = await api("POST", `/api/invites/${resendeeToken1}/accept`, { jar: colleagueJar, headers: fromAdminIp });
     step("the SUPERSEDED (pre-resend) token is dead → 410", supersededAccept.status === 410, `status ${supersededAccept.status}`);
     const resentPage = await fetch(`${BASE}/invite/${resendeeToken2}`, { headers: { origin: BASE } });
     const resentPageHtml = await resentPage.text();
@@ -2566,9 +2153,12 @@ async function main() {
     // --- expiry setup: mint one more invite now; §20's restart backdates its
     //     expires_at and asserts the token is dead.
     const expireeEmail = `expiree-${Date.now()}@example.com`;
-    const expireeInvite = await inviteApi("POST", `/api/vaults/${vaultId}/invites`, {
-      email: expireeEmail,
-      role: "editor",
+    const expireeInvite = await api("POST", `/api/vaults/${vaultId}/invites`, {
+      headers: fromAdminIp,
+      body: {
+        email: expireeEmail,
+        role: "editor",
+      },
     });
     const expireeToken = new URL(expireeInvite.json.url, BASE).pathname.split("/invite/")[1];
     step("expiry setup: invite minted (backdated + asserted in §20)", Boolean(expireeToken));
@@ -2605,19 +2195,11 @@ async function main() {
     const rlEmail = `ratelimit-${Date.now()}@example.com`;
     let rlOk = true;
     for (let i = 1; i <= 5; i++) {
-      const r = await fetch(`${BASE}/api/auth/sign-in/magic-link`, {
-        method: "POST",
-        headers: { "content-type": "application/json", origin: BASE },
-        body: JSON.stringify({ email: rlEmail, callbackURL: "/dashboard" }),
-      });
+      const { res: r } = await requestMagicLink(rlEmail);
       if (r.status !== 200) rlOk = false;
     }
     step("magic-link requests 1-5 for one email succeed (200)", rlOk);
-    const rlSixth = await fetch(`${BASE}/api/auth/sign-in/magic-link`, {
-      method: "POST",
-      headers: { "content-type": "application/json", origin: BASE },
-      body: JSON.stringify({ email: rlEmail, callbackURL: "/dashboard" }),
-    });
+    const { res: rlSixth } = await requestMagicLink(rlEmail);
     const rlBody = await rlSixth.json().catch(() => ({}));
     step(
       "6th magic-link request for the same email → 429 throttle (no existence leak)",
@@ -2628,11 +2210,7 @@ async function main() {
     // the rate-limit bucket is keyed on the NORMALIZED email, so case-variants
     // share ONE bucket (a fresh bucket would reset the count and return 200).
     const rlVariant = rlEmail.toUpperCase();
-    const rlVariantRes = await fetch(`${BASE}/api/auth/sign-in/magic-link`, {
-      method: "POST",
-      headers: { "content-type": "application/json", origin: BASE },
-      body: JSON.stringify({ email: rlVariant, callbackURL: "/dashboard" }),
-    });
+    const { res: rlVariantRes } = await requestMagicLink(rlVariant);
     step(
       "magic-link: a MIXED-CASE variant of the at-cap address is ALSO throttled → 429 (SHARED bucket)",
       rlVariantRes.status === 429,
@@ -2741,12 +2319,6 @@ async function main() {
     );
 
     // Sign-in at connect time: any request with no token is an HTTP 401 challenge.
-    const rpc = (body, headers = {}) =>
-      fetch(`${BASE}/mcp`, {
-        method: "POST",
-        headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...headers },
-        body: JSON.stringify(body),
-      });
     const INITIALIZE = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "0" } } };
     const anonymous = {
       initialize: () => rpc(INITIALIZE),
@@ -2899,19 +2471,9 @@ async function main() {
     const newVaultForm = new URLSearchParams(authorizeQs);
     newVaultForm.set("name", "Consent new");
     newVaultForm.append("tick", reviewerVaultId);
-    const crossSiteNew = await fetch(`${BASE}/oauth/authorize?/createVault`, {
-      method: "POST",
-      redirect: "manual",
-      headers: { "content-type": "application/x-www-form-urlencoded", origin: "https://evil.example", cookie: cookieHeader(reviewerJar) },
-      body: newVaultForm.toString(),
-    });
+    const crossSiteNew = await postForm(`/oauth/authorize?/createVault`, { form: newVaultForm, jar: reviewerJar, origin: "https://evil.example" });
     step("a cross-site POST to + New vault is refused (403)", crossSiteNew.status === 403, `status ${crossSiteNew.status}`);
-    const newVault = await fetch(`${BASE}/oauth/authorize?/createVault`, {
-      method: "POST",
-      redirect: "manual",
-      headers: { "content-type": "application/x-www-form-urlencoded", accept: "text/html", origin: BASE, cookie: cookieHeader(reviewerJar) },
-      body: newVaultForm.toString(),
-    });
+    const newVault = await postForm(`/oauth/authorize?/createVault`, { form: newVaultForm, jar: reviewerJar });
     const newVaultLocation = new URL(newVault.headers.get("location") ?? "/x", BASE);
     const listedAfterNew = await api("GET", "/api/vaults", { jar: reviewerJar });
     const consentNewVault = (listedAfterNew.json?.vaults ?? []).find((v) => v.slug === "consent-new");
@@ -2935,29 +2497,14 @@ async function main() {
       reConsent.status === 200 && reConsentHtml.includes("Consent new") && ticked(consentNewVault?.id) && ticked(reviewerVaultId),
       `status ${reConsent.status} listed=${reConsentHtml.includes("Consent new")} new=${ticked(consentNewVault?.id)} earlier=${ticked(reviewerVaultId)}`,
     );
-    const clash = await fetch(`${BASE}/oauth/authorize?/createVault`, {
-      method: "POST",
-      redirect: "manual",
-      headers: { "content-type": "application/x-www-form-urlencoded", accept: "text/html", origin: BASE, cookie: cookieHeader(reviewerJar) },
-      body: newVaultForm.toString(),
-    });
+    const clash = await postForm(`/oauth/authorize?/createVault`, { form: newVaultForm, jar: reviewerJar });
     step("+ New vault with a taken slug → 409, nothing created, no redirect", clash.status === 409 && !clash.headers.get("location"), `status ${clash.status}`);
 
     const consentForm = new URLSearchParams(authorizeQs);
     consentForm.set("vault_id", reviewerVaultId);
-    const crossSite = await fetch(`${BASE}/oauth/authorize?/approve`, {
-      method: "POST",
-      redirect: "manual",
-      headers: { "content-type": "application/x-www-form-urlencoded", origin: "https://evil.example", cookie: cookieHeader(reviewerJar) },
-      body: consentForm.toString(),
-    });
+    const crossSite = await postForm(`/oauth/authorize?/approve`, { form: consentForm, jar: reviewerJar, origin: "https://evil.example" });
     step("a cross-site POST to the consent action is refused (403)", crossSite.status === 403, `status ${crossSite.status}`);
-    const approve = await fetch(`${BASE}/oauth/authorize?/approve`, {
-      method: "POST",
-      redirect: "manual",
-      headers: { "content-type": "application/x-www-form-urlencoded", accept: "text/html", origin: BASE, cookie: cookieHeader(reviewerJar) },
-      body: consentForm.toString(),
-    });
+    const approve = await postForm(`/oauth/authorize?/approve`, { form: consentForm, jar: reviewerJar });
     const approveLocation = new URL(approve.headers.get("location") ?? "http://x.invalid/");
     const code = approveLocation.searchParams.get("code");
     step(
@@ -2970,12 +2517,7 @@ async function main() {
 
     // A double-clicked Allow: the same authorize request approved again before
     // the exchange gets the SAME code back, never a second one.
-    const approveDup = await fetch(`${BASE}/oauth/authorize?/approve`, {
-      method: "POST",
-      redirect: "manual",
-      headers: { "content-type": "application/x-www-form-urlencoded", accept: "text/html", origin: BASE, cookie: cookieHeader(reviewerJar) },
-      body: consentForm.toString(),
-    });
+    const approveDup = await postForm(`/oauth/authorize?/approve`, { form: consentForm, jar: reviewerJar });
     step(
       "a duplicate approve of the same request → 303 with the same code",
       approveDup.status === 303 && new URL(approveDup.headers.get("location") ?? "http://x.invalid/").searchParams.get("code") === code,
@@ -3004,12 +2546,7 @@ async function main() {
 
     // Once exchanged, approving that request again is a clean 409 with no
     // redirect (resending the used code would be a replay).
-    const approveAfter = await fetch(`${BASE}/oauth/authorize?/approve`, {
-      method: "POST",
-      redirect: "manual",
-      headers: { "content-type": "application/x-www-form-urlencoded", accept: "text/html", origin: BASE, cookie: cookieHeader(reviewerJar) },
-      body: consentForm.toString(),
-    });
+    const approveAfter = await postForm(`/oauth/authorize?/approve`, { form: consentForm, jar: reviewerJar });
     step(
       "approving an already-exchanged request → 409, no redirect",
       approveAfter.status === 409 && !approveAfter.headers.get("location") && (await approveAfter.text()).includes("already approved"),
@@ -3020,12 +2557,7 @@ async function main() {
     // authorize request: new state) for a live one.
     const consentForm2 = new URLSearchParams(consentForm);
     consentForm2.set("state", "e2e-state-2");
-    const approve2 = await fetch(`${BASE}/oauth/authorize?/approve`, {
-      method: "POST",
-      redirect: "manual",
-      headers: { "content-type": "application/x-www-form-urlencoded", accept: "text/html", origin: BASE, cookie: cookieHeader(reviewerJar) },
-      body: consentForm2.toString(),
-    });
+    const approve2 = await postForm(`/oauth/authorize?/approve`, { form: consentForm2, jar: reviewerJar });
     const code2 = new URL(approve2.headers.get("location") ?? "http://x.invalid/").searchParams.get("code");
     const live = await tokenCall({ grant_type: "authorization_code", code: code2, code_verifier: verifier, redirect_uri: redirectUri, client_id: clientId });
     step("second consent → fresh tokens", live.status === 200 && Boolean(live.json?.access_token), `status ${live.status}`);
@@ -3034,11 +2566,7 @@ async function main() {
       (await rpc({ jsonrpc: "2.0", id: 4, method: "tools/list" }, { authorization: `Bearer ${exchanged.json?.access_token}` })).status === 401,
     );
 
-    const oauthTransport = new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), {
-      requestInit: { headers: { authorization: `Bearer ${live.json?.access_token}` } },
-    });
-    const oauthMcp = new Client({ name: "brainz-e2e-oauth", version: "0.0.0" });
-    await oauthMcp.connect(oauthTransport);
+    const oauthMcp = await connectMcp("brainz-e2e-oauth", { bearer: live.json?.access_token });
     const oauthTools = (await oauthMcp.listTools()).tools.map((t) => t.name);
     step(
       "MCP over the OAuth token: the directory vault toolset + create_vault — no claim, no session_hook",
@@ -3089,21 +2617,11 @@ async function main() {
     multiForm.set("state", "e2e-state-multi");
     multiForm.append("vault_id", reviewerVaultId);
     multiForm.append("vault_id", secondVault.json?.id);
-    const multiApprove = await fetch(`${BASE}/oauth/authorize?/approve`, {
-      method: "POST",
-      redirect: "manual",
-      headers: { "content-type": "application/x-www-form-urlencoded", accept: "text/html", origin: BASE, cookie: cookieHeader(reviewerJar) },
-      body: multiForm.toString(),
-    });
+    const multiApprove = await postForm(`/oauth/authorize?/approve`, { form: multiForm, jar: reviewerJar });
     const multiCode = new URL(multiApprove.headers.get("location") ?? "http://x.invalid/").searchParams.get("code");
     const multiTokens = await tokenCall({ grant_type: "authorization_code", code: multiCode, code_verifier: verifier, redirect_uri: redirectUri, client_id: clientId });
     step("consent with two ticked vaults → tokens", multiTokens.status === 200 && Boolean(multiTokens.json?.access_token), `status ${multiTokens.status}`);
-    const multiMcp = new Client({ name: "brainz-e2e-oauth-multi", version: "0.0.0" });
-    await multiMcp.connect(
-      new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), {
-        requestInit: { headers: { authorization: `Bearer ${multiTokens.json?.access_token}` } },
-      }),
-    );
+    const multiMcp = await connectMcp("brainz-e2e-oauth-multi", { bearer: multiTokens.json?.access_token });
     const multiTools = (await multiMcp.listTools()).tools;
     step(
       "multi-vault MCP: list_vaults + the directory tools, each with a required vault arg, + create_vault",
@@ -3144,32 +2662,18 @@ async function main() {
       const form = new URLSearchParams(authorizeQs);
       form.set("state", state);
       for (const [k, v] of fields) form.append(k, v);
-      const res = await fetch(`${BASE}/oauth/authorize?/approve`, {
-        method: "POST",
-        redirect: "manual",
-        headers: { "content-type": "application/x-www-form-urlencoded", accept: "text/html", origin: BASE, cookie: cookieHeader(reviewerJar) },
-        body: form.toString(),
-      });
+      const res = await postForm(`/oauth/authorize?/approve`, { form, jar: reviewerJar });
       const c = new URL(res.headers.get("location") ?? "http://x.invalid/").searchParams.get("code");
       return tokenCall({ grant_type: "authorization_code", code: c, code_verifier: verifier, redirect_uri: redirectUri, client_id: clientId });
-    };
-    const mcpOver = async (accessToken, name, onListChanged) => {
-      const c = new Client({ name, version: "0.0.0" });
-      if (onListChanged) c.setNotificationHandler(ToolListChangedNotificationSchema, onListChanged);
-      await c.connect(
-        new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), {
-          requestInit: { headers: { authorization: `Bearer ${accessToken}` } },
-        }),
-      );
-      return c;
     };
     const parseCreate = (result) => (result.isError ? null : createVaultOutputSchema.safeParse(JSON.parse(result.content[0].text)).data ?? null);
 
     // Single → multi: the next request is the routed surface.
     const singleTokens = await consentTokens("e2e-state-create-single", [["vault_id", reviewerVaultId]]);
     let listChangedSeen = 0;
-    const singleMcp = await mcpOver(singleTokens.json?.access_token, "brainz-e2e-create-single", () => {
-      listChangedSeen++;
+    const singleMcp = await connectMcp("brainz-e2e-create-single", {
+      bearer: singleTokens.json?.access_token,
+      onListChanged: () => listChangedSeen++,
     });
     const madeSingle = parseCreate(await singleMcp.callTool({ name: "create_vault", arguments: { name: "Made over MCP" } }));
     step(
@@ -3199,7 +2703,7 @@ async function main() {
 
     // "All my vaults": already covers the new vault.
     const allTokens = await consentTokens("e2e-state-create-all", [["all_vaults", "on"]]);
-    const allMcp = await mcpOver(allTokens.json?.access_token, "brainz-e2e-create-all");
+    const allMcp = await connectMcp("brainz-e2e-create-all", { bearer: allTokens.json?.access_token });
     const madeAll = parseCreate(await allMcp.callTool({ name: "create_vault", arguments: { name: "Made under all" } }));
     step(
       "create_vault on an \"all my vaults\" connection: covered already, includesFutureVaults",
@@ -3216,12 +2720,7 @@ async function main() {
       keyOnMcp.status === 200 && keyOnMcpText.includes('"claim"') && !keyOnMcpText.includes('"create_vault"'),
       `status ${keyOnMcp.status}`,
     );
-    const keyAgent = new Client({ name: "brainz-e2e-create-agent", version: "0.0.0" });
-    await keyAgent.connect(
-      new StreamableHTTPClientTransport(new URL(`${BASE}${AGENT_MCP_PATH}`), {
-        requestInit: { headers: { authorization: `Bearer ${reviewerKey.json?.key}` } },
-      }),
-    );
+    const keyAgent = await connectMcp("brainz-e2e-create-agent", { bearer: reviewerKey.json?.key, path: AGENT_MCP_PATH });
     const madeAgent = parseCreate(await keyAgent.callTool({ name: "create_vault", arguments: { name: "Made by agent" } }));
     await keyAgent.close();
     step(
@@ -3229,12 +2728,7 @@ async function main() {
       madeAgent?.vault.slug === "made-by-agent" && /^bz_/.test(madeAgent.apiKey ?? "") && madeAgent.vaults[0]?.slug === "reviewer-demo",
       JSON.stringify(madeAgent?.vault),
     );
-    const newKeyMcp = new Client({ name: "brainz-e2e-new-key", version: "0.0.0" });
-    await newKeyMcp.connect(
-      new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), {
-        requestInit: { headers: { authorization: `Bearer ${madeAgent?.apiKey}` } },
-      }),
-    );
+    const newKeyMcp = await connectMcp("brainz-e2e-new-key", { bearer: madeAgent?.apiKey });
     await newKeyMcp.callTool({ name: "upsert_concept", arguments: { id: "agent-made", title: "Agent made", body: "x" } });
     const newKeyRead = await newKeyMcp.callTool({ name: "get_concept", arguments: { id: "agent-made" } });
     await newKeyMcp.close();
@@ -3290,16 +2784,7 @@ async function main() {
     dev = startDev();
     await waitForReady(dev);
 
-    const expiredInit = {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        accept: "application/json, text/event-stream",
-        authorization: `Bearer ${expiringKey}`,
-      },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "x", version: "0" } } }),
-    };
-    const expiredMcp = await fetch(`${BASE}/mcp`, expiredInit);
+    const expiredMcp = await mcpInit(expiringKey);
     const expiredMcpBody = await expiredMcp.text();
     step(
       "expired unclaimed key on /mcp → 401 with the workspace-expired message",
@@ -3316,11 +2801,7 @@ async function main() {
       `status ${expiredRest.status} — ${expiredRestBody.slice(0, 90)}`,
     );
     // The claimed workspace's key still works — approval made it permanent.
-    const claimedInit = {
-      ...expiredInit,
-      headers: { ...expiredInit.headers, authorization: `Bearer ${claimedKey}` },
-    };
-    const claimedStill = await fetch(`${BASE}/mcp`, claimedInit);
+    const claimedStill = await mcpInit(claimedKey);
     step(
       "claimed workspace's key still works past the window (account permanent)",
       claimedStill.status === 200,
@@ -3353,15 +2834,15 @@ async function main() {
       JSON.stringify(expiredPending.json?.invites?.map((i) => i.email)),
     );
   } catch (err) {
-    failed++;
+    counts.failed++;
     process.exitCode = 1;
     console.error("\nE2E aborted:", err);
-    console.error("\n-- last wrangler dev output --\n", devLog.slice(-3000));
+    console.error("\n-- last wrangler dev output --\n", devLog().slice(-3000));
   } finally {
     await stopDev(dev);
   }
 
-  console.log(`\n== E2E summary: ${passed} passed, ${failed} failed ==`);
+  console.log(`\n== E2E summary: ${counts.passed} passed, ${counts.failed} failed ==`);
   for (const n of notes) console.log(`   note: ${n}`);
 }
 
