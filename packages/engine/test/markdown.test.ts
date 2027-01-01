@@ -69,6 +69,13 @@ describe("wiki-links", () => {
     expect(renderMarkdown("`[[x|y]]`")).toContain("<code>[[x|y]]</code>");
   });
 
+  it("keeps a URL in a label inside the one link", () => {
+    const html = renderMarkdown("[[billing|https://example.org]]");
+    expect(html.match(/<a /g)).toHaveLength(1);
+    expect(html).toContain(">https://example.org</a>");
+    expect(renderMarkdown("[[a]] https://example.org")).toContain('href="https://example.org"');
+  });
+
   it("escapes HTML in a label", () => {
     expect(renderMarkdown("[[x|<img src=q>]]")).not.toContain("<img");
   });

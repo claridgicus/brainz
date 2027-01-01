@@ -634,14 +634,15 @@ export class Vault {
       if (to !== concept.id) insertEdge.run(concept.id, to, "references");
     }
 
-    // Queue embedding only when the embedded text changed since the stored
-    // vector: a new link, tag or claim leaves title and body, so the vector.
-    if ((this.#config.embedding?.provider ?? "none") !== "none") {
+    // Queue embedding only when the embedded text or the model changed since the
+    // stored vector: a new link, tag or claim leaves title and body, so the vector.
+    const embedding = this.#config.embedding;
+    if (embedding && embedding.provider !== "none") {
       const emb = this.#db
         .prepare("SELECT hash FROM embeddings WHERE id = ?")
         .get(concept.id) as { hash: string } | undefined;
       const text = embeddingText(concept);
-      const textHash = sha256(text);
+      const textHash = sha256([embedding.provider, embedding.model ?? "", text].join("\n"));
       if (!emb || emb.hash !== textHash) {
         pending.push({ id: concept.id, text, hash: textHash });
       }

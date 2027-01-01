@@ -908,7 +908,7 @@ describe("last accessed (SPEC.md \"Last accessed\")", () => {
 });
 
 describe("embedding recipe", () => {
-  it("embeds a concept again only when its title or body changes", async () => {
+  it("embeds a concept again only when its title, body or model changes", async () => {
     vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "acct");
     vi.stubEnv("CLOUDFLARE_API_TOKEN", "tok");
     const sent: string[] = [];
@@ -934,6 +934,16 @@ describe("embedding recipe", () => {
 
     await vault.upsertConcept({ id: "b", title: "B", body: "Changed." });
     expect(sent.slice(2)).toEqual(["B\n\nChanged.\n"]);
+
+    // Vectors of two models can't be compared: the next write uses the new one.
+    await writeFile(
+      path.join(dir, "brainz.config.json"),
+      JSON.stringify({ name: "t", embedding: { provider: "cloudflare", model: "other-model" } }),
+    );
+    const switched = await Vault.open(dir);
+    cleanups.push(async () => switched.close());
+    await switched.upsertConcept({ id: "b", title: "B", body: "Changed.", tags: ["newer"] });
+    expect(sent.slice(3)).toEqual(["B\n\nChanged.\n"]);
   });
 });
 

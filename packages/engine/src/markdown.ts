@@ -45,8 +45,14 @@ const wikiLink: TokenizerExtension = {
     const id = m?.[1]?.trim();
     if (!m || !id) return undefined;
     const text = m[2]?.trim() || id;
+    // `inLink` keeps a bare URL in the label as text: an anchor can't nest.
+    const { state } = this.lexer;
+    const wasInLink = state.inLink;
+    state.inLink = true;
+    const tokens = this.lexer.inlineTokens(text);
+    state.inLink = wasInLink;
     // A plain `link` token: marked's own renderer and walkTokens below handle it.
-    return { type: "link", raw: m[0], href: `#concept:${id}`, title: null, text, tokens: this.lexer.inlineTokens(text) };
+    return { type: "link", raw: m[0], href: `#concept:${id}`, title: null, text, tokens };
   },
 };
 

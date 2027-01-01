@@ -32,6 +32,7 @@ export {
   ONBOARDING_SUMMARY_ID,
   onboardingPlaybook,
   checkCompletion,
+  computeCoverage,
   coverageReport,
   normalizeDay,
   slugify,
@@ -95,6 +96,7 @@ export type {
 export type {
   OnboardingPlaybookOptions,
   CompletionCheck,
+  Coverage,
   CoverageConcept,
   CoverageReport,
   SyncPlaybookOptions,

@@ -10,12 +10,12 @@
   "engines": {
     "node": ">=26"
   },
-  "description": "Marketing site for Brainz (brownmatter.ai) \u2014 static SvelteKit, deployed to Cloudflare Workers static assets.",
+  "description": "Marketing site for Brainz (brownmatter.ai) — static SvelteKit, deployed to Cloudflare Workers static assets.",
   "scripts": {
-    "dev": "vite dev",
-    "build": "vite build && node scripts/generate-sitemap.mjs && node scripts/write-version.mjs",
+    "dev": "tsc -b ../../packages/contracts && vite dev",
+    "build": "tsc -b ../../packages/contracts && vite build && node scripts/generate-sitemap.mjs && node scripts/write-version.mjs",
     "preview": "wrangler dev",
-    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+    "check": "tsc -b ../../packages/contracts && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "test": "node --test scripts/*.test.mjs worker/*.test.mjs && node scripts/check-build.mjs",
     "predeploy": "node ../../scripts/test-all.mjs --scope marketing",
     "deploy": "npm run build && wrangler deploy"

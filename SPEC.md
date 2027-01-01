@@ -160,7 +160,7 @@ export function migrateVault(dir: string, opts?: { standalone?: boolean; embedde
 
 ### Index & search internals
 
-- SQLite via `better-sqlite3`; tables `concepts`, `edges`, FTS5 table `concepts_fts(title, body, tags)`, `embeddings(id, vector BLOB /* float32 */)`. Content hash per file to skip unchanged notes on reindex; a concept is embedded again only when its title or body changes (engine `embeddingText`, the cloud's recipe too). A note file without readable frontmatter is never indexed, and `brainz validate` reports it. Every new note gets a `createdAt`, which orders the task list (oldest first, then id).
+- SQLite via `better-sqlite3`; tables `concepts`, `edges`, FTS5 table `concepts_fts(title, body, tags)`, `embeddings(id, vector BLOB /* float32 */)`. Content hash per file to skip unchanged notes on reindex; a concept is embedded again only when its title, body or the configured model changes (engine `embeddingText` is the cloud's recipe too). The index skips a note file whose frontmatter it can't read (one indexed before keeps its last readable version), and `brainz validate` reports it. Every new note gets a `createdAt`, which orders the task list (oldest first, then id).
 - **Keyword**: FTS5 bm25. **Semantic**: cosine over embeddings, computed in JS (fine ≤ ~10k nodes). **Hybrid**: reciprocal-rank-fusion of the two lists.
 - Embeddings pluggable: `cloudflare` (default; Workers AI REST API `POST /accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/baai/bge-base-en-v1.5`, auth `Bearer CLOUDFLARE_API_TOKEN`, 768-dim — the SAME model Brainz Cloud uses, so vectors are portable between local vaults and brainz.brownmatter.ai; batch texts per request where the API allows) | `local` (`@xenova/transformers`, `Xenova/all-MiniLM-L6-v2`, lazy-loaded, fully offline) | `none`. If the configured provider fails (offline, missing `CLOUDFLARE_ACCOUNT_ID`/`CLOUDFLARE_API_TOKEN`, absent optional package), **degrade gracefully to keyword-only** — never crash. `embeddingStatus` reflects it. (History: an `openai` provider shipped in v1 and was removed in favor of `cloudflare` — a vault config still saying `openai` should be treated as `cloudflare`-with-warning or `none`, not a crash.)
 - `assembleContext`: seed nodes (search hits or ids) → expand graph to `depth` → rank (seed score, then distance) → concatenate as `## <title> (<id>)` sections until `tokenBudget`; set `truncated` if cut.
@@ -261,7 +261,7 @@ Global `--vault <dir>` (default cwd). Human-readable output; `--json` flag for m
 
 - Never throw raw exceptions across the MCP boundary — return `isError` content.
 - All ids are slugs: lowercase alnum + dashes; `slugify()` lives in core.
-- Wiki-links are `[[id]]` or `[[id|label]]` (an empty label counts as none), one grammar for the graph's edges and both viewers (engine `WIKI_LINK_PATTERN`); one inside a code span or block is text, neither an edge nor a link.
+- Wiki-links are `[[id]]` or `[[id|label]]` (an empty label counts as none), one grammar for the graph's edges and both viewers (engine `WIKI_LINK_PATTERN`); one inside a code span or fenced block is text, neither an edge nor a link.
 - Wiki-links to unknown ids are allowed (they're "pending" concepts); `validate` reports them as warnings, not errors.
 
 ## Known limitations
