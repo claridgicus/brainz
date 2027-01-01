@@ -18,7 +18,7 @@ import {
 } from "@brainz/contracts";
 import { describe, expect, it } from "vitest";
 import { hashApiKey } from "./api-keys";
-import { fakeD1, seedOwner } from "./fake-d1.testutil";
+import { fakeD1, seedMember, seedOwner } from "./fake-d1.testutil";
 import { buildMcpServer, buildMultiVaultMcpServer } from "./mcp";
 import {
   AGENT_CREATED_KEY_NAME,
@@ -263,31 +263,62 @@ describe("create_vault on an OAuth connection", () => {
 });
 
 describe("create_vault on a bz_ key (/mcp/agent)", () => {
-  const keyVault = { id: "v1", slug: "v1", name: "v1", ownerId: "u1" };
+  const conn = { keyId: "caller", vault: { id: "v1", slug: "v1", name: "v1", ownerId: "u1" } };
+
+  function setupKey(minter = "u1") {
+    const d1 = setup();
+    if (minter !== "u1") {
+      seedOwner(d1, minter, `${minter}-own`);
+      seedMember(d1, "v1", minter, "owner");
+    }
+    d1.db
+      .prepare(`INSERT INTO api_key (id, vault_id, name, key_hash, key_prefix, created_at, created_by) VALUES ('caller', 'v1', 'k', 'h', 'bz_', 1, ?)`)
+      .run(minter);
+    return d1;
+  }
 
   it("creates a vault owned by the key's account and returns a new key for it, stored hashed", async () => {
-    const d1 = setup();
-    const result = await handleAgentCreateVault({ name: "Agent vault" }, { db: d1, limits: LIMITS }, { vault: keyVault });
+    const d1 = setupKey();
+    const result = await handleAgentCreateVault({ name: "Agent vault" }, { db: d1, limits: LIMITS }, conn);
     expect(result.isError).toBeFalsy();
     const out = createVaultOutputSchema.parse(JSON.parse(result.content[0].text));
     expect(out.vault.slug).toBe("agent-vault");
     expect(out.vaults).toEqual([{ id: "v1", slug: "v1", name: "v1", role: "editor", readOnly: false }]);
     expect(out.apiKey).toMatch(/^bz_/);
     expect(out.notice).toContain('stays bound to vault "v1"');
-    const key = d1.db.prepare(`SELECT vault_id, name, key_hash FROM api_key`).get() as Record<string, string>;
+    const key = d1.db.prepare(`SELECT vault_id, name, key_hash FROM api_key WHERE id <> 'caller'`).get() as Record<string, string>;
     expect(key).toEqual({ vault_id: out.vault.id, name: AGENT_CREATED_KEY_NAME, key_hash: await hashApiKey(out.apiKey!) });
     expect((d1.db.prepare(`SELECT owner_id FROM vault WHERE id = ?`).get(out.vault.id) as { owner_id: string }).owner_id).toBe("u1");
   });
 
   it("a refused create mints no key", async () => {
-    const d1 = setup();
+    const d1 = setupKey();
     const result = await handleAgentCreateVault(
       { name: "Nope" },
       { db: d1, limits: { maxVaultsPerUser: 1, createsPerHour: 10 } },
-      { vault: keyVault },
+      conn,
     );
     expect(result.isError).toBe(true);
-    expect((d1.db.prepare(`SELECT COUNT(*) AS n FROM api_key`).get() as { n: number }).n).toBe(0);
+    expect((d1.db.prepare(`SELECT COUNT(*) AS n FROM api_key WHERE id <> 'caller'`).get() as { n: number }).n).toBe(0);
+  });
+
+  it.each([
+    ["removed", `DELETE FROM vault_member WHERE vault_id = 'v1' AND user_id = 'bob'`],
+    ["demoted", `UPDATE vault_member SET role = 'editor' WHERE vault_id = 'v1' AND user_id = 'bob'`],
+    ["left with the vault archived", `UPDATE vault SET archived_at = 1 WHERE id = 'v1'`],
+  ])("a minter %s while the call is in flight gets no vault and no key", async (_, sql) => {
+    const d1 = setupKey("bob");
+    const rows = () =>
+      ["vault", "vault_member", "api_key"].map((t) => d1.db.prepare(`SELECT COUNT(*) FROM ${t} WHERE ${t === "vault" ? "id" : "vault_id"} NOT IN ('v1', 'bob-own')`).pluck().get());
+    const batch = d1.batch.bind(d1);
+    d1.batch = ((statements: Parameters<typeof batch>[0]) => {
+      d1.db.prepare(sql).run(); // after authentication, before the batch commits
+      return batch(statements);
+    }) as typeof d1.batch;
+    const result = await handleAgentCreateVault({ name: "Too late" }, { db: d1, limits: LIMITS }, conn);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("no longer works");
+    expect(rows()).toEqual([0, 0, 0]);
   });
 
   it("the key variant shares the OAuth tool's name and shapes", () => {

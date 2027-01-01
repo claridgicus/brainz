@@ -354,7 +354,8 @@ export async function handleMcpRequest(event: RequestEvent, surface: McpSurface)
     const ownerId = resolved.vault.ownerId;
     const keyVault = resolved.vault;
     const keyName = resolved.key.name;
-    const keyActor = `key:${resolved.key.id}`;
+    const keyId = resolved.key.id;
+    const keyActor = `key:${keyId}`;
     if (keyRole(resolved.key) === "viewer") {
       // A viewer key (minted by a service key): the read tools only, enforced by
       // absence like the public-token surface. No claim, no create_vault.
@@ -386,7 +387,7 @@ export async function handleMcpRequest(event: RequestEvent, surface: McpSurface)
             ? AGENT_KEY_MCP_TOOLS.map((def) => ({
                 def,
                 handler: (args: Record<string, unknown>) =>
-                  handleAgentCreateVault(args, createVaultDeps, { vault: keyVault }),
+                  handleAgentCreateVault(args, createVaultDeps, { keyId, vault: keyVault }),
               }))
             : []),
         ],

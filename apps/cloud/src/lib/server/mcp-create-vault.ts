@@ -12,7 +12,8 @@
  *   for clients that re-list on it.
  * - `bz_` key on `/mcp/agent` (AGENT_KEY_MCP_TOOLS): the vault is owned by the
  *   key's account, and a new `bz_` key for it is minted in the same batch and
- *   returned once. The calling key stays bound to its own vault. `/mcp` never
+ *   returned once, if the calling key still works when the batch commits. The
+ *   calling key stays bound to its own vault. `/mcp` never
  *   registers this variant: the directory endpoint hands out no API keys.
  */
 import {
@@ -42,8 +43,9 @@ export interface OAuthConnection {
   vaults: readonly { id: string; slug: string; name: string; role: VaultRole }[];
 }
 
-/** The `bz_` key a call arrives on: its vault, whose owner owns the new vault. */
+/** The `bz_` key a call arrives on, and its vault, whose owner owns the new vault. */
 export interface KeyConnection {
+  keyId: string;
   vault: { id: string; slug: string; name: string; ownerId: string };
 }
 
@@ -132,6 +134,7 @@ export function handleAgentCreateVault(
       createVault(deps.db, conn.vault.ownerId, input.data, {
         limits: deps.limits,
         now,
+        callingKeyId: conn.keyId,
         also: (newVaultId) => [
           deps.db
             .prepare(
