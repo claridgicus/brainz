@@ -71,8 +71,23 @@ WHEN NEW.`created_by` IS NULL AND NEW.`minted_by` IS NULL
 BEGIN
   UPDATE `api_key` SET `created_by` = (SELECT v.`owner_id` FROM `vault` v WHERE v.`id` = NEW.`vault_id`) WHERE `id` = NEW.`id`;
 END;--> statement-breakpoint
--- Only an owner can mint, so in a vault nobody ever joined the minter of a key
--- no service key minted is its creator. Where someone did join it is unknown: left NULL.
+-- The same for the keys already here. One made together with its vault (the same
+-- created_at) is its account's, shared or not.
+UPDATE `api_key` SET `created_by` = (SELECT v.`owner_id` FROM `vault` v WHERE v.`id` = `api_key`.`vault_id`)
+ WHERE `minted_by` IS NULL
+   AND EXISTS (SELECT 1 FROM `vault` v JOIN `vault_member` m ON m.`vault_id` = v.`id` AND m.`user_id` = v.`owner_id` AND m.`role` = 'owner'
+                WHERE v.`id` = `api_key`.`vault_id` AND v.`created_at` = `api_key`.`created_at`);--> statement-breakpoint
+-- Where that account is no longer an owner, the key goes. This can't be undone,
+-- and nothing below depends on it.
+DELETE FROM `api_key`
+ WHERE `minted_by` IS NULL
+   AND EXISTS (SELECT 1 FROM `vault` v WHERE v.`id` = `api_key`.`vault_id` AND v.`created_at` = `api_key`.`created_at`
+                AND NOT EXISTS (SELECT 1 FROM `vault_member` m
+                                 WHERE m.`vault_id` = v.`id` AND m.`user_id` = v.`owner_id` AND m.`role` = 'owner'));--> statement-breakpoint
+-- Only an owner can mint, so in a vault nobody ever joined the minter of any other
+-- key is its creator. Where someone did join it is unknown: left NULL. An invite
+-- cancelled as it was accepted left no trace, so a co-owner's key can be credited
+-- to the creator here. It works either way, and now goes when the creator does.
 UPDATE `api_key` SET `created_by` = (SELECT v.`owner_id` FROM `vault` v WHERE v.`id` = `api_key`.`vault_id`)
  WHERE `minted_by` IS NULL
    AND NOT EXISTS (SELECT 1 FROM `vault_invite` i WHERE i.`vault_id` = `api_key`.`vault_id` AND i.`accepted_at` IS NOT NULL)

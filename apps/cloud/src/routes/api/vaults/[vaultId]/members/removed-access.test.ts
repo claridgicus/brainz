@@ -331,7 +331,7 @@ describe("service keys follow their account's membership", () => {
 describe("migration 0022", () => {
   it("fills created_by only where certain, drops keys of removed service accounts, and outlives an old Worker's claim", async () => {
     d1 = fakeD1({ through: 21 });
-    const now = Date.now();
+    const now = Date.now() + 60_000; // after the vaults: no key here was made with its vault
     const vaults = ["solo", "shared", "left", "svc", "gone"];
     for (const v of vaults) seedOwner(d1, `${v}-owner`, v);
     for (const v of vaults) if (v !== "gone") seedMember(d1, v, `${v}-owner`, "owner");
@@ -399,6 +399,47 @@ describe("migration 0022", () => {
     seedMember(d1, "solo", "shared-owner", "owner");
     expect((await remove("shared-owner", "solo", "left-owner")).status).toBe(204);
     expect(await keyStatus(tokens.solo)).toBe(401);
+  });
+
+  it("credits a key made with its vault to the vault's account, shared or not, and drops it where that account is no longer an owner", async () => {
+    d1 = fakeD1({ through: 21 });
+    const vaults = ["shared", "claimed", "removed", "demoted"];
+    for (const v of vaults) seedOwner(d1, `${v}-owner`, v);
+    for (const u of ["co", "claimer"]) seedOwner(d1, u, `${u}-own`);
+    for (const v of ["shared", "claimed"]) seedMember(d1, v, `${v}-owner`, "owner");
+    seedMember(d1, "demoted", "demoted-owner", "editor");
+    for (const v of vaults) seedMember(d1, v, "co", "owner");
+    const madeAt = d1.db.prepare(`SELECT created_at FROM vault WHERE id = ?`).pluck();
+    const tokens: Record<string, string> = {};
+    for (const v of vaults) {
+      // The signup key, and one any owner could have made on the dashboard.
+      for (const [id, later] of [[v, 0], [`${v}-dashboard`, 1000]] as const) {
+        tokens[id] = generateApiKey();
+        d1.db
+          .prepare(`INSERT INTO api_key (id, vault_id, name, key_hash, key_prefix, created_at) VALUES (?, ?, 'k', ?, 'bz_', ?)`)
+          .run(id, v, await hashApiKey(tokens[id]), (madeAt.get(v) as number) + later);
+      }
+    }
+    // Claimed into an existing account before the migration.
+    d1.db.prepare(`UPDATE vault SET owner_id = 'claimer' WHERE id = 'claimed'`).run();
+    d1.db.prepare(`UPDATE vault_member SET user_id = 'claimer' WHERE user_id = 'claimed-owner'`).run();
+    applyMigration(d1, 22);
+    expect(d1.db.prepare(`SELECT id, created_by FROM api_key ORDER BY id`).all()).toEqual([
+      { id: "claimed", created_by: "claimer" },
+      { id: "claimed-dashboard", created_by: null },
+      { id: "demoted-dashboard", created_by: null },
+      { id: "removed-dashboard", created_by: null },
+      { id: "shared", created_by: "shared-owner" },
+      { id: "shared-dashboard", created_by: null },
+    ]);
+    for (const id of ["removed", "demoted"]) expect(await keyStatus(tokens[id])).toBe(401);
+    for (const v of vaults) expect(await keyStatus(tokens[`${v}-dashboard`])).toBe(200);
+    for (const [v, owner] of [["shared", "shared-owner"], ["claimed", "claimer"]] as const) {
+      expect(await keyStatus(tokens[v])).toBe(200);
+      expect((await remove("co", v, owner)).status).toBe(204);
+      expect(await keyStatus(tokens[v])).toBe(401);
+      expect(await keyStatus(tokens[`${v}-dashboard`])).toBe(200);
+    }
   });
 });
 

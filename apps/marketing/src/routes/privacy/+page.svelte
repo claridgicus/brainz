@@ -54,8 +54,9 @@
 			keys (<code>bzs_…</code>) are stored the same way, with their scopes and vault prefix. Every
 			call a service key makes is logged (the action, its outcome, the vault and key it touched, the
 			time and the caller's IP address) so you can review it in Account settings. For each API key
-			we also store which account created it. When an owner is removed from a vault or stops being
-			an owner, the keys we have recorded as theirs for that vault are deleted.
+			we also store which account created it; keys from before January 2027 may have no account
+			recorded. When an owner is removed from a vault or stops being an owner, the keys we have
+			recorded as theirs for that vault are deleted.
 		</li>
 		<li>
 			<strong>Signed-in devices:</strong> when you run <code>brainz login</code>, the CLI sends us a
@@ -259,9 +260,9 @@
 			<code>brainz login</code>, and how long we keep it.
 		</li>
 		<li>
-			<strong>1 January 2027:</strong> added that we store which account created each API key, and
-			that an owner's recorded keys for a vault are deleted when they are removed from it or stop
-			being an owner.
+			<strong>1 January 2027:</strong> added that we store which account created each API key
+			(older keys may have none recorded), and that an owner's recorded keys for a vault are
+			deleted when they are removed from it or stop being an owner.
 		</li>
 		<li>
 			<strong>1 January 2027:</strong> when deleting a vault ends an app's only connection, the
