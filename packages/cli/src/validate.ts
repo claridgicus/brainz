@@ -61,7 +61,7 @@ export async function validateVault(dir: string): Promise<ValidationResult> {
     }
     let data: Record<string, unknown>;
     try {
-      data = readFrontmatter(raw, { strict: true }).frontmatter;
+      data = readFrontmatter(raw).frontmatter;
     } catch (e) {
       const detail = (e as Error).message.split("\n")[0];
       errors.push({ file: rel(file), message: `unparseable frontmatter: ${detail}` });

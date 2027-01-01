@@ -297,10 +297,10 @@ const COMMIT_ATTEMPTS = 24;
  * same commits would derive different events: an index built under another
  * value is rebuilt from history, so every clone agrees.
  */
-const HISTORY_RULES = "3"; // 3: notes with non-YAML frontmatter are not nodes
+const HISTORY_RULES = "3"; // 3: notes with unreadable frontmatter are not nodes
 /**
- * Where a commit's event numbers start once the history holds a note with
- * non-YAML frontmatter. Rules 2 counted such notes, so a cursor it gave out
+ * Where a commit's event numbers start once the history holds a note whose
+ * frontmatter can't be read. Rules 2 could count such notes, so a cursor it gave out
  * part-way through a commit (`tf2.<sha>.<n>`) may count events that are gone.
  * Numbered past any of those, the commit is read again from its start, never
  * short. Every other history keeps its numbers.
@@ -1241,6 +1241,7 @@ export class Vault {
     if (existing) {
       filePath = existing.filePath;
       held = await fsp.readFile(filePath, "utf8");
+      if (!readable(held)) throw new Error(unreadableNote(id, this.#rel(filePath)));
       data = readFrontmatter(held).frontmatter; // preserve unknown keys
     } else {
       filePath = path.join(this.dir, "concepts", `${id}.md`);
@@ -2341,11 +2342,11 @@ export class Vault {
   async #guardRecord(id: string): Promise<TaskGuardRecord | null> {
     const c = this.getConcept(id);
     if (!c) return null;
-    if (this.#git) {
-      const node = await this.#readNodeAt(await this.#treeOf(this.rev), id);
-      if (node) return { ...this.#recordFromRaw(node.raw, id), id: c.id };
-    }
     try {
+      if (this.#git) {
+        const node = await this.#readNodeAt(await this.#treeOf(this.rev), id);
+        if (node) return { ...this.#recordFromRaw(node.raw, id), id: c.id };
+      }
       return { ...this.#recordFromRaw(await fsp.readFile(c.filePath, "utf8"), id), id: c.id };
     } catch {
       return {
@@ -2847,6 +2848,7 @@ export class Vault {
     const rel = this.#rel(row.file_path);
     const raw = await this.#readTextAt(tree, rel);
     if (raw === null) return null;
+    if (!readable(raw)) throw new Error(unreadableNote(id, rel));
     return { path: rel, raw, doc: parseNodeDoc(raw) };
   }
 
@@ -2858,8 +2860,7 @@ export class Vault {
     if (!tree) return null;
     const nodeIn = (rel: string, raw: string, fallbackId: string): NodeAt | null => {
       try {
-        const doc = parseNodeDoc(raw, { strict: true }); // first: only strict always throws on broken YAML
-        return parseNote(raw, { fallbackId }).meta.id === id ? { path: rel, raw, doc } : null;
+        return parseNote(raw, { fallbackId }).meta.id === id ? { path: rel, raw, doc: parseNodeDoc(raw) } : null;
       } catch {
         return null; // can't be parsed: not a node
       }
@@ -3047,9 +3048,9 @@ export class Vault {
       if (f.text !== null) {
         try {
           touched.add(parseNote(f.text, { fallbackId: path.posix.basename(f.path).replace(/\.md$/i, "") }).meta.id);
-        } catch (err) {
+        } catch {
           /* unparsable: not indexed */
-          if (err instanceof FrontmatterLanguageError) this.#gitStateSet("refused_note", "1");
+          this.#gitStateSet("refused_note", "1");
         }
       }
     }
@@ -4473,10 +4474,14 @@ function readRegularFile(file: string): string | null {
   }
 }
 
+/** The refusal to touch a note that can't be read. Quotes nothing from it, as the YAML error would. */
+const unreadableNote = (id: string, rel: string): string =>
+  `can't use "${id}": ${rel} already exists and its frontmatter can't be read (see \`brainz validate\`); fix or move it first`;
+
 /** Whether a note's frontmatter can be read. */
 function readable(raw: string): boolean {
   try {
-    readFrontmatter(raw, { strict: true });
+    readFrontmatter(raw);
     return true;
   } catch {
     return false;
@@ -4490,9 +4495,7 @@ function readable(raw: string): boolean {
  * the file: the caller may not be allowed to read it.
  */
 function assertOwnNote(rel: string, raw: string, id: string): void {
-  if (!readable(raw)) {
-    throw new Error(`can't write "${id}": ${rel} already exists and its frontmatter can't be read (see \`brainz validate\`); fix or move it first`);
-  }
+  if (!readable(raw)) throw new Error(unreadableNote(id, rel));
   if (noteIdAt(rel, raw) !== id) throw new Error(`can't write "${id}": ${rel} already holds another concept`);
 }
 
@@ -4560,7 +4563,7 @@ function mergePreferring(rel: string, base: string | null, other: string, winner
     if (configDistance(merged, w) === 0) return winner;
     return configDistance(merged, o) === 0 ? other : `${JSON.stringify(merged, null, 2)}\n`;
   }
-  const parse = (raw: string): NodeDoc => parseNodeDoc(raw, { strict: true });
+  const parse = (raw: string): NodeDoc => parseNodeDoc(raw);
   const [o, w] = [parse(other), parse(winner)];
   const merged = mergeNode(base === null ? null : parse(base), o, w, { prefer: "theirs", wholeLists });
   if (merged.status === "conflict" || merged.node === null) return winner; // neither happens with `prefer` and both sides present

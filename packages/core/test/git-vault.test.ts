@@ -349,6 +349,42 @@ describe("git-backed writes", () => {
     expect(readFileSync(path.join(dir, note), "utf8")).toBe(JSON_NOTE("ledger"));
   });
 
+  it.each([true, false])("a note with broken YAML is never replaced, nor quoted in the refusal (git: %s)", async (inGit) => {
+    for (const secret of ["key: value: SECRET-4711", 'title: "SECRET-4711 unclosed']) {
+      const broken = `---\nid: held\n${secret}\n---\n\nkeep me\n`;
+      const dir = tmp();
+      writeFileSync(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "t", embedding: { provider: "none" } }));
+      const rel = inGit ? "concept/held.md" : "concepts/held.md";
+      mkdirSync(path.join(dir, "concepts"));
+      if (inGit) await migrateVault(dir);
+      const refuses = async (vault: Vault): Promise<void> => {
+        const err = await vault
+          .upsertConcept({ id: "held", title: "Held", body: "new\n", type: "concept" }, { allowOrphan: true })
+          .then(() => null, (e: Error) => e);
+        expect(err?.message).toMatch(/frontmatter can't be read/);
+        expect(err?.message).not.toContain("SECRET");
+        // Another create is not its business.
+        const task = await vault.createTask({ title: "Held task", body: "new\n" }, { allowOrphan: true });
+        expect(task).toMatchObject({ ok: true, task: { id: "held-task" } });
+        expect(readFileSync(path.join(dir, rel), "utf8")).toBe(broken);
+      };
+      // (a) The first command that sees it, then again once the parser has met the text.
+      mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      writeFileSync(path.join(dir, rel), broken);
+      const vault = await open(dir);
+      expect(vault.getConcept("held")).toBeNull();
+      await refuses(vault);
+      // (b) Indexed while it was good, broken since.
+      writeFileSync(path.join(dir, rel), "---\nid: held\ntitle: Held\n---\n\nkeep me\n");
+      await vault.reindex();
+      await vault.deleteConcept("held-task");
+      expect(vault.getConcept("held")).not.toBeNull();
+      writeFileSync(path.join(dir, rel), broken);
+      await vault.reindex();
+      await refuses(vault);
+    }
+  });
+
   it.each([true, false])("an index built before the YAML-only rule drops what it no longer accepts (git: %s)", async (inGit) => {
     const dir = tmp();
     writeFileSync(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "t", embedding: { provider: "none" } }));

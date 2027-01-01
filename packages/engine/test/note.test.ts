@@ -188,11 +188,12 @@ describe("extractWikiLinks", () => {
 });
 
 describe("serializeNote / readFrontmatter", () => {
-  it("strict throws on broken YAML every time", () => {
+  it("throws on broken YAML every time", () => {
     const broken = "---\ntitle: [broken\n---\nbody\n";
-    expect(() => readFrontmatter(broken)).toThrow(); // now cached
-    expect(() => readFrontmatter(broken, { strict: true })).toThrow();
-    expect(() => readFrontmatter(broken, { strict: true })).toThrow();
+    for (let i = 0; i < 2; i++) {
+      expect(() => readFrontmatter(broken)).toThrow();
+      expect(() => parseNote(broken, { fallbackId: "x" })).toThrow();
+    }
   });
 
   it("round-trips a note through serialize -> parse", () => {
@@ -277,7 +278,6 @@ describe("frontmatter is YAML only", () => {
     for (let i = 0; i < 2; i++) {
       expect(() => parseNote(md, { fallbackId: "x" })).toThrow(/^frontmatter must be YAML, not "(js|javascript)"/i);
       expect(() => readFrontmatter(md)).toThrow(/frontmatter must be YAML/);
-      expect(() => readFrontmatter(md, { strict: true })).toThrow(/frontmatter must be YAML/);
     }
     expect(proof.__noteRan).toBeUndefined();
   });
@@ -287,7 +287,7 @@ describe("frontmatter is YAML only", () => {
   });
 
   it("refuses YAML's own JavaScript tags", () => {
-    expect(() => readFrontmatter('---\nid: !!js/function "function () {}"\n---\n', { strict: true })).toThrow(/unknown tag/);
+    expect(() => readFrontmatter('---\nid: !!js/function "function () {}"\n---\n')).toThrow(/unknown tag/);
   });
 
   it.each(["---", "--- ", "---yaml", "---yml", "---YAML", "\uFEFF---", "---\r"])("reads a %j block", (fence) => {
@@ -296,10 +296,10 @@ describe("frontmatter is YAML only", () => {
 
   it("reads the whole fence when nothing follows it", () => {
     for (const fence of ["---x", "---js", "---jsx"]) {
-      expect(() => readFrontmatter(fence, { strict: true })).toThrow(/frontmatter must be YAML/);
+      expect(() => readFrontmatter(fence)).toThrow(/frontmatter must be YAML/);
     }
     for (const fence of ["---", "---yaml", "---yml"]) {
-      expect(readFrontmatter(fence, { strict: true })).toEqual({ frontmatter: {}, content: "" });
+      expect(readFrontmatter(fence)).toEqual({ frontmatter: {}, content: "" });
     }
   });
 

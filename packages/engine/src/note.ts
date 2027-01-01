@@ -135,6 +135,13 @@ function yamlOnly(markdown: string): string {
   return text.includes("\n") ? markdown : `${markdown}\n`;
 }
 
+/**
+ * The one way a note is parsed. gray-matter caches a text before parsing it,
+ * so broken YAML would throw the first time and then read as a note with no
+ * frontmatter; any options object skips that cache.
+ */
+const parseMatter = (markdown: string) => matter(yamlOnly(markdown), {});
+
 /** Whether a note may be parsed at all: false when its opening fence names a language other than YAML. */
 export function hasYamlFrontmatter(markdown: string): boolean {
   try {
@@ -147,7 +154,7 @@ export function hasYamlFrontmatter(markdown: string): boolean {
 
 /** Parse a markdown note (frontmatter + body) into meta, body, wiki-links and typed relations. */
 export function parseNote(markdown: string, opts: ParseNoteOptions): ParsedNote {
-  const { data, content } = matter(yamlOnly(markdown));
+  const { data, content } = parseMatter(markdown);
   const fm = data as Record<string, unknown>;
 
   const rawId = typeof fm.id === "string" ? fm.id.trim() : "";
@@ -228,17 +235,13 @@ export function parseNote(markdown: string, opts: ParseNoteOptions): ParsedNote 
  * (leading newline preserved) — for read-modify-write flows that must keep
  * unknown frontmatter keys and byte-identical bodies.
  *
- * Broken YAML throws the first time only: gray-matter caches a text before
- * parsing it, and then reads it as having no frontmatter. `strict` skips the
- * cache, so it always throws. Frontmatter in another language (`---js`)
- * always throws.
+ * Throws on frontmatter that isn't YAML (`---js`) or is broken, every time.
  */
-export function readFrontmatter(markdown: string, opts: { strict?: boolean } = {}): {
+export function readFrontmatter(markdown: string): {
   frontmatter: Record<string, unknown>;
   content: string;
 } {
-  const text = yamlOnly(markdown);
-  const parsed = opts.strict ? matter(text, {}) : matter(text); // any options object skips the cache
+  const parsed = parseMatter(markdown);
   return { frontmatter: { ...(parsed.data as Record<string, unknown>) }, content: parsed.content };
 }
 
