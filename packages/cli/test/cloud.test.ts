@@ -163,6 +163,40 @@ describe("login", () => {
     expect(await readFile(credentials(), "utf8")).toContain(TOKEN);
   });
 
+  it("keeps the previous sign-in, and gives up the new token, when the previous one can't be revoked", async () => {
+    const old = `bzd_${"O".repeat(40)}`;
+    await saveLogin(old);
+    answers["POST /api/device/token"] = [[200, GRANTED]];
+    answers["DELETE /api/device/token"] = [[503, null], [204, null]];
+    const res = await run(["login"]);
+    expect(res.code).toBe(1);
+    expect(res.err).toContain("keeps its previous sign-in");
+    expect(res.err).not.toContain("could not be revoked either");
+    expect(calls.filter((c) => c.route === "DELETE /api/device/token").map((c) => c.auth)).toEqual([
+      `Bearer ${old}`,
+      `Bearer ${TOKEN}`,
+    ]);
+    expect(await readFile(credentials(), "utf8")).toContain(old);
+
+    answers["DELETE /api/device/token"] = [new Error("offline")];
+    expect((await run(["login"])).err).toContain("could not be revoked either");
+    expect(await readFile(credentials(), "utf8")).toContain(old);
+  });
+
+  it("counts slow requests towards the code's expiry", async () => {
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    answers["POST /api/device/token"] = [new Error("timed out")];
+    const stub = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (url.endsWith("/api/device/token")) now += 35_000;
+      return stub(url, init);
+    });
+    expect((await run(["login"])).err).toContain("expired");
+    expect(sleeps.length).toBeLessThan(20);
+    clock.mockRestore();
+  });
+
   it("refuses to send anything over plain http, except to this machine", async () => {
     expect((await run(["login", "--server", "http://example.com"])).err).toContain("must be https");
     expect(calls).toEqual([]);
@@ -188,6 +222,20 @@ describe("logout", () => {
     await stat(credentials());
     expect((await run(["logout"])).code).toBe(0);
     await expect(stat(credentials())).rejects.toThrow();
+  });
+});
+
+describe("logout during a login", () => {
+  it("leaves the newer sign-in alone", async () => {
+    await saveLogin(`bzd_${"O".repeat(40)}`);
+    const stub = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const saved = JSON.parse(await readFile(credentials(), "utf8"));
+      await writeFile(credentials(), JSON.stringify({ ...saved, token: TOKEN }));
+      return stub(url, init);
+    });
+    expect((await run(["logout"])).code).toBe(0);
+    expect(await readFile(credentials(), "utf8")).toContain(TOKEN);
   });
 });
 
@@ -242,6 +290,9 @@ describe("vaults and keys", () => {
     expect(await create("--vault", "theirs")).toContain("only an owner");
     answers["GET /api/vaults"] = [[200, { vaults: [vault("v1", "mine"), vault("v3", "mine")] }]];
     expect(await create("--vault", "mine")).toContain("v1, v3");
+    // An exact id wins over a vault that uses it as a slug.
+    answers["GET /api/vaults"] = [[200, { vaults: [vault("v1", "v2"), vault("v2", "theirs", "editor")] }]];
+    expect(await create("--vault", "v2")).toContain("only an owner");
   });
 
   it("writes a new service key to a private file and never prints it", async () => {

@@ -62,8 +62,9 @@
 			Until the request is deleted, we also keep which account approved or denied it. Once
 			you approve, we store the device's name, a SHA-256 hash of its access token, the token's first
 			characters, and when it was created and last used. The one-time codes are stored only as
-			hashes. To limit abuse we also record the IP address (for IPv6, its /48 network) and time of
-			each login request, and the account and time of each code entered.
+			hashes; the hash of the code the CLI used stays with the device's record as its ID. To limit
+			abuse we also record the IP address (for IPv6, its /48 network) and time of each login
+			request, and the account and time of each code entered.
 		</li>
 		<li>
 			<strong>Connected apps (OAuth):</strong> when you connect an app such as Claude or

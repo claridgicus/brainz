@@ -80,9 +80,13 @@
 						<div class="device">
 							<p><strong>{device.name}</strong> <code>{device.tokenPrefix}</code></p>
 							<p class="muted meta">
-								Signed in {fmtDate(device.createdAt)} · last used {device.lastUsedAt
-									? fmtDate(device.lastUsedAt)
-									: "never"}
+								{#if device.pending}
+									Approved, waiting for the device to connect
+								{:else}
+									Signed in {fmtDate(device.createdAt)} · last used {device.lastUsedAt
+										? fmtDate(device.lastUsedAt)
+										: "never"}
+								{/if}
 							</p>
 						</div>
 						<form method="POST" action="?/revokeDevice" use:enhance>

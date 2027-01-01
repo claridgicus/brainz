@@ -69,6 +69,8 @@ export const deviceTokenSchema = z
     tokenPrefix: z.string(),
     createdAt: z.string(),
     lastUsedAt: z.string().nullable(),
+    /** Approved, but the device hasn't collected its token yet. Revoking it stops that. */
+    pending: z.boolean(),
   })
   .strict();
 export type DeviceToken = z.infer<typeof deviceTokenSchema>;

@@ -132,7 +132,7 @@ async function send(
   server: string,
   method: string,
   route: string,
-  opts: { token?: string; body?: unknown } = {},
+  opts: { token?: string; body?: unknown; timeoutMs?: number } = {},
 ): Promise<ApiResult> {
   const headers: Record<string, string> = { accept: "application/json" };
   if (opts.token) headers.authorization = `Bearer ${opts.token}`;
@@ -144,7 +144,7 @@ async function send(
       body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
       // A redirect could carry the token or the request elsewhere.
       redirect: "error",
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(opts.timeoutMs ?? REQUEST_TIMEOUT_MS),
     });
     const text = await res.text();
     let body: unknown = null;
@@ -180,10 +180,26 @@ const printJson = (ctx: Ctx, value: unknown) => ctx.out(`${JSON.stringify(value,
 
 // ----------------------------------------------------------- login / logout
 
+/** Revoke a token on its server. Throws unless it is certainly dead (a 401: it already was). */
+async function revokeToken(creds: { server: string; token: string }): Promise<void> {
+  const res = await send(creds.server, "DELETE", "/api/device/token", { token: creds.token });
+  if (res.status !== 401 && res.status >= 400) throw refusal(`could not revoke the token on ${creds.server}`, res);
+}
+
+/** Give up a token just issued; returns what to tell the user when even that fails. */
+async function discardToken(creds: { server: string; token: string }): Promise<string> {
+  try {
+    await revokeToken(creds);
+    return "";
+  } catch {
+    return `. The new sign-in could not be revoked either: revoke it at ${creds.server}/account`;
+  }
+}
+
 export async function login(ctx: Ctx, opts: { server: string; name: string; json: boolean }): Promise<void> {
   const server = serverOrigin(opts.server);
   // A broken credentials file must stop the login before anyone approves it.
-  const previous = await readCredentials();
+  await readCredentials();
   const code = parsed(
     "login",
     deviceCodeResponseSchema,
@@ -200,12 +216,16 @@ export async function login(ctx: Ctx, opts: { server: string; name: string; json
   );
 
   let interval = code.interval;
-  // Counted in waited time, so a test can run the clock; the server enforces the real expiry.
-  for (let waited = 0; waited < code.expires_in; waited += interval) {
+  // Slow or timed-out requests count towards the expiry too.
+  const deadline = Date.now() + code.expires_in * 1000;
+  for (let waited = 0; waited < code.expires_in && Date.now() < deadline; waited += interval) {
     await ctx.sleep(interval * 1000);
     let res: ApiResult;
     try {
-      res = await send(server, "POST", "/api/device/token", { body: { device_code: code.device_code } });
+      res = await send(server, "POST", "/api/device/token", {
+        body: { device_code: code.device_code },
+        timeoutMs: Math.min(REQUEST_TIMEOUT_MS, Math.max(1000, deadline - Date.now())),
+      });
     } catch {
       continue; // A dropped connection: keep waiting, the code is still good.
     }
@@ -221,15 +241,24 @@ export async function login(ctx: Ctx, opts: { server: string; name: string; json
       break;
     }
     const token = parsed("login", deviceTokenResponseSchema, res);
+    const next: Credentials = { server, token: token.access_token, tokenId: token.token_id, email: token.account_email };
+    // The token this one replaces goes first: once its file is overwritten, nothing here could revoke it.
+    // Every failure leaves at most one live token, and the file that holds it.
     try {
-      await writeCredentials({ server, token: token.access_token, tokenId: token.token_id, email: token.account_email });
+      // Read now, not when the login began: another login may have finished since.
+      const previous = await readCredentials();
+      if (previous) await revokeToken(previous);
     } catch (err) {
-      // Don't leave a live token nobody holds.
-      await send(server, "DELETE", "/api/device/token", { token: token.access_token }).catch(() => {});
-      throw new CliError(`login: could not write ${credentialsPath()}: ${reason(err)}`);
+      throw new CliError(
+        `login: ${reason(err)}. This machine keeps its previous sign-in; try again, or revoke it on your ` +
+          `account page and delete ${credentialsPath()}${await discardToken(next)}`,
+      );
     }
-    // The token this one replaces would otherwise stay live with no file to log it out.
-    if (previous) await send(previous.server, "DELETE", "/api/device/token", { token: previous.token }).catch(() => {});
+    try {
+      await writeCredentials(next);
+    } catch (err) {
+      throw new CliError(`login: could not write ${credentialsPath()}: ${reason(err)}${await discardToken(next)}`);
+    }
     if (opts.json) {
       printJson(ctx, { server, email: token.account_email, credentials: credentialsPath() } satisfies CliLoginJson);
     } else {
@@ -243,10 +272,10 @@ export async function login(ctx: Ctx, opts: { server: string; name: string; json
 export async function logout(ctx: Ctx, opts: { json: boolean }): Promise<void> {
   const creds = await readCredentials();
   if (creds) {
-    const res = await send(creds.server, "DELETE", "/api/device/token", { token: creds.token });
-    // 401: already revoked on the account page. Anything else keeps the file, so logout can be retried.
-    if (res.status !== 401 && res.status >= 400) throw refusal("logout", res);
-    await fsp.rm(credentialsPath(), { force: true });
+    // A failure keeps the file, so logout can be retried.
+    await revokeToken(creds);
+    // A login that finished meanwhile wrote its own token: leave that one.
+    if ((await readCredentials())?.token === creds.token) await fsp.rm(credentialsPath(), { force: true });
   }
   if (opts.json) printJson(ctx, { loggedOut: creds !== null } satisfies CliLogoutJson);
   else ctx.out(creds ? `Signed out of ${creds.server}; the token is revoked.\n` : "Not signed in.\n");
@@ -265,7 +294,7 @@ export async function createVault(ctx: Ctx, opts: { slug: string; name?: string;
     }),
   );
   if (opts.json) printJson(ctx, vault satisfies CliVaultCreateJson);
-  else ctx.out(`Created vault ${pc.cyan(vault.slug)}: ${creds.server}/v/${vault.slug}\n`);
+  else ctx.out(`Created vault ${pc.cyan(vault.slug)}: ${creds.server}/v/${vault.id}\n`);
 }
 
 /**
@@ -309,8 +338,9 @@ export async function createVaultKey(
     vaultListResponseSchema,
     await send(creds.server, "GET", "/api/vaults", { token: creds.token }),
   );
-  // Slugs are unique per owner, so vaults shared with you can repeat one.
-  const matches = vaults.filter((v) => v.id === opts.vault || v.slug === opts.vault);
+  // An exact id wins. Slugs are unique per owner, so vaults shared with you can repeat one.
+  const byId = vaults.filter((v) => v.id === opts.vault);
+  const matches = byId.length > 0 ? byId : vaults.filter((v) => v.slug === opts.vault);
   const owned = matches.filter((v) => v.role === "owner");
   if (matches.length === 0) throw new CliError(`key create: you have no vault "${opts.vault}"`);
   if (owned.length === 0) throw new CliError(`key create: only an owner of "${opts.vault}" can create its keys`);

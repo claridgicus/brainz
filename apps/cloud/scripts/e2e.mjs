@@ -270,6 +270,8 @@ async function main() {
     console.log("-- building app (vite build + DO patch)…");
     run("npm", ["run", "build"]);
   }
+  // The device login steps run the real CLI. Incremental: near-instant when it's built.
+  run("npx", ["tsc", "-b", path.join(appDir, "..", "..", "packages", "cli")]);
 
   rmSync(STATE_DIR, { recursive: true, force: true });
   console.log("-- applying D1 migrations to scratch state…");

@@ -17,6 +17,7 @@ import {
 } from "@brainz/contracts";
 import {
   DEVICE_ENTER_LIMIT,
+  DEVICE_START_GLOBAL_LIMIT,
   DEVICE_START_LIMIT,
   generateUserCode,
   MAX_DEVICE_TOKENS_PER_USER,
@@ -236,6 +237,16 @@ describe("requesting codes", () => {
     expect((await call(code.POST, { body: { clientName: "x" }, ip: "2001:db8:1::1" })).status).toBe(200);
   });
 
+  it("is limited overall, whoever asks", async () => {
+    const insert = d1.db.prepare(`INSERT INTO device_login_event (id, bucket, created_at) VALUES (?, ?, ?)`);
+    d1.db.transaction(() => {
+      for (let i = 1; i < DEVICE_START_GLOBAL_LIMIT; i++) insert.run(`e${i}`, `start:${i}`, T0);
+    })();
+    const ask = (ip: string) => call(code.POST, { body: { clientName: "x" }, ip });
+    const both = await Promise.all([ask("198.51.100.1"), ask("198.51.100.2")]);
+    expect(both.map((r) => r.status).sort()).toEqual([200, 429]);
+  });
+
   it("refuses names that could disguise the approval screen", () => {
     for (const clientName of ["", "  ", "a\nb", "a\u202eb", "a\u200bb", "a\u2028b", "x".repeat(81)]) {
       expect(deviceCodeRequestSchema.safeParse({ clientName }).success, JSON.stringify(clientName)).toBe(false);
@@ -338,6 +349,35 @@ describe("revoking", () => {
     expect((await call(token.DELETE, { bearer, method: "DELETE" })).status).toBe(204);
     expect((await call(vaults.GET, { bearer })).status).toBe(401);
     expect((await call(token.DELETE, { bearer, method: "DELETE" })).status).toBe(401);
+  });
+
+  it("lists an approval before the device collects it, and revoking it stops the device", async () => {
+    const c = await start("wrong terminal");
+    await act("approve", "u1", c.user_code);
+    const list = async (user: string) =>
+      deviceTokenListResponseSchema.parse((await call(deviceTokens.GET, { user })).json).tokens;
+    const [approved] = await list("u1");
+    expect(approved).toMatchObject({ name: "wrong terminal", pending: true });
+    expect(await list("u2")).toEqual([]);
+
+    const del = (user: string) =>
+      call(deviceToken.DELETE, { user, method: "DELETE", params: { tokenId: approved!.id } });
+    expect((await del("u2")).status).toBe(404);
+    expect((await del("u1")).status).toBe(204);
+    expect(await list("u1")).toEqual([]);
+    expect(await pollError(c.device_code)).toBe("access_denied");
+  });
+
+  it("revokes with the id it was approved under once the device has collected its token", async () => {
+    const c = await start();
+    await act("approve", "u1", c.user_code);
+    const before = deviceTokenListResponseSchema.parse((await call(deviceTokens.GET, { user: "u1" })).json).tokens;
+    const { access_token: bearer } = deviceTokenResponseSchema.parse((await poll(c.device_code)).json);
+    const after = deviceTokenListResponseSchema.parse((await call(deviceTokens.GET, { user: "u1" })).json).tokens;
+    expect(after.map((t) => [t.id, t.pending])).toEqual([[before[0]!.id, false]]);
+    await call(deviceToken.DELETE, { user: "u1", method: "DELETE", params: { tokenId: before[0]!.id } });
+    expect((await call(vaults.GET, { bearer })).status).toBe(401);
+    expect(await pollError(c.device_code)).toBe("invalid_grant");
   });
 
   it("lists devices to their owner's session and revokes one at once", async () => {
