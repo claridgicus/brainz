@@ -522,7 +522,7 @@ export const oauthClient = sqliteTable("oauth_client", {
   redirectUris: text("redirect_uris").notNull(),
   tokenEndpointAuthMethod: text("token_endpoint_auth_method").notNull(),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
-  /** Last authorize-page use; grantless clients idle 30 days are purged. */
+  /** Last authorize-page use, or the end of a connection whose grant a vault delete took; grantless clients idle 30 days are purged. */
   lastUsedAt: integer("last_used_at", { mode: "timestamp_ms" }),
 });
 
@@ -551,6 +551,8 @@ export const oauthCode = sqliteTable(
     expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
     usedAt: integer("used_at", { mode: "timestamp_ms" }),
     grantId: text("grant_id"),
+    /** First replay of the used code; an exchange still in flight checks it before creating its grant. */
+    replayedAt: integer("replayed_at", { mode: "timestamp_ms" }),
     /** The grant's vault scope: "single" | "selected" | "all" (see oauthGrant.vaultScope). */
     vaultScope: text("vault_scope").notNull().default("single"),
     /** JSON array of the ticked vault ids ("single"/"selected"); null for "all". `vault_id` is the first. */
@@ -596,8 +598,14 @@ export const oauthGrant = sqliteTable(
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
     revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
     vaultScope: text("vault_scope").notNull().default("single"),
+    /**
+     * The code it was exchanged from, so a replay still revokes it after the
+     * code row went with its anchor vault. Cleared by the daily cron once the
+     * code's own retention is over; null on grants minted before 0023.
+     */
+    codeHash: text("code_hash"),
   },
-  (t) => [index("oauth_grant_user_id").on(t.userId)],
+  (t) => [index("oauth_grant_user_id").on(t.userId), index("oauth_grant_code_hash").on(t.codeHash)],
 );
 
 /**

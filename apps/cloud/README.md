@@ -455,6 +455,13 @@ lives in `src/lib/server/oauth.ts`, `src/routes/oauth/**` and
   normal start of sign-in; whether Anthropic counts it as an error is not
   documented.
 
+## Migration 0023: code replay marks
+
+0023 adds nullable columns only: `oauth_code.replayed_at` and
+`oauth_grant.code_hash` (indexed), see SPEC-CLOUD.md "Tokens". Apply it
+**before** the code that uses them, as the automatic deploy does; the old code
+ignores them.
+
 ## Migration 0015: one authorization code per authorize request
 
 0015 adds two nullable columns to `oauth_code` (`request_key`, `code_nonce`)

@@ -26,7 +26,7 @@ import {
   handleOAuthCreateVault,
   type OAuthConnection,
 } from "./mcp-create-vault";
-import { coveredVaults, type VaultScope } from "./oauth";
+import { coveredVaults, memberRemovalStatements, type VaultScope } from "./oauth";
 import type { VaultClient } from "./vault-client";
 import type { VaultLimits } from "./vaults";
 
@@ -183,6 +183,38 @@ describe("create_vault on an OAuth connection", () => {
     expect(grantScope(d1)).toBe("selected");
     await new Promise((r) => setTimeout(r, 0));
     expect(listChanged()).toBe(0);
+  });
+
+  it("a vault the user was removed from while the call was in flight does not rejoin the grant", async () => {
+    const d1 = setup();
+    for (const id of ["v2", "v3"]) {
+      vault(d1, id);
+      member(d1, id, "u1", "editor");
+    }
+    grant(d1, "selected", ["v2", "v3"]);
+    const access = await conn(d1, "selected"); // resolved at request start
+    await d1.batch(memberRemovalStatements(d1, { vaultId: "v2", userId: "u1", now: new Date() }));
+    const { client } = await oauthClient(d1, access);
+    const { output } = await call(client, { name: "New" });
+    expect(joinRows(d1)).toEqual([output!.vault.id, "v3"].sort());
+    // So a later re-add doesn't restore the connection's access.
+    member(d1, "v2", "u1", "editor");
+    expect((await conn(d1, "selected")).vaults.map((v) => v.id)).not.toContain("v2");
+  });
+
+  it("a stale single snapshot of a grant that is already selected adds only the new vault", async () => {
+    const d1 = setup();
+    vault(d1, "v2");
+    member(d1, "v2", "u1", "editor");
+    grant(d1, "single", ["v2"]);
+    const access = await conn(d1, "single", "v2");
+    // A concurrent create_vault upgraded the grant, then the user was removed and re-added.
+    d1.db.prepare(`UPDATE oauth_grant SET vault_scope = 'selected' WHERE id = 'g1'`).run();
+    await d1.batch(memberRemovalStatements(d1, { vaultId: "v2", userId: "u1", now: new Date() }));
+    member(d1, "v2", "u1", "editor");
+    const { client } = await oauthClient(d1, access);
+    const { output } = await call(client, { name: "New" });
+    expect(joinRows(d1)).toEqual([output!.vault.id]);
   });
 
   it("all: already covers the new vault (no join rows), includesFutureVaults is true", async () => {

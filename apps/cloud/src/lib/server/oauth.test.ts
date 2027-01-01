@@ -26,7 +26,7 @@ import {
   isOpenAiEgress,
   listConnectedApps,
   revokeConnectedApp,
-  supersedeChildren,
+  supersedeChildrenStatement,
   isCrossSiteFormPost,
   purgeExpiredOAuthState,
   purgeUnusedClients,
@@ -64,6 +64,10 @@ const noFetch: FetchLike = async () => {
   throw new Error("unexpected fetch");
 };
 const SECRET = "test-oauth-secret";
+
+/** The exchange needs 0023's columns; the older-schema migration tests add just those. */
+const add0023Columns = (d1: ReturnType<typeof fakeD1>) =>
+  d1.db.exec(`ALTER TABLE oauth_code ADD replayed_at integer; ALTER TABLE oauth_grant ADD code_hash text`);
 
 type MintArgs = { request: AuthorizeRequest; userId: string; selection: VaultSelection; anchorVaultId: string; now: Date };
 
@@ -125,6 +129,51 @@ async function authorizeParams(clientId: string, overrides: Record<string, strin
     resource: `${ISSUER}/mcp`,
     ...overrides,
   });
+}
+
+/**
+ * `d1` with the first statement (or batch with one) starting with `sql` held until release():
+ * the request using `db` stops there while the test runs another one on `d1`.
+ */
+function heldAt(d1: ReturnType<typeof fakeD1>, sql: string) {
+  let hit!: () => void;
+  const reached = new Promise<void>((r) => (hit = r));
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  let held = false;
+  const waitIf = async (match: boolean) => {
+    if (held || !match) return;
+    held = true;
+    hit();
+    await gate;
+  };
+  const matching = new Set<unknown>();
+  const db: typeof d1 = {
+    ...d1,
+    async batch(statements) {
+      await waitIf(statements.some((st) => matching.has(st)));
+      return d1.batch(statements);
+    },
+    prepare(query: string) {
+      const stmt = d1.prepare(query);
+      const matches = query.trimStart().startsWith(sql);
+      const wait = () => waitIf(matches);
+      return {
+        bind(...values: unknown[]) {
+          const bound = stmt.bind(...values);
+          const wrapped = {
+            ...bound,
+            first: async <T>() => (await wait(), bound.first<T>()),
+            all: async <T>() => (await wait(), bound.all<T>()),
+            run: async () => (await wait(), bound.run()),
+          };
+          if (matches) matching.add(wrapped);
+          return wrapped;
+        },
+      };
+    },
+  };
+  return { db, reached, release };
 }
 
 /** Register a public client and walk authorize → code → token. */
@@ -620,6 +669,32 @@ describe("token endpoint", () => {
     expect((await resolveAccessToken(d1, tokens.access_token, new Date())).ok).toBe(false);
   });
 
+  it("a replay while the first exchange is still in flight kills the grant too", async () => {
+    const d1 = setup();
+    const now = new Date();
+    const client = await registerClient(d1, { redirect_uris: [CLAUDE_CALLBACK], token_endpoint_auth_method: "none" }, now);
+    const v = await validateAuthorizeRequest(d1, await authorizeParams(client.client_id), ISSUER, noFetch);
+    if (!v.ok) throw new Error("authorize failed");
+    const code = await mint(d1, { request: v.request, userId: "u1", ...SINGLE_V1, now });
+    const form = {
+      grant_type: "authorization_code",
+      code,
+      code_verifier: VERIFIER,
+      redirect_uri: CLAUDE_CALLBACK,
+      client_id: client.client_id,
+    };
+    const { db, reached, release } = heldAt(d1, "INSERT INTO oauth_grant ");
+    const first = handleTokenRequest({ db, now, fetchImpl: noFetch }, form, null);
+    await reached;
+    const replay = await handleTokenRequest({ db: d1, now, fetchImpl: noFetch }, form, null);
+    expect(replay.body).toMatchObject({ error: "invalid_grant" });
+    release();
+    expect(await first).toMatchObject({ status: 400, body: { error: "invalid_grant" } });
+    for (const t of ["oauth_grant", "oauth_grant_vault", "oauth_token"]) {
+      expect(d1.db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get()).toEqual({ n: 0 });
+    }
+  });
+
   it("rejects a wrong verifier, wrong redirect, expired code and another client", async () => {
     const d1 = setup();
     const now = new Date();
@@ -694,10 +769,10 @@ describe("token endpoint", () => {
       const { client, tokens } = await connect(d1);
       const t0 = Date.now();
       const at = (ms: number) => ({ db: d1, now: new Date(t0 + ms), fetchImpl: noFetch });
-      const refresh = (token: string, ms: number) =>
+      const refresh = (token: string, ms = 0) =>
         handleTokenRequest(at(ms), { grant_type: "refresh_token", refresh_token: token, client_id: client.client_id }, null);
-      const live = async (access: string, ms: number) => (await resolveAccessToken(d1, access, new Date(t0 + ms))).ok;
-      return { d1, tokens, refresh, live };
+      const live = async (access: string, ms = 0) => (await resolveAccessToken(d1, access, new Date(t0 + ms))).ok;
+      return { d1, client, tokens, refresh, live };
     }
 
     it("a retry inside the window gets a new pair and supersedes the first one", async () => {
@@ -744,41 +819,16 @@ describe("token endpoint", () => {
       expect(liveRefresh.n).toBe(1);
     });
 
-    it("first-use and grace issuance interleaved: the last insert wins, never two live chains", async () => {
+    it("two refreshes of one token at once: the last to commit wins, never two live chains", async () => {
       const d1 = setup();
       const { client, tokens } = await connect(d1);
-      // X = the first-use refresh, held just before it inserts its pair.
-      let reached!: () => void;
-      const atInsert = new Promise<void>((r) => (reached = r));
-      let release!: () => void;
-      const gate = new Promise<void>((r) => (release = r));
-      const held: typeof d1 = {
-        ...d1,
-        prepare(query: string) {
-          const stmt = d1.prepare(query);
-          return {
-            bind(...values: unknown[]) {
-              const bound = stmt.bind(...values);
-              return {
-                first: <T>() => bound.first<T>(),
-                all: <T>() => bound.all<T>(),
-                run: async () => {
-                  if (query.trimStart().startsWith("INSERT INTO oauth_token")) {
-                    reached();
-                    await gate;
-                  }
-                  return bound.run();
-                },
-              };
-            },
-          };
-        },
-      };
+      // X = a refresh that read the token as unused, held just before its transaction.
+      const { db: held, reached: atInsert, release } = heldAt(d1, "INSERT INTO oauth_token");
       const form = { grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: client.client_id };
       const now = new Date();
       const x = handleTokenRequest({ db: held, now, fetchImpl: noFetch }, form, null);
-      await atInsert; // X has consumed the token and is about to insert P1.
-      // Y = a retry of the same token: grace path inserts P2 first.
+      await atInsert;
+      // Y = the same token again, committed first. X then becomes the grace re-issue.
       const y = await handleTokenRequest({ db: d1, now, fetchImpl: noFetch }, form, null);
       expect(y.status).toBe(200);
       release();
@@ -793,10 +843,47 @@ describe("token endpoint", () => {
         ).n;
       expect(live("refresh")).toBe(1);
       expect(live("access")).toBe(1);
-      // The survivor is X's pair (last insert wins).
+      // The survivor is X's pair (the last to commit).
       const xPair = (await x).body as OAuthTokenResponse;
       expect((await resolveAccessToken(d1, xPair.access_token, now)).ok).toBe(true);
       expect((await resolveAccessToken(d1, (y.body as OAuthTokenResponse).access_token, now)).ok).toBe(false);
+    });
+
+    it("a token superseded while its own refresh is in flight starts no second chain", async () => {
+      const { d1, client, tokens, refresh, live } = await family();
+      const c1 = (await refresh(tokens.refresh_token)).body as OAuthTokenResponse;
+      // X refreshes C1 and has read it as current, but not claimed it yet...
+      const { db, reached, release } = heldAt(d1, "UPDATE oauth_token SET used_at");
+      const x = handleTokenRequest(
+        { db, now: new Date(), fetchImpl: noFetch },
+        { grant_type: "refresh_token", refresh_token: c1.refresh_token, client_id: client.client_id },
+        null,
+      );
+      await reached;
+      // ...when Y's grace re-issue of the parent supersedes C1.
+      const c2 = await refresh(tokens.refresh_token);
+      expect(c2.status).toBe(200);
+      release();
+      // Presenting a superseded token is reuse: refused, and the grant dies.
+      expect(await x).toMatchObject({ status: 400, body: { error: "invalid_grant" } });
+      expect(await live((c2.body as OAuthTokenResponse).access_token)).toBe(false);
+    });
+
+    it("a grace re-issue whose child rotates while it is in flight is reuse, not a displaced chain", async () => {
+      const { d1, client, tokens, refresh, live } = await family();
+      const c1 = (await refresh(tokens.refresh_token)).body as OAuthTokenResponse;
+      const { db, reached, release } = heldAt(d1, "INSERT INTO oauth_token");
+      const retry = handleTokenRequest(
+        { db, now: new Date(), fetchImpl: noFetch },
+        { grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: client.client_id },
+        null,
+      );
+      await reached;
+      const d = await refresh(c1.refresh_token);
+      expect(d.status).toBe(200);
+      release();
+      expect(await retry).toMatchObject({ status: 400, body: { error: "invalid_grant" } });
+      expect(await live((d.body as OAuthTokenResponse).access_token)).toBe(false);
     });
 
     it("superseding a sibling also kills the chain that grew from it", async () => {
@@ -812,7 +899,7 @@ describe("token endpoint", () => {
       ins.run("C", grant, "B");
       ins.run("K", grant, "P");
       ins.run("K-access", grant, "P");
-      await supersedeChildren(d1, "P", ["K", "K-access"], new Date());
+      await supersedeChildrenStatement(d1, "P", ["K", "K-access"], new Date()).run();
       const revoked = (h: string) =>
         (d1.db.prepare(`SELECT revoked_at FROM oauth_token WHERE token_hash = ?`).get(h) as { revoked_at: number | null })
           .revoked_at !== null;
@@ -1129,8 +1216,8 @@ describe("multi-vault grants", () => {
   // Exactly what members.ts deleteMember and DELETE /api/vaults/:id run.
   const removeMember = (d1: ReturnType<typeof fakeD1>, vaultId: string, userId: string) =>
     d1.batch(memberRemovalStatements(d1, { vaultId, userId, now: new Date() }));
-  const deleteVault = async (d1: ReturnType<typeof fakeD1>, vaultId: string) => {
-    await prepareGrantsForVaultDelete(d1, vaultId);
+  const deleteVault = async (d1: ReturnType<typeof fakeD1>, vaultId: string, now = new Date()) => {
+    await prepareGrantsForVaultDelete(d1, vaultId, now);
     d1.db.prepare(`DELETE FROM vault WHERE id = ?`).run(vaultId);
   };
 
@@ -1286,6 +1373,158 @@ describe("multi-vault grants", () => {
     await deleteVault(d1, "v1");
     expect(await ids(d1, selected.tokens.access_token)).toEqual(["v3:owner"]);
     expect(await ids(d1, all.tokens.access_token)).toEqual(["v2:viewer", "v3:owner"]);
+  });
+
+  it("a code replay still revokes its grant after the code's anchor vault was deleted", async () => {
+    // "selected" re-anchors onto v3; "all" loses its last vault and keeps a NULL anchor.
+    for (const [d1, vaults] of [
+      [multiSetup(), pick("v1", "v3")],
+      [setup(), ALL],
+    ] as const) {
+      const { client, code } = await connect(d1, new Date(), vaults);
+      await deleteVault(d1, "v1");
+      expect(d1.db.prepare(`SELECT revoked_at FROM oauth_grant`).all()).toEqual([{ revoked_at: null }]);
+      const replay = await handleTokenRequest(
+        { db: d1, now: new Date(), fetchImpl: noFetch },
+        { grant_type: "authorization_code", code, code_verifier: VERIFIER, client_id: client.client_id },
+        null,
+      );
+      expect(replay.body).toMatchObject({ error: "invalid_grant" });
+      expect(d1.db.prepare(`SELECT revoked_at FROM oauth_grant`).all()).toEqual([{ revoked_at: expect.any(Number) }]);
+    }
+  });
+
+  it("codes still die with their anchor vault, used or not", async () => {
+    const d1 = multiSetup();
+    const { client } = await connect(d1, new Date(), pick("v1")); // its grant and code go with v1
+    const v = await validateAuthorizeRequest(d1, await authorizeParams(client.client_id), ISSUER, noFetch);
+    if (!v.ok) throw new Error("authorize failed");
+    const unused = await mint(d1, { request: v.request, userId: "u1", ...pick("v1", "v3"), now: new Date() });
+    await deleteVault(d1, "v1");
+    expect(d1.db.prepare(`SELECT COUNT(*) AS n FROM oauth_code`).get()).toEqual({ n: 0 });
+    const res = await handleTokenRequest(
+      { db: d1, now: new Date(), fetchImpl: noFetch },
+      { grant_type: "authorization_code", code: unused, code_verifier: VERIFIER, redirect_uri: CLAUDE_CALLBACK, client_id: client.client_id },
+      null,
+    );
+    expect(res.body).toMatchObject({ error: "invalid_grant" });
+  });
+
+  it("a code minted between the vault-delete cleanup and the delete itself is dead too", async () => {
+    const d1 = multiSetup();
+    const now = new Date();
+    const { client } = await connect(d1, now, pick("v3"));
+    const v = await validateAuthorizeRequest(d1, await authorizeParams(client.client_id), ISSUER, noFetch);
+    if (!v.ok) throw new Error("authorize failed");
+    await prepareGrantsForVaultDelete(d1, "v1", now);
+    const codes = [
+      await mint(d1, { request: v.request, userId: "u1", ...pick("v1", "v3"), now }),
+      await mint(d1, { request: v.request, userId: "u1", ...ALL, now }),
+    ];
+    d1.db.prepare(`DELETE FROM vault WHERE id = 'v1'`).run();
+    for (const code of codes) {
+      const res = await handleTokenRequest(
+        { db: d1, now, fetchImpl: noFetch },
+        { grant_type: "authorization_code", code, code_verifier: VERIFIER, redirect_uri: CLAUDE_CALLBACK, client_id: client.client_id },
+        null,
+      );
+      expect(res).toMatchObject({ status: 400, body: { error: "invalid_grant" } });
+    }
+  });
+
+  it("deleting the vault a grant ended up on keeps a used code anchored elsewhere (still a 409, not a new code)", async () => {
+    const d1 = multiSetup();
+    const now = new Date();
+    const { client } = await connect(d1, now, ALL);
+    const v = await validateAuthorizeRequest(d1, await authorizeParams(client.client_id), ISSUER, noFetch);
+    if (!v.ok) throw new Error("authorize failed");
+    const approve = (vaults: ReturnType<typeof pick>) =>
+      createAuthorizationCode(d1, { request: v.request, userId: "u1", ...vaults, now, secret: SECRET });
+    const code = await approve(pick("v2", "v3"));
+    await removeMember(d1, "v2", "u1"); // so the grant is anchored on v3, the code on v2
+    const res = await handleTokenRequest(
+      { db: d1, now, fetchImpl: noFetch },
+      { grant_type: "authorization_code", code, code_verifier: VERIFIER, redirect_uri: CLAUDE_CALLBACK, client_id: client.client_id },
+      null,
+    );
+    expect(res.status).toBe(200);
+    await deleteVault(d1, "v3");
+    await expect(approve(pick("v1"))).rejects.toThrow(AuthorizationAlreadyExchangedError);
+  });
+
+  it("a member removed while the exchange is in flight gets no row for that vault, so a re-add restores nothing", async () => {
+    for (const [vaults, expected] of [
+      [pick("v1", "v2"), ["v1:owner"]],
+      [pick("v2"), null],
+    ] as const) {
+      const d1 = multiSetup();
+      const now = new Date();
+      const client = await registerClient(d1, { redirect_uris: [CLAUDE_CALLBACK], token_endpoint_auth_method: "none" }, now);
+      const v = await validateAuthorizeRequest(d1, await authorizeParams(client.client_id), ISSUER, noFetch);
+      if (!v.ok) throw new Error("authorize failed");
+      const code = await mint(d1, { request: v.request, userId: "u1", ...vaults, now });
+      const { db, reached, release } = heldAt(d1, "INSERT INTO oauth_grant ");
+      const exchange = handleTokenRequest(
+        { db, now, fetchImpl: noFetch },
+        { grant_type: "authorization_code", code, code_verifier: VERIFIER, redirect_uri: CLAUDE_CALLBACK, client_id: client.client_id },
+        null,
+      );
+      await reached;
+      await removeMember(d1, "v2", "u1");
+      release();
+      const res = await exchange;
+      addMember(d1, "v2", "u1", "viewer");
+      if (expected) {
+        expect(res.status).toBe(200);
+        expect(await ids(d1, (res.body as OAuthTokenResponse).access_token)).toEqual(expected);
+      } else {
+        expect(res).toMatchObject({ status: 400, body: { error: "invalid_grant" } });
+        expect(d1.db.prepare(`SELECT COUNT(*) AS n FROM oauth_grant WHERE revoked_at IS NULL`).get()).toEqual({ n: 0 });
+      }
+    }
+  });
+
+  it("a DCR client keeps its 30-day reconnect window when its only grant goes with the vault", async () => {
+    const d1 = multiSetup();
+    const day = 24 * 60 * 60 * 1000;
+    const now = new Date();
+    const { client } = await connect(d1, new Date(now.getTime() - 50 * day), pick("v3"));
+    await deleteVault(d1, "v3", now);
+    const known = () => d1.db.prepare(`SELECT client_id FROM oauth_client`).all();
+    await purgeUnusedClients(d1, new Date(now.getTime() + 29 * day));
+    expect(known()).toEqual([{ client_id: client.client_id }]);
+    await purgeUnusedClients(d1, new Date(now.getTime() + 31 * day));
+    expect(known()).toEqual([]);
+  });
+
+  // Days before the vault delete → the day after it that the client is purged.
+  it.each([
+    { name: "revoked: 30 days from the revocation", consent: 50, revoked: 10, lastDay: 20 },
+    { name: "revoked just before the delete", consent: 5, revoked: 1, lastDay: 29 },
+    { name: "revoked, consent page opened again since (never moved back)", consent: 50, revoked: 10, usedAgain: 2, lastDay: 28 },
+    { name: "still connected: 30 days from the delete", consent: 50, lastDay: 30 },
+    { name: "one revoked and one live connection", consent: 50, revoked: 10, alsoLive: true, lastDay: 30 },
+  ])("a vault delete keeps its DCR client for the right 30 days: $name", async ({ consent, revoked, usedAgain, alsoLive, lastDay }) => {
+    const d1 = multiSetup();
+    const day = 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const at = (days: number) => new Date(now + days * day);
+    const { client } = await connect(d1, at(-consent), pick("v3"));
+    await touchClient(d1, client.client_id, at(-(usedAgain ?? consent)));
+    if (revoked) d1.db.prepare(`UPDATE oauth_grant SET revoked_at = ?`).run(at(-revoked).getTime());
+    if (alsoLive) {
+      d1.db
+        .prepare(
+          `INSERT INTO oauth_grant (id, client_id, user_id, vault_id, scope, created_at, vault_scope) VALUES ('live', ?, 'u1', 'v3', 'vault', ?, 'single')`,
+        )
+        .run(client.client_id, at(-consent).getTime());
+    }
+    await deleteVault(d1, "v3", at(0));
+    const known = () => d1.db.prepare(`SELECT client_id FROM oauth_client`).all();
+    await purgeUnusedClients(d1, at(lastDay));
+    expect(known()).toEqual([{ client_id: client.client_id }]);
+    await purgeUnusedClients(d1, new Date(at(lastDay).getTime() + 1));
+    expect(known()).toEqual([]);
   });
 
   it("deleting a single grant's vault still cascades the grant away", async () => {
@@ -1447,6 +1686,7 @@ describe("migration 0014 (nullable oauth_grant anchor) preserves live login data
   /** A 0001–0013 control plane with real grants, rotated token families, join rows and codes. */
   async function populated0013() {
     const d1 = fakeD1({ through: 13 });
+    add0023Columns(d1);
     seedOwner(d1, "u1", "v1");
     addMember(d1, "v1", "u1", "owner");
     seedOwner(d1, "u2", "v2");
@@ -1468,6 +1708,7 @@ describe("migration 0014 (nullable oauth_grant anchor) preserves live login data
     const v = await validateAuthorizeRequest(d1, await authorizeParams(revoked.client.client_id), ISSUER, noFetch);
     if (!v.ok) throw new Error("authorize failed");
     await mint(d1, { request: v.request, userId: "u1", ...SINGLE_V1, now });
+    d1.db.exec(`ALTER TABLE oauth_grant DROP COLUMN code_hash`); // 0014 rebuilds this table
     return d1;
   }
 
@@ -1541,6 +1782,7 @@ describe("migration 0015 (oauth_code request_key)", () => {
     const legacy = await mint(d1, { request: v.request, userId: "u1", ...SINGLE_V1, now });
     const second = await mint(d1, { request: v.request, userId: "u1", ...SINGLE_V1, now });
     applyMigration(d1, 15);
+    add0023Columns(d1);
     expect(d1.db.prepare(`SELECT request_key, code_nonce FROM oauth_code`).all()).toEqual([
       { request_key: null, code_nonce: null },
       { request_key: null, code_nonce: null },
@@ -1555,5 +1797,31 @@ describe("migration 0015 (oauth_code request_key)", () => {
       );
       expect(res.status).toBe(200);
     }
+  });
+});
+
+describe("oauth_grant.code_hash (migration 0023)", () => {
+  it("is cleared by the daily purge once the code's own retention is over", async () => {
+    const d1 = setup();
+    const now = new Date();
+    await connect(d1, now);
+    const hashes = () => d1.db.prepare(`SELECT code_hash IS NOT NULL AS kept FROM oauth_grant`).all();
+    const day = 24 * 60 * 60 * 1000;
+    await purgeExpiredOAuthState(d1, new Date(now.getTime() + day));
+    expect(hashes()).toEqual([{ kept: 1 }]);
+    await purgeExpiredOAuthState(d1, new Date(now.getTime() + day + 6 * 60 * 1000));
+    expect(hashes()).toEqual([{ kept: 0 }]);
+  });
+
+  it("a grant minted before it is still revoked by a replay, through the code's grant_id", async () => {
+    const d1 = setup();
+    const { client, code, tokens } = await connect(d1);
+    d1.db.prepare(`UPDATE oauth_grant SET code_hash = NULL`).run();
+    await handleTokenRequest(
+      { db: d1, now: new Date(), fetchImpl: noFetch },
+      { grant_type: "authorization_code", code, code_verifier: VERIFIER, client_id: client.client_id },
+      null,
+    );
+    expect((await resolveAccessToken(d1, tokens.access_token, new Date())).ok).toBe(false);
   });
 });

@@ -3,7 +3,7 @@
 	import LegalPage from "#lib/components/LegalPage.svelte";
 	import { APP_URL, SUPPORT_EMAIL } from "#lib/links.ts";
 
-	// Approved by James 2026-10-28; "Last access" approved 2026-12-14; Connected apps approved 2026-12-17; Service keys approved 2026-12-17; First-party page counts approved 2026-12-18; Page-change counts approved 2026-12-22; Changes log entries approved 2026-12-22; Service-key retention approved 2026-12-22. Signed-in devices approved 2027-01-01. Every statement here is drawn from what
+	// Approved by James 2026-10-28; "Last access" approved 2026-12-14; Connected apps approved 2026-12-17; Service keys approved 2026-12-17; First-party page counts approved 2026-12-18; Page-change counts approved 2026-12-22; Changes log entries approved 2026-12-22; Service-key retention approved 2026-12-22. Signed-in devices approved 2027-01-01; Vault-delete app retention approved 2027-01-01. Every statement here is drawn from what
 	// apps/cloud actually stores and sends — change the code, change this page.
 	const title = "Privacy Policy — Brainz";
 	const description =
@@ -211,7 +211,8 @@
 			expired tokens, and the tokens of a revoked connection. A revoked connection's record is
 			deleted 30 days after it was revoked, and a connection whose last refresh token has expired
 			is deleted at the next daily run. Apps that registered automatically are deleted after 30
-			days if they have no connection and have not been used on the consent screen. OAuth
+			days if they have no connection and have not been used on the consent screen. If
+			deleting a vault ended the app's connection, the 30 days start on that day. OAuth
 			registration rate-limit records are deleted after an hour.
 		</li>
 		<li>
@@ -254,6 +255,10 @@
 		<li>
 			<strong>1 January 2027:</strong> added what we store when you sign a device in with
 			<code>brainz login</code>, and how long we keep it.
+		</li>
+		<li>
+			<strong>1 January 2027:</strong> when deleting a vault ends an app's only connection, the
+			app's registration is now kept for 30 days from that day.
 		</li>
 		<li>
 			<strong>22 December 2026:</strong> page counts now also include changes of page inside the
