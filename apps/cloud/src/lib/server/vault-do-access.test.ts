@@ -71,6 +71,36 @@ async function seeded() {
 const accessOf = (db: Database.Database, id: string) =>
   db.prepare("SELECT at, by FROM concept_access WHERE id = ?").get(id) as { at: string; by: string } | undefined;
 
+describe("VaultDO get_context reads", () => {
+  it("reads the bodies it returns, not the whole vault's", async () => {
+    const queries: string[] = [];
+    const db = new Database(":memory:");
+    const { vault } = await freshVault(db);
+    await vault.upsertConcept({ id: "auth", title: "Auth", body: "Sessions and keys.", type: "domain" });
+    for (let i = 0; i < 20; i++) {
+      await vault.upsertConcept({
+        id: `f-${i}`,
+        title: `F ${i}`,
+        body: `Body ${i}.`,
+        type: "feature",
+        relations: { part_of: [i === 0 ? "auth" : "f-0"] },
+      });
+    }
+    const prepare = db.prepare.bind(db);
+    db.prepare = ((q: string) => (queries.push(q), prepare(q))) as typeof db.prepare;
+    const bundle = await vault.context({ ids: ["auth"], depth: 1 });
+    expect(bundle.included.map((c) => c.id)).toEqual(["auth", "f-0"]);
+    const bodies = queries.filter((q) => /SELECT \* FROM concept\b/.test(q));
+    expect(bodies).toEqual(Array(2).fill("SELECT * FROM concept WHERE id = ?"));
+
+    // 19 neighbours that don't fit the budget cost one metadata read each. Access is read for
+    // the concept returned and the one that overflowed the budget.
+    queries.length = 0;
+    await vault.context({ ids: ["f-0"], depth: 1, tokenBudget: 10 });
+    expect(queries.filter((q) => q.includes("FROM concept_access"))).toHaveLength(2);
+  });
+});
+
 describe("VaultDO last accessed", () => {
   it("get_concept records the reader and returns the access before it", async () => {
     const { vault, db } = await seeded();
