@@ -7,7 +7,7 @@
 	// moves issue take/complete/reopen mutations with an optimistic update.
 	import type { ApiConcept, GraphNode, GraphPayload, TaskDecisionsResponse, TaskMeta } from "@brainz/contracts";
 	import { ApiError, createApi, roleOf } from "#lib/api.ts";
-	import { TYPE_PAINT, typeColorsFromRegistry } from "#lib/graph-data.ts";
+	import { colorForType, typeColorsFromRegistry } from "#lib/graph-data.ts";
 	import ConceptPanel from "#lib/components/ConceptPanel.svelte";
 	import Mark from "#lib/components/Mark.svelte";
 	import { usePrefs } from "#lib/prefs.ts";
@@ -27,7 +27,6 @@
 		computeLanes,
 		epicIdsIn,
 		laneBadgeOf,
-		hasLaneMiss,
 		hasTaskMiss,
 		nearestEpicOf,
 		orphanTasks,
@@ -188,17 +187,15 @@
 		} catch {
 			/* keep the last good pile */
 		}
-		// Low-cadence graph refresh, or immediately if the pile now references a
-		// concept the current graph doesn't know about (stale lane labels). SSR
+		// Low-cadence graph refresh, or immediately if the concept or epic lanes
+		// show a task the graph hasn't seen yet (just created: its edges, and so
+		// its lane, are unknown). SSR
 		// already loaded the graph, so count first — the first periodic refresh
 		// lands at GRAPH_EVERY ticks, not on the very next poll.
 		tick++;
-		// The epic lanes need each task's edges, so a task the graph hasn't seen
-		// yet (just created) is a miss there too.
 		if (
 			tick % GRAPH_EVERY === 0 ||
-			hasLaneMiss(tasks, graph) ||
-			(groupBy === "epic" && hasTaskMiss(tasks, graph))
+			((groupBy === "concept" || groupBy === "epic") && hasTaskMiss(tasks, graph))
 		)
 			void refreshGraph();
 	}
@@ -477,7 +474,7 @@
 		onkeydown={(e) => (e.key === "Enter" ? openCard(task.id) : null)}
 	>
 		<div class="card-top">
-			<span class="dot" style="background:{TYPE_PAINT.task}"></span>
+			<span class="dot" style:background={colorForType("task", typeColors)}></span>
 			<h3>{task.title}</h3>
 		</div>
 		<div class="card-tags">
@@ -711,7 +708,7 @@
 						>
 							<span class="chev" aria-hidden="true"><Icon name={open ? "chevron-down" : "chevron-right"} size={12} /></span>
 							{#if lane.id !== NO_EPIC}
-								<span class="dot" style="background:{TYPE_PAINT.epic}"></span>
+								<span class="dot" style:background={colorForType("epic", typeColors)}></span>
 							{/if}
 							<span class="epic-title">{lane.label}</span>
 						</button>

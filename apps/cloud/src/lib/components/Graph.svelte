@@ -34,7 +34,6 @@
 	import { usePrefs } from "#lib/prefs.ts";
 	import { untrack } from "svelte";
 	import {
-		ALL_TYPES,
 		adjacency,
 		RELATION_COLORS,
 		colorForRelation,
@@ -190,12 +189,8 @@
 	// Registry-derived views: `regView` feeds weight-based LOD ranks + node sizing;
 	// `colors` maps type key → hex (custom types included). Recomputed only when the
 	// registry prop changes. Empty registry → built-in defaults (backward compatible).
-	const regView = $derived<TypeRegistryView | null>(
-		registry.length > 0 ? registryView(registry as ConceptTypeEntry[]) : null,
-	);
+	const regView = $derived<TypeRegistryView>(registryView(registry as ConceptTypeEntry[]));
 	const colors = $derived(typeColorsFromRegistry(registry as ConceptTypeEntry[]));
-	/** Type keys the LOD/order logic should iterate (registry order, else palette). */
-	const orderedTypes = $derived<readonly string[]>(regView ? [...regView.order, "pending"] : ALL_TYPES);
 
 	const SVG_NS = "http://www.w3.org/2000/svg";
 	/** Labels drawn in full for at most this many nodes (nearest the centre). */
@@ -575,7 +570,6 @@
 		const next = typesVisibleAtZoom(lodScale, {
 			prev: lodTypes,
 			view: regView,
-			types: orderedTypes,
 		});
 		const changed = next.size !== lodTypes.size || [...next].some((t) => !lodTypes.has(t));
 		if (!changed) return false;

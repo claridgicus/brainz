@@ -148,8 +148,6 @@
 	const registry = $derived<ConceptTypeEntry[]>(graph.types ?? []);
 	/** Chip source: non-hidden types in registry order, else built-in palette. */
 	const chipTypes = $derived(registry.filter((t) => !t.hidden).map((t) => t.key));
-	/** All registry keys (for validating persisted filters). */
-	const registryKeys = $derived(registry.map((t) => t.key));
 	const typeColors = $derived(typeColorsFromRegistry(registry));
 	const labelFor = (key: string): string =>
 		registry.find((t) => t.key === key)?.label ?? key;
@@ -164,9 +162,9 @@
 		const fallback = defaultVisibleTypes(registry);
 		const stored = prefs.get("graph.typeFilters", vaultId);
 		if (!stored) return fallback;
-		// Keep only keys that still exist in the registry (dropped/removed types
-		// fall away); if nothing survives, fall back to the defaults.
-		const known = new Set(registryKeys);
+		// Keep only keys that still have a chip (types removed or hidden since fall
+		// away); if nothing survives, fall back to the defaults.
+		const known = new Set(chipTypes);
 		const kept = stored.filter((t) => known.has(t));
 		return kept.length > 0 ? kept : fallback;
 	}

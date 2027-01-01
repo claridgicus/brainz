@@ -9,7 +9,6 @@ import {
   neighborhood,
   radiusFor,
   paintColor,
-  paintForType,
   TYPE_COLORS,
   TYPE_PAINT,
   typeColorsFromRegistry,
@@ -125,10 +124,9 @@ describe("type and relation keys that shadow Object.prototype", () => {
     expect(colorForType("pending", colors)).toBe("var(--node-pending)");
   });
 
-  it("colorForType / paintForType never answer from the prototype", () => {
+  it("colorForType never answers from the prototype", () => {
     for (const key of PROTO_KEYS) {
       expect(colorForType(key, TYPE_PAINT)).toBe("var(--node-pending)");
-      expect(paintForType(key)).toBe("var(--node-pending)");
     }
   });
 

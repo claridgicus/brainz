@@ -57,9 +57,6 @@ export function colorForType(type: string, colors: Record<string, string>): stri
   return Object.hasOwn(colors, "pending") ? colors["pending"]! : "var(--node-pending)";
 }
 
-/** A built-in type's paint colour (theme token); unknown keys get the pending grey. */
-export const paintForType = (type: string): string => colorForType(type, TYPE_PAINT);
-
 /**
  * Edge strand colours by relation — muted so bundles read as subtly striped
  * cables, not a rainbow. Inverse pairs share a colour (realizes/realized_by,
