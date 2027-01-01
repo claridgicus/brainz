@@ -9,7 +9,7 @@ import * as path from "node:path";
 import { test } from "node:test";
 import { claimPort, pickPort, portFree } from "./e2e-preflight.mjs";
 import { COUNTS, checkCount } from "./gate-count.mjs";
-import { FULL_STEPS, GROUPS, selectSteps } from "./gate-steps.mjs";
+import { batches, FULL_STEPS, GROUPS, selectSteps } from "./gate-steps.mjs";
 
 const BASELINE = JSON.parse(readFileSync(new URL("./e2e-baseline.json", import.meta.url), "utf8"));
 
@@ -114,6 +114,16 @@ test("CI's matrix runs every group of the gate", () => {
   assert.ok(m, "ci.yml has no `group: [...]` matrix line");
   const matrix = m[1].split(",").map((s) => s.trim()).filter(Boolean);
   assert.deepEqual([...matrix].sort(), Object.keys(GROUPS).sort());
+});
+
+test("batches: every step runs once, in order, and only marked neighbours share a batch", () => {
+  for (const group of [null, ...Object.keys(GROUPS)]) {
+    const steps = selectSteps("all", group);
+    assert.deepEqual(batches(steps).flat(), steps);
+  }
+  const step = (name, parallel) => ({ name, cmd: "true", args: [], parallel });
+  const names = (steps) => batches(steps).map((b) => b.map((s) => s.name).join("+"));
+  assert.deepEqual(names([step("a"), step("b"), step("c", "x"), step("d", "x"), step("e", "y"), step("f"), step("g", "x")]), ["a", "b", "c+d", "e", "f", "g"]);
 });
 
 test("selectSteps: no group is the whole gate, a group is its prep then its steps", () => {

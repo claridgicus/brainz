@@ -27,6 +27,12 @@ The script stops with a clear message on an older Node.
 | 7 | cloud UI E2E | `node scripts/e2e-ui.mjs` with `E2E_UI_SKIP_BUILD=1` (reuses step 4's build) |
 | 8 | cloud graph E2E | `npm run e2e:graph -w @brainz/cloud` (Graph.svelte on the bench harness, headless Chrome) |
 
+Steps that share nothing they write run at the same time (`parallel` in
+`scripts/gate-steps.mjs`): core's unit tests beside the other unit and
+integration tests, and the backend E2E beside the UI E2E. Each prints its
+output whole when it ends. The graph E2E likewise cuts its checks into parts, each in its own Chrome: the frame budgets
+alone, then the rest at the same time (`E2E_GRAPH_PART=<name>` runs one part).
+
 Any red step exits non-zero and prints a step-by-step summary; later steps
 show as skipped. `apps/marketing`'s `predeploy` runs the scoped subset
 (`--scope marketing`: check → build → check-build); `apps/cloud`'s runs the
@@ -87,7 +93,7 @@ same commit.
 
 ## Current counts
 
-The E2E rows are the floors in `scripts/e2e-baseline.json` (2026-12-13);
+The E2E rows are the floors in `scripts/e2e-baseline.json` (2027-01-01);
 the unit rows date from the passwordless-auth gate.
 
 | Suite | Count |
@@ -100,9 +106,9 @@ the unit rows date from the passwordless-auth gate.
 | packages/web (vitest) | 21 |
 | apps/cloud unit (vitest) | 95 |
 | **unit total** | **330** |
-| cloud backend E2E steps | 391 |
-| cloud UI E2E steps (with the browser sections) | 146 |
-| cloud graph E2E steps | 44 |
+| cloud backend E2E steps | 413 |
+| cloud UI E2E steps (with the browser sections) | 156 |
+| cloud graph E2E steps | 127 |
 | marketing check-build | 1 script |
 
 What the new tests add:
