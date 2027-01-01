@@ -35,8 +35,8 @@ import {
   type ClaimRow,
   type ProvisionalVault,
 } from "./claim";
-import { createDb } from "./db";
-import { fakeD1 } from "./fake-d1.testutil";
+import { createDb } from "./db.js";
+import { fakeD1 } from "./fake-d1.testutil.js";
 import { MAGIC_LINK_EMAIL_LIMIT, MAGIC_LINK_IP_LIMIT } from "./rate-limit";
 import type { Mailer } from "./mailer";
 

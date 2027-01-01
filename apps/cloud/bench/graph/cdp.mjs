@@ -170,9 +170,11 @@ export async function launch({ width = 1600, height = 1000, headless = true } = 
 		} catch {
 			/* already closed */
 		}
-		proc.kill("SIGKILL");
-		await new Promise((r) => setTimeout(r, 200));
-		rmSync(userDir, { recursive: true, force: true });
+		const exited = new Promise((r) => proc.once("exit", r));
+		if (proc.kill("SIGKILL")) await exited;
+		// Chrome's helper processes outlive it for a moment and still write to the
+		// profile, which fails the delete with ENOTEMPTY: retry for up to 5s.
+		rmSync(userDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 	}
 	return { send, on, evaluate, navigate, screenshot, mouse, click, wheel, metrics, close, width, height };
 }

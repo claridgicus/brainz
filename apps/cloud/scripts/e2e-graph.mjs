@@ -115,7 +115,8 @@ if (!partName) {
 	const results = [];
 	for (const phase of PHASES) results.push(...(await Promise.all(phase.map(runPart))));
 	const sum = (key) => results.reduce((n, r) => n + r[key], 0);
-	console.log(`\ne2e-graph: ${sum("passed")} passed, ${sum("failed")} failed`);
+	// process.exit() drops output still queued on a pipe: wait for the last line to go.
+	await new Promise((r) => process.stdout.write(`\ne2e-graph: ${sum("passed")} passed, ${sum("failed")} failed\n`, r));
 	process.exit(sum("failed") === 0 ? 0 : 1);
 }
 
@@ -129,13 +130,15 @@ const stats = () => page.evaluate(`({ ...${SVG}.dataset })`);
 const scale = () => page.evaluate(`parseFloat(${SVG}.querySelector('g').getAttribute('transform').split('scale(')[1])`);
 /**
  * Wait `ms`, then until the graph has come to rest: settled, and the same view
- * and node set in four samples 100ms apart (5s at most). A busy box finishes
- * an expansion or a glide later than any fixed wait allows for.
+ * and node set in four samples 100ms apart. A busy box finishes an expansion
+ * or a glide later than any fixed wait allows for; a graph still moving after
+ * 10s fails the part.
  */
 async function rest(ms) {
 	await sleep(ms);
 	let prev = null;
-	for (let i = 0, same = 0; i < 50 && same < 3; i++) {
+	for (let i = 0, same = 0; same < 3; i++) {
+		if (i === 100) throw new Error(`the graph never came to rest (settled,rendered,bubbles,expanded,transform: ${prev})`);
 		const now = await page.evaluate(`(() => { const s = ${SVG}; const d = s.dataset; return [d.settled, d.rendered, d.bubbles, d.expanded, s.querySelector('g').getAttribute('transform')].join(); })()`);
 		same = now === prev && now.startsWith("1,") ? same + 1 : 0;
 		prev = now;
