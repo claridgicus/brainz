@@ -14,8 +14,17 @@ async function main(): Promise<void> {
   const vault = await Vault.open(dir);
   const server = createServer(vault);
 
+  // A folder vault's notes can change under a running server (an editor, an
+  // agent's file tools, git pull): follow them. A git vault catches up with its
+  // branch before every call, and watching it would also commit hand edits.
+  const stopWatch = vault.isGit ? () => {} : vault.watch();
+  // The watcher must not keep the process alive once the client has gone.
+  process.stdin.once("end", stopWatch);
+  process.stdin.once("close", stopWatch);
+
   const shutdown = (): void => {
     try {
+      stopWatch();
       vault.close();
     } catch {
       // ignore — exiting anyway

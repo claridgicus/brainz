@@ -1262,6 +1262,9 @@ export class Vault {
     // Absent `fields` leaves the frontmatter key exactly as stored (even a
     // hand-written value that isn't a map); only an explicit input writes it.
     this.#applyUpsertFields(data, { ...input, fields: input.fields === undefined ? undefined : fields }, id, title);
+    const now = new Date().toISOString();
+    if (!existing && data.createdAt === undefined) data.createdAt = now;
+    data.updatedAt = now;
 
     // Frontmatter may hold a single string per relation (`part_of: auth`): normalised like parseNote.
     const relationsOf = () =>
@@ -1367,9 +1370,7 @@ export class Vault {
     // one task in this process can't both pass the check against the same
     // state (the cloud does the same in one #atomic section).
     return this.#serialized(async () => {
-      const task = this.getConcept(args.id);
-      if (!task) throw new Error(`no task with id "${args.id}"`);
-      if (task.type !== "task") throw new Error(`concept "${args.id}" is not a task`);
+      const task = await this.#freshTask(args.id);
       const wf = this.taskWorkflow();
       const from = task.state ?? effectiveTaskState(task, wf);
       const target = checkTransition(wf, from, args.to);
@@ -1672,6 +1673,8 @@ export class Vault {
     watcher.on("add", schedule);
     watcher.on("change", schedule);
     watcher.on("unlink", schedule);
+    // Without a listener a watch error (e.g. no inotify watches left) would end the process.
+    watcher.on("error", (err) => console.warn(`brainz: watching ${this.dir} failed:`, err));
     // A git vault also follows its branch: commits from other processes (or
     // a human's git commit) move the ref without touching a note here.
     let poll: NodeJS.Timeout | null = null;
@@ -2232,6 +2235,7 @@ export class Vault {
       }
       const data: Record<string, unknown> = {};
       this.#applyUpsertFields(data, { ...fields, id }, id, title);
+      data.createdAt = data.updatedAt = new Date().toISOString();
       const before = this.#taskState(id);
       // The orphan invariant, re-checked right before the write (no await in
       // between): a link target deleted since the guard's check must not
@@ -4130,54 +4134,74 @@ export class Vault {
     });
   }
 
-  /** take_task on a folder vault: check, then write (no cross-process atomicity; see SPEC.md "Known limitations"). */
+  /**
+   * A folder vault's task as its file stands now: the note is re-read first,
+   * so a write that carries the body over never drops an edit made outside
+   * this process. Call it inside the write chain.
+   */
+  async #freshTask(id: string): Promise<Concept> {
+    const indexed = this.getConcept(id);
+    if (indexed) await this.#reindexFile(indexed.filePath);
+    const task = this.getConcept(id);
+    if (!task) throw new Error(`no task with id "${id}"`);
+    if (task.type !== "task") throw new Error(`concept "${id}" is not a task`);
+    return task;
+  }
+
+  /**
+   * take_task on a folder vault: check, then write, one claim at a time in
+   * this process (no cross-process atomicity; see SPEC.md "Known limitations").
+   */
   async #legacyTake(id: string | undefined, takenBy: string): Promise<{ task: Concept; priorMark: string | undefined }> {
-    let target: ConceptMeta;
-    if (id) {
-      const concept = this.getConcept(id);
-      if (!concept) throw new Error(`no task with id "${id}"`);
-      if (concept.type !== "task") throw new Error(`concept "${id}" is not a task`);
-      const status = concept.taskStatus ?? "open";
+    return this.#serialized(async () => {
+      const target = id ? await this.#freshTask(id) : await this.#nextOpenTask();
+      const status = target.taskStatus ?? "open";
       if (status !== "open") {
-        throw new Error(`task "${id}" is already ${status}` + (concept.takenBy ? ` (by ${concept.takenBy})` : ""));
+        throw new Error(`task "${target.id}" is already ${status}` + (target.takenBy ? ` (by ${target.takenBy})` : ""));
       }
-      target = concept;
-    } else {
-      const open = this.listConcepts({ type: "task" })
-        .filter((m) => (m.taskStatus ?? "open") === "open")
-        .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id));
-      if (open.length === 0) throw new Error("no open tasks to take");
-      target = open[0];
+      const priorMark = decisionsMark(target, this.decisionAck(target.id)?.at);
+      const task = await this.#upsertConceptLocked({
+        id: target.id,
+        title: target.title,
+        body: target.body,
+        type: "task",
+        taskStatus: "taken",
+        takenBy,
+        takenAt: new Date().toISOString(),
+      }, { lifecycle: true });
+      return { task, priorMark };
+    });
+  }
+
+  /** The oldest open task whose file still says so. */
+  async #nextOpenTask(): Promise<Concept> {
+    const open = this.listConcepts({ type: "task" })
+      .filter((m) => (m.taskStatus ?? "open") === "open")
+      .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id));
+    for (const m of open) {
+      await this.#reindexFile(m.filePath);
+      const task = this.getConcept(m.id);
+      if (task?.type === "task" && (task.taskStatus ?? "open") === "open") return task;
     }
-    const priorMark = decisionsMark(target, this.decisionAck(target.id)?.at);
-    const task = await this.upsertConcept({
-      id: target.id,
-      title: target.title,
-      body: this.getConcept(target.id)?.body ?? "",
-      type: "task",
-      taskStatus: "taken",
-      takenBy,
-      takenAt: new Date().toISOString(),
-    }, { lifecycle: true });
-    return { task, priorMark };
+    throw new Error("no open tasks to take");
   }
 
   /** complete_task: mark done and append the outcome as an `## Outcome` section. */
   async completeTask(id: string, outcome: string): Promise<Concept> {
     const text = outcome?.trim();
     if (!this.#git) {
-      const concept = this.getConcept(id);
-      if (!concept) throw new Error(`no task with id "${id}"`);
-      if (concept.type !== "task") throw new Error(`concept "${id}" is not a task`);
-      if (!text) throw new Error("complete_task requires a non-empty `outcome`");
-      return this.upsertConcept({
-        id: concept.id,
-        title: concept.title,
-        body: `${outcomeBase(concept.body)}\n## Outcome\n\n${text}\n`,
-        type: "task",
-        taskStatus: "done",
-        doneAt: new Date().toISOString(),
-      }, { lifecycle: true });
+      return this.#serialized(async () => {
+        const concept = await this.#freshTask(id);
+        if (!text) throw new Error("complete_task requires a non-empty `outcome`");
+        return this.#upsertConceptLocked({
+          id: concept.id,
+          title: concept.title,
+          body: `${outcomeBase(concept.body)}\n## Outcome\n\n${text}\n`,
+          type: "task",
+          taskStatus: "done",
+          doneAt: new Date().toISOString(),
+        }, { lifecycle: true });
+      });
     }
     return this.#commit<Concept>(async (ctx) => {
       const cur = await ctx.readNode(id);

@@ -1,6 +1,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -643,6 +644,38 @@ describe("task tools", () => {
     expect(done.reminder).toContain("upsert_concept");
   });
 
+  it("take_task without an id claims the oldest task, and overlapping calls claim different ones", async () => {
+    // Title order is the reverse of creation order.
+    const ids: string[] = [];
+    for (const title of ["Zebra login repair", "Mango export button", "Apple dark theme"]) {
+      const made = await callJson("create_task", { title, body: title, domain: "auth-system", force: true });
+      expect(typeof made.createdAt).toBe("string");
+      ids.push(made.id);
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    // Claim anything an earlier test left open, so only these three are on the pile.
+    for (const t of (await callJson("list_tasks", { taskStatus: "open" })).tasks) {
+      if (!ids.includes(t.id)) await callJson("take_task", { id: t.id });
+    }
+    const taken = await Promise.all([1, 2, 3].map((n) => callJson("take_task", { takenBy: `worker-${n}` })));
+    expect(taken.map((t) => t.task.id)).toEqual(ids);
+    expect(taken.map((t) => t.task.takenBy)).toEqual(["worker-1", "worker-2", "worker-3"]);
+  });
+
+  it("take_task and complete_task keep an edit made to the note's file meanwhile", async () => {
+    const made = await callJson("create_task", { title: "Import spreadsheets", body: "Original scope.", domain: "auth-system", force: true });
+    const append = async (line: string) =>
+      writeFile(made.filePath, `${await readFile(made.filePath, "utf8")}\n${line}\n`);
+    await append("Must also handle UTF-16 files.");
+    expect((await callJson("take_task", { id: made.id })).body).toContain("UTF-16");
+    await append("And empty rows.");
+    await callJson("complete_task", { id: made.id, outcome: "Shipped." });
+    const note = await readFile(made.filePath, "utf8");
+    expect(note).toContain("UTF-16");
+    expect(note).toContain("And empty rows.");
+    expect(note).toContain("## Outcome");
+  });
+
   it("take_task and complete_task keep a task that fails a newly added schema moving (no re-validation)", async () => {
     const created = await callJson("create_task", {
       domain: "auth-system",
@@ -993,4 +1026,39 @@ describe("transition_task (task workflows)", () => {
       await vault.configureTaskWorkflow(null);
     }
   });
+});
+
+describe("brainz-mcp over stdio", () => {
+  it("serves an outside edit of a note, and exits when the client goes", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "brainz-mcp-stdio-"));
+    await cp(DEMO_VAULT, dir, { recursive: true, filter: (src) => !src.split(path.sep).includes(".brainz") });
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [fileURLToPath(new URL("../dist/bin.js", import.meta.url)), "--vault", dir],
+      stderr: "ignore",
+    });
+    const stdio = new Client({ name: "stdio-test", version: "0.0.0" });
+    try {
+      await stdio.connect(transport);
+      const read = async () =>
+        ((await stdio.callTool({ name: "get_concept", arguments: { id: "rate-limiting" } })) as unknown as ToolResult).content[0].text;
+      const file = JSON.parse(await read()).filePath as string;
+      const before = await readFile(file, "utf8");
+      // The watcher may still be starting: keep touching the file until it is seen.
+      for (let n = 0; n < 40 && !(await read()).includes("Edited outside"); n++) {
+        await writeFile(file, `${before}\nEdited outside ${n}.\n`);
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      expect(await read()).toContain("Edited outside");
+      const pid = transport.pid!;
+      // close() ends stdin, waits 2s for a clean exit, then kills: a clean exit is faster.
+      const t0 = Date.now();
+      await stdio.close();
+      expect(Date.now() - t0).toBeLessThan(1900);
+      expect(() => process.kill(pid, 0)).toThrow();
+    } finally {
+      await stdio.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
