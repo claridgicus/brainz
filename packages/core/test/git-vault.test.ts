@@ -385,6 +385,30 @@ describe("git-backed writes", () => {
     }
   });
 
+  it.each([true, false])("linking from, or merging a report into, a note broken since never quotes it (git: %s)", async (inGit) => {
+    const dir = tmp();
+    writeFileSync(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "t", embedding: { provider: "none" } }));
+    mkdirSync(path.join(dir, "concepts"));
+    if (inGit) await migrateVault(dir);
+    const vault = await open(dir);
+    await vault.upsertConcept({ id: "seed", title: "Seed", body: "s\n", type: "concept" });
+    const task = await vault.upsertConcept({ id: "fix-held", title: "Fix held", body: "[[seed]]\n", type: "task" });
+    const broken = "---\nid: fix-held\nkey: value: SECRET-4711\n---\n\nkeep me\n";
+    const file = path.resolve(dir, task.filePath);
+    writeFileSync(file, broken);
+    await vault.reindex();
+    for (const write of [
+      () => vault.link("fix-held", "seed"),
+      () => vault.createTask({ title: "Zebra", body: "c\n", duplicateOf: "fix-held" }),
+      () => vault.createTask({ title: "Zebra", body: "c\n", duplicateOf: "fix-held", reopen: true }),
+    ]) {
+      const err = await write().then(() => null, (e: Error) => e);
+      expect(err?.message).toMatch(/broken YAML at line 3|frontmatter can't be read/);
+      expect(err?.message).not.toContain("SECRET");
+    }
+    expect(readFileSync(file, "utf8")).toBe(broken);
+  });
+
   it.each([true, false])("an index built before the YAML-only rule drops what it no longer accepts (git: %s)", async (inGit) => {
     const dir = tmp();
     writeFileSync(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "t", embedding: { provider: "none" } }));

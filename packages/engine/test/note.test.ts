@@ -196,6 +196,33 @@ describe("serializeNote / readFrontmatter", () => {
     }
   });
 
+  it.each([
+    "key: value: SECRET",
+    'title: "SECRET',
+    "title: [SECRET",
+    "title: *SECRET",
+    'title: *SE"SECRET',
+    "title: !SECRET x",
+    "title: !SECRET!x y",
+    "title: !<SECRET>SECRET> x",
+    "title: !<tag:yaml.org,2002:SECRET> x",
+  ])("says where broken YAML is without quoting the note: %s", (line) => {
+    for (const parse of [readFrontmatter, (md: string) => parseNote(md, { fallbackId: "x" })]) {
+      let error: Error | undefined;
+      try {
+        parse(`---\nid: a\n${line}\n---\nbody\n`);
+      } catch (err) {
+        error = err as Error;
+      }
+      expect(error?.message).toMatch(/^broken YAML at line \d+, column \d+: \S/);
+      expect(`${error?.stack}${JSON.stringify(error)}`).not.toContain("SECRET");
+    }
+  });
+
+  it("doesn't quote an opening line that isn't a language", () => {
+    expect(() => readFrontmatter("---SECRET\nid: a\n---\n")).toThrow(/^frontmatter must be YAML: open it/);
+  });
+
   it("round-trips a note through serialize -> parse", () => {
     const md = serializeNote(
       { id: "round-trip", title: "Round Trip", tags: ["a", "b"] },

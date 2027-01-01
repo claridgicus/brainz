@@ -113,8 +113,9 @@ export function asStringArray(value: unknown): string[] {
 /** A note whose opening fence names a language other than YAML (`---js`). */
 export class FrontmatterLanguageError extends Error {
   constructor(language: string) {
-    const shown = language.length > 40 ? `${language.slice(0, 40)}…` : language;
-    super(`frontmatter must be YAML, not ${JSON.stringify(shown)}: open it with a plain "---" line`);
+    // Named only when it is a language: the line is the note's own text, which an error never quotes.
+    const named = /^(js|javascript|json|coffee|coffeescript|cson|toml)$/i.test(language) ? `, not "${language}"` : "";
+    super(`frontmatter must be YAML${named}: open it with a plain "---" line`);
     this.name = "FrontmatterLanguageError";
   }
 }
@@ -138,9 +139,22 @@ function yamlOnly(markdown: string): string {
 /**
  * The one way a note is parsed. gray-matter caches a text before parsing it,
  * so broken YAML would throw the first time and then read as a note with no
- * frontmatter; any options object skips that cache.
+ * frontmatter; any options object skips that cache. The error for broken YAML
+ * says what is wrong and where, and quotes nothing from the note (js-yaml's
+ * own carries the source lines): it reaches callers who may not read the file.
  */
-const parseMatter = (markdown: string) => matter(yamlOnly(markdown), {});
+function parseMatter(markdown: string) {
+  const text = yamlOnly(markdown);
+  try {
+    return matter(text, {});
+  } catch (err) {
+    const { reason, mark } = err as { reason?: string; mark?: { line: number; column: number } };
+    const at = mark ? ` at line ${mark.line + 1}, column ${mark.column + 1}` : "";
+    // Some reasons end in a tag, alias or handle from the text.
+    const why = (reason ?? "can't be parsed").replace(/(!<|"|characters:).*/s, "…");
+    throw new Error(`broken YAML${at}: ${why}`);
+  }
+}
 
 /** Whether a note may be parsed at all: false when its opening fence names a language other than YAML. */
 export function hasYamlFrontmatter(markdown: string): boolean {

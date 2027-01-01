@@ -485,8 +485,8 @@ describe("brainz validate", () => {
     expect(res.code).toBe(1);
     const result = JSON.parse(res.out);
     expect(
-      result.errors.some((e: { message: string }) => e.message.includes("unparseable frontmatter")),
-    ).toBe(true);
+      result.errors.map((e: { message: string }) => e.message),
+    ).toEqual([expect.stringMatching(/^unparseable frontmatter: broken YAML at line \d+, column \d+: \S/)]);
   });
 
   it("reports a JavaScript frontmatter block without running it", async () => {
