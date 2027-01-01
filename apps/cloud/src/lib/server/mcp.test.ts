@@ -468,6 +468,7 @@ function fakeVault(): FakeVault {
       return { decision: REQUEST, existing: false };
     },
     getDecision: async () => ({ decision: REQUEST, body: "Use X?\n" }),
+    inboxDecisions: async () => ({ total: 0, waiting: [], hidden: [] }),
     listDecisions: async () => ({ total: 1, decisions: [REQUEST] }),
     answerDecision: async (args) => {
       if (args.id === "answered-already") {
