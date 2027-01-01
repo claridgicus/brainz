@@ -363,9 +363,6 @@ export {
 } from "./access.js";
 export type { ConceptAccess } from "./access.js";
 
-export { validateGraph } from "./validate.js";
-export type { GraphIssue, GraphValidation } from "./validate.js";
-
 export * from "./git/index.js";
 
 export {

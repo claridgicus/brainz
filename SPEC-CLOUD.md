@@ -34,7 +34,6 @@ Exports (pure functions + shared types):
 - `cosineSim(a: Float32Array, b: Float32Array) → number` (+ `packVector`/`unpackVector` blob helpers)
 - `bfsRelated(edges: Edge[], startId, {depth, limit, relations}) → RelatedNode[]` (deterministic ordering: distance, then id — same semantics as core today)
 - `assembleContext(seeds: {concept, score}[], expand: (id)=>Concept[], {depth, tokenBudget}) → ContextBundle` — or a data-in/data-out shape that both core (sync sqlite) and cloud (async D1) can drive; agent may adapt signature so both callers share the ranking/budget/truncation logic. THAT logic must live in engine exactly once.
-- `validateGraph(concepts, edges) → {errors, warnings}` (dup ids, broken links)
 
 No behavior changes to `@brainz/core`'s public API. Engine has zero runtime deps except possibly `gray-matter` — check gray-matter works on Workers (it should; it's pure JS + js-yaml). Vitest tests moved/added for every export.
 
