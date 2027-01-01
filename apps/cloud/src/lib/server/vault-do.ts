@@ -84,6 +84,7 @@ import {
   planDecisionAnswer,
   planDecisionAsk,
   requireDecisionRequest,
+  DECISION_LIST_MAX_LIMIT,
   normalizeDecisionFilter,
   withoutRequest,
   type AnswerDecisionInput,
@@ -226,10 +227,13 @@ import {
   keywordScore,
   makeSnippet,
   matchSnippet,
+  LIVE_ACTOR_HEADER,
   syntheticFilePath,
   tokenize,
   VAULT_ID_HEADER,
 } from "./do-helpers";
+import { publishPending } from "./decision-inbox";
+import { sendDecisionPush, type InboxDb, type PushEnv } from "./push";
 import {
   IS_PENDING_REQUEST,
   MAY_BE_SAME_QUESTION,
@@ -321,9 +325,9 @@ interface AiBinding {
   run(model: string, inputs: Record<string, unknown>): Promise<unknown>;
 }
 
-interface VaultDOEnv extends DreamSpendEnv {
+interface VaultDOEnv extends DreamSpendEnv, PushEnv {
   AI?: AiBinding;
-  /** D1 control plane: dream spend ledger, BYOK keys, kill switch. */
+  /** D1 control plane: dream spend ledger, BYOK keys, kill switch, decision inbox index, push devices. */
   DB?: D1Like;
 }
 
@@ -506,6 +510,17 @@ function json(data: unknown, status = 200): Response {
   });
 }
 
+/** workerd globals (the app's tsconfig doesn't load workers-types' globals). */
+declare const WebSocketPair: new () => { 0: WebSocket; 1: WebSocket };
+declare const WebSocketRequestResponsePair: new (request: string, response: string) => import("@cloudflare/workers-types").WebSocketRequestResponsePair;
+
+/** Writes that can change which decision requests are pending. (Dreams never touch a request.) */
+const INBOX_WRITES = new Set(["askDecision", "answerDecision", "upsertConcept", "deleteConcept"]);
+/** Asks older than this are not news: no notification when the inbox index catches up. */
+const PUSH_FRESH_MS = 10 * 60_000;
+/** Live sockets one person may hold on a vault (tabs and devices); the oldest is closed for a new one. */
+const LIVE_SOCKETS_PER_ACTOR = 8;
+
 export class VaultDO {
   #state: DurableObjectState;
   #env: VaultDOEnv;
@@ -513,6 +528,8 @@ export class VaultDO {
   #fts = false;
   /** In-memory half of the last-accessed throttle (engine AccessThrottle). */
   #accessThrottle = new AccessThrottle();
+  /** Inbox updates run one after another, so an older pending set never overwrites a newer one. */
+  #inboxTail: Promise<void> = Promise.resolve();
 
   constructor(state: DurableObjectState, env: unknown) {
     this.#state = state;
@@ -1106,11 +1123,23 @@ export class VaultDO {
 
   // ------------------------------------------------------------------- fetch
 
-  /** POST /<method> with a JSON args body; responses are JSON. */
+  /** POST /<method> with a JSON args body; responses are JSON. `live` is the inbox's WebSocket. */
   async fetch(request: Request): Promise<Response> {
     const method = new URL(request.url).pathname.replace(/^\//, "");
     const vaultId = request.headers.get(VAULT_ID_HEADER);
     if (vaultId && this.#metaGet("vault_id") !== vaultId) this.#metaSet("vault_id", vaultId);
+    if (method === "live") {
+      // Repair first: the inbox refetches as soon as its socket opens.
+      await this.#syncInbox(method);
+      return this.#openLive(request);
+    }
+    const response = await this.#dispatch(method, request);
+    // A destroyed vault has no tables left to read.
+    if (method !== "destroy") await this.#syncInbox(method);
+    return response;
+  }
+
+  async #dispatch(method: string, request: Request): Promise<Response> {
     let args: Record<string, unknown> = {};
     if (request.method === "POST") {
       try {
@@ -1209,6 +1238,8 @@ export class VaultDO {
           return json(this.getDecision(args as { id: string }));
         case "listDecisions":
           return json(this.listDecisions(args as ListDecisionsInput));
+        case "inboxDecisions":
+          return json(this.inboxDecisions(args as { hidden: string[] }));
         case "listTypes":
           return json(this.listTypes());
         case "createType":
@@ -1678,6 +1709,7 @@ export class VaultDO {
   }
 
   async destroy(): Promise<{ ok: true }> {
+    for (const ws of this.#state.getWebSockets()) ws.close(1000, "vault deleted");
     await this.#state.storage.deleteAlarm();
     await this.#state.storage.deleteAll();
     return { ok: true };
@@ -2264,6 +2296,89 @@ export class VaultDO {
     return { task: row.id, ackedAt, acked: decisionsSince };
   }
 
+  // --------------------------------------------- decision inbox (SPEC-CLOUD)
+
+  /**
+   * After `method`: when the pending requests changed, update the inbox index
+   * in D1, tell open inboxes and notify devices of new asks. Meta keeps the
+   * ids last published (`inbox_pending`; absent = never) and, while a D1 write
+   * is out or has failed, `inbox_behind`: the next call of any kind, or an
+   * inbox connecting, then repairs the index. Never fails the call it follows.
+   */
+  #syncInbox(method: string): Promise<void> {
+    if (this.#metaGet("inbox_pending") !== null && this.#metaGet("inbox_behind") === null && !INBOX_WRITES.has(method)) return Promise.resolve();
+    this.#inboxTail = this.#inboxTail
+      .then(() => this.#publishInbox(method))
+      .catch((err: unknown) => console.error("[inbox] update failed:", err));
+    return this.#inboxTail;
+  }
+
+  async #publishInbox(method: string): Promise<void> {
+    const db = this.#env.DB as unknown as InboxDb | undefined;
+    const vaultId = this.#metaGet("vault_id");
+    if (!db || !vaultId) return;
+    const stored = this.#metaGet("inbox_pending");
+    const known = stored === null ? null : (JSON.parse(stored) as string[]);
+    const behind = this.#metaGet("inbox_behind") !== null;
+    // An edit or delete can only end a request already known; with none, skip the scan.
+    if (!behind && known?.length === 0 && (method === "upsertConcept" || method === "deleteConcept")) return;
+    // For a pending request, `at` is when it was asked.
+    const pending = this.#sql
+      .exec<{ id: string; askedAt: string }>(`SELECT id, at AS askedAt FROM ${REQUESTS} WHERE NOT answered ORDER BY ${REQUEST_ORDER}`)
+      .toArray();
+    const ids = pending.map((d) => d.id);
+    if (!behind && known && JSON.stringify(known) === JSON.stringify(ids)) return;
+    this.#metaSet("inbox_behind", "1");
+    try {
+      await publishPending(db, vaultId, pending);
+      this.#metaSet("inbox_pending", JSON.stringify(ids));
+      this.#sql.exec(`DELETE FROM meta WHERE key = 'inbox_behind'`);
+    } finally {
+      this.#tellInboxes();
+    }
+    const fresh = pending
+      .filter((d) => !known?.includes(d.id) && Date.now() - Date.parse(d.askedAt) < PUSH_FRESH_MS)
+      .map((d) => this.#requestById(d.id));
+    if (fresh.length === 0) return;
+    this.#state.waitUntil(
+      sendDecisionPush(db, this.#env, vaultId, fresh).catch((err: unknown) => console.error("[push] failed:", err)),
+    );
+  }
+
+  /** Accept an inbox's WebSocket. Hibernating: an idle open inbox costs no DO time. */
+  #openLive(request: Request): Response {
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return json({ error: "expected a WebSocket" }, 426);
+    const tag = (request.headers.get(LIVE_ACTOR_HEADER) ?? "unknown").slice(0, 256);
+    const open = this.#state.getWebSockets(tag);
+    for (const ws of open.slice(0, Math.max(0, open.length - LIVE_SOCKETS_PER_ACTOR + 1))) ws.close(1013, "too many inboxes open");
+    const { 0: client, 1: server } = new WebSocketPair();
+    this.#state.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+    this.#state.acceptWebSocket(server as never, [tag]);
+    return new Response(null, { status: 101, webSocket: client } as ResponseInit);
+  }
+
+  /** Say that the pending requests changed, and nothing about them: a reader may have lost access since connecting. */
+  #tellInboxes(): void {
+    for (const ws of this.#state.getWebSockets()) {
+      try {
+        ws.send("changed");
+      } catch {
+        /* closing */
+      }
+    }
+  }
+
+  /** Inboxes only listen; pings are answered without waking the DO. */
+  webSocketMessage(): void {}
+
+  webSocketClose(ws: WebSocket, code: number): void {
+    try {
+      ws.close(code === 1005 || code === 1006 ? 1000 : code);
+    } catch {
+      /* already closed */
+    }
+  }
+
   // ------------------------------------------------------ decision requests
 
   /** list_decisions. Filtered, counted and cut in SQLite: only the returned requests' fields are read. */
@@ -2284,6 +2399,27 @@ export class VaultDO {
       .toArray()
       .map(({ id }) => this.#requestById(id));
     return { total, decisions };
+  }
+
+  /**
+   * The vault's share of one person's inbox: its pending requests, oldest
+   * first, with the ones they put off or hold (`hidden`) listed apart, so a
+   * pile of those never crowds out the ones that wait.
+   */
+  inboxDecisions({ hidden }: { hidden: string[] }): { total: number; waiting: DecisionRequestView[]; hidden: DecisionRequestView[] } {
+    const read = (among: "IN" | "NOT IN"): DecisionRequestView[] =>
+      this.#sql
+        .exec<{ id: string }>(
+          `SELECT id FROM ${REQUESTS} WHERE NOT answered AND id ${among} (SELECT value FROM json_each(?)) ORDER BY ${REQUEST_ORDER} LIMIT ?`,
+          JSON.stringify(hidden),
+          DECISION_LIST_MAX_LIMIT,
+        )
+        .toArray()
+        .map(({ id }) => this.#requestById(id));
+    const { n } = this.#sql
+      .exec<{ n: number }>(`SELECT count(*) AS n FROM ${REQUESTS} WHERE NOT answered AND id NOT IN (SELECT value FROM json_each(?))`, JSON.stringify(hidden))
+      .one();
+    return { total: n, waiting: read("NOT IN"), hidden: hidden.length > 0 ? read("IN") : [] };
   }
 
   /** The request this asker already filed for the same question, if any. */

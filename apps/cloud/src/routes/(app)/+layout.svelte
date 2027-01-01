@@ -4,6 +4,8 @@
 	import { page } from "$app/state";
 	import { createApi } from "#lib/api.ts";
 	import { authClient } from "#lib/auth-client.ts";
+	import { InboxBadge, setInboxBadge } from "#lib/inbox-badge.svelte.ts";
+	import { dropStrayPush, forgetPush } from "#lib/push-client.ts";
 	import { VAULT_TABS, vaultTabOf } from "#lib/nav.ts";
 	import { PrefsStore, safeLocalStorage, setPrefsContext } from "#lib/prefs.ts";
 	import ThemeToggle from "#lib/components/ThemeToggle.svelte";
@@ -26,6 +28,33 @@
 			storage: browser ? safeLocalStorage() : null,
 		}),
 	);
+
+	// Decision requests waiting for this user, in every vault they can answer in.
+	// svelte-ignore state_referenced_locally
+	const inbox = setInboxBadge(new InboxBadge(data.pendingDecisions, () => api.inboxCount()));
+	const BADGE_POLL_MS = 60_000;
+
+	$effect(() => {
+		// The installed app's icon carries the count too, where the OS shows one.
+		const nav = navigator as Navigator & { setAppBadge?: (n: number) => Promise<void> };
+		nav.setAppBadge?.(inbox.count).catch(() => {});
+	});
+
+	onMount(() => {
+		// The inbox page keeps the count itself.
+		const recount = (): void => {
+			if (document.visibilityState === "visible" && page.url.pathname !== "/decisions") void inbox.refresh();
+		};
+		const poll = setInterval(recount, BADGE_POLL_MS);
+		void dropStrayPush(api).catch(() => {});
+		document.addEventListener("visibilitychange", recount);
+		navigator.serviceWorker?.addEventListener("message", recount);
+		return () => {
+			clearInterval(poll);
+			document.removeEventListener("visibilitychange", recount);
+			navigator.serviceWorker?.removeEventListener("message", recount);
+		};
+	});
 
 	onMount(() => {
 		// The account's theme wins over this browser's pre-paint guess.
@@ -57,7 +86,8 @@
 		signingOut = true;
 		// Send queued prefs first, but never hold sign-out on a slow network
 		// (anything unsent stays queued in this browser for the next sign-in).
-		await Promise.race([prefs.flush(), new Promise((r) => setTimeout(r, 2000))]);
+		// This browser's notifications go with the session: the next person here must not see them.
+		await Promise.all([Promise.race([prefs.flush(), new Promise((r) => setTimeout(r, 2000))]), forgetPush(api)]);
 		await authClient.signOut();
 		window.location.href = "/";
 	}
@@ -79,7 +109,21 @@
 			</nav>
 		{/if}
 		<div class="right">
-			<!-- On phones Support and Account drop to icons (the label stays for screen readers), so the vault name keeps its room. -->
+			<a
+				href="/decisions"
+				class="support decisions"
+				class:on={page.url.pathname === "/decisions"}
+				title="Decisions"
+				aria-current={page.url.pathname === "/decisions" ? "page" : undefined}
+				aria-label={inbox.count > 0 ? `Decisions, ${inbox.count} waiting` : "Decisions"}
+			>
+				<svg class="ico" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+					<path d="M2 9.5V13h12V9.5M2 9.5 4 3h8l2 6.5M2 9.5h3.5l1 1.75h3l1-1.75H14" fill="none" stroke="currentColor" stroke-width="1.5" />
+				</svg>
+				<span class="lbl">Decisions</span>
+				{#if inbox.count > 0}<span class="count" data-testid="inbox-count">{inbox.count > 99 ? "99+" : inbox.count}</span>{/if}
+			</a>
+			<!-- On phones Decisions, Support and Account drop to icons (the label stays for screen readers), so the vault name keeps its room. -->
 			<a href="https://brownmatter.ai/support" class="support" rel="noopener" title="Support">
 				<svg class="ico" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
 					<circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5" />
@@ -221,6 +265,25 @@
 	.support.on:hover {
 		background: var(--shell-tab);
 		color: var(--shell-tab-ink);
+	}
+	.decisions {
+		gap: 6px;
+	}
+	.count {
+		min-width: 18px;
+		padding: 3px 5px;
+		margin: -4px 0;
+		border-radius: var(--radius);
+		text-align: center;
+		font: 700 11px/1 var(--font-mono);
+		font-stretch: 85%;
+		letter-spacing: 0;
+		background: var(--shell-tab);
+		color: var(--shell-tab-ink);
+	}
+	.on .count {
+		background: var(--shell-tab-ink);
+		color: var(--shell-tab);
 	}
 	.ico {
 		display: none;

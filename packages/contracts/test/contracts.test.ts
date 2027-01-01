@@ -65,7 +65,9 @@ import {
 } from "../src/index.js";
 
 describe("CONTRACTS_VERSION", () => {
-  it('is "50"', () => {
+  it('is "51"', () => {
+    // 51: the decision inbox (`inbox.ts`): GET /api/decisions and …/count,
+    //     PUT /api/decisions/later, /api/push. Additive.
     // 49: decision requests: the ask_decision / get_decision / list_decisions /
     //     answer_decision tools, REST `/decisions`
     //     and the `decision_answered` task feed kind (`option`, `text`, `askedBy`).
@@ -212,7 +214,7 @@ describe("CONTRACTS_VERSION", () => {
     //     MCP tool (remove a concept + its edges; idempotent no-op on missing id).
     // 8: Wave M — vault membership & email invites (role on vault shapes,
     //    member/invite schemas + endpoints).
-    expect(CONTRACTS_VERSION).toBe("50");
+    expect(CONTRACTS_VERSION).toBe("51");
   });
 });
 

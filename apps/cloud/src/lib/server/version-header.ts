@@ -9,7 +9,8 @@ export const VERSION_HEADER = "x-brainz-version";
 
 /** `response` with the version header set (absent locally: no binding, no header). */
 export function withVersionHeader(response: Response, versionId: string | undefined): Response {
-  if (!versionId) return response;
+  // A WebSocket upgrade must go back as it is: a copy could lose its socket.
+  if (!versionId || response.status === 101) return response;
   try {
     response.headers.set(VERSION_HEADER, versionId);
     return response;

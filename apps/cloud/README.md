@@ -223,6 +223,10 @@ Account-specific steps, in order:
    npx wrangler secret put BETTER_AUTH_SECRET   # openssl rand -base64 32
    npx wrangler secret put BETTER_AUTH_URL      # https://brainz.brownmatter.ai
    npx wrangler secret put BYOK_ENCRYPTION_KEY  # openssl rand -base64 32 — encrypts users' dream LLM keys
+   # decision notifications (Web Push): `node scripts/vapid-keys.mjs` prints both.
+   # Set them once: new keys turn every device's notifications off.
+   npx wrangler secret put VAPID_PUBLIC_KEY
+   npx wrangler secret put VAPID_PRIVATE_KEY
    # optional GitHub OAuth:
    npx wrangler secret put GITHUB_CLIENT_ID
    npx wrangler secret put GITHUB_CLIENT_SECRET

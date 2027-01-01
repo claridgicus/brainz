@@ -25,7 +25,11 @@ export function fakeState() {
       };
     },
   };
+  const sockets: { sent: string[]; send(m: string): void; close(): void }[] = [];
+  const background: Promise<unknown>[] = [];
   const state = {
+    getWebSockets: () => sockets,
+    waitUntil: (p: Promise<unknown>) => void background.push(p),
     storage: {
       sql,
       // DO transactionSync: everything inside commits or rolls back together.
@@ -42,13 +46,13 @@ export function fakeState() {
       return ready;
     },
   };
-  return { state, ready: () => ready, db };
+  return { state, ready: () => ready, db, sockets, background };
 }
 
 /** A new VaultDO on its own database. */
-export async function freshVault() {
+export async function freshVault(env: unknown = {}) {
   const fake = fakeState();
-  const vault = new VaultDO(fake.state as never, {});
+  const vault = new VaultDO(fake.state as never, env);
   await fake.ready();
   return { vault, fake };
 }

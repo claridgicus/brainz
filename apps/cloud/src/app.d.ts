@@ -61,6 +61,13 @@ export interface CloudEnv {
   SUPPORT_ESCALATE_TO?: string;
   /** Support inbox auto-send policy: comma list of categories agents may send for (only `howto` is honored). Unset = off. */
   SUPPORT_AUTOSEND_CATEGORIES?: string;
+  /** Web Push (VAPID) key pair, base64url. Both unset = notifications off (#lib/server/push). */
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY?: string;
+  /** Contact for push services (default mailto:support@brownmatter.ai). */
+  VAPID_SUBJECT?: string;
+  /** Local tests only: one more origin a push endpoint may have. Never set in production. */
+  PUSH_TEST_ORIGIN?: string;
   /** Optional R2 bucket for raw support mail + attachments (absent → raw MIME ≤256 KB in D1, attachments metadata-only). */
   SUPPORT_MAIL?: import("@cloudflare/workers-types").R2Bucket;
 }

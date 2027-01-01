@@ -13,6 +13,16 @@ import {
   type ServiceKeyEvent,
   type ServiceKeyScope,
   accountDreamingSchema,
+  answerDecisionOutputSchema,
+  getDecisionOutputSchema,
+  inboxCountSchema,
+  inboxResponseSchema,
+  pushDevicesResponseSchema,
+  type DecisionRequestWire,
+  type GetDecisionOutput,
+  type InboxResponse,
+  type PushDevicesResponse,
+  type PushSubscribeRequest,
   connectedAppsResponseSchema,
   prefResponseSchema,
   prefsResponseSchema,
@@ -374,6 +384,51 @@ export function createApi(fetchFn: Fetch) {
         body: move,
       });
     },
+    /** The decision inbox (SPEC-CLOUD.md "Decision inbox"): pending requests in every vault the user owns or edits. */
+    inbox(): Promise<InboxResponse> {
+      return request(inboxResponseSchema, "/api/decisions");
+    },
+    async inboxCount(): Promise<number> {
+      return (await request(inboxCountSchema, "/api/decisions/count")).pending;
+    },
+    /** "Ask me later" (a time) or "Hold" ("release"), for the caller's own inbox; null shows it again. */
+    async decisionLater(vaultId: string, decisionId: string, until: Date | "release" | null): Promise<void> {
+      await expectNoContent(
+        await fetchFn("/api/decisions/later", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ vaultId, decisionId, until: until instanceof Date ? until.toISOString() : until }),
+        }),
+      );
+    },
+    getDecision(vaultId: string, id: string): Promise<GetDecisionOutput> {
+      return request(getDecisionOutputSchema, `/api/vaults/${enc(vaultId)}/decisions/${enc(id)}`);
+    },
+    async answerDecision(
+      vaultId: string,
+      id: string,
+      answer: { option?: string; text?: string; note?: string },
+    ): Promise<DecisionRequestWire> {
+      const path = `/api/vaults/${enc(vaultId)}/decisions/${enc(id)}/answer`;
+      return (await request(answerDecisionOutputSchema, path, { method: "POST", body: answer })).decision;
+    },
+    /** Devices with notifications on, and the key to subscribe with (null: not set up). */
+    pushDevices(): Promise<PushDevicesResponse> {
+      return request(pushDevicesResponseSchema, "/api/push");
+    },
+    async savePushDevice(sub: PushSubscribeRequest): Promise<void> {
+      await expectNoContent(
+        await fetchFn("/api/push", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(sub),
+        }),
+      );
+    },
+    async deletePushDevice(id: string): Promise<void> {
+      await expectNoContent(await fetchFn(`/api/push/${enc(id)}`, { method: "DELETE" }));
+    },
+
     /** The decisions a task inherits (SPEC.md "Decision flow"). */
     taskDecisions(vaultId: string, id: string): Promise<TaskDecisionsResponse> {
       return request(taskDecisionsResponseSchema, `/api/vaults/${enc(vaultId)}/tasks/${enc(id)}/decisions`);

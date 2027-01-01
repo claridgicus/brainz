@@ -20,14 +20,17 @@
  * toggle persistence across reloads with the OS on the opposite scheme. A
  * real browser (`agent-browser`, required on PATH) also drives the consent
  * search, chips and a double-clicked Allow, which must reach the client's
- * callback exactly once. Without agent-browser the run FAILS at once;
+ * callback exactly once. The decision inbox (two vaults' agents ask, a phone-
+ * sized browser answers, each asker reads it on its feed) runs before it. Without agent-browser the run FAILS at once;
  * E2E_UI_ALLOW_SKIP=1 skips the browser checks knowingly (never in CI, and
  * test-all's step-count floor still fails such a run).
  *
  * Run: node scripts/e2e-ui.mjs   (set E2E_UI_SKIP_BUILD=1 to reuse a build;
- * the port is E2E_UI_PORT or 8791, or the next free one above it)
+ * the port is E2E_UI_PORT or 8791, or the next free one above it;
+ * E2E_UI_ONLY=decisions runs just the sign-in and the decision inbox)
  */
 import { spawn, spawnSync } from "node:child_process";
+import { createECDH, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { readFileSync, rmSync } from "node:fs";
 import * as path from "node:path";
@@ -262,6 +265,8 @@ async function burndownJourney(vaultId, task) {
 
     // A new milestone (no milestone parent exists for it) relates to a concept
     // through the form's "Relates to" picker (the orphan guard refuses one linked to nothing).
+    // The save is over once its form has closed; a form opened before that closes with it.
+    await browserUntil(`!document.querySelector('#bd-title')`);
     agentBrowser(["click", '[data-testid="new-milestone"]']);
     const msForm = await browserUntil(`!!document.querySelector('#bd-title') && !!document.querySelector('#bd-link')`);
     step("browser: the milestone form offers a Relates to picker", msForm !== null, msForm === null ? browserDiagnostics() : "");
@@ -718,7 +723,8 @@ async function featuresTreeBrowserSteps() {
   // A throwaway vault, deleted after so later vault counts are unchanged.
   const other = await api("POST", "/api/vaults", { body: { name: "Switch Vault", slug: "switch-vault" } });
   const otherId = other.json?.id;
-  if (otherId) await api("POST", `/api/vaults/${otherId}/concepts`, { body: { title: "Switch concept", body: "A concept in another vault." } });
+  const seeded = await api("POST", `/api/vaults/${otherId}/concepts`, { body: { title: "Switch concept", body: "A concept in another vault." } });
+  if (seeded.status >= 300) console.log(`  the other vault's concept was not written: vault ${other.status}, concept ${seeded.status} ${seeded.text.slice(0, 300)}`);
   agentBrowser(["open", `${BASE}/v/ui-vault?focus=checkout-epic&view=gource&mode=replay&speed=1000&from=2026-01-01T00:00:00.000Z&to=2026-01-01T00:00:01.000Z`]);
   // With WebGL, ?focus opens the sphere's click view; without it, the radial fallback's ego view.
   const before = await browserUntil(`(() => { if (document.querySelector('.workspace')?.dataset.hydrated !== 'true') return '';
@@ -730,7 +736,8 @@ async function featuresTreeBrowserSteps() {
   const after = await browserUntil(`(() => { if (location.pathname !== '/v/switch-vault' || document.querySelector('.workspace')?.dataset.hydrated !== 'true') return '';
     const g = document.querySelector('[data-testid="gource-scene"]');
     const common = ['ego=' + (document.querySelector('[data-testid="ego-view"]') ? 1 : 0), 'panel=' + (document.querySelector('aside.panel') ? 1 : 0)];
-    if (g) return g.dataset.loaded === 'true' ? [...common, 'focus=' + (g.dataset.focus || '-'), 'mode=' + g.dataset.mode, 'concepts=' + g.dataset.concepts].join(' ') : '';
+    // The counters are drawn a few frames after the history has loaded.
+    if (g) return g.dataset.loaded === 'true' && g.dataset.concepts !== '0' ? [...common, 'focus=' + (g.dataset.focus || '-'), 'mode=' + g.dataset.mode, 'concepts=' + g.dataset.concepts].join(' ') : '';
     return document.querySelector('svg[aria-label="Concept graph"]') ? [...common, 'fallback'].join(' ') : ''; })()`);
   step("browser: switching vaults closes the click/ego view and the panel and drops the replay window", after === "ego=0 panel=0 focus=- mode=live concepts=1" || after === "ego=0 panel=0 fallback", after ?? browserDiagnostics());
   // A plain Radial switch draws the new vault as a fresh load does: its own
@@ -1233,6 +1240,190 @@ async function connectedAppsSteps(clientId, tokens) {
   step("connected apps: revoking again → 404", again.status === 404, `status ${again.status}`);
 }
 
+/** A stand-in push service: records every message a device would get. */
+const pushed = [];
+const pushService = createServer((req, res) => {
+  const chunks = [];
+  req.on("data", (c) => chunks.push(c));
+  req.on("end", () => {
+    pushed.push({ path: req.url, headers: req.headers, bytes: Buffer.concat(chunks).length });
+    res.writeHead(201).end();
+  });
+});
+
+/** Poll an async read until it gives something truthy; null on timeout. */
+async function until(read, timeoutMs = 30_000) {
+  const deadline = Date.now() + timeoutMs;
+  do {
+    const value = await read();
+    if (value) return value;
+    await sleep(250);
+  } while (Date.now() < deadline);
+  return null;
+}
+
+/**
+ * The decision inbox across two vaults on a phone (SPEC-CLOUD.md "Decision
+ * inbox"): agents ask with their vault keys, the open inbox shows it without a
+ * reload, a device is notified, and each asker reads the answer on its feed.
+ */
+async function decisionsJourney() {
+  const anon = await page("/decisions", { cookie: false });
+  step("decisions: anon /decisions redirects to /login", anon.status === 302 && (anon.location ?? "").includes("next=%2Fdecisions"), `${anon.status} ${anon.location}`);
+
+  const agents = [];
+  for (const name of ["Ask One", "Ask Two"]) {
+    const vault = (await api("POST", "/api/vaults", { body: { name } })).json;
+    await api("POST", `/api/vaults/${vault.id}/concepts`, { body: { id: "checkout", title: "Checkout", type: "feature", body: "The checkout." } });
+    const { key } = (await api("POST", `/api/vaults/${vault.id}/keys`, { body: { name: "agent" } })).json;
+    const bearer = async (method, path, body) => {
+      const res = await fetch(`${BASE}/api/vaults/${vault.id}${path}`, {
+        method,
+        headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+        body: body && JSON.stringify(body),
+      });
+      return { status: res.status, json: await res.json() };
+    };
+    const cursor = (await bearer("GET", "/task-events?since=now")).json.cursor;
+    agents.push({
+      vault,
+      ask: async (question, extra = {}) =>
+        (
+          await bearer("POST", "/decisions", {
+            question,
+            askedBy: "lane-agent",
+            lane: "checkout-lane",
+            governs: ["checkout"],
+            options: [
+              { id: "split", label: "Split the payment step", detail: "Two smaller releases." },
+              { id: "keep", label: "Keep it as one" },
+            ],
+            recommended: "split",
+            // Twice on purpose: nothing stops an agent from repeating a link.
+            context: [{ label: "Report", url: "https://example.com/report" }, { label: "Report", url: "https://example.com/report" }],
+            ...extra,
+          })
+        ).json.decision,
+      /** The `decision_answered` event for a request, as the asking agent sees it. */
+      answered: (id) =>
+        until(async () => (await bearer("GET", `/task-events?since=${encodeURIComponent(cursor)}`)).json.events?.find((e) => e.kind === "decision_answered" && e.concept === id)),
+      read: async (id) => (await bearer("GET", `/decisions/${id}`)).json.decision,
+    });
+  }
+  const [one, two] = agents;
+
+  const devices = await api("GET", "/api/push");
+  step("decisions: GET /api/push gives the key to subscribe with", devices.status === 200 && Boolean(devices.json?.publicKey), devices.text.slice(0, 80));
+  const receiver = createECDH("prime256v1");
+  receiver.generateKeys();
+  const subscribed = await api("POST", "/api/push", {
+    body: {
+      endpoint: `http://127.0.0.1:${pushService.address().port}/device`,
+      keys: { p256dh: receiver.getPublicKey("base64url"), auth: randomBytes(16).toString("base64url") },
+      label: "E2E phone",
+    },
+  });
+  step("decisions: a device can turn notifications on", subscribed.status === 204, `status ${subscribed.status} ${subscribed.text}`);
+  const elsewhere = await api("POST", "/api/push", {
+    body: { endpoint: "https://example.com/x", keys: { p256dh: receiver.getPublicKey("base64url"), auth: randomBytes(16).toString("base64url") }, label: "x" },
+  });
+  step("decisions: an endpoint that isn't a push service → 400", elsewhere.status === 400, `status ${elsewhere.status}`);
+  const account = await page("/account");
+  step("decisions: the account page lists the device", account.html.includes("E2E phone"));
+
+  if (!hasAgentBrowser()) {
+    console.log("  [SKIP] browser decision inbox (E2E_UI_ALLOW_SKIP=1, agent-browser missing)");
+    return;
+  }
+  const shot = (name) => {
+    if (process.env.E2E_UI_SCREENSHOT) agentBrowser(["screenshot", "--full", process.env.E2E_UI_SCREENSHOT.replace(/(\.png)?$/, `-decisions-${name}.png`)]);
+  };
+  const cards = `[...document.querySelectorAll('main > .list [data-testid="decision"]')].map((c) => c.dataset.id)`;
+  const shows = (ids) => browserUntil(`JSON.stringify(${cards}) === JSON.stringify(${JSON.stringify(ids)})`);
+  const card = (id) => `[data-testid="decision"][data-id="${id}"]`;
+  try {
+    for (const [name, value] of jar) agentBrowser(["cookies", "set", name, value, "--url", `${new URL(BASE).origin}/`]);
+    agentBrowser(["set", "viewport", "390", "844"]);
+    agentBrowser(["open", `${BASE}/decisions`]);
+    const live = await browserUntil(`document.querySelector('main')?.dataset.hydrated === 'true' && document.querySelector('main').dataset.live === 'true'`);
+    step("decisions: the empty inbox opens with a live socket to every vault", live !== null, live ?? browserDiagnostics());
+
+    const first = await one.ask("Split the payment step into its own release?");
+    step("decisions: a new request appears without a reload", (await shows([first.id])) !== null, browserDiagnostics());
+    const second = await two.ask("Rename the checkout route?", { urgency: "high" });
+    step("decisions: requests from both vaults are listed, oldest first", (await shows([first.id, second.id])) !== null, browserDiagnostics());
+    const count = await browserUntil(`document.querySelector('[data-testid="inbox-count"]')?.textContent === '2'`);
+    step("decisions: the nav badge counts both", count !== null);
+    const push = await until(() => pushed.length >= 2 && pushed);
+    step(
+      "decisions: the device is notified of each, encrypted and signed",
+      push !== null && push.every((p) => p.path === "/device" && p.headers["content-encoding"] === "aes128gcm" && p.headers.authorization?.startsWith("vapid t=") && p.bytes > 100),
+      JSON.stringify(pushed.map((p) => p.bytes)),
+    );
+    const fits = await browserUntil(`(() => { const c = document.querySelector('.content'); return document.documentElement.scrollWidth <= innerWidth && c.scrollWidth <= c.clientWidth; })()`, { timeoutMs: 3000 });
+    step("decisions: nothing overflows a 390px phone", fits !== null);
+    const small = await browserUntil(`JSON.stringify([...document.querySelectorAll('main button, main .pick')].filter((b) => b.getBoundingClientRect().height < 44).map((b) => b.textContent.trim())) === '[]'`, { timeoutMs: 3000 });
+    step("decisions: every control in the inbox is at least 44px tall", small !== null);
+    shot("phone");
+
+    agentBrowser(["click", `${card(first.id)} [data-option="split"]`]);
+    step("decisions: one tap answers and clears the request", (await shows([second.id])) !== null, browserDiagnostics());
+    const event = await one.answered(first.id);
+    step("decisions: the asker sees decision_answered on its feed", event !== null, JSON.stringify(event)?.slice(0, 160));
+    const read = await one.read(first.id);
+    step("decisions: the asker reads the chosen option", read?.state === "answered" && read?.answer?.option === "split", JSON.stringify(read?.answer));
+
+    agentBrowser(["click", `${card(second.id)} [data-testid="later"]`]);
+    agentBrowser(["click", `${card(second.id)} .later button`]);
+    step("decisions: Ask me later takes it off the list", (await shows([])) !== null, browserDiagnostics());
+    const uncounted = await browserUntil(`!document.querySelector('[data-testid="inbox-count"]')`);
+    step("decisions: and off the badge", uncounted !== null);
+    step("decisions: the asker still sees it pending", (await two.read(second.id))?.state === "pending");
+    agentBrowser(["click", '[data-testid="later-list"] summary']);
+    agentBrowser(["find", "text", "Show now", "click"]);
+    step("decisions: Show now brings it back", (await shows([second.id])) !== null, browserDiagnostics());
+
+    agentBrowser(["click", `${card(second.id)} [data-testid="hold"]`]);
+    const held = await browserUntil(`!!document.querySelector('[data-testid="held-list"] [data-id="${second.id}"]') && !document.querySelector('[data-testid="inbox-count"]')`);
+    step("decisions: Hold moves it to Held and off the badge", held !== null, browserDiagnostics());
+    step("decisions: the asker still sees a held request pending", (await two.read(second.id))?.state === "pending");
+    agentBrowser(["reload"]);
+    await browserUntil(`document.querySelector('main')?.dataset.hydrated === 'true'`);
+    const stillHeld = await browserUntil(`!!document.querySelector('[data-testid="held-list"] [data-id="${second.id}"]')`);
+    step("decisions: it is still held after a reload", stillHeld !== null, browserDiagnostics());
+    agentBrowser(["click", '[data-testid="held-list"] summary']);
+    shot("held");
+    agentBrowser(["click", `${card(second.id)} [data-testid="release"]`]);
+    step("decisions: Release brings it back", (await shows([second.id])) !== null, browserDiagnostics());
+    const counted = await browserUntil(`document.querySelector('[data-testid="inbox-count"]')?.textContent.includes("1")`);
+    step("decisions: and back on the badge", counted !== null);
+
+    const third = await one.ask("Drop the old webhook?", { options: undefined, recommended: undefined });
+    await shows([second.id, third.id]);
+    const fourth = await one.ask("Ship behind a flag?");
+    await shows([second.id, third.id, fourth.id]);
+    agentBrowser(["find", "text", "Add note", "click"]);
+    agentBrowser(["fill", `${card(second.id)} .note textarea`, "Only for new orders."]);
+    agentBrowser(["click", "main .head button"]);
+    await browserUntil(`!!document.querySelector('[data-testid="approve"]')`);
+    shot("batch");
+    agentBrowser(["click", '[data-testid="approve"]']);
+    step("decisions: batch approve answers only those with a recommendation, across vaults", (await shows([third.id])) !== null, browserDiagnostics());
+    const both = [await two.answered(second.id), await one.answered(fourth.id)];
+    step("decisions: both askers get their answer", both.every(Boolean));
+    step("decisions: a note goes with a batch approval", (await two.read(second.id))?.answer?.note === "Only for new orders.");
+
+    agentBrowser(["fill", `${card(third.id)} form textarea`, "Yes, after the migration."]);
+    agentBrowser(["click", `${card(third.id)} form button`]);
+    step("decisions: a free-text answer clears the last one", (await shows([])) !== null, browserDiagnostics());
+    step("decisions: the asker reads the text", (await one.read(third.id))?.answer?.text === "Yes, after the migration.");
+    shot("empty");
+  } finally {
+    spawnSync(AGENT_BROWSER, ["--session", "brainz-e2e-ui", "close"]);
+    for (const a of agents) await api("DELETE", `/api/vaults/${a.vault.id}`);
+  }
+}
+
 // ----------------------------------------------------------------------- go
 
 async function main() {
@@ -1247,6 +1438,7 @@ async function main() {
   console.log("-- applying D1 migrations to scratch state…");
   run("npx", ["wrangler", "d1", "migrations", "apply", "brainz", "--local", "--persist-to", STATE_DIR]);
 
+  await new Promise((resolve) => pushService.listen(0, "127.0.0.1", resolve));
   console.log(`-- starting wrangler dev on :${PORT}…`);
   // The consent journey creates ~10 vaults for one user within minutes; lift
   // the hourly creation limit (default 10) so it never trips here.
@@ -1255,6 +1447,10 @@ async function main() {
     [
       "wrangler", "dev", "--local", "--port", String(PORT), "--inspector-port", String(INSPECTOR_PORT), "--persist-to", STATE_DIR, "--show-interactive-dev-session=false",
       "--var", "VAULT_CREATE_RATE_LIMIT:100",
+      // The example key pair of RFC 8291: public, for this local run only.
+      "--var", "VAPID_PUBLIC_KEY:BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8",
+      "--var", "VAPID_PRIVATE_KEY:yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw",
+      "--var", `PUSH_TEST_ORIGIN:http://127.0.0.1:${pushService.address().port}`,
     ],
     { cwd: appDir, stdio: ["ignore", "pipe", "pipe"] },
   );
@@ -1359,6 +1555,8 @@ async function main() {
     step("magic-link request returns 200", signIn.status === 200, `status ${signIn.status}`);
     step("captured the sign-in link from the mailer", Boolean(signIn.magicUrl), (signIn.magicUrl ?? "").slice(0, 50));
     step("following the link signs in (session cookie)", jar.size > 0, `${jar.size} cookie(s)`);
+
+    if (process.env.E2E_UI_ONLY === "decisions") return await decisionsJourney();
 
     // 3. signed-in redirects + empty dashboard
     const home = await page("/");
@@ -1538,7 +1736,10 @@ async function main() {
       `status ${dashB.status}`,
     );
 
-    // 12. OAuth consent with more than 5 vaults: search-and-select, "+ New
+    // 12. The decision inbox across two vaults, on a phone-sized viewport.
+    await decisionsJourney();
+
+    // 13. OAuth consent with more than 5 vaults: search-and-select, "+ New
     // vault" above Allow, and a single submit (SPEC-CLOUD.md "Authorization").
     await consentJourney();
   } catch (err) {
@@ -1546,6 +1747,11 @@ async function main() {
     if (devLog) console.error("\n---- wrangler dev log (tail) ----\n" + devLog.slice(-4000));
   } finally {
     dev.kill("SIGTERM");
+    pushService.close();
+    if (process.env.E2E_UI_ONLY) {
+      console.log(`\n== UI E2E (${process.env.E2E_UI_ONLY} only): ${passed} passed, ${failed} failed ==`);
+      process.exit(failed > 0 ? 1 : 0);
+    }
   }
 
   console.log(`\n== UI E2E: ${passed} passed, ${failed} failed ==`);

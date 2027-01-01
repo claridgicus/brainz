@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { enhance } from "$app/forms";
+	import { createApi } from "#lib/api.ts";
 	import { authClient } from "#lib/auth-client.ts";
+	import { forgetPush } from "#lib/push-client.ts";
 	import AuthCard from "#lib/components/AuthCard.svelte";
 
 	/**
@@ -64,6 +66,8 @@
 	async function signOut() {
 		signingOut = true;
 		try {
+			// This browser's notifications go with the session.
+			await forgetPush(createApi(fetch));
 			await authClient.signOut();
 			window.location.reload();
 		} catch {
