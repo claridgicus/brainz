@@ -142,13 +142,13 @@ describe("search_concepts", () => {
   });
 
   it("respects type filter and limit", async () => {
-    const data = await callJson("search_concepts", {
-      query: "postgres",
-      type: "decision",
-      limit: 1,
-    });
-    expect(data.hits.length).toBeLessThanOrEqual(1);
-    for (const hit of data.hits) expect(hit.type).toBe("decision");
+    // Several concepts mention Postgres, one of them a decision: dropping either option shows.
+    const all = await callJson("search_concepts", { query: "postgres" });
+    expect(all.hits.length).toBeGreaterThan(1);
+    const typed = await callJson("search_concepts", { query: "postgres", type: "decision" });
+    expect(typed.hits.map((h: { id: string }) => h.id)).toEqual(["use-jwt-sessions"]);
+    const limited = await callJson("search_concepts", { query: "postgres", limit: 1 });
+    expect(limited.hits).toHaveLength(1);
   });
 });
 
@@ -550,13 +550,17 @@ describe("sync (drift playbook + staleness)", () => {
   it("complete APPENDS to the running summary log and re-stamps last_synced_at", async () => {
     const before = await callJson("get_concept", { id: "product-onboarding-summary" });
     expect(before.body).toContain("acme-crm demo product"); // the onboarding note
+    const old = "2020-01-01T00:00:00.000Z";
+    await vault.setLastSyncedAt(old);
+    expect((await callJson("sync", { action: "status" })).stale).toBe(true);
 
     const done = await callJson("sync", {
       action: "complete",
       summary: "Re-synced the scoring domain after the ranking change.",
     });
     expect(done).toMatchObject({ ok: true, summaryConceptId: "product-onboarding-summary" });
-    expect(typeof done.lastSyncedAt).toBe("string");
+    expect(Date.parse(done.lastSyncedAt)).toBeGreaterThan(Date.parse(old));
+    expect(await callJson("sync", { action: "status" })).toMatchObject({ lastSyncedAt: done.lastSyncedAt, stale: false });
 
     const after = await callJson("get_concept", { id: "product-onboarding-summary" });
     // Running log: the prior onboarding note AND the new sync note both survive.
@@ -566,7 +570,7 @@ describe("sync (drift playbook + staleness)", () => {
 
     const fs = await import("node:fs/promises");
     const config = JSON.parse(await fs.readFile(path.join(tmpVault, "brainz.config.json"), "utf8"));
-    expect(typeof config.lastSyncedAt).toBe("string");
+    expect(config.lastSyncedAt).toBe(done.lastSyncedAt);
   });
 
   it("complete requires a summary", async () => {

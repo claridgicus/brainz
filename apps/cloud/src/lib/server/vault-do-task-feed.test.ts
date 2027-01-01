@@ -174,6 +174,26 @@ describe("VaultDO task feed", () => {
   });
 });
 
+describe("VaultDO list_tasks order and delete_concept", () => {
+  it("lists tasks oldest first, ties by id, and takes the oldest open one", async () => {
+    const { vault, fake } = await freshVault();
+    await vault.upsertConcept({ id: "work", title: "Work", body: "x", type: "domain" });
+    for (const id of ["a-new", "c-old", "b-old"]) await vault.upsertConcept({ id, title: id, body: "[[work]]", type: "task" });
+    for (const [id, at] of [["a-new", "2026-01-02T00:00:00.000Z"], ["c-old", "2026-01-01T00:00:00.000Z"], ["b-old", "2026-01-01T00:00:00.000Z"]]) {
+      fake.db.prepare("UPDATE concept SET created_at = ? WHERE id = ?").run(at, id);
+    }
+    expect(vault.listTasks().tasks.map((t) => t.id)).toEqual(["b-old", "c-old", "a-new"]);
+    expect((await vault.takeTask({ takenBy: "w1" })).task.id).toBe("b-old");
+  });
+
+  it("deleting twice succeeds both times, and only the first removes anything", async () => {
+    const { vault } = await freshVault();
+    await vault.upsertConcept({ id: "junk", title: "Junk", body: "x" });
+    expect(vault.deleteConcept("junk")).toMatchObject({ ok: true, deleted: true });
+    expect(vault.deleteConcept("junk")).toMatchObject({ ok: true, deleted: false });
+  });
+});
+
 describe("VaultDO set_lane / clear_lane", () => {
   it("stores the lane, swaps job-* tags, keeps title/body/lifecycle and emits lane events", async () => {
     const { vault } = await freshVault();

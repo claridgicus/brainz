@@ -295,7 +295,8 @@ describe("agent self-signup server (unauthenticated /mcp/agent)", () => {
     const client = await connect(deps);
     const result = await client.callTool({ name: "signup", arguments: {} });
     expect(result.isError).toBe(true);
-    expect(text(result)).toContain("D1 exploded");
+    // "Error: " is ours: the SDK's own catch would return the bare message.
+    expect(text(result)).toBe("Error: D1 exploded");
   });
 });
 
@@ -315,6 +316,9 @@ describe("sign_in tool (email a magic link — human must action it)", () => {
     const payload = JSON.parse(text(result));
     expect(signInOutputSchema.safeParse(payload).success).toBe(true);
     expect(payload.status).toBe("sent");
+    // The reply says nothing about whether that account exists.
+    expect(allText(result)).toMatch(/if that email has an account/i);
+    expect(allText(result)).not.toContain("human@example.com");
   });
 
   it("returns NO login URL of any kind — the human actions it from their inbox", async () => {
@@ -332,20 +336,6 @@ describe("sign_in tool (email a magic link — human must action it)", () => {
     expect(allText(result)).not.toMatch(/https?:\/\//);
     // The confirmation makes clear the link is emailed only.
     expect(allText(result)).toMatch(/inbox/i);
-  });
-
-  it("gives the SAME generic response whether or not the address has an account (no leak)", async () => {
-    // The send path is invoked identically regardless of eligibility; sign_in
-    // does not consult existence. Two different addresses → identical output.
-    const a = fakeDeps();
-    const b = fakeDeps();
-    const clientA = await connect(a.deps);
-    const clientB = await connect(b.deps);
-    const resA = await clientA.callTool({ name: "sign_in", arguments: { email: "known@example.com" } });
-    const resB = await clientB.callTool({ name: "sign_in", arguments: { email: "unknown@example.com" } });
-    expect(text(resA)).toBe(text(resB));
-    expect(a.signInRequests).toEqual([{ email: "known@example.com" }]);
-    expect(b.signInRequests).toEqual([{ email: "unknown@example.com" }]);
   });
 
   it("rate-limit trip → friendly isError, and no email leak about existence", async () => {

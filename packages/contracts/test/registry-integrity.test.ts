@@ -332,9 +332,14 @@ describe("tool registry integrity (MCP_TOOLS + PUBLIC_MCP_TOOLS + CLOUD_MCP_TOOL
   });
 
   it("every tool's inputSchema rejects a wrong-typed payload", () => {
-    // vault_stats takes {} and (non-strict) tolerates junk keys; every other
-    // tool must reject a payload whose required field has the wrong type.
+    // These take {} and (non-strict) tolerate junk keys; every other tool must
+    // have a sample here, with a field of the wrong type or a required one missing.
+    const noInput: AnyToolName[] = ["vault_stats", "list_vaults"];
     const bad: Partial<Record<AnyToolName, unknown>> = {
+      list_tasks: { taskStatus: "banana" },
+      take_task: { id: 42 },
+      complete_task: { id: "task-a" }, // outcome is required
+      create_task: { title: "x", body: 42 },
       search_concepts: { query: 42 },
       get_concept: { id: 42 },
       get_related: { id: "x", depth: "deep" },
@@ -363,8 +368,9 @@ describe("tool registry integrity (MCP_TOOLS + PUBLIC_MCP_TOOLS + CLOUD_MCP_TOOL
       create_vault: { name: "" },
     };
     for (const tool of allTools) {
+      if (noInput.includes(tool.name)) continue;
       const sample = bad[tool.name];
-      if (sample === undefined) continue;
+      expect(sample, `${tool.name} needs a bad sample`).toBeDefined();
       const parsed = (tool.inputSchema as z.ZodTypeAny).safeParse(sample);
       expect(parsed.success, `${tool.name} must reject ${JSON.stringify(sample)}`).toBe(false);
     }

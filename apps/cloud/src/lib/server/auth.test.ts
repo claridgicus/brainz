@@ -15,6 +15,7 @@ import {
   isProductionEnv,
   MAGIC_LINK_TTL_SECONDS,
   MAGIC_LINK_VERIFY_PATH,
+  markVerifiedOnMagicLink,
   PRODUCTION_ORIGIN,
   resolveSecret,
   shouldMarkEmailVerified,
@@ -100,28 +101,31 @@ describe("isMagicLinkVerify (gate emailVerified flip to the magic-link path)", (
   });
 });
 
-describe("emailVerified flip decision (hook gate: magic-link path only)", () => {
-  // The session.create.before hook flips iff isMagicLinkVerify(ctx) AND the user
-  // is still unverified. These assert the composed gate the hook applies.
-  const wouldFlip = (
-    ctx: { path?: string } | null,
-    user: { emailVerified?: boolean | null },
-  ): boolean => isMagicLinkVerify(ctx) && shouldMarkEmailVerified(user);
+describe("markVerifiedOnMagicLink (the session.create.before hook)", () => {
+  function hookContext(path: string, user: { emailVerified: boolean } | null) {
+    const updateUser = vi.fn(async () => undefined);
+    return { updateUser, ctx: { path, context: { internalAdapter: { findUserById: async () => user, updateUser } } } };
+  }
 
-  it("magic-link verify of an unverified user → flips", () => {
-    expect(wouldFlip({ path: MAGIC_LINK_VERIFY_PATH }, { emailVerified: false })).toBe(true);
+  it("magic-link verify marks an unverified user verified", async () => {
+    const { ctx, updateUser } = hookContext(MAGIC_LINK_VERIFY_PATH, { emailVerified: false });
+    await markVerifiedOnMagicLink("u1", ctx);
+    expect(updateUser.mock.calls).toEqual([["u1", { emailVerified: true }]]);
   });
 
-  it("magic-link verify of an already-verified user → no-op (idempotent)", () => {
-    expect(wouldFlip({ path: MAGIC_LINK_VERIFY_PATH }, { emailVerified: true })).toBe(false);
+  it("writes nothing for an already-verified or unknown user", async () => {
+    for (const user of [{ emailVerified: true }, null]) {
+      const { ctx, updateUser } = hookContext(MAGIC_LINK_VERIFY_PATH, user);
+      await markVerifiedOnMagicLink("u1", ctx);
+      expect(updateUser).not.toHaveBeenCalled();
+    }
   });
 
-  it("OAuth-path session for an unverified user → NOT flipped (no false verified)", () => {
-    expect(wouldFlip({ path: "/callback/github" }, { emailVerified: false })).toBe(false);
-  });
-
-  it("session with no endpoint context → NOT flipped", () => {
-    expect(wouldFlip(null, { emailVerified: false })).toBe(false);
+  it("an OAuth session never marks the email verified, nor does one with no context", async () => {
+    const { ctx, updateUser } = hookContext("/callback/github", { emailVerified: false });
+    await markVerifiedOnMagicLink("u1", ctx);
+    expect(updateUser).not.toHaveBeenCalled();
+    await expect(markVerifiedOnMagicLink("u1", null)).resolves.toBeUndefined();
   });
 });
 

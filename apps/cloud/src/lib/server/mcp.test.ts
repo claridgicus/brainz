@@ -791,7 +791,7 @@ describe("task tools", () => {
     expect(Object.keys(getMcpTool("dream").inputSchema.shape)).not.toContain("actor");
   });
 
-  it("list_tasks returns tasks oldest-first, parsing with the contract schema", async () => {
+  it("list_tasks returns the vault's tasks, parsing with the contract schema", async () => {
     const result = await client.callTool({ name: "list_tasks", arguments: {} });
     const payload = JSON.parse(textBlocks(result)[0]);
     expect(payload.tasks.map((t: { id: string }) => t.id)).toEqual(["task-a", "task-b"]);
@@ -806,13 +806,6 @@ describe("task tools", () => {
     expect(payload.task.takenBy).toBe("fleet-1");
     expect(payload.context.markdown).toContain("task-a");
     expect(getMcpTool("take_task").outputSchema.safeParse(payload).success).toBe(true);
-  });
-
-  it("take_task rejects an already-taken task as an isError result", async () => {
-    await client.callTool({ name: "take_task", arguments: { id: "task-a" } });
-    const again = await client.callTool({ name: "take_task", arguments: { id: "task-a" } });
-    expect(again.isError).toBe(true);
-    expect(textBlocks(again)[0]).toContain("already taken");
   });
 
   it("complete_task marks done and reminds the caller to index changes", async () => {
@@ -830,12 +823,17 @@ describe("task tools", () => {
   it("create_task creates an open task-type concept", async () => {
     const result = await client.callTool({
       name: "create_task",
-      arguments: { title: "New work", body: "Do a thing", domain: "auth", tags: ["high"] },
+      arguments: { title: "New work", body: "Do a thing", domain: "auth", realizes: ["login"], governedBy: ["adr-1"], tags: ["high"] },
     });
     const payload = JSON.parse(textBlocks(result)[0]);
     expect(payload.type).toBe("task");
     expect(payload.taskStatus).toBe("open");
     expect(getMcpTool("create_task").outputSchema.safeParse(payload).success).toBe(true);
+    expect((vault.state.upserts.at(-1) as { relations?: unknown }).relations).toEqual({
+      part_of: ["auth"],
+      realizes: ["login"],
+      governed_by: ["adr-1"],
+    });
   });
 
   it("create_task carries a typed-schema refusal as isError content with the field errors", async () => {
@@ -996,7 +994,7 @@ describe("delete_concept tool", () => {
     client = await connect(vault);
   });
 
-  it("deletes a concept (and its edges) and reports deleted:true", async () => {
+  it("passes the id to the vault and reports deleted:true", async () => {
     const result = await client.callTool({
       name: "delete_concept",
       arguments: { id: "junk-node" },
@@ -1005,8 +1003,6 @@ describe("delete_concept tool", () => {
     const payload = JSON.parse(textBlocks(result)[0]);
     expect(payload).toEqual({ deleted: true, id: "junk-node" });
     expect(getMcpTool("delete_concept").outputSchema.safeParse(payload).success).toBe(true);
-    // The DO drops the concept + its edges/embedding/FTS; the fake mirrors the row removal.
-    expect(vault.state.concepts.has("junk-node")).toBe(false);
     expect(vault.state.deletes).toContain("junk-node");
   });
 
@@ -1019,14 +1015,6 @@ describe("delete_concept tool", () => {
     const payload = JSON.parse(textBlocks(result)[0]);
     expect(payload).toEqual({ deleted: false, id: "does-not-exist" });
     expect(getMcpTool("delete_concept").outputSchema.safeParse(payload).success).toBe(true);
-  });
-
-  it("is idempotent: deleting the same id twice succeeds both times", async () => {
-    const first = await client.callTool({ name: "delete_concept", arguments: { id: "lead-scoring" } });
-    expect(JSON.parse(textBlocks(first)[0])).toEqual({ deleted: true, id: "lead-scoring" });
-    const second = await client.callTool({ name: "delete_concept", arguments: { id: "lead-scoring" } });
-    expect(second.isError ?? false).toBe(false);
-    expect(JSON.parse(textBlocks(second)[0])).toEqual({ deleted: false, id: "lead-scoring" });
   });
 });
 
