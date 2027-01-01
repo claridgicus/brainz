@@ -1,6 +1,6 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "a9310e25e8000e8e7b5d6da04f2c2c992b894629",
+  "mchangelog": "832ab6e97c6c8ac8a6924b4e6380e47e60cfedde",
   "days": [
     {
       "date": "2027-01-01",
@@ -19,6 +19,12 @@
         }
       ],
       "fixed": [
+        {
+          "text": "Close OAuth grant, refresh and code-replay races",
+          "pr": 85,
+          "breaking": false,
+          "sha": "832ab6e97c6c8ac8a6924b4e6380e47e60cfedde"
+        },
         {
           "text": "Keep links below an answer and stop loading history",
           "pr": 88,
