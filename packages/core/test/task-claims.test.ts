@@ -95,6 +95,23 @@ describe("git vault lanes and moves", () => {
     await expect(back.takeTask({ id: "t1", takenBy: "B" })).rejects.toThrow(/already taken \(by A\)/);
   });
 
+  it("a heartbeat stored before claims had their own still counts, and clear_lane keeps it", async () => {
+    const vault = await makeVault(true);
+    await vault.upsertConcept({ ...t1, type: "task" });
+    const takenAt = new Date(Date.now() - 40 * 60_000).toISOString();
+    await vault.upsertConcept({ ...t1, taskStatus: "taken", takenBy: "A", takenAt });
+    const { lane } = await vault.setLane({ id: "t1", lane: { machine: "box" } });
+    vault.close();
+    const db = new Database(path.join(vault.dir, ".brainz", "meta.db"));
+    db.exec("DROP TABLE claim_heartbeat");
+    db.close();
+    const again = await Vault.open(vault.dir);
+    cleanups.push(() => again.close());
+    await expect(again.takeTask({ id: "t1", takenBy: "B" })).rejects.toThrow(/already taken/);
+    expect((await again.clearLane("t1")).lane).toEqual({ updatedAt: lane!.updatedAt });
+    await expect(again.takeTask({ id: "t1", takenBy: "B" })).rejects.toThrow(/already taken/);
+  });
+
   it("a feature joining an epic feeds the epic's decisions to its live tasks", async () => {
     const vault = await makeVault(true);
     await vault.upsertConcept({ id: "e1", title: "E1", body: "b", type: "epic" });
