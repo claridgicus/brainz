@@ -194,6 +194,37 @@ describe("login", () => {
     expect(await readFile(credentials(), "utf8")).toContain(old);
   });
 
+  it("revokes a login that was interrupted before it was saved", async () => {
+    const stuck = `bzd_${"I".repeat(40)}`;
+    const interrupt = async () => {
+      await mkdir(path.dirname(credentials()), { recursive: true });
+      await writeFile(`${credentials()}.tmp`, JSON.stringify({ server: SERVER, token: stuck, tokenId: "t0", email: "me@example.com" }));
+      calls = [];
+    };
+    const revoked = () => calls.filter((c) => c.route === "DELETE /api/device/token").map((c) => c.auth);
+
+    // Before any login was saved.
+    await interrupt();
+    expect(cliLogoutJsonSchema.parse(JSON.parse((await run(["logout", "--json"])).out)).loggedOut).toBe(true);
+    expect(revoked()).toEqual([`Bearer ${stuck}`]);
+
+    // While replacing one: logout, when it can reach the server, revokes both.
+    await saveLogin();
+    await interrupt();
+    answers["DELETE /api/device/token"] = [[503, null], [204, null]];
+    expect((await run(["logout"])).code).toBe(1);
+    expect((await run(["logout"])).code).toBe(0);
+    expect(revoked()).toEqual([`Bearer ${stuck}`, `Bearer ${stuck}`, `Bearer ${TOKEN}`]);
+    expect(await readdir(path.dirname(credentials()))).toEqual(["credentials.lock"]);
+
+    // And so does the next login.
+    await interrupt();
+    answers["POST /api/device/token"] = [[200, GRANTED]];
+    expect((await run(["login"])).code).toBe(0);
+    expect(revoked()).toEqual([`Bearer ${stuck}`]);
+    expect(await readFile(credentials(), "utf8")).toContain(TOKEN);
+  });
+
   it("counts slow requests towards the code's expiry", async () => {
     let now = Date.now();
     const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -203,7 +234,10 @@ describe("login", () => {
       if (url.endsWith("/api/device/token")) now += 35_000;
       return stub(url, init);
     });
-    expect((await run(["login"])).err).toContain("expired");
+    const { err } = await run(["login"]);
+    expect(err).toContain("expired");
+    // The lost answers may have carried the token.
+    expect(err).toContain(`${SERVER}/account`);
     expect(sleeps.length).toBeLessThan(20);
     clock.mockRestore();
   });

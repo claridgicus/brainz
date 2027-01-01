@@ -178,25 +178,31 @@ const refuse = (error: DeviceTokenError["error"]): PollResult => ({
 export async function pollDeviceLogin(db: D1Database, deviceCode: string, now: Date): Promise<PollResult> {
   const hash = await hashApiKey(deviceCode);
   const row = await db
-    .prepare(`SELECT status, interval_seconds, last_polled_at, expires_at FROM device_code WHERE device_code_hash = ?`)
+    .prepare(`SELECT status, expires_at FROM device_code WHERE device_code_hash = ?`)
     .bind(hash)
-    .first<{ status: string; interval_seconds: number; last_polled_at: number | null; expires_at: number }>();
+    .first<{ status: string; expires_at: number }>();
   if (!row || row.status === "used") return refuse("invalid_grant");
   if (row.status === "denied") return refuse("access_denied");
   if (row.expires_at <= now.getTime()) return refuse("expired_token");
 
   if (row.status !== "approved") {
-    const tooFast =
-      row.last_polled_at !== null &&
-      now.getTime() - row.last_polled_at < row.interval_seconds * 1000 - POLL_TOLERANCE_MS;
-    const interval = tooFast
-      ? Math.min(row.interval_seconds + SLOW_DOWN_SECONDS, MAX_INTERVAL_SECONDS)
-      : row.interval_seconds;
+    // Checked and recorded in one statement, so polls that arrive together can't all be on time.
+    const onTime = await db
+      .prepare(
+        `UPDATE device_code SET last_polled_at = ?
+          WHERE device_code_hash = ? AND (last_polled_at IS NULL OR ? - last_polled_at >= interval_seconds * 1000 - ?)
+         RETURNING 1 AS ok`,
+      )
+      .bind(now.getTime(), hash, now.getTime(), POLL_TOLERANCE_MS)
+      .first<{ ok: number }>();
+    if (onTime) return refuse("authorization_pending");
     await db
-      .prepare(`UPDATE device_code SET last_polled_at = ?, interval_seconds = ? WHERE device_code_hash = ?`)
-      .bind(now.getTime(), interval, hash)
+      .prepare(
+        `UPDATE device_code SET last_polled_at = ?, interval_seconds = MIN(interval_seconds + ?, ?) WHERE device_code_hash = ?`,
+      )
+      .bind(now.getTime(), SLOW_DOWN_SECONDS, MAX_INTERVAL_SECONDS, hash)
       .run();
-    return refuse(tooFast ? "slow_down" : "authorization_pending");
+    return refuse("slow_down");
   }
 
   // One transaction: the token is made from the approved row, which is then

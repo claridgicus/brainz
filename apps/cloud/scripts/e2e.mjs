@@ -189,11 +189,12 @@ async function deviceLoginSteps() {
     const review = await api("GET", `/device?code=${code}`);
     step("/device names the client that is asking", review.status === 200 && review.text.includes("e2e terminal"), `status ${review.status}`);
 
+    const account = review.text.match(/name="account" value="([^"]+)"/)?.[1] ?? "";
     const approve = (origin) =>
       fetch(`${BASE}/device?/approve`, {
         method: "POST",
         headers: { origin, accept: "text/html", cookie: cookieHeader(), "content-type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ code }).toString(),
+        body: new URLSearchParams({ code, account }).toString(),
       });
     const crossSite = await approve("https://evil.example");
     step("a cross-site approval is refused (403)", crossSite.status === 403, `status ${crossSite.status}`);

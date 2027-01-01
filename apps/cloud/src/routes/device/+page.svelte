@@ -4,7 +4,7 @@
 	/**
 	 * Approve a terminal login (see +page.server.ts). Plain forms, so it works
 	 * without JS: the code entry is a GET to this page, Approve and Deny are
-	 * POSTs that carry the code.
+	 * POSTs that carry the code and the account shown.
 	 */
 	let { data, form } = $props();
 
@@ -71,10 +71,12 @@
 		</p>
 		<form method="POST" action="?/approve" onsubmit={once}>
 			<input type="hidden" name="code" value={data.userCode} />
+			<input type="hidden" name="account" value={data.userId} />
 			<button type="submit" class="btn btn-primary wide">Approve</button>
 		</form>
 		<form method="POST" action="?/deny" onsubmit={once}>
 			<input type="hidden" name="code" value={data.userCode} />
+			<input type="hidden" name="account" value={data.userId} />
 			<button type="submit" class="btn btn-ghost wide">Deny</button>
 		</form>
 	</AuthCard>

@@ -6,7 +6,9 @@
  * can't be approved. Opening a link never approves anything.
  *
  * actions (same-origin form POSTs; hooks.server.ts refuses cross-site ones,
- * and the session is checked again here): approve and deny the `code` field.
+ * and the session is checked again here): approve and deny the `code` field,
+ * for the `account` the page named. Another tab may have signed in to a
+ * different one since, and a person approves what the screen said.
  */
 import { fail, redirect } from "@sveltejs/kit";
 import { HttpError, requirePlatform } from "#lib/server/api-util.ts";
@@ -34,7 +36,7 @@ export const load: PageServerLoad = async (event) => {
       secret: resolveSecret(env),
       now: new Date(),
     });
-    return { status: "review" as const, userEmail, userCode, request };
+    return { status: "review" as const, userId: locals.user.id, userEmail, userCode, request };
   } catch (err) {
     if (err instanceof HttpError) return ask(err.message);
     throw err;
@@ -44,8 +46,12 @@ export const load: PageServerLoad = async (event) => {
 async function decide(event: RequestEvent, approve: boolean) {
   const user = event.locals.user;
   if (!user) return fail(401, { error: "Your session ended. Sign in again and retry." });
-  const userCode = normalizeUserCode(String((await event.request.formData()).get("code") ?? ""));
+  const form = await event.request.formData();
+  const userCode = normalizeUserCode(String(form.get("code") ?? ""));
   if (!userCode) return fail(400, { error: BAD_CODE });
+  if (form.get("account") !== user.id) {
+    return fail(409, { error: `You are now signed in as ${user.email}. Enter the code again to review it for this account.` });
+  }
   const { env } = requirePlatform(event);
   try {
     const clientName = await decideDeviceLogin(env.DB, {

@@ -96,8 +96,8 @@ const pollError = async (device_code: string) => {
   expect(res.status).toBe(400);
   return deviceTokenErrorSchema.parse(res.json).error;
 };
-const act = (name: "approve" | "deny", user: string | undefined, userCode: string) =>
-  (page.actions[name] as (e: unknown) => Promise<unknown>)(event({ user, form: { code: userCode }, path: "/device" }));
+const act = (name: "approve" | "deny", user: string | undefined, userCode: string, account = user ?? "") =>
+  (page.actions[name] as (e: unknown) => Promise<unknown>)(event({ user, form: { code: userCode, account }, path: "/device" }));
 const review = (user: string | undefined, userCode?: string) =>
   (page.load as (e: unknown) => Promise<unknown>)(
     event({ user, path: userCode === undefined ? "/device" : `/device?code=${encodeURIComponent(userCode)}` }),
@@ -349,6 +349,25 @@ describe("revoking", () => {
     expect((await call(token.DELETE, { bearer, method: "DELETE" })).status).toBe(204);
     expect((await call(vaults.GET, { bearer })).status).toBe(401);
     expect((await call(token.DELETE, { bearer, method: "DELETE" })).status).toBe(401);
+  });
+
+  it("decides only for the account the page named", async () => {
+    const c = await start();
+    expect(await review("u1", c.user_code)).toMatchObject({ status: "review", userId: "u1", userEmail: "u1@example.com" });
+    // Another tab signed in as u2 meanwhile.
+    for (const name of ["approve", "deny"] as const) {
+      expect(await act(name, "u2", c.user_code, "u1")).toMatchObject({ status: 409 });
+      expect(await act(name, "u2", c.user_code, "")).toMatchObject({ status: 409 });
+    }
+    later(5);
+    expect(await pollError(c.device_code)).toBe("authorization_pending");
+  });
+
+  it("slows down polls that arrive together", async () => {
+    const c = await start();
+    later(5);
+    const both = await Promise.all([pollError(c.device_code), pollError(c.device_code)]);
+    expect(both.sort()).toEqual(["authorization_pending", "slow_down"]);
   });
 
   it("lists an approval before the device collects it, and revoking it stops the device", async () => {

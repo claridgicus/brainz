@@ -34,8 +34,8 @@ import type { Ctx } from "./program.js";
 
 export const DEFAULT_SERVER = "https://brainz.brownmatter.ai";
 const REQUEST_TIMEOUT_MS = 30_000;
-/** Longer than a holder can take: it makes one request under the lock. */
-const LOCK_TIMEOUT_MS = REQUEST_TIMEOUT_MS + 10_000;
+/** Longer than a holder can take: it makes at most two requests under the lock. */
+const LOCK_TIMEOUT_MS = 2 * REQUEST_TIMEOUT_MS + 10_000;
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** "brainz CLI on <hostname>": how this machine introduces itself on the approval screen. */
@@ -112,26 +112,47 @@ async function withCredentialsLock<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+const stagedPath = () => `${credentialsPath()}.tmp`;
+
+/**
+ * Revoke and remove a login that was staged but never took its place, because
+ * its command failed or was interrupted. Call it under the lock. A failure
+ * keeps the file, so the next login or logout tries again.
+ */
+async function dropStaged(): Promise<Credentials | null> {
+  let text: string;
+  try {
+    text = await fsp.readFile(stagedPath(), "utf8");
+  } catch (err) {
+    if (isCode(err, "ENOENT")) return null;
+    throw err;
+  }
+  let staged: unknown = null;
+  try {
+    staged = JSON.parse(text);
+  } catch {
+    // Cut short while being written: it holds no usable token.
+  }
+  const creds = isCredentials(staged) ? staged : null;
+  if (creds) await revokeToken(creds);
+  await fsp.rm(stagedPath(), { force: true });
+  return creds;
+}
+
 /**
  * Save `next`, revoking the login it replaces. The new file is complete before
  * that token is revoked, so a full disk costs no working login, and the old
- * file stays until it is revoked, so a failure can be retried. Renaming means
- * the credentials are never half-written or readable by others.
+ * file stays until it is revoked. At every step each live token is in a file
+ * that the next login or logout revokes. Renaming means the credentials are
+ * never half-written or readable by others.
  */
 async function replaceCredentials(next: Credentials): Promise<void> {
-  const file = credentialsPath();
-  const tmp = `${file}.tmp`;
   await withCredentialsLock(async () => {
-    await fsp.rm(tmp, { force: true });
-    try {
-      await fsp.writeFile(tmp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600, flag: "wx" });
-      const previous = await readCredentials();
-      if (previous) await revokeToken(previous);
-      await fsp.rename(tmp, file);
-    } catch (err) {
-      await fsp.rm(tmp, { force: true });
-      throw err;
-    }
+    await dropStaged();
+    await fsp.writeFile(stagedPath(), `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+    const previous = await readCredentials();
+    if (previous) await revokeToken(previous);
+    await fsp.rename(stagedPath(), credentialsPath());
   });
 }
 
@@ -253,12 +274,16 @@ export async function login(ctx: Ctx, opts: { server: string; name: string; json
       pc.dim(`Waiting for approval as "${opts.name}". The code expires in ${Math.round(code.expires_in / 60)} minutes.\n`),
   );
 
+  // The server may have issued the token in an answer that never arrived.
+  const maybeIssued = `If "${opts.name}" is listed at ${server}/account, revoke it, then run \`brainz login\` again`;
+  let unanswered = false;
   let interval = code.interval;
   // Slow or timed-out requests count towards the expiry too.
   const deadline = Date.now() + code.expires_in * 1000;
   for (let waited = 0; waited < code.expires_in && Date.now() < deadline; waited += interval) {
     await (ctx.sleep ?? wait)(interval * 1000);
     let res: ApiResult;
+    unanswered = true;
     try {
       res = await send(server, "POST", "/api/device/token", {
         body: { device_code: code.device_code },
@@ -268,6 +293,7 @@ export async function login(ctx: Ctx, opts: { server: string; name: string; json
       continue; // A dropped connection: keep waiting, the code is still good.
     }
     if (res.status >= 500 || res.status === 429) continue;
+    unanswered = false;
     const refused = deviceTokenErrorSchema.safeParse(res.body);
     if (res.status === 400 && refused.success) {
       if (refused.data.error === "authorization_pending") continue;
@@ -277,11 +303,7 @@ export async function login(ctx: Ctx, opts: { server: string; name: string; json
       }
       if (refused.data.error === "access_denied") throw new CliError("login: the request was denied");
       if (refused.data.error === "invalid_grant") {
-        // Used already: an earlier answer carrying the token may have been lost on the way.
-        throw new CliError(
-          `login: the code was already used. If "${opts.name}" is listed at ${server}/account, revoke it, ` +
-            "then run `brainz login` again",
-        );
+        throw new CliError(`login: the code was already used. ${maybeIssued}`);
       }
       break;
     }
@@ -302,20 +324,20 @@ export async function login(ctx: Ctx, opts: { server: string; name: string; json
     }
     return;
   }
+  if (unanswered) throw new CliError(`login: the code expired while the server wasn't answering. ${maybeIssued}`);
   throw new CliError("login: the code expired before it was approved; run `brainz login` again");
 }
 
 export async function logout(ctx: Ctx, opts: { json: boolean }): Promise<void> {
-  const creds =
-    (await readCredentials()) &&
-    (await withCredentialsLock(async () => {
-      const current = await readCredentials();
-      if (!current) return null;
-      // A failure keeps the file, so logout can be retried.
-      await revokeToken(current);
-      await fsp.rm(credentialsPath(), { force: true });
-      return current;
-    }));
+  const creds = await withCredentialsLock(async () => {
+    const staged = await dropStaged();
+    const current = await readCredentials();
+    if (!current) return staged;
+    // A failure keeps the file, so logout can be retried.
+    await revokeToken(current);
+    await fsp.rm(credentialsPath(), { force: true });
+    return current;
+  });
   if (opts.json) printJson(ctx, { loggedOut: creds !== null } satisfies CliLogoutJson);
   else ctx.out(creds ? `Signed out of ${creds.server}; the token is revoked.\n` : "Not signed in.\n");
 }
