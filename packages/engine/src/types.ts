@@ -2,26 +2,31 @@
 
 /**
  * The DEFAULT set of concept types (the ontology onboarding teaches). This
- * stays the canonical TS union, but a concept's `type` is validated at the
+ * is the only list of them: the TS union and every schema, CLI choice and UI
+ * filter derive from it. But a concept's `type` is validated at the
  * boundary against the vault's per-vault type registry (Wave TR), so a vault
  * may carry CUSTOM types too — see `AnyConceptType`. An unknown/removed type
  * falls back to `concept`.
  */
-export type ConceptType =
-  | "concept"
-  | "domain"
-  | "feature"
-  | "story"
-  | "spec"
-  | "workflow"
-  | "task"
-  | "decision"
-  | "constraint"
-  | "pattern"
-  | "glossary"
-  | "iteration"
-  | "milestone"
-  | "epic";
+export const CONCEPT_TYPES = [
+  "concept",
+  "domain",
+  "feature",
+  "story",
+  "spec",
+  "workflow",
+  "task",
+  "decision",
+  "constraint",
+  "pattern",
+  "glossary",
+  "iteration",
+  "milestone",
+  "epic",
+] as const;
+
+/** One of the built-in {@link CONCEPT_TYPES}. */
+export type ConceptType = (typeof CONCEPT_TYPES)[number];
 
 /**
  * A concept type as it may appear at runtime: any of the built-in
@@ -31,14 +36,19 @@ export type ConceptType =
  */
 export type AnyConceptType = ConceptType | (string & {});
 
-export type ConceptStatus = "active" | "draft" | "deprecated";
+export const CONCEPT_STATUSES = ["active", "draft", "deprecated"] as const;
+
+export type ConceptStatus = (typeof CONCEPT_STATUSES)[number];
+
+/** The task lifecycle buckets, in order. */
+export const TASK_STATUSES = ["open", "taken", "done"] as const;
 
 /**
  * Lifecycle of a `task`-type concept (distinct from ConceptStatus). A task
  * concept with no taskStatus is treated as "open". Threaded through frontmatter
  * as `task_status` / `taken_by` / `taken_at` / `done_at`.
  */
-export type TaskStatus = "open" | "taken" | "done";
+export type TaskStatus = (typeof TASK_STATUSES)[number];
 
 /**
  * Where and how a task is being worked (SPEC.md "Orchestration protocol"):

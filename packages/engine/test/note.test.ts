@@ -13,6 +13,8 @@ describe("slugify", () => {
     expect(slugify("Auth Session Model")).toBe("auth-session-model");
     expect(slugify("  Use PostgreSQL!! (v16) ")).toBe("use-postgresql-v16");
     expect(slugify("Café über GmbH")).toBe("cafe-uber-gmbh");
+    expect(slugify("Décision")).toBe("decision");
+    expect(slugify("  Spike/POC  ")).toBe("spike-poc");
     expect(slugify("already-a-slug")).toBe("already-a-slug");
     expect(slugify("___")).toBe("");
   });
@@ -188,11 +190,12 @@ describe("extractWikiLinks", () => {
 });
 
 describe("serializeNote / readFrontmatter", () => {
-  it("strict throws on broken YAML every time", () => {
+  it("throws on broken YAML every time, not only the first (gray-matter caches it)", () => {
     const broken = "---\ntitle: [broken\n---\nbody\n";
-    expect(() => readFrontmatter(broken)).toThrow(); // now cached
-    expect(() => readFrontmatter(broken, { strict: true })).toThrow();
-    expect(() => readFrontmatter(broken, { strict: true })).toThrow();
+    for (let i = 0; i < 2; i++) {
+      expect(() => readFrontmatter(broken)).toThrow();
+      expect(() => parseNote(broken, { fallbackId: "x" })).toThrow();
+    }
   });
 
   it("round-trips a note through serialize -> parse", () => {

@@ -21,10 +21,10 @@
   },
   "dependencies": {
     "@brainz/contracts": "*",
-    "@brainz/core": "*",
-    "marked": "^13.0.3"
+    "@brainz/core": "*"
   },
   "devDependencies": {
+    "@brainz/engine": "*",
     "@types/d3-force": "^3.0.10",
     "@types/node": "^20.17.0",
     "d3-force": "^3.0.0",

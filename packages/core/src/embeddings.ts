@@ -1,3 +1,5 @@
+import { WORKERS_AI_EMBEDDING_MODEL } from "@brainz/engine";
+
 export type EmbeddingProviderName = "cloudflare" | "local" | "none";
 
 export interface EmbeddingConfig {
@@ -9,7 +11,6 @@ export interface Embedder {
   embed(texts: string[]): Promise<Float32Array[]>;
 }
 
-const CLOUDFLARE_MODEL = "@cf/baai/bge-base-en-v1.5";
 const LOCAL_MODEL = "Xenova/all-MiniLM-L6-v2";
 
 /** Env vars required by the "cloudflare" provider (Workers AI REST API). */
@@ -30,7 +31,7 @@ export async function createEmbedder(config: EmbeddingConfig): Promise<Embedder 
       case "none":
         return null;
       case "cloudflare":
-        return createCloudflareEmbedder(config.model ?? CLOUDFLARE_MODEL);
+        return createCloudflareEmbedder(config.model ?? WORKERS_AI_EMBEDDING_MODEL);
       case "local":
         return await createLocalEmbedder(config.model ?? LOCAL_MODEL);
       default:

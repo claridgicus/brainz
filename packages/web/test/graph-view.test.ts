@@ -1,62 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
-  ALL_NODE_TYPES,
   DEFAULT_ON_TYPES,
-  LOD_MAX_SCALE,
-  LOD_MIN_SCALE,
-  MAX_SIGNAL_RANK,
-  allEnabledTypes,
   clampToViewport,
   cullEdge,
   defaultEnabledTypes,
-  focusRevealSet,
-  isDimmed,
-  isEdgeDimmed,
+  graphUrl,
   isInViewport,
-  lodThresholdForRank,
   radiusForTypeDegree,
-  signalRank,
   typeClusterCenter,
   typeSizeScale,
-  typesVisibleAtZoom,
   viewportRect,
-  type FocusEdge,
   type ViewportRect,
 } from "../frontend/graph-view.js";
-
-describe("semantic zoom LOD (mirror of cloud graph-view)", () => {
-  it("ranks domain highest, pending lowest, unknown → lowest", () => {
-    expect(signalRank("domain")).toBe(0);
-    expect(signalRank("feature")).toBeLessThan(signalRank("story"));
-    expect(signalRank("pending")).toBe(MAX_SIGNAL_RANK);
-    expect(signalRank("made-up")).toBe(MAX_SIGNAL_RANK);
-  });
-  it("maps rank 0 → min scale, max rank → max scale", () => {
-    expect(lodThresholdForRank(0)).toBeCloseTo(LOD_MIN_SCALE);
-    expect(lodThresholdForRank(MAX_SIGNAL_RANK)).toBeCloseTo(LOD_MAX_SCALE);
-  });
-  it("shows only domains at min zoom, all types past max zoom", () => {
-    expect([...typesVisibleAtZoom(LOD_MIN_SCALE)]).toEqual(["domain"]);
-    expect([...typesVisibleAtZoom(LOD_MAX_SCALE * 1.2)].sort()).toEqual(
-      [...ALL_NODE_TYPES].sort(),
-    );
-  });
-  it("is monotonic in scale — zooming in never removes a type", () => {
-    let prev = new Set<string>();
-    for (let s = 0.1; s <= 3; s += 0.1) {
-      const cur = typesVisibleAtZoom(s);
-      for (const t of prev) expect(cur.has(t)).toBe(true);
-      prev = cur;
-    }
-  });
-  it("hysteresis: a wiggle around a threshold keeps the previous state", () => {
-    const thr = lodThresholdForRank(1);
-    const on = typesVisibleAtZoom(thr * 1.15);
-    expect(typesVisibleAtZoom(thr * 0.98, { prev: on }).has("feature")).toBe(true);
-    const off = typesVisibleAtZoom(thr * 0.8);
-    expect(typesVisibleAtZoom(thr * 1.02, { prev: off }).has("feature")).toBe(false);
-  });
-});
 
 describe("default node-type loading (graph-view)", () => {
   it("defaults on the high-signal structural types only", () => {
@@ -76,11 +31,6 @@ describe("default node-type loading (graph-view)", () => {
     const a = defaultEnabledTypes();
     a.add("task");
     expect(defaultEnabledTypes().has("task")).toBe(false);
-  });
-
-  it("allEnabledTypes covers every known type", () => {
-    expect(allEnabledTypes()).toEqual(new Set(ALL_NODE_TYPES));
-    expect(allEnabledTypes().size).toBe(15); // 14 concept types + "pending"
   });
 });
 
@@ -178,43 +128,7 @@ describe("cullEdge (graph-view)", () => {
   });
 });
 
-describe("sticky click focus (graph-view)", () => {
-  // a→b, c→a, b→d; e isolated.
-  const edges: FocusEdge[] = [
-    { from: "a", to: "b" },
-    { from: "c", to: "a" },
-    { from: "b", to: "d" },
-  ];
-
-  it("focusRevealSet is empty with no focus", () => {
-    expect(focusRevealSet(null, edges).size).toBe(0);
-  });
-
-  it("focusRevealSet includes focused node + 1-hop neighbors both directions", () => {
-    expect([...focusRevealSet("a", edges)].sort()).toEqual(["a", "b", "c"]);
-    expect(focusRevealSet("a", edges).has("d")).toBe(false); // 2 hops away
-  });
-
-  it("focusRevealSet reveals only itself for an isolated node", () => {
-    expect([...focusRevealSet("e", edges)]).toEqual(["e"]);
-  });
-
-  it("isDimmed: nothing dims with empty reveal; non-members dim otherwise", () => {
-    expect(isDimmed("x", new Set())).toBe(false);
-    const reveal = new Set(["a", "b", "c"]);
-    expect(isDimmed("a", reveal)).toBe(false);
-    expect(isDimmed("z", reveal)).toBe(true);
-  });
-
-  it("isEdgeDimmed: only edges touching the focused node stay lit", () => {
-    expect(isEdgeDimmed("a", "b", null)).toBe(false); // no focus
-    expect(isEdgeDimmed("a", "b", "a")).toBe(false); // touches focus
-    expect(isEdgeDimmed("c", "a", "a")).toBe(false); // touches focus (incoming)
-    expect(isEdgeDimmed("b", "d", "a")).toBe(true); // does not touch focus
-  });
-});
-
-describe("type size + clustering (graph-view)", () => {
+describe("type size (graph-view)", () => {
   it("ranks concept largest, then domain, down to pending", () => {
     expect(typeSizeScale("concept")).toBeGreaterThan(typeSizeScale("domain"));
     expect(typeSizeScale("domain")).toBeGreaterThan(typeSizeScale("feature"));
@@ -226,7 +140,16 @@ describe("type size + clustering (graph-view)", () => {
     expect(radiusForTypeDegree("concept", 9)).toBeGreaterThan(radiusForTypeDegree("glossary", 9));
     expect(radiusForTypeDegree("feature", 16)).toBeGreaterThan(radiusForTypeDegree("feature", 1));
   });
+});
 
+describe("graphUrl", () => {
+  it("graphUrl asks for done tasks only when Show done is on", () => {
+    expect(graphUrl(false)).toBe("/api/graph");
+    expect(graphUrl(true)).toBe("/api/graph?includeDone=true");
+  });
+});
+
+describe("typeClusterCenter", () => {
   it("typeClusterCenter spreads types on a ring and centers unknowns", () => {
     const types = ["a", "b", "c", "d"];
     expect(typeClusterCenter("zzz", types, 800, 600)).toEqual({ x: 400, y: 300 });

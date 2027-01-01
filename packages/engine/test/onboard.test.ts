@@ -3,6 +3,7 @@ import {
   ONBOARDING_NOTICE,
   ONBOARDING_NUDGE,
   ONBOARDING_SUMMARY_ID,
+  checkCompletion,
   computeCoverage,
   onboardingPlaybook,
 } from "../src/onboard.js";
@@ -200,5 +201,41 @@ describe("computeCoverage", () => {
       areas,
     );
     expect(a).toEqual(b);
+  });
+});
+
+describe("checkCompletion", () => {
+  const areas = ["packages/a", "packages/b", "packages/c", "packages/d", "packages/e"];
+  const covering = (n: number) => areas.slice(0, n).map((a) => ({ codeAreas: [`${a}/x.ts`] }));
+
+  it("refuses an empty vault, in each action's words", () => {
+    expect(checkCompletion("onboard", [])).toMatchObject({ ok: false, message: expect.stringContaining("cannot complete onboarding") });
+    expect(checkCompletion("sync", [])).toMatchObject({ ok: false, message: expect.stringContaining("cannot complete sync") });
+  });
+
+  it("refuses when more than 40% of the areas are uncovered, naming them", () => {
+    const check = checkCompletion("sync", covering(2), areas);
+    expect(check).toMatchObject({ ok: false });
+    expect(check.ok ? "" : check.message).toContain("sync looks incomplete");
+    expect(check.ok ? "" : check.message).toContain("packages/c, packages/d, packages/e (40% covered)");
+  });
+
+  it("passes at exactly 40% uncovered, with the coverage", () => {
+    expect(checkCompletion("onboard", covering(3), areas)).toEqual({
+      ok: true,
+      conceptsLackingCodeAreas: 0,
+      coverage: { covered: areas.slice(0, 3), uncovered: areas.slice(3), coveragePct: 60 },
+    });
+  });
+
+  it("an area listed twice counts once", () => {
+    // 1 of 2 areas uncovered, however often the covered one is repeated.
+    expect(checkCompletion("onboard", covering(1), ["packages/a", "packages/a/", "./packages/a", "packages/b"]).ok).toBe(false);
+  });
+
+  it("passes without an area list, with a note and the unanchored count", () => {
+    const check = checkCompletion("onboard", [{ codeAreas: ["x"] }, {}, { codeAreas: [] }]);
+    expect(check).toMatchObject({ ok: true, conceptsLackingCodeAreas: 2, coverageNote: expect.stringContaining("not verified") });
+    expect(check).not.toHaveProperty("coverage");
   });
 });

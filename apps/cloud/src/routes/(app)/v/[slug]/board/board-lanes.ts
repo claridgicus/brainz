@@ -2,7 +2,7 @@
 // and reused by the +page.svelte component. Grouping is client-side (see
 // spec-board-grouping-client): the tasks endpoint returns one flat list and the
 // board derives lanes from the task set + the concept graph payload.
-import type { GraphPayload, TaskMeta } from "@brainz/contracts";
+import { TASK_STATUSES, type GraphPayload, type TaskMeta, type TaskStatus } from "@brainz/contracts";
 import {
 	LANE_STATE_TAGS,
 	allowedTransitions,
@@ -15,14 +15,12 @@ import {
 	type TaskWorkflow,
 } from "@brainz/engine";
 
-export const STATUSES = ["open", "taken", "done"] as const;
-export type Status = (typeof STATUSES)[number];
 export type GroupBy = "status" | "concept" | "priority" | "takenBy" | "epic";
 
 export interface Lane {
 	id: string;
 	label: string;
-	status?: Status;
+	status?: TaskStatus;
 	/** Status grouping under a custom workflow: the workflow state this column holds. */
 	state?: string;
 	tasks: TaskMeta[];
@@ -30,7 +28,7 @@ export interface Lane {
 
 const PRIORITY_TAGS = ["critical", "high", "medium", "low"];
 
-export const statusOf = (t: TaskMeta): Status => (t.taskStatus ?? "open") as Status;
+export const statusOf = (t: TaskMeta): TaskStatus => t.taskStatus ?? "open";
 
 export const priorityOf = (t: TaskMeta): string =>
 	t.tags.find((tag) => PRIORITY_TAGS.includes(tag.toLowerCase())) ?? "unprioritized";
@@ -76,8 +74,8 @@ export function cardMoves(t: TaskMeta, workflow: TaskWorkflow): { id: string; la
  * The status columns the board shows: Done only when "Show done" is on
  * (done tasks are hidden by default, SPEC.md "Orphan guard").
  */
-export const visibleStatuses = (showDone: boolean): Status[] =>
-	showDone ? [...STATUSES] : STATUSES.filter((s) => s !== "done");
+export const visibleStatuses = (showDone: boolean): TaskStatus[] =>
+	showDone ? [...TASK_STATUSES] : TASK_STATUSES.filter((s) => s !== "done");
 
 /**
  * Group tasks into lanes for the given grouping. Status mode returns the fixed
@@ -210,7 +208,7 @@ export interface EpicLane {
 	/** The epic's concept id, or {@link NO_EPIC}. */
 	id: string;
 	label: string;
-	columns: Record<Status, TaskMeta[]>;
+	columns: Record<TaskStatus, TaskMeta[]>;
 	rollup: EpicRollup;
 }
 

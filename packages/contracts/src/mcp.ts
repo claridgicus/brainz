@@ -39,6 +39,7 @@ import {
 import {
   CONCEPT_STATUSES,
   CONCEPT_TYPES,
+  SEARCH_MODES,
   TASK_STATUSES,
   conceptFieldsSchema,
   conceptStatusSchema,
@@ -103,7 +104,7 @@ export type ToolConceptMeta = z.infer<typeof toolConceptMetaSchema>;
 export const searchConceptsInputSchema = z.object({
   query: z.string().describe("Free-text search query, e.g. \"lead scoring\" or \"session auth\"."),
   mode: z
-    .enum(["hybrid", "keyword", "semantic"])
+    .enum(SEARCH_MODES)
     .default("hybrid")
     .describe("Search mode. \"hybrid\" (default) fuses keyword and semantic ranking; semantic silently falls back to keyword if embeddings are unavailable."),
   product: z.string().optional().describe("Only return concepts belonging to this product."),

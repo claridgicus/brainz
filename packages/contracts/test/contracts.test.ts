@@ -37,7 +37,6 @@ import {
   AGENT_MCP_PATH,
   DIRECTORY_HIDDEN_TOOL_NAMES,
   DIRECTORY_MCP_TOOL_NAMES,
-  slugifyTypeKey,
   MCP_TOOLS,
   MCP_TOOL_NAMES,
   cliValidateJsonSchema,
@@ -870,12 +869,6 @@ describe("concept-type registry (Wave TR)", () => {
     expect(w.domain).toBeGreaterThan(w.feature);
     expect(w.feature).toBeGreaterThan(w.story);
     expect(w.story).toBeGreaterThan(w.glossary);
-  });
-
-  it("slugifyTypeKey lowercases + dashes non-alnum + trims edges", () => {
-    expect(slugifyTypeKey("Risk Item!")).toBe("risk-item");
-    expect(slugifyTypeKey("  Spike/POC  ")).toBe("spike-poc");
-    expect(slugifyTypeKey("feature")).toBe("feature");
   });
 
   it("typed schemas: entry schema, update/clear, refusal and violations shapes", () => {

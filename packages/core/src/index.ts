@@ -16,6 +16,8 @@ export type {
 
 export { Vault, MergeConflictError, gitStoreRequired, isNodePath } from "./vault.js";
 export type { DecisionNudge, NodeAt, TaskDecisionFields } from "./vault.js";
+export { inspectVaultFiles } from "./files.js";
+export type { VaultFile } from "./files.js";
 export { migrateVault } from "./migrate.js";
 export type { MigrateOptions, MigrateResult } from "./migrate.js";
 export { GitRepo, enclosingRepo, findGitDirs, initRepo, inspectGitDir } from "./git/repo.js";
@@ -29,7 +31,9 @@ export {
   ONBOARDING_NUDGE,
   ONBOARDING_SUMMARY_ID,
   onboardingPlaybook,
-  computeCoverage,
+  checkCompletion,
+  coverageReport,
+  normalizeDay,
   slugify,
   SYNC_STALENESS_DAYS,
   SYNC_STALENESS_MS,
@@ -41,7 +45,9 @@ export {
   TASK_COMPLETE_REMINDER,
   createTaskRelations,
   createTaskResultFields,
+  compareTasks,
   isDoneTask,
+  isClaimFresh,
   showsDone,
   findOrphans,
   findOrphansFromEdges,
@@ -88,8 +94,9 @@ export type {
 } from "@brainz/engine";
 export type {
   OnboardingPlaybookOptions,
-  Coverage,
+  CompletionCheck,
   CoverageConcept,
+  CoverageReport,
   SyncPlaybookOptions,
 } from "@brainz/engine";
 export { TypeSchemaError } from "@brainz/engine";

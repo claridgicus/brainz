@@ -7,8 +7,8 @@
 
 npm workspaces monorepo (Node >= 26, the current LTS: root `.nvmrc`, every package's `engines`, CI's setup-node; TypeScript ~6.0, ESM throughout; workspaces `packages/*` + `apps/*` + `demos`):
 
-- `packages/engine` — `@brainz/engine`, pure platform-agnostic logic (parse, slugify, RRF/cosine, BFS, context assembly, graph validation) — no fs/sqlite/node-only APIs, must stay Cloudflare Workers-compatible
-- `packages/contracts` — `@brainz/contracts`, zod source of truth for every wire shape (MCP tool registry `MCP_TOOLS`, cloud REST API, CLI `--json`); mcp-server/cli consume it — Workers-compatible like engine
+- `packages/engine` — `@brainz/engine`, pure platform-agnostic logic (parse, slugify, RRF/cosine, BFS, context assembly, graph validation) — no fs/sqlite/node-only APIs, must stay Cloudflare Workers-compatible. Browser code shared by both viewers is in subpaths the index does not load: `@brainz/engine/graph-view`, `@brainz/engine/markdown`
+- `packages/contracts` — `@brainz/contracts`, zod source of truth for every wire shape (MCP tool registry `MCP_TOOLS`, cloud REST API, CLI `--json`); mcp-server/cli consume it — Workers-compatible like engine. `@brainz/contracts/concept-types` (types, colours, weights) is zod-free for browser bundles
 - `packages/core` — `@brainz/core`, vault engine over engine (SQLite/FTS5 index, file watching, embeddings); re-exports engine's public types + `slugify`
 - `packages/mcp-server` — `@brainz/mcp-server`, MCP stdio server over core (binary `brainz-mcp`)
 - `packages/cli` — `@brainz/cli`, the `brainz` command (binary `dist/bin.js`)

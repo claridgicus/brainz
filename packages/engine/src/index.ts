@@ -20,11 +20,15 @@ export type {
   TaskRefKind,
 } from "./types.js";
 
+export { CONCEPT_STATUSES, CONCEPT_TYPES, TASK_STATUSES } from "./types.js";
+
 export { slugify } from "./slugify.js";
+
+export { WORKERS_AI_EMBEDDING_MODEL, embeddingText } from "./embedding.js";
 
 export {
   CANONICAL_KEY_ORDER,
-  CONCEPT_TYPES,
+  asStringArray,
   canonicalFrontmatter,
   canonicalNote,
   extractWikiLinks,
@@ -49,10 +53,12 @@ export {
   ONBOARDING_NOTICE,
   ONBOARDING_NUDGE,
   ONBOARDING_SUMMARY_ID,
-  onboardingPlaybook,
+  checkCompletion,
   computeCoverage,
+  coverageReport,
+  onboardingPlaybook,
 } from "./onboard.js";
-export type { OnboardingPlaybookOptions, Coverage, CoverageConcept } from "./onboard.js";
+export type { CompletionCheck, Coverage, CoverageConcept, CoverageReport, OnboardingPlaybookOptions } from "./onboard.js";
 
 export {
   SYNC_STALENESS_DAYS,
@@ -64,7 +70,15 @@ export {
 } from "./sync.js";
 export type { SyncPlaybookOptions } from "./sync.js";
 
-export { TASK_COMPLETE_NOTICE, TASK_COMPLETE_REMINDER, createTaskRelations, isDoneTask, showsDone } from "./tasks.js";
+export {
+  TASK_COMPLETE_NOTICE,
+  TASK_COMPLETE_REMINDER,
+  appendOutcome,
+  compareTasks,
+  createTaskRelations,
+  isDoneTask,
+  showsDone,
+} from "./tasks.js";
 export type { CreateTaskLinks } from "./tasks.js";
 
 export {

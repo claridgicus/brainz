@@ -526,7 +526,7 @@ UI-owned: the root `+page.svelte` (splash), `/login`, `/signup`,
 `src/routes/(app)/**` (session-guarded: `/dashboard`, `/v/[slug]` graph
 workspace, `/v/[slug]/settings`), `src/lib/components/**`, `src/lib/api.ts`
 (typed REST client — every response parsed with `@brainz/contracts`),
-`src/lib/{markdown,graph-data,nav,auth-client}.ts`, `src/app.css`, and
+`src/lib/{graph-data,nav,auth-client}.ts`, `src/app.css`, and
 `scripts/e2e-ui.mjs` (`node scripts/e2e-ui.mjs`: boots wrangler dev and
 asserts the SSR'd auth/dashboard/workspace/settings journey). The graph
 workspace's LOD/cluster/bundling behaviour is checked against the standalone

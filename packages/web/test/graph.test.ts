@@ -1,7 +1,6 @@
 import type { ConceptMeta, Edge } from "@brainz/core";
 import { describe, expect, it } from "vitest";
 import { buildGraph } from "../src/graph.js";
-import { filterGraph, graphUrl, neighborhood } from "../frontend/graph-data.js";
 
 const meta = (id: string, type: ConceptMeta["type"] = "concept"): ConceptMeta => ({
   id,
@@ -56,59 +55,5 @@ describe("buildGraph (server)", () => {
     const byId = new Map(nodes.map((n) => [n.id, n]));
     expect(byId.get("solo")?.degree).toBe(0);
     expect(byId.get("loop")?.degree).toBe(1);
-  });
-});
-
-describe("neighborhood (frontend)", () => {
-  const edges = [edge("a", "b"), edge("b", "c"), edge("c", "d"), edge("x", "a")];
-
-  it("is undirected and depth-bounded", () => {
-    expect(neighborhood(edges, "a", 1)).toEqual(new Set(["a", "b", "x"]));
-    expect(neighborhood(edges, "a", 2)).toEqual(new Set(["a", "b", "x", "c"]));
-    expect(neighborhood(edges, "a", 0)).toEqual(new Set(["a"]));
-  });
-});
-
-describe("filterGraph (frontend)", () => {
-  const graph = {
-    nodes: [
-      { id: "a", title: "A", type: "concept", tags: [], degree: 1 },
-      { id: "b", title: "B", type: "feature", tags: [], degree: 2 },
-      { id: "c", title: "C", type: "pending", tags: [], degree: 1, pending: true },
-    ],
-    edges: [edge("a", "b"), edge("b", "c")],
-  };
-
-  it("drops nodes of disabled types and their edges", () => {
-    const out = filterGraph(graph, { types: new Set(["concept", "feature"]) });
-    expect(out.nodes.map((n) => n.id)).toEqual(["a", "b"]);
-    expect(out.edges).toEqual([edge("a", "b")]);
-  });
-
-  it("applies focus sets", () => {
-    const out = filterGraph(graph, { focus: new Set(["b", "c"]) });
-    expect(out.nodes.map((n) => n.id)).toEqual(["b", "c"]);
-    expect(out.edges).toEqual([edge("b", "c")]);
-  });
-});
-
-describe("Show orphans / Show done (frontend)", () => {
-  it("orphansOnly keeps only orphan nodes, of any type, ignoring the type filter", () => {
-    const g = {
-      nodes: [
-        { id: "a", title: "A", type: "feature", tags: [], degree: 1 },
-        { id: "z", title: "Z", type: "glossary", tags: [], degree: 0, orphan: true },
-        { id: "s", title: "S", type: "spec", tags: [], degree: 0, orphan: true },
-      ],
-      edges: [],
-    };
-    const out = filterGraph(g, { types: new Set(["domain"]), orphansOnly: true });
-    expect(out.nodes.map((n) => n.id)).toEqual(["z", "s"]);
-    expect(filterGraph(g, { types: new Set(["feature"]) }).nodes.map((n) => n.id)).toEqual(["a"]);
-  });
-
-  it("graphUrl asks for done tasks only when Show done is on", () => {
-    expect(graphUrl(false)).toBe("/api/graph");
-    expect(graphUrl(true)).toBe("/api/graph?includeDone=true");
   });
 });

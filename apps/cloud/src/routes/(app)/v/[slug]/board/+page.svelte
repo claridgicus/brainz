@@ -5,7 +5,7 @@
 	// priority / owner; grouped by epic, each epic swimlane keeps the three
 	// status columns). Polls GET /tasks every 4s and diff-animates; card
 	// moves issue take/complete/reopen mutations with an optimistic update.
-	import type { ApiConcept, GraphNode, GraphPayload, TaskDecisionsResponse, TaskMeta } from "@brainz/contracts";
+	import type { ApiConcept, GraphNode, GraphPayload, TaskDecisionsResponse, TaskMeta, TaskStatus } from "@brainz/contracts";
 	import { ApiError, createApi, roleOf } from "#lib/api.ts";
 	import { TYPE_PAINT, typeColorsFromRegistry } from "#lib/graph-data.ts";
 	import ConceptPanel from "#lib/components/ConceptPanel.svelte";
@@ -17,7 +17,6 @@
 		type EpicLane,
 		type GroupBy,
 		type Lane,
-		type Status,
 		NO_EPIC,
 		computeEpicLanes,
 		cardTags,
@@ -228,7 +227,7 @@
 		tasks = tasks.map((t) => (t.id === id ? { ...t, ...patch } : t));
 	}
 
-	async function moveTo(task: TaskMeta, target: Status) {
+	async function moveTo(task: TaskMeta, target: TaskStatus) {
 		if (!canEdit) return;
 		const from = statusOf(task);
 		if (from === target) return;
@@ -374,7 +373,7 @@
 
 	// ------------------------------------------------------- drag and drop
 	let dragId = $state<string | null>(null);
-	function onDrop(target: Status) {
+	function onDrop(target: TaskStatus) {
 		const id = dragId;
 		dragId = null;
 		if (!id) return;
@@ -382,7 +381,7 @@
 		if (task) void moveTo(task, target);
 	}
 	/** A drop on one status cell of an epic lane: re-parent, then move status. */
-	async function onEpicDrop(laneId: string, target: Status) {
+	async function onEpicDrop(laneId: string, target: TaskStatus) {
 		const id = dragId;
 		dragId = null;
 		if (!id) return;
@@ -458,8 +457,8 @@
 		window.location.href = `/v/${data.vaultRef}?focus=${encodeURIComponent(id)}`;
 	}
 
-	const nextStatus: Record<Status, Status | null> = { open: "taken", taken: "done", done: null };
-	const prevStatus: Record<Status, Status | null> = { open: null, taken: "open", done: "taken" };
+	const nextStatus: Record<TaskStatus, TaskStatus | null> = { open: "taken", taken: "done", done: null };
+	const prevStatus: Record<TaskStatus, TaskStatus | null> = { open: null, taken: "open", done: "taken" };
 </script>
 
 {#snippet taskCard(task: TaskMeta)}

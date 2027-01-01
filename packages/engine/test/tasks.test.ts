@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TASK_COMPLETE_NOTICE, TASK_COMPLETE_REMINDER, createTaskRelations } from "../src/index.js";
+import { TASK_COMPLETE_NOTICE, TASK_COMPLETE_REMINDER, appendOutcome, compareTasks, createTaskRelations } from "../src/index.js";
 
 describe("TASK_COMPLETE_REMINDER", () => {
   it("is a one-line directive naming upsert_concept", () => {
@@ -30,5 +30,20 @@ describe("createTaskRelations", () => {
     });
     expect(createTaskRelations({ realizes: [], governedBy: [] })).toBeUndefined();
     expect(createTaskRelations({})).toBeUndefined();
+  });
+});
+
+describe("compareTasks", () => {
+  it("orders oldest first, then by id; a task with no date comes first", () => {
+    const tasks = [{ id: "b", createdAt: "2026-02-01" }, { id: "z", createdAt: "2026-01-01" }, { id: "a", createdAt: "2026-02-01" }, { id: "none" }];
+    expect(tasks.sort(compareTasks).map((t) => t.id)).toEqual(["none", "z", "a", "b"]);
+  });
+});
+
+describe("appendOutcome", () => {
+  it("adds the section after one blank line, whatever the body ends with", () => {
+    for (const body of ["Do it.", "Do it.\n", "Do it.\n\n\n"]) {
+      expect(appendOutcome(body, " Done. ")).toBe("Do it.\n\n## Outcome\n\nDone.\n");
+    }
   });
 });

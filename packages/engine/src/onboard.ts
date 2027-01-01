@@ -197,3 +197,77 @@ export function computeCoverage(
   const coveragePct = areas.length === 0 ? 0 : Math.round((covered.length / areas.length) * 100);
   return { covered, uncovered, conceptCount: concepts.length, coveragePct };
 }
+
+// ------------------------------------------------------------- completion gate
+
+/** Completing onboard or sync is refused when more than this share of the reported areas has no concept. */
+const THIN_COVERAGE_UNCOVERED_FRACTION = 0.4;
+
+/** The coverage block tools report (no `conceptCount`: they carry it at the top level). */
+export type CoverageReport = Omit<Coverage, "conceptCount">;
+
+/** {@link computeCoverage} as tools report it; undefined when no areas were supplied. */
+export function coverageReport(
+  concepts: readonly CoverageConcept[],
+  areaList: readonly string[] | undefined,
+): CoverageReport | undefined {
+  if (!areaList || areaList.length === 0) return undefined;
+  const { covered, uncovered, coveragePct } = computeCoverage(concepts, areaList);
+  return { covered, uncovered, coveragePct };
+}
+
+export type CompletionCheck =
+  | { ok: false; message: string }
+  | {
+      ok: true;
+      /** Concepts anchored to no code: a quality signal, not a refusal. */
+      conceptsLackingCodeAreas: number;
+      coverage?: CoverageReport;
+      /** Set instead of `coverage` when no areas were supplied. */
+      coverageNote?: string;
+    };
+
+/**
+ * May `onboard` / `sync` complete over these concepts? An empty vault never
+ * may (it would silence the nudge with nothing indexed), nor a graph that
+ * leaves too many of the caller's source areas uncovered. Without an area list
+ * coverage can't be judged: it passes with a note. One rule for both MCP
+ * servers and the CLI.
+ */
+export function checkCompletion(
+  action: "onboard" | "sync",
+  concepts: readonly CoverageConcept[],
+  areaList?: readonly string[],
+): CompletionCheck {
+  if (concepts.length === 0) {
+    return {
+      ok: false,
+      message:
+        action === "onboard"
+          ? "cannot complete onboarding: the vault has no concepts — index the product first"
+          : "cannot complete sync: the vault has no concepts — onboard the product first",
+    };
+  }
+  const conceptsLackingCodeAreas = concepts.filter((c) => !c.codeAreas || c.codeAreas.length === 0).length;
+  const coverage = coverageReport(concepts, areaList);
+  if (!coverage) {
+    return {
+      ok: true,
+      conceptsLackingCodeAreas,
+      coverageNote:
+        "no areaList supplied — coverage was not verified; " +
+        "pass the repo's source areas to have completion coverage-gated.",
+    };
+  }
+  const total = coverage.covered.length + coverage.uncovered.length;
+  if (coverage.uncovered.length / (total || 1) > THIN_COVERAGE_UNCOVERED_FRACTION) {
+    return {
+      ok: false,
+      message:
+        `${action === "onboard" ? "onboarding" : "sync"} looks incomplete — these areas have no concepts yet: ` +
+        `${coverage.uncovered.join(", ")} (${coverage.coveragePct}% covered). ` +
+        "Keep indexing each uncovered area, then complete.",
+    };
+  }
+  return { ok: true, conceptsLackingCodeAreas, coverage };
+}

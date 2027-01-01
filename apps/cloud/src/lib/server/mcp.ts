@@ -31,7 +31,9 @@ import {
   SYNC_STALENESS_NOTICE,
   SYNC_STALENESS_NUDGE,
   TASK_COMPLETE_NOTICE,
-  computeCoverage,
+  checkCompletion,
+  coverageReport,
+  normalizeDay,
   createTaskResultFields,
   showsDone,
   isSyncStale,
@@ -46,13 +48,6 @@ import type { WireConcept } from "./vault-do";
 
 export const SERVER_NAME = "brainz-cloud";
 export const SERVER_VERSION = "0.2.0";
-
-/**
- * Coverage gate for `onboard {action:"complete"}`: reject completion when more
- * than this fraction of the caller's reported source areas have zero concepts.
- * At >40% uncovered the graph is too thin to seal — keep indexing first.
- */
-export const THIN_COVERAGE_UNCOVERED_FRACTION = 0.4;
 
 type TextContent = { type: "text"; text: string };
 export type ToolResult = { content: TextContent[]; isError?: boolean };
@@ -456,10 +451,7 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
           // duplicating concepts. Return a guard notice pointing at the update
           // paths instead (SPEC-CLOUD.md: "onboarding once per project").
           if (onboardedAt !== null) {
-            const parsed = new Date(onboardedAt);
-            const date = Number.isNaN(parsed.getTime())
-              ? onboardedAt
-              : parsed.toISOString().slice(0, 10);
+            const date = normalizeDay(onboardedAt) ?? onboardedAt;
             return fail(
               `already onboarded on ${date} — re-running start risks duplicate concepts; ` +
                 "use list_concepts/upsert_concept to update, or the task tools",
@@ -478,44 +470,14 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
           if (!summary?.trim()) {
             return fail('onboard {action: "complete"} requires a non-empty `summary`');
           }
-          // Guard against the "onboarded but empty" dead state: completing over
-          // an empty graph would permanently silence the nudge with nothing
-          // indexed. Refuse, and surface quality signals on success so callers
-          // can judge whether the graph is actually worth sealing.
           const [{ concepts: conceptCount, byType }, { concepts }] = await Promise.all([
             vault.stats(),
             vault.list(),
           ]);
-          if (conceptCount === 0) {
-            return fail(
-              "cannot complete onboarding: the vault has no concepts — index the product first",
-            );
-          }
-          const conceptsLackingCodeAreas = concepts.filter(
-            (c) => !c.codeAreas || c.codeAreas.length === 0,
-          ).length;
-          const hasDomainConcepts = (byType.domain ?? 0) > 0;
-          // Coverage gate: if the caller reported its source areas, refuse to
-          // seal a thin graph (too many areas with zero concepts). Without an
-          // areaList we can't judge — warn instead of hard-blocking (empty
-          // vault is already guarded above).
-          let coverage: ReturnType<typeof computeCoverage> | undefined;
-          let coverageNote: string | undefined;
-          if (areaList && areaList.length > 0) {
-            coverage = computeCoverage(concepts, areaList);
-            const uncoveredFraction = coverage.uncovered.length / (areaList.length || 1);
-            if (uncoveredFraction > THIN_COVERAGE_UNCOVERED_FRACTION) {
-              return fail(
-                "onboarding looks incomplete — these areas have no concepts yet: " +
-                  `${coverage.uncovered.join(", ")} (${coverage.coveragePct}% covered). ` +
-                  "Keep indexing each uncovered area, then complete.",
-              );
-            }
-          } else {
-            coverageNote =
-              "no areaList supplied — coverage was not verified; " +
-              "pass the repo's source areas to have completion coverage-gated.";
-          }
+          // The completion gate (engine checkCompletion): nothing indexed, or too
+          // many of the caller's source areas uncovered, is refused.
+          const check = checkCompletion("onboard", concepts, areaList);
+          if (!check.ok) return fail(check.message);
           const { concept } = await vault.upsertConcept({
             id: ONBOARDING_SUMMARY_ID,
             title: "Product onboarding summary",
@@ -535,36 +497,17 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
             onboarded: true,
             summaryConceptId: concept.id,
             conceptCount,
-            conceptsLackingCodeAreas,
-            hasDomainConcepts,
+            conceptsLackingCodeAreas: check.conceptsLackingCodeAreas,
+            hasDomainConcepts: (byType.domain ?? 0) > 0,
             byType,
-            // Report only the wire coverage fields (drop the helper's internal
-            // conceptCount — the top-level conceptCount already carries it).
-            ...(coverage
-              ? {
-                  coverage: {
-                    covered: coverage.covered,
-                    uncovered: coverage.uncovered,
-                    coveragePct: coverage.coveragePct,
-                  },
-                }
-              : {}),
-            ...(coverageNote ? { coverageNote } : {}),
+            ...(check.coverage ? { coverage: check.coverage } : {}),
+            ...(check.coverageNote ? { coverageNote: check.coverageNote } : {}),
           });
         }
         // status — counts, plus a coverage report when an areaList is supplied.
         const { concepts: conceptCount, byType, onboarded } = await vault.stats();
-        if (areaList && areaList.length > 0) {
-          const { concepts } = await vault.list();
-          const { covered, uncovered, coveragePct } = computeCoverage(concepts, areaList);
-          return ok({
-            onboarded,
-            conceptCount,
-            byType,
-            coverage: { covered, uncovered, coveragePct },
-          });
-        }
-        return ok({ onboarded, conceptCount, byType });
+        const coverage = areaList?.length ? coverageReport((await vault.list()).concepts, areaList) : undefined;
+        return ok({ onboarded, conceptCount, byType, ...(coverage ? { coverage } : {}) });
       }),
 
     sync: async ({ action, productName, summary, areaList, changedPaths }) =>
@@ -596,34 +539,10 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
             vault.stats(),
             vault.list(),
           ]);
-          // Guard the same "sealed but empty" dead state as onboard complete.
-          if (conceptCount === 0) {
-            return fail(
-              "cannot complete sync: the vault has no concepts — onboard the product first",
-            );
-          }
-          const conceptsLackingCodeAreas = concepts.filter(
-            (c) => !c.codeAreas || c.codeAreas.length === 0,
-          ).length;
-          // Coverage-gate the seal exactly like onboard complete: with an
-          // areaList, refuse if the graph went too thin (drift left gaps).
-          let coverage: ReturnType<typeof computeCoverage> | undefined;
-          let coverageNote: string | undefined;
-          if (areaList && areaList.length > 0) {
-            coverage = computeCoverage(concepts, areaList);
-            const uncoveredFraction = coverage.uncovered.length / (areaList.length || 1);
-            if (uncoveredFraction > THIN_COVERAGE_UNCOVERED_FRACTION) {
-              return fail(
-                "sync looks incomplete — these areas have no concepts yet: " +
-                  `${coverage.uncovered.join(", ")} (${coverage.coveragePct}% covered). ` +
-                  "Keep indexing each uncovered area, then complete.",
-              );
-            }
-          } else {
-            coverageNote =
-              "no areaList supplied — coverage was not verified; " +
-              "pass the repo's source areas to have completion coverage-gated.";
-          }
+          // The completion gate (engine checkCompletion): nothing indexed, or too
+          // many of the caller's source areas uncovered, is refused.
+          const check = checkCompletion("sync", concepts, areaList);
+          if (!check.ok) return fail(check.message);
           // Append (never overwrite) this sync note to the running sync log on
           // the product-onboarding-summary concept.
           const lastSyncedAt = new Date();
@@ -646,18 +565,10 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
             lastSyncedAt: stamp,
             summaryConceptId: concept.id,
             conceptCount,
-            conceptsLackingCodeAreas,
+            conceptsLackingCodeAreas: check.conceptsLackingCodeAreas,
             byType,
-            ...(coverage
-              ? {
-                  coverage: {
-                    covered: coverage.covered,
-                    uncovered: coverage.uncovered,
-                    coveragePct: coverage.coveragePct,
-                  },
-                }
-              : {}),
-            ...(coverageNote ? { coverageNote } : {}),
+            ...(check.coverage ? { coverage: check.coverage } : {}),
+            ...(check.coverageNote ? { coverageNote: check.coverageNote } : {}),
           });
         }
         // status — onboarded state, last sync, staleness, counts, + coverage.
@@ -665,12 +576,7 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
           await Promise.all([vault.stats(), vault.onboarding(), vault.syncState()]);
         const baseline = lastSyncedAt ?? onboardedAt;
         const stale = isSyncStale(onboarded, baseline);
-        let coverage: { covered: string[]; uncovered: string[]; coveragePct: number } | undefined;
-        if (areaList && areaList.length > 0) {
-          const { concepts } = await vault.list();
-          const c = computeCoverage(concepts, areaList);
-          coverage = { covered: c.covered, uncovered: c.uncovered, coveragePct: c.coveragePct };
-        }
+        const coverage = areaList?.length ? coverageReport((await vault.list()).concepts, areaList) : undefined;
         return ok({
           onboarded,
           lastSyncedAt: baseline,
