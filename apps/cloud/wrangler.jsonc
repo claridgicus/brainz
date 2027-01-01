@@ -91,5 +91,7 @@
   //   wrangler r2 bucket lifecycle add brainz-support-mail support-raw-90d support/raw/ --expire-days 90
   // and only then add
   //   "r2_buckets": [{ "binding": "SUPPORT_MAIL", "bucket_name": "brainz-support-mail" }]
-  "observability": { "enabled": true }
+  // Query strings stay out of the logs: /device?code= carries a live sign-in code.
+  // Request headers are logged too, so hooks.server.ts keeps them out of Referer.
+  "observability": { "enabled": true, "redact_query_string": true }
 }

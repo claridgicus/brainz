@@ -23,11 +23,17 @@ import { withVersionHeader } from "#lib/server/version-header.ts";
 /**
  * Anti-clickjacking (Wave OA): no page of the app is meant to be framed, and
  * the consent page must never be. Applied to every HTML document.
+ *
+ * Referrer-Policy: Cloudflare logs request headers, and some of our URLs carry
+ * a secret (`/device?code=`, `/claim/<token>`), so later requests name only the
+ * origin. Not `no-referrer`: with it browsers send `Origin: null` on form
+ * POSTs, which isCrossSiteFormPost refuses.
  */
-function withFrameProtection(response: Response): Response {
+function withDocumentHeaders(response: Response): Response {
   if (!(response.headers.get("content-type") ?? "").includes("text/html")) return response;
   const set = (h: Headers) => {
     h.set("x-frame-options", "DENY");
+    h.set("referrer-policy", "strict-origin");
     if (!h.has("content-security-policy")) h.set("content-security-policy", "frame-ancestors 'none'");
   };
   try {
@@ -129,7 +135,7 @@ const appHandle: Handle = async ({ event, resolve }) => {
   if (passwordAttempt && response.status >= 400) {
     await recordPasswordFailure(guardDepsFromDb(createDb(event.platform.env.DB)), passwordAttempt);
   }
-  return withFrameProtection(response);
+  return withDocumentHeaders(response);
 };
 
 /**

@@ -96,6 +96,13 @@ describe("the page-change ping (POST /_pv)", () => {
   });
 });
 
+it("keeps the code in a page's URL out of later requests' Referer header", async () => {
+  for (const path of ["/device?code=BCDF-GHJK", "/login?next=%2Fdevice%3Fcode%3DBCDF-GHJK"]) {
+    const { response } = await run(path, {});
+    expect(response.headers.get("referrer-policy")).toBe("strict-origin");
+  }
+});
+
 // The control for the tests above: the same fakes do see an ordinary request
 // read its cookie, open the database, look up a session and reach routing.
 it("resolves the session and routes any other request", async () => {
