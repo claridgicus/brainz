@@ -9,12 +9,24 @@ import type {
   CliWorkflowJson,
   DreamSettingsPatchWire,
 } from "@brainz/contracts";
-import { BURNDOWN_METRIC_NAMES, burndownInputSchema, dreamSettingsPatchSchema, localDecisionsUnsupported, SERVICE_KEY_SCOPES } from "@brainz/contracts";
-import type { BurndownResult, Concept, ConceptType, SessionHookClient } from "@brainz/core";
 import {
+  BURNDOWN_METRIC_NAMES,
+  CONCEPT_TYPES,
+  SEARCH_MODES,
+  SERVICE_KEY_SCOPES,
+  burndownInputSchema,
+  dreamSettingsPatchSchema,
+  localDecisionsUnsupported,
+  type SearchMode,
+} from "@brainz/contracts";
+import type { BurndownResult, CompletionCheck, Concept, ConceptType, CoverageReport, SessionHookClient } from "@brainz/core";
+import {
+  checkCompletion,
   claudeCodeSessionHook,
+  coverageReport,
   createTaskResultFields,
   isSyncStale,
+  normalizeDay,
   onboardingPlaybook,
   SESSION_HOOK_CLIENTS,
   SESSION_PRIMER_PATH,
@@ -42,22 +54,6 @@ import { resolvePackageBin, runBin } from "./spawn.js";
 import { validateVault } from "./validate.js";
 
 const CLI_VERSION = "0.1.0";
-const CONCEPT_TYPES = [
-  "concept",
-  "domain",
-  "feature",
-  "story",
-  "spec",
-  "workflow",
-  "task",
-  "decision",
-  "constraint",
-  "pattern",
-  "glossary",
-  "iteration",
-  "milestone",
-  "epic",
-];
 const DEFAULT_WEB_PORT = 4680;
 
 /** I/O seams so tests can drive the CLI in-process. Writers receive raw text. */
@@ -94,6 +90,24 @@ function parseList(value: string): string[] {
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
+}
+
+/** The coverage fields of `onboard` / `sync --complete --json`, as the MCP tools report them. */
+function completionCoverage(check: Extract<CompletionCheck, { ok: true }>) {
+  return {
+    ...(check.coverage ? { coverage: check.coverage } : {}),
+    ...(check.coverageNote ? { coverageNote: check.coverageNote } : {}),
+  };
+}
+
+const NO_AREAS_NOTE = "coverage was not verified: pass --areas <paths> with the repo's source areas to check it";
+
+function coverageLine(c: CoverageReport): string {
+  const total = c.covered.length + c.uncovered.length;
+  return pc.dim(
+    `  coverage: ${c.coveragePct}% (${c.covered.length}/${total} areas)` +
+      `${c.uncovered.length > 0 ? `; not covered: ${c.uncovered.join(", ")}` : ""}\n`,
+  );
 }
 
 function num(value: string): number {
@@ -708,7 +722,7 @@ export function buildProgram(ctx: Ctx): Command {
   // ---- search --------------------------------------------------------------
   withGlobals(program.command("search <query>").description("search concepts"))
     .addOption(
-      new Option("--mode <mode>", "search mode").choices(["hybrid", "keyword", "semantic"]),
+      new Option("--mode <mode>", "search mode").choices(SEARCH_MODES),
     )
     .option("--product <product>", "filter by product")
     .option("--limit <n>", "max results", parsePositiveInt, 10)
@@ -716,7 +730,7 @@ export function buildProgram(ctx: Ctx): Command {
     .action(
       async (
         query: string,
-        opts: { mode?: "hybrid" | "keyword" | "semantic"; product?: string; limit: number; includeDone?: boolean },
+        opts: { mode?: SearchMode; product?: string; limit: number; includeDone?: boolean },
         cmd: Command,
       ) => {
         const g = getGlobals(cmd);
@@ -1264,6 +1278,7 @@ export function buildProgram(ctx: Ctx): Command {
       new Option("--complete", "mark the vault onboarded (requires --summary)").conflicts("status"),
     )
     .option("--summary <text>", "with --complete: what was indexed, notable gaps")
+    .option("--areas <paths>", "with --complete/--status: the repo's top-level source areas (comma-separated), to check how many the vault covers", parseList)
     .option("--product-name <name>", "product name, echoed into the playbook")
     .option("--repo-hint <path>", "where the codebase lives, echoed into the playbook")
     .action(
@@ -1272,6 +1287,7 @@ export function buildProgram(ctx: Ctx): Command {
           status?: boolean;
           complete?: boolean;
           summary?: string;
+          areas?: string[];
           productName?: string;
           repoHint?: string;
         },
@@ -1283,17 +1299,10 @@ export function buildProgram(ctx: Ctx): Command {
             if (!opts.summary?.trim()) {
               throw new CliError("--complete requires --summary \"<what was indexed>\"");
             }
-            // Guard against the "onboarded but empty" dead state; surface
-            // quality signals on success (mirrors the onboard MCP tool).
+            // The same completion gate as the onboard MCP tool (engine checkCompletion).
             const stats = vault.stats();
-            if (stats.concepts === 0) {
-              throw new CliError(
-                "cannot complete onboarding: the vault has no concepts — index the product first",
-              );
-            }
-            const conceptsLackingCodeAreas = vault
-              .listConcepts()
-              .filter((c) => !c.codeAreas || c.codeAreas.length === 0).length;
+            const check = checkCompletion("onboard", vault.listConcepts(), opts.areas);
+            if (!check.ok) throw new CliError(check.message);
             const saved = await vault.completeOnboarding(opts.summary);
             if (g.json) {
               printJson(ctx, {
@@ -1301,23 +1310,27 @@ export function buildProgram(ctx: Ctx): Command {
                 onboarded: true,
                 summaryConceptId: saved.id,
                 conceptCount: stats.concepts,
-                conceptsLackingCodeAreas,
+                conceptsLackingCodeAreas: check.conceptsLackingCodeAreas,
                 hasDomainConcepts: (stats.byType.domain ?? 0) > 0,
                 byType: stats.byType,
+                ...completionCoverage(check),
               });
               return;
             }
             ctx.out(
               `${pc.green("✓")} vault marked onboarded — summary stored as ${pc.cyan(saved.id)}\n`,
             );
+            if (check.coverageNote) ctx.err(pc.dim(`  ${NO_AREAS_NOTE}\n`));
             return;
           }
           if (opts.status) {
             const stats = vault.stats();
+            const coverage = coverageReport(vault.listConcepts(), opts.areas);
             const status = {
               onboarded: stats.onboarded,
               conceptCount: stats.concepts,
               byType: stats.byType,
+              ...(coverage ? { coverage } : {}),
             };
             if (g.json) {
               printJson(ctx, status);
@@ -1332,6 +1345,7 @@ export function buildProgram(ctx: Ctx): Command {
               .map(([t, n]) => `${t} ${n}`)
               .join(", ");
             if (byType) ctx.out(pc.dim(`  by type: ${byType}\n`));
+            if (coverage) ctx.out(coverageLine(coverage));
             if (!status.onboarded) {
               ctx.out(pc.dim("  run `brainz onboard` for the playbook\n"));
             }
@@ -1340,10 +1354,7 @@ export function buildProgram(ctx: Ctx): Command {
           // Idempotent start: an already-onboarded vault must NOT get a fresh
           // playbook — re-running it risks blindly duplicating concepts.
           if (vault.onboardedAt != null) {
-            const parsed = new Date(vault.onboardedAt);
-            const date = Number.isNaN(parsed.getTime())
-              ? vault.onboardedAt
-              : parsed.toISOString().slice(0, 10);
+            const date = normalizeDay(vault.onboardedAt) ?? vault.onboardedAt;
             throw new CliError(
               `already onboarded on ${date} — re-running onboard risks duplicate concepts; ` +
                 "use `brainz onboard --status`, or edit concepts directly, to update",
@@ -1377,6 +1388,7 @@ export function buildProgram(ctx: Ctx): Command {
       new Option("--complete", "record the sync (requires --summary)").conflicts("status"),
     )
     .option("--summary <text>", "with --complete: what changed, what you updated/indexed")
+    .option("--areas <paths>", "the repo's top-level source areas (comma-separated), to check how many the vault covers", parseList)
     .option("--product-name <name>", "product name, echoed into the playbook")
     .action(
       async (
@@ -1384,6 +1396,7 @@ export function buildProgram(ctx: Ctx): Command {
           status?: boolean;
           complete?: boolean;
           summary?: string;
+          areas?: string[];
           productName?: string;
         },
         cmd: Command,
@@ -1395,14 +1408,8 @@ export function buildProgram(ctx: Ctx): Command {
               throw new CliError("--complete requires --summary \"<what changed>\"");
             }
             const stats = vault.stats();
-            if (stats.concepts === 0) {
-              throw new CliError(
-                "cannot complete sync: the vault has no concepts — onboard the product first",
-              );
-            }
-            const conceptsLackingCodeAreas = vault
-              .listConcepts()
-              .filter((c) => !c.codeAreas || c.codeAreas.length === 0).length;
+            const check = checkCompletion("sync", vault.listConcepts(), opts.areas);
+            if (!check.ok) throw new CliError(check.message);
             const saved = await vault.completeSync(opts.summary);
             if (g.json) {
               printJson(ctx, {
@@ -1410,8 +1417,9 @@ export function buildProgram(ctx: Ctx): Command {
                 lastSyncedAt: vault.lastSyncedAt,
                 summaryConceptId: saved.id,
                 conceptCount: stats.concepts,
-                conceptsLackingCodeAreas,
+                conceptsLackingCodeAreas: check.conceptsLackingCodeAreas,
                 byType: stats.byType,
+                ...completionCoverage(check),
               });
               return;
             }
@@ -1419,18 +1427,21 @@ export function buildProgram(ctx: Ctx): Command {
               `${pc.green("✓")} sync recorded — appended to ${pc.cyan(saved.id)} ` +
                 `(last synced ${vault.lastSyncedAt})\n`,
             );
+            if (check.coverageNote) ctx.err(pc.dim(`  ${NO_AREAS_NOTE}\n`));
             return;
           }
           if (opts.status) {
             const stats = vault.stats();
             const baseline = vault.lastSyncedAt ?? vault.onboardedAt;
             const stale = isSyncStale(stats.onboarded, baseline);
+            const coverage = coverageReport(vault.listConcepts(), opts.areas);
             const status = {
               onboarded: stats.onboarded,
               lastSyncedAt: baseline,
               stale,
               conceptCount: stats.concepts,
               byType: stats.byType,
+              ...(coverage ? { coverage } : {}),
             };
             if (g.json) {
               printJson(ctx, status);
@@ -1444,6 +1455,7 @@ export function buildProgram(ctx: Ctx): Command {
             if (status.stale) {
               ctx.out(pc.yellow("  stale — run `brainz sync` to re-index drift\n"));
             }
+            if (coverage) ctx.out(coverageLine(coverage));
             return;
           }
           // Default: print the drift playbook.
@@ -1451,6 +1463,7 @@ export function buildProgram(ctx: Ctx): Command {
             productName: opts.productName,
             onboarded: vault.onboardedAt !== null,
             lastSyncedAt: vault.lastSyncedAt ?? vault.onboardedAt,
+            areaList: opts.areas,
             concepts: vault.listConcepts(),
           });
           if (g.json) {

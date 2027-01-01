@@ -1,7 +1,5 @@
 import type { CliValidateJson, CliValidationIssue } from "@brainz/contracts";
-import { slugify, Vault } from "@brainz/core";
-import matter from "gray-matter";
-import * as fs from "node:fs";
+import { inspectVaultFiles, Vault } from "@brainz/core";
 import * as path from "node:path";
 
 /** One validation issue; `file` is relative to the vault dir when the issue maps to one file. */
@@ -10,32 +8,11 @@ export type ValidationIssue = CliValidationIssue;
 /** The `brainz validate --json` report — shape owned by @brainz/contracts. */
 export type ValidationResult = CliValidateJson;
 
-/** Recursively list .md files, mirroring core's scan (skips dot-dirs & node_modules). */
-function scanMarkdownFiles(dir: string): string[] {
-  const out: string[] = [];
-  const walk = (d: string): void => {
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(d, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
-      const full = path.join(d, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) out.push(full);
-    }
-  };
-  walk(dir);
-  return out.sort();
-}
-
 /**
  * Validate a vault.
  *
- * Errors (exit 1): duplicate ids, unparseable frontmatter. These are checked by
- * scanning the markdown files directly, because core's reindex silently skips
+ * Errors (exit 1): duplicate ids, unparseable frontmatter. These are read
+ * from the files with core's own scan, because core's reindex silently skips
  * files it cannot parse and lets the last file win on id collisions.
  *
  * Warnings (exit 0): edges pointing at ids with no concept ("pending" concepts
@@ -52,28 +29,9 @@ export async function validateVault(dir: string): Promise<ValidationResult> {
   const rel = (p: string): string => path.relative(dir, p) || p;
 
   const filesById = new Map<string, string[]>();
-  for (const file of scanMarkdownFiles(dir)) {
-    let raw: string;
-    try {
-      raw = fs.readFileSync(file, "utf8");
-    } catch (e) {
-      errors.push({ file: rel(file), message: `unreadable file: ${(e as Error).message}` });
-      continue;
-    }
-    let data: Record<string, unknown>;
-    try {
-      data = matter(raw).data as Record<string, unknown>;
-    } catch (e) {
-      const detail = (e as Error).message.split("\n")[0];
-      errors.push({ file: rel(file), message: `unparseable frontmatter: ${detail}` });
-      continue;
-    }
-    // Same id derivation as core's parseNote: frontmatter id, else slugified filename.
-    const rawId = typeof data.id === "string" ? data.id.trim() : "";
-    const id = rawId || slugify(path.basename(file).replace(/\.md$/i, ""));
-    const list = filesById.get(id) ?? [];
-    list.push(rel(file));
-    filesById.set(id, list);
+  for (const f of inspectVaultFiles(dir)) {
+    if ("error" in f) errors.push({ file: rel(f.file), message: f.error });
+    else filesById.set(f.id, [...(filesById.get(f.id) ?? []), rel(f.file)]);
   }
 
   for (const [id, files] of filesById) {
