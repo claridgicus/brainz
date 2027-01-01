@@ -1,14 +1,16 @@
 <script lang="ts">
-	// Debounced search box with a results dropdown (keyboard navigable).
+	// Search box with a results dropdown (keyboard navigable); when it searches: typeahead.ts.
+	import { onDestroy } from "svelte";
 	import type { SearchHit } from "#lib/api.ts";
 	import { TYPE_PAINT, colorForType } from "#lib/graph-data.ts";
+	import { createTypeahead, type TypeaheadSearch } from "#lib/typeahead.ts";
 
 	let {
 		search,
 		onpick,
 		colors = TYPE_PAINT,
 	}: {
-		search: (q: string) => Promise<SearchHit[]>;
+		search: TypeaheadSearch;
 		onpick: (id: string) => void;
 		/** The vault's type colours (typeColorsFromRegistry), so custom types paint as in the graph. */
 		colors?: Record<string, string>;
@@ -19,12 +21,28 @@
 	let hits = $state<SearchHit[]>([]);
 	let open = $state(false);
 	let activeIdx = $state(-1);
-	let timer: ReturnType<typeof setTimeout> | null = null;
+	const typeahead = createTypeahead(
+		(q, mode) => search(q, mode),
+		(found) => {
+			if (!found) return hide();
+			// The hybrid hits replace the keyword ones: keep the highlighted hit.
+			const active = hits[activeIdx]?.id;
+			hits = found;
+			activeIdx = found.length > 0 ? Math.max(0, found.findIndex((h) => h.id === active)) : -1;
+			open = true;
+		},
+	);
+	onDestroy(typeahead.cancel);
 
-	function close() {
+	function hide() {
 		open = false;
 		hits = [];
 		activeIdx = -1;
+	}
+
+	function close() {
+		typeahead.cancel();
+		hide();
 	}
 
 	function pick(idx: number) {
@@ -33,24 +51,6 @@
 		close();
 		input.blur();
 		onpick(hit.id);
-	}
-
-	function oninput() {
-		if (timer) clearTimeout(timer);
-		const q = query.trim();
-		if (!q) {
-			close();
-			return;
-		}
-		timer = setTimeout(async () => {
-			try {
-				hits = await search(q);
-				activeIdx = hits.length > 0 ? 0 : -1;
-				open = true;
-			} catch {
-				close();
-			}
-		}, 140);
 	}
 
 	function onkeydown(ev: KeyboardEvent) {
@@ -85,7 +85,7 @@
 	<input
 		bind:this={input}
 		bind:value={query}
-		{oninput}
+		oninput={() => typeahead.input(query)}
 		{onkeydown}
 		onblur={() => setTimeout(close, 150)}
 		class="input"

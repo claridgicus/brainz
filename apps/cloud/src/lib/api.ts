@@ -279,8 +279,8 @@ export function createApi(fetchFn: Fetch) {
       const qs = opts.includeDone ? "?includeDone=true" : "";
       return request(graphResponseSchema, `/api/vaults/${enc(vaultId)}/graph${qs}`);
     },
-    async search(vaultId: string, q: string, limit = 8): Promise<SearchHit[]> {
-      const path = `/api/vaults/${enc(vaultId)}/search?q=${enc(q)}&limit=${limit}`;
+    async search(vaultId: string, q: string, mode: "keyword" | "hybrid", limit = 8): Promise<SearchHit[]> {
+      const path = `/api/vaults/${enc(vaultId)}/search?q=${enc(q)}&mode=${mode}&limit=${limit}`;
       return (await request(searchResponseSchema, path)).hits;
     },
     /** One page of the task event feed (SPEC.md "Task event feed"), oldest first. */
@@ -573,8 +573,8 @@ export function createPublicApi(fetchFn: Fetch, token: string) {
     graph(): Promise<GraphPayload> {
       return request(graphResponseSchema, `${base}/graph`);
     },
-    async search(q: string, limit = 8): Promise<SearchHit[]> {
-      const path = `${base}/search?q=${enc(q)}&limit=${limit}`;
+    async search(q: string, mode: "keyword" | "hybrid", limit = 8): Promise<SearchHit[]> {
+      const path = `${base}/search?q=${enc(q)}&mode=${mode}&limit=${limit}`;
       return (await request(searchResponseSchema, path)).hits;
     },
     async stats(): Promise<VaultStats> {
