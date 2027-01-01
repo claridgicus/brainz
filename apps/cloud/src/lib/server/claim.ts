@@ -377,7 +377,7 @@ export function claimDbFrom(db: Db): ClaimDb {
       //     prior invite), promote that row to owner instead of failing the
       //     (vault_id, user_id) unique index,
       //  2b. reassign those same vaults to the existing user. The
-      //     `vault_owner_takes_keys` trigger (migration 0022) makes them the
+      //     `vault_owner_takes_keys` trigger (migration 0023) makes them the
       //     minter of the provisional user's keys there: a key works only
       //     while its minter is an owner,
       //  3. stamp the claim approved (audit trail; survives the user delete

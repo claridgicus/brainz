@@ -116,7 +116,7 @@ export function isOwnerExpired(ownerExpiresAt: Date | null, now: Date): boolean 
  *
  * A key whose minter is no longer an owner member of its vault is null, like a
  * revoked one. The `vault_owner_removed` / `vault_owner_demoted` triggers
- * (migration 0022) also delete such keys, so a re-add revives none. Keys from before
+ * (migration 0023) also delete such keys, so a re-add revives none. Keys from before
  * `created_by` whose minter can't be known keep working.
  */
 export async function resolveApiKey(
