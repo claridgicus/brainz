@@ -370,7 +370,68 @@ describe("git-backed writes", () => {
     expect(vault.listConcepts().map((c) => c.id)).toEqual(["good"]);
   });
 
+  it("a file saved where a new note is about to be written is never truncated", async () => {
+    const dir = tmp();
+    writeFileSync(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "t", embedding: { provider: "none" } }));
+    const vault = await open(dir);
+    const file = path.join(dir, "concepts", "ledger.md");
+    // The editor saves between the upsert's look at the path and its write.
+    const view = vault.orphanView.bind(vault);
+    vault.orphanView = () => {
+      writeFileSync(file, JSON_NOTE("ledger"));
+      return view();
+    };
+    await expect(vault.upsertConcept({ id: "ledger", title: "L", body: "b\n", type: "concept" })).rejects.toThrow(/saved by someone else/);
+    expect(readFileSync(file, "utf8")).toBe(JSON_NOTE("ledger"));
+  });
+
+  it("a git vault's create sees an unreadable file that isn't committed yet", async () => {
+    const { dir, vault } = await gitVault();
+    const head = vault.rev;
+    const month = new Date().toISOString().slice(0, 7);
+    for (const rel of ["concept/ledger.md", `task/${month}/billing.md`]) {
+      mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      writeFileSync(path.join(dir, rel), JSON_NOTE("x"));
+    }
+    await expect(vault.upsertConcept({ id: "ledger", title: "L", body: "b\n", type: "concept" })).rejects.toThrow(/can't be read/);
+    expect(await vault.createTask({ title: "Billing", body: "new\n" }, { allowOrphan: true })).toMatchObject({
+      ok: false,
+      conflict: { conflict: "exists" },
+    });
+    expect(vault.rev).toBe(head);
+  });
+
+  it("a feed cursor that counted a refused note's events re-reads that commit, never skips one", async () => {
+    const dir = tmp();
+    writeFileSync(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "t", embedding: { provider: "none" } }));
+    mkdirSync(path.join(dir, "concepts"));
+    await migrateVault(dir);
+    const vault = await open(dir);
+    writeFileSync(path.join(dir, "concepts", "a.md"), `---json\n{"id": "a", "type": "task", "task_status": "open"}\n---\n`);
+    writeFileSync(path.join(dir, "concepts", "b.md"), "---\nid: b\ntitle: B\ntype: task\ntask_status: open\n---\n");
+    await vault.reindex();
+    // The earlier rules gave this cursor after `a`'s event, the first of two.
+    const { events, cursor } = await vault.taskFeed({ since: `tf2.${vault.rev}.1` });
+    expect(events.map((e) => [e.task, e.kind])).toEqual([["b", "created"]]);
+    expect(await vault.taskFeed({ since: cursor })).toMatchObject({ events: [], hasMore: false });
+  });
+
+  it("an index from older rules is kept while the vault's branch is missing", async () => {
+    if (!hasGit) return;
+    const { dir, vault } = await gitVault();
+    await vault.upsertConcept({ id: "a", title: "A", body: "one\n", type: "concept" });
+    vault.close();
+    const branch = git(dir, "symbolic-ref", "--short", "HEAD");
+    git(dir, "checkout", "-q", "--detach");
+    git(dir, "branch", "-D", branch);
+    const db = new Database(path.join(dir, ".brainz", "index.db"));
+    db.prepare("UPDATE git_state SET value = '2' WHERE key = 'history_rules'").run();
+    db.close();
+    expect((await open(dir)).listConcepts().map((c) => c.id)).toEqual(["a"]);
+  });
+
   it("a hand edit to JavaScript frontmatter stays when the branch moved the same note, and other edits commit", async () => {
+    if (!hasGit) return;
     const { dir, vault } = await gitVault();
     await vault.upsertConcept({ id: "a", title: "A", body: "one\n", type: "concept" });
     await vault.upsertConcept({ id: "b", title: "B", body: "two [[a]]\n", type: "concept" });

@@ -297,6 +297,14 @@ const COMMIT_ATTEMPTS = 24;
  * value is rebuilt from history, so every clone agrees.
  */
 const HISTORY_RULES = "3"; // 3: notes with non-YAML frontmatter are not nodes
+/**
+ * Where a commit's event numbers start once the history holds a note with
+ * non-YAML frontmatter. Rules 2 counted such notes, so a cursor it gave out
+ * part-way through a commit (`tf2.<sha>.<n>`) may count events that are gone.
+ * Numbered past any of those, the commit is read again from its start, never
+ * short. Every other history keeps its numbers.
+ */
+const REFUSED_NOTE_EVENT_BASE = 1_000_000;
 
 /** The vault's own config file (committed in a git-backed vault). */
 const CONFIG_FILE = "brainz.config.json";
@@ -1226,13 +1234,15 @@ export class Vault {
     const existing = this.getConcept(id);
     let filePath: string;
     let data: Record<string, unknown>;
+    let held: string | null = null; // a file the index doesn't know, at a new note's path
     if (existing) {
       filePath = existing.filePath;
       const raw = await fsp.readFile(filePath, "utf8");
       data = readFrontmatter(raw).frontmatter; // preserve unknown keys
     } else {
       filePath = path.join(this.dir, "concepts", `${id}.md`);
-      if (fs.existsSync(filePath)) assertOwnNote(this.#rel(filePath), await fsp.readFile(filePath, "utf8"), id);
+      held = readIfExists(filePath);
+      if (held !== null) assertOwnNote(this.#rel(filePath), held, id);
       data = {};
     }
 
@@ -1274,7 +1284,14 @@ export class Vault {
     }
     const before = this.#taskState(id);
     await fsp.mkdir(path.dirname(filePath), { recursive: true });
-    await fsp.writeFile(filePath, serializeNote(data, body));
+    if (!existing && readIfExists(filePath) !== held) throw new Error(appearedMeanwhile(this.#rel(filePath), id));
+    try {
+      // A new note's file is created exclusively: one saved there meanwhile is never truncated.
+      await fsp.writeFile(filePath, serializeNote(data, body), { flag: existing || held !== null ? "w" : "wx" });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      throw new Error(appearedMeanwhile(this.#rel(filePath), id));
+    }
     await this.#reindexFile(filePath);
     this.#recordTaskDiff(before, this.#taskState(id), { ...(opts.by ? { by: opts.by } : {}), ...(opts.note ? { note: opts.note } : {}) });
 
@@ -2100,7 +2117,7 @@ export class Vault {
         }
         // A file the index doesn't hold (its frontmatter can't be read) is never overwritten.
         const notePath = nodePath({ id, type: "task", createdAt: now });
-        if ((await ctx.readText(notePath)) !== null) {
+        if ((await ctx.readText(notePath)) !== null || this.#unreadableInWorktree(notePath) !== null) {
           if (!unique) return { result: { existing: await this.#fileClaimant(this.#abs(notePath), id) } };
           continue;
         }
@@ -2795,6 +2812,18 @@ export class Vault {
     return Buffer.from(obj.data).toString("utf8");
   }
 
+  /** The working tree's text at `rel` when its frontmatter can't be read (a hand edit not committed yet), else null. */
+  #unreadableInWorktree(rel: string): string | null {
+    const raw = readIfExists(this.#abs(rel));
+    if (raw === null) return null;
+    try {
+      readFrontmatter(raw, { strict: true });
+      return null;
+    } catch {
+      return raw;
+    }
+  }
+
   async #treeOf(commit: string | null): Promise<string | null> {
     return commit ? (await readCommit(this.#git!.repo.objects, commit)).tree : null;
   }
@@ -2884,7 +2913,7 @@ export class Vault {
   #clearGitIndex(): void {
     this.#db.exec(`
       DELETE FROM concepts; DELETE FROM concepts_fts; DELETE FROM edges;
-      DELETE FROM git_commit; DELETE FROM git_event; DELETE FROM git_state WHERE key = 'indexed_commit';
+      DELETE FROM git_commit; DELETE FROM git_event; DELETE FROM git_state WHERE key IN ('indexed_commit', 'refused_note');
     `);
   }
 
@@ -2902,7 +2931,9 @@ export class Vault {
     // history. So is one whose history was derived by older rules.
     const current = (): boolean =>
       this.#gitStateGet("vault_root") === this.dir && this.#gitStateGet("history_rules") === HISTORY_RULES;
-    if (!current()) {
+    // (Older rules with no branch to replay: keep the index, as below.)
+    const replayable = this.#gitStateGet("vault_root") !== this.dir || g.repo.refs.readSync(g.branch) !== null;
+    if (!current() && replayable) {
       this.#db
         .transaction(() => {
           if (current()) return;
@@ -2997,8 +3028,9 @@ export class Vault {
       if (f.text !== null) {
         try {
           touched.add(parseNote(f.text, { fallbackId: path.posix.basename(f.path).replace(/\.md$/i, "") }).meta.id);
-        } catch {
+        } catch (err) {
           /* unparsable: not indexed */
+          if (err instanceof FrontmatterLanguageError) this.#gitStateSet("refused_note", "1");
         }
       }
     }
@@ -3032,6 +3064,7 @@ export class Vault {
       `INSERT INTO git_event (pos, n, at, task, kind, by, scope, points, backfilled, hidden, data)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
+    const firstN = this.#gitStateGet("refused_note") ? REFUSED_NOTE_EVENT_BASE : 0;
     events.forEach(({ event: e, hidden: derivedHidden }, n) => {
       const hidden = derivedHidden || preImport;
       const data: Record<string, unknown> = {};
@@ -3045,7 +3078,7 @@ export class Vault {
       if (e.note !== undefined) data.note = e.note;
       insert.run(
         pos,
-        n,
+        firstN + n,
         e.at,
         e.task,
         e.kind,
@@ -3860,7 +3893,7 @@ export class Vault {
       const type = typeof next.frontmatter.type === "string" ? next.frontmatter.type : "concept";
       const filePath = cur?.path ?? nodePath({ id, type, createdAt: next.frontmatter.createdAt });
       if (!cur) {
-        const held = await ctx.readText(filePath);
+        const held = (await ctx.readText(filePath)) ?? this.#unreadableInWorktree(filePath);
         if (held !== null) assertOwnNote(filePath, held, id);
       }
       const note = opts.note?.replace(/\s+/g, " ").trim();
@@ -4410,6 +4443,19 @@ class HeadMoved extends Error {
     super("head moved");
   }
 }
+
+/** A file's text, or null when there is none. */
+function readIfExists(file: string): string | null {
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+const appearedMeanwhile = (rel: string, id: string): string =>
+  `can't write "${id}": ${rel} was saved by someone else meanwhile; nothing was written, retry`;
 
 /**
  * Throw unless the file at `rel`, where a new note `id` would be written, is
