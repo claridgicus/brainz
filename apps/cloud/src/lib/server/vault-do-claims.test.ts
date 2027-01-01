@@ -1,7 +1,7 @@
 /**
  * Task claims and the feed under retries, reclaims and re-wiring, through the
  * REAL VaultDO class over better-sqlite3: support mail against a concurrent
- * completion, a parked ticket's state on a reclaim, take_task retries,
+ * completion, a parked ticket's state on a reclaim,
  * clear_lane's heartbeat, decisions gained by a move, a replaced workflow's
  * transitions, and more new decisions than the cap.
  */
@@ -178,118 +178,6 @@ describe("reclaiming a ticket parked in a taken state", () => {
     expect(task).toMatchObject({ id: "t", takenBy: "agent", state: "needs_merchant" });
     expect(moves(vault, head)).toEqual([]);
     expect(vault.taskFeed({ since: head }).events.map((e) => e.kind)).toContain("taken");
-  });
-});
-
-describe("take_task retried with a requestId", () => {
-  async function pile() {
-    const { vault, fake } = await freshVault();
-    await vault.upsertConcept({ id: "t1", title: "T1", body: "", type: "task" });
-    await vault.upsertConcept({ id: "t2", title: "T2", body: "", type: "task", relations: { related_to: ["t1"] } });
-    fake.db.prepare(`UPDATE concept SET created_at = '2026-01-01T00:00:00.000Z' WHERE id = 't1'`).run();
-    return { vault, fake };
-  }
-
-  it("answers with the task the first call claimed, once in the history", async () => {
-    const { vault } = await pile();
-    const first = await vault.takeTask({ takenBy: "A", requestId: "r1", actor: "key:1" });
-    const again = await vault.takeTask({ takenBy: "A", requestId: "r1", actor: "key:1" });
-    expect(again.task).toMatchObject({ id: "t1", takenBy: "A", takenAt: first.task.takenAt });
-    expect(again.context.markdown).toContain("T1");
-    expect(vault.listTasks({ taskStatus: "taken" }).tasks.map((t) => t.id)).toEqual(["t1"]);
-    expect(vault.taskEvents().filter((e) => e.kind === "taken")).toHaveLength(1);
-    // Naming the task is the same request.
-    expect((await vault.takeTask({ id: "t1", requestId: "r1", actor: "key:1" })).task.id).toBe("t1");
-  });
-
-  it("is scoped to the caller, and a call without one still claims the next task", async () => {
-    const { vault } = await pile();
-    await vault.takeTask({ requestId: "r1", actor: "key:1" });
-    expect((await vault.takeTask({ requestId: "r1", actor: "key:2" })).task.id).toBe("t2");
-    await expect(vault.takeTask({ takenBy: "A" })).rejects.toThrow(/no open tasks/);
-  });
-
-  it("refuses when that claim has ended or the request named another task", async () => {
-    const { vault } = await pile();
-    await vault.takeTask({ requestId: "r1" });
-    await expect(vault.takeTask({ id: "t2", requestId: "r1" })).rejects.toThrow(/already claimed "t1"/);
-    await vault.completeTask({ id: "t1", outcome: "done" });
-    await expect(vault.takeTask({ requestId: "r1" })).rejects.toThrow(/no longer held/);
-    expect(taskOf(vault, "t2")).toMatchObject({ state: "open" });
-  });
-
-  /** Move the claim r1 made on t1 into the past. */
-  const age = (fake: Fake, by: string, iso: string) => {
-    setTakenAt(fake, "t1", iso);
-    fake.db.prepare(`UPDATE task_claim_request SET taken_at = ?, claims = ?`).run(iso, JSON.stringify([{ at: iso, by }]));
-  };
-
-  it("renews its own claim when that has gone stale, with the decisions the first call flagged", async () => {
-    const { vault, fake } = await pile();
-    vault.ackDecisions({ id: "t1" });
-    await new Promise((r) => setTimeout(r, 5));
-    await vault.upsertConcept({ id: "d", title: "D", body: "", type: "decision", relations: { governs: ["t1"] } });
-    expect((await vault.takeTask({ takenBy: "A", requestId: "r1" })).decisionsSince).toEqual(["d"]);
-    const old = minutesAgo(45);
-    age(fake, "A", old);
-    const again = await vault.takeTask({ takenBy: "A", requestId: "r1" });
-    expect(again.task.id).toBe("t1");
-    expect(again.task.takenAt! > old).toBe(true);
-    expect(again.decisionsSince).toEqual(["d"]);
-  });
-
-  it("refuses once the task names another holder, though the claim time is the same", async () => {
-    const { vault } = await pile();
-    await vault.takeTask({ takenBy: "A", requestId: "r1" });
-    await vault.upsertConcept({ id: "t1", title: "T1", body: "", takenBy: "B" });
-    await expect(vault.takeTask({ takenBy: "A", requestId: "r1" })).rejects.toThrow(/no longer held/);
-  });
-
-  it("tells two callers' claims in one millisecond apart", async () => {
-    const { vault } = await pile();
-    vi.useFakeTimers({ toFake: ["Date"] });
-    try {
-      await vault.takeTask({ id: "t1", requestId: "r1", actor: "key:1" });
-      vault.reopenTask({ id: "t1" });
-      await vault.takeTask({ id: "t1", requestId: "r1", actor: "key:2" });
-      await expect(vault.takeTask({ requestId: "r1", actor: "key:1" })).rejects.toThrow(/no longer held/);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("never reads as held once released, even retaken under the same label in the same millisecond", async () => {
-    const { vault } = await pile();
-    vi.useFakeTimers({ toFake: ["Date"] });
-    try {
-      const first = await vault.takeTask({ id: "t1", takenBy: "runner", requestId: "r1", actor: "key:1" });
-      vault.reopenTask({ id: "t1" });
-      vault.transitionTask({ id: "t1", to: "taken", by: "runner", actor: "key:2" });
-      expect(taskOf(vault, "t1")).toMatchObject({ takenBy: "runner", takenAt: first.task.takenAt });
-      await expect(vault.takeTask({ takenBy: "runner", requestId: "r1", actor: "key:1" })).rejects.toThrow(/no longer held/);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it.each([
-    ["released", { taskStatus: "open" as const }],
-    ["passed on", { takenBy: "B" }],
-  ])("nor once %s and written back with the same holder and time", async (_how, change) => {
-    const { vault } = await pile();
-    const { task } = await vault.takeTask({ takenBy: "A", requestId: "r1" });
-    await vault.upsertConcept({ id: "t1", title: "T1", body: "", ...change });
-    await vault.upsertConcept({ id: "t1", title: "T1", body: "", taskStatus: "taken", takenBy: "A", takenAt: task.takenAt });
-    expect(taskOf(vault, "t1")).toMatchObject({ takenBy: "A", takenAt: task.takenAt });
-    await expect(vault.takeTask({ takenBy: "A", requestId: "r1" })).rejects.toThrow(/no longer held/);
-  });
-
-  it("forgets the id after a day", async () => {
-    const { vault, fake } = await pile();
-    await vault.takeTask({ requestId: "r1" });
-    age(fake, "an agent", minutesAgo(25 * 60));
-    await vault.completeTask({ id: "t1", outcome: "done" });
-    expect((await vault.takeTask({ requestId: "r1" })).task.id).toBe("t2");
   });
 });
 

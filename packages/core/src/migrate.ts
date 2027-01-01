@@ -41,7 +41,6 @@ import { blobSha } from "./git/fs-objects.js";
 import { parseIndex, statFields } from "./git/index-file.js";
 import { GitRepo, damagedGitError, enclosingRepo, ignoredPaths, initRepo, inspectGitDir } from "./git/repo.js";
 import { openMetaDb, stateSet } from "./meta-db.js";
-import { claimsImported } from "./claim-requests.js";
 import { Vault, fileBirth, isNodePath } from "./vault.js";
 
 export interface MigrateOptions {
@@ -425,19 +424,18 @@ export async function migrateVault(dir: string, opts: MigrateOptions = {}): Prom
     try {
       stateSet(meta, "store_state", "worktree_commit", importSha);
       // Side metadata a folder vault kept in its index moves to meta.db, so
-      // decision acks, access marks and take_task requests survive the switch.
+      // decision acks and access marks survive the switch.
       const indexDb = path.join(abs, ".brainz", "index.db");
       if (fs.existsSync(indexDb)) {
         meta.prepare("ATTACH DATABASE ? AS legacy").run(indexDb);
         try {
-          for (const table of ["concept_access", "decision_ack", "task_claim_request"]) {
+          for (const table of ["concept_access", "decision_ack"]) {
             const has = meta.prepare("SELECT 1 FROM legacy.sqlite_master WHERE type = 'table' AND name = ?").get(table);
             if (has) meta.exec(`INSERT OR IGNORE INTO main.${table} SELECT * FROM legacy.${table}`);
           }
         } finally {
           meta.exec("DETACH DATABASE legacy");
         }
-        claimsImported(meta, importSha);
       }
     } finally {
       meta.close();

@@ -765,11 +765,11 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
         });
       }),
 
-    take_task: async ({ id, takenBy, requestId }) =>
+    take_task: async ({ id, takenBy }) =>
       guarded(async () => {
         // The claim is checked and written by core: in a git vault as one
         // commit against the head, so two processes can't both take a task.
-        const { task: saved, priorMark } = await vault.takeTask({ id, takenBy, requestId });
+        const { task: saved, priorMark } = await vault.takeTask({ id, takenBy });
 
         // Briefing: the task + its part_of domain + realizes / governed_by targets.
         const seedIds = [saved.id];

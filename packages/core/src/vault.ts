@@ -4,11 +4,6 @@ import {
   DecisionGraph,
   SCOPE_SUGGESTION_TYPES,
   capDecisions,
-  checkClaimRetry,
-  requestClaims,
-  claimEnded,
-  claimGone,
-  END_CLAIM_REQUESTS_SQL,
   clearedLane,
   inheritedByMoveEvents,
   laneAsRead,
@@ -19,8 +14,6 @@ import {
   outcomeDecisionWarning,
   taskScopeSuggestions,
   unlinkedDecisionWarning,
-  type ClaimRequestRecord,
-  type RequestClaim,
   type DecisionFlowConcept,
   type InheritedDecision,
   type ScopeSuggestion,
@@ -200,7 +193,7 @@ import type {
   VaultStats,
 } from "@brainz/engine";
 import { watch as chokidarWatch } from "chokidar";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
@@ -212,7 +205,6 @@ import { acquireLock } from "./git/fs-refs.js";
 import { type IndexEntry, parseIndex } from "./git/index-file.js";
 import { GitRepo, type StageChange, damagedGitError, ignoredPaths, inspectGitDir, stagedSha } from "./git/repo.js";
 import { openMetaDb, readLaneMeta, stateGet, stateSet, writeLaneMeta, type LaneMeta } from "./meta-db.js";
-import { markClaimLanded, nextClaimTime, readClaimRequest, reserveClaim } from "./claim-requests.js";
 import { dropStaleClaim } from "./claim.js";
 import { serializeDreamConcept, type LocalDreamOp, type LocalDreamRecord } from "./dream.js";
 import { createEmbedder, type Embedder, type EmbeddingConfig } from "./embeddings.js";
@@ -275,22 +267,12 @@ interface CommitPlan<R> {
   nodes: string[];
   /** Extra commit trailers (after Brainz's own). */
   trailers?: [string, string][];
-  /**
-   * Called with the commit's id right before the branch moves to it. Returns
-   * how to undo that when the branch had moved first, or null to plan again.
-   */
-  reserve?(commit: string): (() => void) | null;
   done(rev: string | null): R | Promise<R>;
 }
 
 /** A plan that writes nothing (a refusal or a no-op): its result as is. */
 interface NoCommit<R> {
   result: R;
-}
-
-/** A plan made against a head that has moved since: plan again. */
-interface Replan {
-  replan: true;
 }
 
 /** The full state of one node the event derivation diffs (SPEC.md "Task event feed"). */
@@ -1577,7 +1559,6 @@ export class Vault {
     after: { meta: ConceptMeta; snap: TaskSnapshot | null } | null,
     ctx: TransitionContext = {},
   ): void {
-    if (claimEnded(before?.meta, after?.meta)) this.#side.prepare(END_CLAIM_REQUESTS_SQL).run(before!.meta.id);
     const at = new Date().toISOString();
     const events: object[] = diffTaskEvents(before?.snap ?? null, after?.snap ?? null, at);
     // A workflow state change (SPEC.md "Task workflows"), whichever path made
@@ -3367,7 +3348,7 @@ export class Vault {
    * against the new head, so no write is lost and no check goes stale. A
    * crash mid-write leaves only unreachable objects.
    */
-  async #commit<R>(plan: (ctx: PlanCtx) => Promise<CommitPlan<R> | NoCommit<R> | Replan>): Promise<R> {
+  async #commit<R>(plan: (ctx: PlanCtx) => Promise<CommitPlan<R> | NoCommit<R>>): Promise<R> {
     const g = this.#git!;
     this.#assertWritable();
     const objects = g.repo.objects;
@@ -3381,7 +3362,6 @@ export class Vault {
         readText: (rel) => this.#readTextAt(tree, rel),
       };
       const p = await plan(ctx);
-      if ("replan" in p) continue;
       if ("result" in p) return p.result;
       const changes: PathChange[] = p.writes.map((w) => ({
         path: w.path,
@@ -3398,8 +3378,6 @@ export class Vault {
       const sha = objects.writeSync(
         encodeCommit({ tree: nextTree, parents: head ? [head] : [], author: sig, committer: sig, message }),
       );
-      const undo = p.reserve?.(sha);
-      if (undo === null) continue;
       const cas = g.repo.refs.casSync(g.branch, head, sha, {
         name: actor,
         email: sig.email,
@@ -3410,7 +3388,6 @@ export class Vault {
         await this.#syncWorktree();
         return p.done(sha);
       }
-      undo?.();
       await new Promise((r) => setTimeout(r, Math.floor(Math.random() * 4 * (attempt + 1))));
     }
     throw new Error(`the vault's "${g.branch}" branch kept moving while this write was planned; retry`);
@@ -4184,99 +4161,13 @@ export class Vault {
    * are one commit planned against the head, so two processes racing for a
    * task can't both win: the loser re-plans, sees it taken and is refused.
    * Returns the claimed task and the decisions mark from before this claim.
-   * A repeated `requestId` returns the task its first call claimed, claiming
-   * nothing (SPEC.md "take_task retries").
    */
-  async takeTask(args: { id?: string; takenBy?: string; requestId?: string } = {}): Promise<{ task: Concept; priorMark: string | undefined }> {
-    const requestId = args.requestId?.trim() || undefined;
-    if (!requestId) return this.#claimTask(args, undefined);
-    // Calls with one id made here run one after the other: the later ones find the first one's claim.
-    const earlier = this.#claimsRunning.get(requestId);
-    const run = (earlier ?? Promise.resolve()).catch(() => undefined).then(() => this.#claimTask(args, requestId));
-    this.#claimsRunning.set(requestId, run);
-    try {
-      return await run;
-    } finally {
-      if (this.#claimsRunning.get(requestId) === run) this.#claimsRunning.delete(requestId);
-    }
-  }
-
-  /** The take_task calls in progress here, by requestId (the last one of each). */
-  #claimsRunning = new Map<string, Promise<unknown>>();
-
-  /**
-   * What the history says of a request's claims (engine checkClaimRetry). In a
-   * git vault a claim is its commit: it landed if the branch has that commit,
-   * and stands while no later one changed who holds the task, so a release and
-   * a retake that restore the same holder and time never pass for it. In a
-   * folder vault the write that ends a claim closes the record; one whose call
-   * died first landed if the task was taken since (someone else's take counts
-   * too, which only makes the retry refuse).
-   */
-  #claimHistory(record: ClaimRequestRecord): { landed: boolean; stands?: (claim: RequestClaim) => boolean } {
-    const claims = requestClaims(record);
-    if (!this.#git) {
-      const landed =
-        record.landed === 1 ||
-        this.taskEvents().some((e) => e.task === record.task && e.kind === "taken" && Date.parse(e.at) >= Date.parse(claims[0].at));
-      return { landed };
-    }
-    const onBranch = this.#db.prepare("SELECT 1 FROM git_commit WHERE sha = ?");
-    return {
-      landed: record.landed === 1 || claims.some((c) => c.commit !== undefined && onBranch.get(c.commit) !== undefined),
-      stands: (c) => c.commit !== undefined && this.#claimStands(record.task, c.commit),
-    };
-  }
-
-  /** Is `commit` on the branch, with no later one that took, released, completed, reopened or deleted the task? */
-  #claimStands(task: string, commit: string): boolean {
-    const row = this.#db.prepare("SELECT pos FROM git_commit WHERE sha = ?").get(commit) as { pos: number } | undefined;
-    if (!row) return false;
-    return !this.#db
-      .prepare(
-        "SELECT 1 FROM git_event WHERE task = ? AND pos > ? AND kind IN ('taken', 'released', 'done', 'reopened', 'deleted') LIMIT 1",
-      )
-      .get(task, row.pos);
-  }
-
-  async #claimTask(
-    args: { id?: string; takenBy?: string },
-    requestId: string | undefined,
-  ): Promise<{ task: Concept; priorMark: string | undefined }> {
+  async takeTask(args: { id?: string; takenBy?: string } = {}): Promise<{ task: Concept; priorMark: string | undefined }> {
     const takenBy = args.takenBy?.trim() || "an agent";
-    if (!this.#git) return this.#legacyTake(args.id, takenBy, requestId);
+    if (!this.#git) return this.#legacyTake(args.id, takenBy);
     return this.#commit<{ task: Concept; priorMark: string | undefined }>(async (ctx) => {
       const now = Date.now();
-      const heartbeatOf = (task: string, takenAt: string | undefined, lane: unknown): TaskLane | undefined => {
-        const at = this.#laneMeta(task, takenAt, normalizeLane(lane))?.heartbeatAt;
-        return at ? { updatedAt: at } : undefined;
-      };
-      const record = requestId ? readClaimRequest(this.#side, requestId, now) : undefined;
       let target = args.id;
-      if (record) {
-        const cur = await ctx.readNode(record.task);
-        const meta = cur ? parseNote(cur.raw, { fallbackId: record.task }).meta : null;
-        // The record and the index may be newer than this plan's tree, so any
-        // answer counts only if the branch is still where the plan began. No
-        // await from here to the check: what was read is what is returned.
-        const moved = (): boolean => this.#git!.repo.refs.readSync(this.#git!.branch) !== ctx.head;
-        let claim: "held" | "unlanded";
-        try {
-          claim = checkClaimRetry(record, args.id, meta, this.#claimHistory(record));
-        } catch (err) {
-          if (moved()) return { replan: true };
-          throw err;
-        }
-        if (claim === "held") {
-          const fresh = isClaimFresh(meta!.takenAt, heartbeatOf(record.task, meta!.takenAt, cur!.doc.frontmatter.lane), now);
-          const task = fresh ? this.#savedConcept(record.task) : null;
-          if (moved()) return { replan: true };
-          markClaimLanded(this.#side, requestId!);
-          if (task) return { result: { task, priorMark: record.prior_mark ?? undefined } };
-          record.landed = 1; // gone stale: renewed below
-        }
-        target = record.task;
-      }
       if (!target) {
         const claimable = this.listConcepts({ type: "task" })
           .filter((m) => {
@@ -4292,17 +4183,18 @@ export class Vault {
       const note = parseNote(cur.raw, { fallbackId: target });
       if (note.meta.type !== "task") throw new Error(`concept "${target}" is not a task`);
       const status = note.meta.taskStatus ?? "open";
-      const stale = status === "taken" && !isClaimFresh(note.meta.takenAt, heartbeatOf(target, note.meta.takenAt, cur.doc.frontmatter.lane), now);
+      const heartbeat = this.#laneMeta(target, note.meta.takenAt, normalizeLane(cur.doc.frontmatter.lane))?.heartbeatAt;
+      const stale =
+        status === "taken" &&
+        !isClaimFresh(note.meta.takenAt, heartbeat ? { updatedAt: heartbeat } : undefined, now);
       if (status !== "open" && !stale) {
         throw new Error(`task "${target}" is already ${status}` + (note.meta.takenBy ? ` (by ${note.meta.takenBy})` : ""));
       }
-      const priorMark = record
-        ? (record.prior_mark ?? undefined)
-        : decisionsMark(
-            { taskStatus: status, ...(note.meta.takenAt ? { takenAt: note.meta.takenAt } : {}) },
-            this.decisionAck(target)?.at,
-          );
-      const at = nextClaimTime(this.#side, target, now);
+      const priorMark = decisionsMark(
+        { taskStatus: status, ...(note.meta.takenAt ? { takenAt: note.meta.takenAt } : {}) },
+        this.decisionAck(target)?.at,
+      );
+      const at = new Date(now).toISOString();
       // Through the upsert field rules, so a workflow `state` follows the bucket (SPEC.md "Task workflows").
       const data: Record<string, unknown> = { ...cur.doc.frontmatter };
       this.#applyUpsertFields(data, { title: note.meta.title, body: cur.doc.body, taskStatus: "taken", takenBy, takenAt: at }, target, note.meta.title);
@@ -4314,74 +4206,41 @@ export class Vault {
         actor: takenBy,
         summary: `Take ${id}`,
         nodes: [id],
-        ...(requestId
-          ? {
-              // Random, so no other claim is ever the same commit.
-              trailers: [["Brainz-Claim", randomUUID()]] as [string, string][],
-              reserve: (commit: string) => reserveClaim(this.#side, requestId, record, id, { at, by: takenBy, commit }, priorMark),
-            }
-          : {}),
-        done: (commit) => {
-          if (requestId) markClaimLanded(this.#side, requestId);
-          const task = this.#savedConcept(id);
-          // Released or passed on while this call was finishing: not this caller's any more.
-          if (requestId && commit && !this.#claimStands(id, commit)) throw claimGone(id);
-          return { task, priorMark };
-        },
+        done: () => ({ task: this.#savedConcept(id), priorMark }),
       };
     });
   }
 
   /** take_task on a folder vault: check, then write (no cross-process atomicity; see SPEC.md "Known limitations"). */
-  async #legacyTake(
-    id: string | undefined,
-    takenBy: string,
-    requestId: string | undefined,
-  ): Promise<{ task: Concept; priorMark: string | undefined }> {
-    for (;;) {
-      const now = Date.now();
-      const record = requestId ? readClaimRequest(this.#side, requestId, now) : undefined;
-      if (record) {
-        const held = this.getConcept(record.task);
-        // Folder vaults have no lease: a claim there stands until it is released.
-        if (checkClaimRetry(record, id, held, this.#claimHistory(record)) === "held") {
-          markClaimLanded(this.#side, requestId!);
-          return { task: held!, priorMark: record.prior_mark ?? undefined };
-        }
+  async #legacyTake(id: string | undefined, takenBy: string): Promise<{ task: Concept; priorMark: string | undefined }> {
+    let target: ConceptMeta;
+    if (id) {
+      const concept = this.getConcept(id);
+      if (!concept) throw new Error(`no task with id "${id}"`);
+      if (concept.type !== "task") throw new Error(`concept "${id}" is not a task`);
+      const status = concept.taskStatus ?? "open";
+      if (status !== "open") {
+        throw new Error(`task "${id}" is already ${status}` + (concept.takenBy ? ` (by ${concept.takenBy})` : ""));
       }
-      const wanted = record?.task ?? id;
-      let target: ConceptMeta;
-      if (wanted) {
-        const concept = this.getConcept(wanted);
-        if (!concept) throw new Error(`no task with id "${wanted}"`);
-        if (concept.type !== "task") throw new Error(`concept "${wanted}" is not a task`);
-        const status = concept.taskStatus ?? "open";
-        if (status !== "open") {
-          throw new Error(`task "${wanted}" is already ${status}` + (concept.takenBy ? ` (by ${concept.takenBy})` : ""));
-        }
-        target = concept;
-      } else {
-        const open = this.listConcepts({ type: "task" })
-          .filter((m) => (m.taskStatus ?? "open") === "open")
-          .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id));
-        if (open.length === 0) throw new Error("no open tasks to take");
-        target = open[0];
-      }
-      const priorMark = record ? (record.prior_mark ?? undefined) : decisionsMark(target, this.decisionAck(target.id)?.at);
-      const at = nextClaimTime(this.#side, target.id, now);
-      if (requestId && !reserveClaim(this.#side, requestId, record, target.id, { at, by: takenBy }, priorMark)) continue;
-      const task = await this.upsertConcept({
-        id: target.id,
-        title: target.title,
-        body: this.getConcept(target.id)?.body ?? "",
-        type: "task",
-        taskStatus: "taken",
-        takenBy,
-        takenAt: at,
-      }, { lifecycle: true });
-      if (requestId) markClaimLanded(this.#side, requestId);
-      return { task, priorMark };
+      target = concept;
+    } else {
+      const open = this.listConcepts({ type: "task" })
+        .filter((m) => (m.taskStatus ?? "open") === "open")
+        .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id));
+      if (open.length === 0) throw new Error("no open tasks to take");
+      target = open[0];
     }
+    const priorMark = decisionsMark(target, this.decisionAck(target.id)?.at);
+    const task = await this.upsertConcept({
+      id: target.id,
+      title: target.title,
+      body: this.getConcept(target.id)?.body ?? "",
+      type: "task",
+      taskStatus: "taken",
+      takenBy,
+      takenAt: new Date().toISOString(),
+    }, { lifecycle: true });
+    return { task, priorMark };
   }
 
   /** complete_task: mark done and append the outcome as an `## Outcome` section. */

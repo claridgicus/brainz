@@ -771,10 +771,10 @@ function vaultToolHandlers(vault: VaultClient, hooks: McpServerHooks): ToolHandl
         }
       }),
 
-    take_task: async ({ id, takenBy, requestId }) =>
+    take_task: async ({ id, takenBy }) =>
       guarded(async () => {
         try {
-          const result = await vault.takeTask({ id, takenBy, requestId, ...actor });
+          const result = await vault.takeTask({ id, takenBy, ...actor });
           return ok(result);
         } catch (err) {
           if (err instanceof VaultDoError) return fail(err.message);

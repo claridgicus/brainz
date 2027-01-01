@@ -71,15 +71,7 @@ import {
   DECISION_OUTCOME_RE,
   DecisionGraph,
   SCOPE_SUGGESTION_TYPES,
-  addClaim,
-  claimRequestCutoff,
-  claimEnded,
-  claimTime,
-  END_CLAIM_REQUESTS_SQL,
-  type ClaimRequestRecord,
-  CLAIM_REQUEST_TABLE_SQL,
   capDecisions,
-  checkClaimRetry,
   clearedLane,
   inheritedByMoveEvents,
   laneAsRead,
@@ -745,9 +737,6 @@ export class VaultDO {
         this.#addTypeSchemaColumns();
       }
     }
-    // take_task request ids (SPEC.md "take_task retries"): a new side table,
-    // created on any vault that lacks it, so it needs no version of its own.
-    this.#sql.exec(CLAIM_REQUEST_TABLE_SQL);
     // Idempotent seed: if the registry table exists but is empty (fresh vault or
     // just-backfilled), populate the built-ins. Safe to run every init.
     this.#seedBuiltinTypes();
@@ -1178,9 +1167,7 @@ export class VaultDO {
         case "configureTaskWorkflow":
           return json(this.configureTaskWorkflow(args.workflow ?? null, actorOpt(args.actor)));
         case "takeTask":
-          return json(
-            await this.takeTask(args as { id?: string; takenBy?: string; requestId?: string; actor?: string }),
-          );
+          return json(await this.takeTask(args as { id?: string; takenBy?: string; actor?: string }));
         case "completeTask":
           return json(await this.completeTask(args as { id: string; outcome: string; actor?: string }));
         case "appendTaskSection":
@@ -2014,10 +2001,8 @@ export class VaultDO {
    * read-modify-write is race-free). With no id, claims THE next open task
    * (oldest open by createdAt then id). Returns the task plus a get_context-grade
    * bundle for its part_of domain + realizes / governed_by neighbors.
-   * A repeated `requestId` (per caller) answers with the task its first call
-   * claimed, claiming nothing (SPEC.md "take_task retries").
    */
-  async takeTask(args: { id?: string; takenBy?: string; requestId?: string; actor?: string } = {}): Promise<{
+  async takeTask(args: { id?: string; takenBy?: string; actor?: string } = {}): Promise<{
     task: ReturnType<typeof compactMeta> & { createdAt?: string; updatedAt?: string };
     body: string;
     context: {
@@ -2028,38 +2013,17 @@ export class VaultDO {
     };
   } & TaskDecisionFields> {
     const now = Date.now();
-    const takenBy = args.takenBy?.trim() || "an agent";
-    const requestId = args.requestId?.trim();
-    const caller = args.actor ?? "";
-    let id = args.id;
-    let record: ClaimRequestRecord | undefined;
-    if (requestId) {
-      this.#sql.exec(`DELETE FROM task_claim_request WHERE taken_at < ?`, claimRequestCutoff(now));
-      record = this.#sql
-        .exec<ClaimRequestRecord>(
-          `SELECT task, taken_at, claims, prior_mark, landed FROM task_claim_request WHERE caller = ? AND request_id = ?`,
-          caller,
-          requestId,
-        )
-        .toArray()[0];
-      if (record) {
-        const held = this.#getRow(record.task);
-        checkClaimRetry(record, id, held && { type: held.type, taskStatus: held.task_status, takenAt: held.taken_at, takenBy: held.taken_by });
-        if (!this.#claimStale(held!, now)) return this.#claimBriefing(held!, takenBy, record.prior_mark ?? undefined);
-        id = record.task; // its own claim went stale: renew it below
-      }
-    }
     let row: ConceptRow | null;
-    if (id) {
-      row = this.#getRow(id);
-      if (!row) throw new NotFoundError(`no task with id "${id}"`);
-      if (row.type !== "task") throw new Error(`concept "${id}" is not a task`);
+    if (args.id) {
+      row = this.#getRow(args.id);
+      if (!row) throw new NotFoundError(`no task with id "${args.id}"`);
+      if (row.type !== "task") throw new Error(`concept "${args.id}" is not a task`);
       const status = (row.task_status as TaskStatus | null) ?? "open";
       // Open is always claimable; a `taken` task past the claim TTL is a stale
       // claim (holder likely crashed) and may be reclaimed. `done` never is.
       const stale = status === "taken" && this.#claimStale(row, now);
       if (status !== "open" && !stale) {
-        throw new Error(`task "${id}" is already ${status}` + (row.taken_by ? ` (by ${row.taken_by})` : ""));
+        throw new Error(`task "${args.id}" is already ${status}` + (row.taken_by ? ` (by ${row.taken_by})` : ""));
       }
     } else {
       // Next claimable task: oldest by createdAt then id, where claimable =
@@ -2080,20 +2044,15 @@ export class VaultDO {
       row = claimable[0];
     }
 
+    const takenBy = args.takenBy?.trim() || "an agent";
+    const takenAt = new Date().toISOString();
     const target = row;
-    const lastClaim = this.#sql
-      .exec<{ last: string | null }>(`SELECT max(taken_at) AS last FROM task_claim_request WHERE task = ?`, target.id)
-      .toArray()[0]?.last;
-    const takenAt = claimTime(now, lastClaim);
     // "New since" for this take is measured from the previous claim or
-    // acknowledgement (a reclaimed stale claim, a re-take); a first take has
-    // none. A request renewing its own claim keeps the mark it began with.
-    const priorMark = record
-      ? (record.prior_mark ?? undefined)
-      : decisionsMark(
-          { taskStatus: target.task_status ?? "open", ...(target.taken_at ? { takenAt: target.taken_at } : {}) },
-          this.#decisionAck(target.id)?.at,
-        );
+    // acknowledgement (a reclaimed stale claim, a re-take); a first take has none.
+    const priorMark = decisionsMark(
+      { taskStatus: target.task_status ?? "open", ...(target.taken_at ? { takenAt: target.taken_at } : {}) },
+      this.#decisionAck(target.id)?.at,
+    );
     this.#atomic(() => {
       const before = this.#taskState(target.id);
       this.#sql.exec(
@@ -2107,30 +2066,13 @@ export class VaultDO {
         target.id,
       );
       this.#recordTaskDiff(before, this.#taskState(target.id), takenAt, actorOpt(args.actor));
-      if (requestId) {
-        this.#sql.exec(
-          `INSERT OR REPLACE INTO task_claim_request (caller, request_id, task, taken_at, claims, prior_mark) VALUES (?, ?, ?, ?, ?, ?)`,
-          caller,
-          requestId,
-          target.id,
-          takenAt,
-          addClaim(undefined, { at: takenAt, by: takenBy }),
-          priorMark ?? null,
-        );
-      }
     });
 
     const claimed = this.#getRow(row.id);
     if (!claimed) throw new Error(`failed to claim task: ${row.id}`);
-    return this.#claimBriefing(claimed, takenBy, priorMark);
-  }
 
-  /**
-   * take_task's answer for a claimed row: the task itself + its part_of domain
-   * + the concepts it realizes / is governed_by (their neighbors expand one
-   * hop), with the decisions new since `priorMark`.
-   */
-  #claimBriefing(claimed: ConceptRow, takenBy: string, priorMark: string | undefined) {
+    // Assemble a briefing: the task itself + its part_of domain + the concepts
+    // it realizes / is governed_by (their neighbors expand one hop).
     const seedIds = [claimed.id];
     const relations = JSON.parse(claimed.relations_json) as Record<string, string[]>;
     for (const rel of ["part_of", "realizes", "governed_by"]) {
@@ -4513,7 +4455,6 @@ export class VaultDO {
     for (const e of fanned) this.#insertTaskEvent(e);
     for (const e of this.#inheritedByMove(before, after, at, [...feed, ...fanned])) this.#insertTaskEvent(e);
     this.#dropEndedHeartbeat(before, after);
-    if (claimEnded(before?.meta, after?.meta)) this.#sql.exec(END_CLAIM_REQUESTS_SQL, before!.meta.id);
   }
 
   /** A claim that ended takes its bare heartbeat with it, so a later `taken` never starts with an old one. */

@@ -1,15 +1,15 @@
 /**
- * Task claims on the local store: take_task retries, clear_lane's heartbeat,
- * a replaced workflow's transitions, decisions gained by a move and more new
- * decisions than the cap (the cloud's twin is vault-do-claims.test.ts).
+ * Task claims on the local store: clear_lane's heartbeat, a replaced
+ * workflow's transitions, decisions gained by a move and more new decisions
+ * than the cap (the cloud's twin is vault-do-claims.test.ts).
  */
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { FsObjectStore, migrateVault, Vault } from "../src/index.js";
+import { afterEach, describe, expect, it } from "vitest";
+import { migrateVault, Vault } from "../src/index.js";
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
@@ -27,152 +27,7 @@ async function makeVault(git: boolean): Promise<Vault> {
   return vault;
 }
 
-describe.each([
-  ["folder", false],
-  ["git", true],
-])("take_task retries on a %s vault", (_name, git) => {
-  it("a repeated requestId returns the first claim; one without claims the next task", async () => {
-    const vault = await makeVault(git);
-    await vault.upsertConcept({ id: "t1", title: "T1", body: "b", type: "task" });
-    await vault.upsertConcept({ id: "t2", title: "T2", body: "b", type: "task", relations: { related_to: ["t1"] } });
-    const first = await vault.takeTask({ takenBy: "A", requestId: "r1" });
-    const again = await vault.takeTask({ takenBy: "A", requestId: "r1" });
-    expect(again.task).toMatchObject({ id: first.task.id, takenBy: "A" });
-    expect(vault.listConcepts({ type: "task" }).filter((t) => t.taskStatus === "taken")).toHaveLength(1);
-    await vault.completeTask(first.task.id, "shipped");
-    await expect(vault.takeTask({ requestId: "r1" })).rejects.toThrow(/no longer held/);
-    expect((await vault.takeTask({ takenBy: "A" })).task.id).not.toBe(first.task.id);
-  });
-
-  async function pile() {
-    const vault = await makeVault(git);
-    await vault.upsertConcept({ id: "t1", title: "T1", body: "b", type: "task" });
-    await vault.upsertConcept({ id: "t2", title: "T2", body: "b", type: "task", relations: { related_to: ["t1"] } });
-    return vault;
-  }
-  const side = (vault: Vault) => new Database(path.join(vault.dir, ".brainz", git ? "meta.db" : "index.db"));
-  const taken = (vault: Vault) => vault.listConcepts({ type: "task" }).filter((t) => t.taskStatus === "taken").map((t) => t.id);
-
-  it("overlapping calls with one requestId, from two processes too, claim one task", async () => {
-    const vault = await pile();
-    const other = await Vault.open(vault.dir);
-    cleanups.push(() => other.close());
-    const got = await Promise.all([vault, other, vault, other].map((v) => v.takeTask({ takenBy: "A", requestId: "r1" })));
-    expect(new Set(got.map((g) => g.task.id)).size).toBe(1);
-    await vault.reindex();
-    expect(taken(vault)).toEqual([got[0]!.task.id]);
-  });
-
-  it("a call that died before or after its claim was stored is repeated on the same task", async () => {
-    const vault = await pile();
-    const db = side(vault);
-    cleanups.push(() => void db.close());
-    // Died before: reserved on t2 (not the task a new call would get), never claimed.
-    const at = new Date().toISOString();
-    db.prepare(
-      `INSERT INTO task_claim_request (caller, request_id, task, taken_at, claims, landed) VALUES ('', 'r1', 't2', ?, ?, 0)`,
-    ).run(at, JSON.stringify([{ at, by: "A" }]));
-    expect((await vault.takeTask({ takenBy: "A", requestId: "r1" })).task.id).toBe("t2");
-    // Died after: the claim is stored, the record doesn't know it.
-    db.prepare(`UPDATE task_claim_request SET landed = 0`).run();
-    expect((await vault.takeTask({ takenBy: "A", requestId: "r1" })).task.id).toBe("t2");
-    expect(taken(vault)).toEqual(["t2"]);
-  });
-
-  it("retries at once record one take", async () => {
-    const vault = await pile();
-    await Promise.all([1, 2, 3].map(() => vault.takeTask({ takenBy: "A", requestId: "r1" })));
-    expect(vault.taskEvents().filter((e) => e.kind === "taken")).toHaveLength(1);
-  });
-
-  it("a claim released before its dead call is retried is not taken again", async () => {
-    const vault = await pile();
-    const { task } = await vault.takeTask({ takenBy: "A", requestId: "r1" });
-    const db = side(vault);
-    cleanups.push(() => void db.close());
-    db.prepare(`UPDATE task_claim_request SET landed = 0`).run();
-    await vault.upsertConcept({ id: task.id, title: task.title, body: "b", taskStatus: "open" });
-    await expect(vault.takeTask({ takenBy: "A", requestId: "r1" })).rejects.toThrow(/no longer held/);
-    expect(taken(vault)).toEqual([]);
-  });
-
-  it.each([
-    ["released", { taskStatus: "open" as const }],
-    ["passed on", { takenBy: "B" }],
-  ])("a claim %s and written back with the same holder and time is not held", async (_how, change) => {
-    const vault = await pile();
-    const { task } = await vault.takeTask({ takenBy: "A", requestId: "r1" });
-    const { id, title, takenAt } = task;
-    await vault.upsertConcept({ id, title, body: "b", ...change });
-    await vault.upsertConcept({ id, title, body: "b", taskStatus: "taken", takenBy: "A", takenAt });
-    expect(vault.getConcept(id)).toMatchObject({ takenBy: "A", takenAt });
-    await expect(vault.takeTask({ takenBy: "A", requestId: "r1" })).rejects.toThrow(/no longer held/);
-  });
-
-  it("racing requests with different ids get different tasks", async () => {
-    const vault = await pile();
-    if (!git) return; // a folder vault's claims aren't atomic (SPEC.md "Known limitations")
-    const other = await Vault.open(vault.dir);
-    cleanups.push(() => other.close());
-    const [a, b] = await Promise.all([
-      vault.takeTask({ requestId: "r1" }),
-      other.takeTask({ requestId: "r2" }),
-    ]);
-    expect(a.task.id).not.toBe(b.task.id);
-    expect((await vault.takeTask({ requestId: "r1" })).task.id).toBe(a.task.id);
-    expect((await vault.takeTask({ requestId: "r2" })).task.id).toBe(b.task.id);
-  });
-
-  it("refuses once the task names another holder, and forgets the id after a day", async () => {
-    const vault = await pile();
-    const { task } = await vault.takeTask({ takenBy: "A", requestId: "r1" });
-    await vault.upsertConcept({ id: task.id, title: task.title, body: "b", takenBy: "B" });
-    await expect(vault.takeTask({ takenBy: "A", requestId: "r1" })).rejects.toThrow(/no longer held/);
-    const db = side(vault);
-    cleanups.push(() => void db.close());
-    db.prepare(`UPDATE task_claim_request SET taken_at = ?`).run(new Date(Date.now() - 25 * 3_600_000).toISOString());
-    expect((await vault.takeTask({ takenBy: "A", requestId: "r1" })).task.id).not.toBe(task.id);
-  });
-});
-
-describe("brainz migrate", () => {
-  it("keeps the requestIds a folder vault answered", async () => {
-    const folder = await makeVault(false);
-    await folder.upsertConcept({ id: "t1", title: "T1", body: "b", type: "task" });
-    await folder.upsertConcept({ id: "t2", title: "T2", body: "b", type: "task", relations: { related_to: ["t1"] } });
-    const first = await folder.takeTask({ takenBy: "A", requestId: "r1" });
-    folder.close();
-    await migrateVault(folder.dir);
-    const vault = await Vault.open(folder.dir);
-    cleanups.push(() => vault.close());
-    expect((await vault.takeTask({ takenBy: "A", requestId: "r1" })).task.id).toBe(first.task.id);
-  });
-});
-
 describe("git vault lanes and moves", () => {
-  it("a retry plans again when the task changes hands between its check and its answer", async () => {
-    const vault = await makeVault(true);
-    await vault.upsertConcept({ id: "t1", title: "T1", body: "b", type: "task" });
-    const other = await Vault.open(vault.dir);
-    cleanups.push(() => other.close());
-    await vault.takeTask({ takenBy: "A", requestId: "r1" });
-    // Once the retry has its head and starts reading it, B gets the task.
-    const get = FsObjectStore.prototype.get;
-    let fired = false;
-    const spy = vi.spyOn(FsObjectStore.prototype, "get").mockImplementation(async function (this: FsObjectStore, sha) {
-      if (!fired) {
-        fired = true;
-        await other.upsertConcept({ id: "t1", title: "T1", body: "b", taskStatus: "open" });
-        await other.takeTask({ id: "t1", takenBy: "B" });
-      }
-      return get.call(this, sha);
-    });
-    const retry = vault.takeTask({ takenBy: "A", requestId: "r1" });
-    await expect(retry).rejects.toThrow(/no longer held/);
-    spy.mockRestore();
-    expect(fired).toBe(true);
-  });
-
   it("clear_lane on a taken task keeps the heartbeat until the claim ends", async () => {
     const vault = await makeVault(true);
     await vault.upsertConcept({ id: "t1", title: "T1", body: "b", type: "task" });

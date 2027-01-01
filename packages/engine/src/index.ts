@@ -66,24 +66,8 @@ export {
 } from "./sync.js";
 export type { SyncPlaybookOptions } from "./sync.js";
 
-export {
-  CLAIM_REQUEST_KEEP_MS,
-  CLAIM_REQUEST_TABLE_SQL,
-  addClaim,
-  TASK_COMPLETE_NOTICE,
-  TASK_COMPLETE_REMINDER,
-  checkClaimRetry,
-  claimRequestCutoff,
-  claimEnded,
-  claimGone,
-  claimTime,
-  END_CLAIM_REQUESTS_SQL,
-  requestClaims,
-  createTaskRelations,
-  isDoneTask,
-  showsDone,
-} from "./tasks.js";
-export type { ClaimRequestRecord, RequestClaim, ClaimFields, CreateTaskLinks } from "./tasks.js";
+export { TASK_COMPLETE_NOTICE, TASK_COMPLETE_REMINDER, createTaskRelations, isDoneTask, showsDone } from "./tasks.js";
+export type { CreateTaskLinks } from "./tasks.js";
 
 export {
   DEFAULT_LINK_SUGGEST_SETTINGS,

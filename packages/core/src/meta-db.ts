@@ -8,14 +8,13 @@
  */
 
 import type Database from "better-sqlite3";
-import { ACCESS_TABLE_SQL, CLAIM_REQUEST_TABLE_SQL, DECISION_ACK_TABLE_SQL } from "@brainz/engine";
+import { ACCESS_TABLE_SQL, DECISION_ACK_TABLE_SQL } from "@brainz/engine";
 import { openShared } from "./db.js";
 
 export function openMetaDb(file: string): Database.Database {
   const db = openShared(file);
   db.exec(ACCESS_TABLE_SQL);
   db.exec(DECISION_ACK_TABLE_SQL);
-  db.exec(CLAIM_REQUEST_TABLE_SQL);
   db.exec(`
     CREATE TABLE IF NOT EXISTS lane_meta (
       id           TEXT PRIMARY KEY,

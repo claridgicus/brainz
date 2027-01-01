@@ -136,7 +136,7 @@ export interface VaultClient {
       newDecisionCount?: number;
     })[];
   }>;
-  takeTask(args?: { id?: string; takenBy?: string; requestId?: string; actor?: string }): Promise<TakeTaskWithDecisions>;
+  takeTask(args?: { id?: string; takenBy?: string; actor?: string }): Promise<TakeTaskWithDecisions>;
   completeTask(args: { id: string; outcome: string; actor?: string }): Promise<CompleteTaskResult>;
   /** Server-side only (support mail): append to a task as stored now, patch its tags, reopen it if done. */
   appendTaskSection(args: TaskSectionAppend): Promise<{ found: boolean; reopened: boolean }>;
