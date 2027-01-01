@@ -1,10 +1,16 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "ba620a86a47f678f2d2d8c012dbc2d566bc73c12",
+  "mchangelog": "a9310e25e8000e8e7b5d6da04f2c2c992b894629",
   "days": [
     {
       "date": "2027-01-01",
       "added": [
+        {
+          "text": "Sign in to Brainz Cloud from a terminal with no browser",
+          "pr": 90,
+          "breaking": false,
+          "sha": "a9310e25e8000e8e7b5d6da04f2c2c992b894629"
+        },
         {
           "text": "Give the Gource sphere one shell per hierarchy level",
           "pr": 87,
