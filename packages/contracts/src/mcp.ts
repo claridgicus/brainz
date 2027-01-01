@@ -38,7 +38,6 @@ import {
 } from "./decision-requests.js";
 import {
   CONCEPT_STATUSES,
-  CONCEPT_TYPES,
   TASK_STATUSES,
   conceptFieldsSchema,
   conceptStatusSchema,
@@ -108,7 +107,7 @@ export const searchConceptsInputSchema = z.object({
     .describe("Search mode. \"hybrid\" (default) fuses keyword and semantic ranking; semantic silently falls back to keyword if embeddings are unavailable."),
   product: z.string().optional().describe("Only return concepts belonging to this product."),
   tags: z.array(z.string()).optional().describe("Only return concepts carrying ALL of these tags."),
-  type: z.enum(CONCEPT_TYPES).optional().describe("Only return concepts of this type."),
+  type: z.string().optional().describe("Only return concepts of this type (built-in, or one of the vault's custom types)."),
   limit: z.number().int().min(1).max(50).default(10).describe("Max hits to return (default 10)."),
   notAccessedSince: z
     .string()
@@ -270,7 +269,7 @@ export const deleteConceptInputSchema = z.object({
 
 export const listConceptsInputSchema = z.object({
   product: z.string().optional().describe("Only concepts of this product."),
-  type: z.enum(CONCEPT_TYPES).optional().describe("Only concepts of this type."),
+  type: z.string().optional().describe("Only concepts of this type (built-in, or one of the vault's custom types)."),
   tag: z.string().optional().describe("Only concepts carrying this tag."),
   notAccessedSince: z
     .string()

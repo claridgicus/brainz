@@ -258,6 +258,10 @@ const EMBEDDING_MODEL = "@cf/baai/bge-base-en-v1.5";
  * automatically once the window clears. Writes and queries never fail.
  */
 const EMBED_RATE_LIMIT_PER_HOUR = 1000;
+/** How long search stays keyword-only after a failed model call before a query tries again. */
+const EMBED_RETRY_MS = 60_000;
+/** SQLite's LIMIT for "every row", also usable as a slice end. */
+const NO_LIMIT = 0x7fffffff;
 const EMBED_RATE_WINDOW_MS = 60 * 60 * 1000;
 
 /** Embedding availability recorded in DO meta (mirrors contracts EMBEDDING_STATUSES). */
@@ -1733,6 +1737,14 @@ export class VaultDO {
     this.#metaSet("embeddings", status);
   }
 
+  /** When query embeds may run again after a failed model call (in memory: eviction clears it). */
+  #embedRetryAt = 0;
+
+  #embedFailed(): void {
+    this.#setEmbeddings("unavailable");
+    this.#embedRetryAt = Date.now() + EMBED_RETRY_MS;
+  }
+
   /** Current embeddings availability from meta (defaults to "unavailable"). */
   #embeddingsMeta(): EmbeddingsMeta {
     const v = this.#metaGet("embeddings");
@@ -1795,7 +1807,7 @@ export class VaultDO {
       this.#setEmbeddings("ready");
     } catch {
       // Degrade to keyword-only; never fail the write.
-      this.#setEmbeddings("unavailable");
+      this.#embedFailed();
     }
   }
 
@@ -1808,8 +1820,9 @@ export class VaultDO {
   }
 
   async #embedQueryUncached(query: string): Promise<Float32Array | null> {
-    // No AI binding, or embeddings hard-degraded to unavailable → keyword-only.
-    if (!this.#env.AI || this.#metaGet("embeddings") === "unavailable") return null;
+    // No AI binding, or an embed just failed → keyword-only. Queries try again
+    // after the pause, so a vault that is only read recovers by itself.
+    if (!this.#env.AI || Date.now() < this.#embedRetryAt) return null;
     // Over the cap: skip the query embed too (query embeds count against the
     // same rolling window), degrade to keyword-only, recover when it clears.
     if (this.#embedRateLimited(Date.now())) {
@@ -1823,11 +1836,11 @@ export class VaultDO {
       };
       const vector = result?.data?.[0];
       if (!Array.isArray(vector) || vector.length === 0) return null;
-      // A successful query embed clears a prior rate-limited flag.
-      if (this.#metaGet("embeddings") === "rate-limited") this.#setEmbeddings("ready");
+      // A successful query embed clears a prior rate-limited or unavailable flag.
+      if (this.#embeddingsMeta() !== "ready") this.#setEmbeddings("ready");
       return Float32Array.from(vector);
     } catch {
-      this.#setEmbeddings("unavailable");
+      this.#embedFailed();
       return null;
     }
   }
@@ -2731,7 +2744,7 @@ export class VaultDO {
         get: (id) => this.#guardRecord(id),
         isEmpty: () => this.#orphanView().conceptCount() === 0,
         search: async (query, limit, type) =>
-          (await this.#searchWith({ query, limit, ...(type ? { type: type as ConceptType } : {}) }, memo)).hits.map((h) => ({ id: h.id })),
+          (await this.#searchWith({ query, limit, ...(type ? { type } : {}) }, memo)).hits.map((h) => ({ id: h.id })),
         cosine: (text, ids) => this.#cosineTo(text, ids, memo),
         checkFields: (fields, body) =>
           conceptWriteRefusal("task", this.#typeSchema("task"), fields, body, this.#fieldValidationContext()),
@@ -2939,40 +2952,31 @@ export class VaultDO {
   async #searchWith(opts: SearchArgs, memo?: Map<string, Float32Array | null>): Promise<{ hits: WireHit[] }> {
     const mode = opts.mode ?? "hybrid";
     const limit = opts.limit ?? 10;
-    const fetchN = Math.max(limit * 3, 50);
+    const cutoff =
+      opts.notAccessedSince !== undefined ? parseNotAccessedSince(opts.notAccessedSince) : undefined;
+    // The access filter runs after ranking, so it has to see every match.
+    const fetchN = cutoff !== undefined ? NO_LIMIT : Math.max(limit * 3, 50);
     const query = opts.query ?? "";
 
     let hits: InternalHit[];
     if (mode === "keyword") {
-      hits = this.#keywordSearch(query, fetchN, opts.type);
+      hits = this.#keywordSearch(query, fetchN, opts);
     } else {
-      const semantic = await this.#semanticSearch(query, fetchN, memo, opts.type);
+      const semantic = await this.#semanticSearch(query, fetchN, memo, opts);
       if (semantic === null) {
         // Embeddings unavailable: hybrid/semantic silently fall back to keyword.
-        hits = this.#keywordSearch(query, fetchN, opts.type);
+        hits = this.#keywordSearch(query, fetchN, opts);
       } else if (mode === "semantic") {
         hits = semantic;
       } else {
-        hits = rrfFuse(this.#keywordSearch(query, fetchN, opts.type), semantic, (h) => h.meta.id).map(
+        hits = rrfFuse(this.#keywordSearch(query, fetchN, opts), semantic, (h) => h.meta.id).map(
           (e) => ({ ...e.item, score: e.score }),
         );
       }
     }
 
-    const cutoff =
-      opts.notAccessedSince !== undefined ? parseNotAccessedSince(opts.notAccessedSince) : undefined;
     const filtered = hits
-      .filter((h) => {
-        if (cutoff !== undefined && !isNotAccessedSince(h.meta, cutoff)) return false;
-        if (opts.product && h.meta.product !== opts.product) return false;
-        if (opts.type && h.meta.type !== opts.type) return false;
-        if (opts.hideDone && isDoneTask(h.meta)) return false;
-        if (opts.tags && opts.tags.length > 0) {
-          const have = new Set(h.meta.tags);
-          if (!opts.tags.every((t) => have.has(t))) return false;
-        }
-        return true;
-      })
+      .filter((h) => cutoff === undefined || isNotAccessedSince(h.meta, cutoff))
       .slice(0, limit);
 
     return {
@@ -2987,36 +2991,48 @@ export class VaultDO {
   }
 
   /**
-   * `type` filters inside the query (not after the top `limit`), so hits of
-   * other types can't crowd the wanted ones out of the window.
+   * The search filters as SQL over `concept` (`1` when there are none). They
+   * run inside the queries, not after the top `limit`, so concepts they drop
+   * can't crowd the wanted ones out of the window.
    */
-  #keywordSearch(query: string, limit: number, type?: string): InternalHit[] {
+  #filterSql(opts: SearchArgs): { where: string; binds: string[] } {
+    const where: string[] = [];
+    const binds: string[] = [];
+    if (opts.type) {
+      where.push("concept.type = ?");
+      binds.push(opts.type);
+    }
+    if (opts.product) {
+      where.push("concept.product = ?");
+      binds.push(opts.product);
+    }
+    for (const tag of opts.tags ?? []) {
+      where.push("EXISTS (SELECT 1 FROM json_each(concept.tags_json) WHERE value = ?)");
+      binds.push(tag);
+    }
+    if (opts.hideDone) where.push("NOT (concept.type = 'task' AND concept.task_status IS 'done')");
+    return { where: where.join(" AND ") || "1", binds };
+  }
+
+  #keywordSearch(query: string, limit: number, opts: SearchArgs): InternalHit[] {
     const terms = tokenize(query);
     if (terms.length === 0) return [];
+    const filter = this.#filterSql(opts);
     if (this.#fts) {
       const ftsQuery = terms.map((t) => `"${t.replace(/"/g, "")}"`).join(" OR ");
       try {
-        const rows = (
-          type
-            ? this.#sql.exec<{ rowid: number; rank: number; snip: string | null }>(
-                `SELECT concept_fts.rowid AS rowid, bm25(concept_fts) AS rank,
-                        snippet(concept_fts, 1, '', '', '…', 16) AS snip
-                 FROM concept_fts JOIN concept ON concept.rowid = concept_fts.rowid
-                 WHERE concept_fts MATCH ? AND concept.type = ?
-                 ORDER BY rank LIMIT ?`,
-                ftsQuery,
-                type,
-                limit,
-              )
-            : this.#sql.exec<{ rowid: number; rank: number; snip: string | null }>(
-                `SELECT rowid, bm25(concept_fts) AS rank,
-                        snippet(concept_fts, 1, '', '', '…', 16) AS snip
-                 FROM concept_fts WHERE concept_fts MATCH ?
-                 ORDER BY rank LIMIT ?`,
-                ftsQuery,
-                limit,
-              )
-        ).toArray();
+        const rows = this.#sql
+          .exec<{ rowid: number; rank: number; snip: string | null }>(
+            `SELECT concept_fts.rowid AS rowid, bm25(concept_fts) AS rank,
+                    snippet(concept_fts, 1, '', '', '…', 16) AS snip
+             FROM concept_fts JOIN concept ON concept.rowid = concept_fts.rowid
+             WHERE concept_fts MATCH ? AND ${filter.where}
+             ORDER BY rank LIMIT ?`,
+            ftsQuery,
+            ...filter.binds,
+            limit,
+          )
+          .toArray();
         const hits: InternalHit[] = [];
         for (const row of rows) {
           const crow = this.#sql
@@ -3034,11 +3050,9 @@ export class VaultDO {
         // Fall through to the token scorer on any FTS error.
       }
     }
-    const rows = (
-      type
-        ? this.#sql.exec<ConceptRow>(`SELECT * FROM concept WHERE type = ?`, type)
-        : this.#sql.exec<ConceptRow>(`SELECT * FROM concept`)
-    ).toArray();
+    const rows = this.#sql
+      .exec<ConceptRow>(`SELECT * FROM concept WHERE ${filter.where}`, ...filter.binds)
+      .toArray();
     const scored: InternalHit[] = [];
     for (const row of rows) {
       const tags = JSON.parse(row.tags_json) as string[];
@@ -3058,20 +3072,19 @@ export class VaultDO {
   async #semanticSearch(
     query: string,
     limit: number,
-    memo?: Map<string, Float32Array | null>,
-    type?: string,
+    memo: Map<string, Float32Array | null> | undefined,
+    opts: SearchArgs,
   ): Promise<InternalHit[] | null> {
     const queryVec = await this.#embedQuery(query, memo);
     if (!queryVec) return null;
-    const rows = (
-      type
-        ? this.#sql.exec<{ concept_id: string; vector: ArrayBuffer }>(
-            `SELECT embedding.concept_id AS concept_id, embedding.vector AS vector
-             FROM embedding JOIN concept ON concept.id = embedding.concept_id WHERE concept.type = ?`,
-            type,
-          )
-        : this.#sql.exec<{ concept_id: string; vector: ArrayBuffer }>(`SELECT concept_id, vector FROM embedding`)
-    ).toArray();
+    const filter = this.#filterSql(opts);
+    const rows = this.#sql
+      .exec<{ concept_id: string; vector: ArrayBuffer }>(
+        `SELECT embedding.concept_id AS concept_id, embedding.vector AS vector
+         FROM embedding JOIN concept ON concept.id = embedding.concept_id WHERE ${filter.where}`,
+        ...filter.binds,
+      )
+      .toArray();
     const scored: { id: string; score: number }[] = rows.map((row) => ({
       id: row.concept_id,
       score: cosineSim(queryVec, unpackVector(row.vector)),
@@ -4719,7 +4732,7 @@ export interface SearchArgs {
   mode?: "hybrid" | "keyword" | "semantic";
   product?: string;
   tags?: string[];
-  type?: ConceptType;
+  type?: AnyConceptType;
   limit?: number;
   /** ISO day/date-time or "30d" (engine parseNotAccessedSince). */
   notAccessedSince?: string;
@@ -4729,7 +4742,7 @@ export interface SearchArgs {
 
 export interface ListArgs {
   product?: string;
-  type?: ConceptType;
+  type?: AnyConceptType;
   tag?: string;
   /** ISO day/date-time or "30d" (engine parseNotAccessedSince). */
   notAccessedSince?: string;

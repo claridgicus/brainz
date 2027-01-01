@@ -162,7 +162,7 @@ import type {
   DuplicateMergeWrite,
   TaskCreateFields,
   ConceptMeta,
-  ConceptType,
+  AnyConceptType,
   ContextBundle,
   ContextOptions,
   DreamConcept,
@@ -388,6 +388,9 @@ interface ConceptRow {
   lane_json?: string | null;
 }
 
+/** SQLite's LIMIT for "every row", also usable as a slice end. */
+const NO_LIMIT = 0x7fffffff;
+
 interface PendingEmbedding {
   id: string;
   text: string;
@@ -516,19 +519,20 @@ export class Vault {
   // ---------------------------------------------------------------- indexing
 
   /** Full rebuild from markdown (source of truth). Unchanged files (by content
-   * hash) are skipped; embeddings are only recomputed when the hash changed. */
+   * hash) are skipped; embeddings are only computed for concepts without a
+   * current vector (new, changed, or indexed while embeddings were down). */
   async reindex(): Promise<void> {
     if (this.#git) {
       await this.#gitRefresh();
+      await this.#embedPending(this.#missingEmbeddings());
       return;
     }
     const files = this.#scanMarkdownFiles();
-    const pending: PendingEmbedding[] = [];
     const seen = new Set<string>();
     for (const file of files) {
       seen.add(file);
       try {
-        this.#indexFile(file, pending);
+        this.#indexFile(file, []); // embedded below, with every other missing vector
       } catch {
         // Unreadable/unparsable file: skip rather than crash the whole reindex.
       }
@@ -540,7 +544,19 @@ export class Vault {
     for (const row of rows) {
       if (!seen.has(row.file_path)) this.#removeConcept(row.id);
     }
-    await this.#embedPending(pending);
+    await this.#embedPending(this.#missingEmbeddings());
+  }
+
+  /** Concepts whose stored vector is absent or from older content. */
+  #missingEmbeddings(): PendingEmbedding[] {
+    if ((this.#config.embedding?.provider ?? "none") === "none") return [];
+    return this.#db
+      .prepare(
+        `SELECT c.id AS id, c.title || char(10, 10) || c.body AS text, c.hash AS hash
+         FROM concepts c LEFT JOIN embeddings e ON e.id = c.id
+         WHERE e.hash IS NOT c.hash ORDER BY c.id`,
+      )
+      .all() as PendingEmbedding[];
   }
 
   /** Reindex a single file (or remove its rows if the file is gone). */
@@ -741,69 +757,72 @@ export class Vault {
   async search(opts: SearchOptions): Promise<SearchHit[]> {
     const mode = opts.mode ?? "hybrid";
     const limit = opts.limit ?? 10;
-    const fetchN = Math.max(limit * 3, 50);
+    const cutoff =
+      opts.notAccessedSince !== undefined ? parseNotAccessedSince(opts.notAccessedSince) : undefined;
+    // Access times may live outside the index (meta.db), so that filter runs
+    // after ranking and has to see every match.
+    const fetchN = cutoff !== undefined ? NO_LIMIT : Math.max(limit * 3, 50);
 
     let hits: SearchHit[];
     if (mode === "keyword") {
-      hits = this.#keywordSearch(opts.query, fetchN, opts.type);
+      hits = this.#keywordSearch(opts.query, fetchN, opts);
     } else {
-      const semantic = await this.#semanticSearch(opts.query, fetchN, opts.type);
+      const semantic = await this.#semanticSearch(opts.query, fetchN, opts);
       if (semantic === null) {
         // Embeddings unavailable: hybrid/semantic silently fall back to keyword.
-        hits = this.#keywordSearch(opts.query, fetchN, opts.type);
+        hits = this.#keywordSearch(opts.query, fetchN, opts);
       } else if (mode === "semantic") {
         hits = semantic;
       } else {
-        hits = this.#fuse(this.#keywordSearch(opts.query, fetchN, opts.type), semantic);
+        hits = this.#fuse(this.#keywordSearch(opts.query, fetchN, opts), semantic);
       }
     }
 
-    const cutoff =
-      opts.notAccessedSince !== undefined ? parseNotAccessedSince(opts.notAccessedSince) : undefined;
     return hits
-      .filter((h) => this.#matchesFilters(h.concept, opts))
       .filter((h) => cutoff === undefined || isNotAccessedSince(h.concept, cutoff))
       .slice(0, limit);
   }
 
-  #matchesFilters(meta: ConceptMeta, opts: SearchOptions): boolean {
-    if (opts.product && meta.product !== opts.product) return false;
-    if (opts.type && meta.type !== opts.type) return false;
-    if (opts.hideDone && isDoneTask(meta)) return false;
-    if (opts.tags && opts.tags.length > 0) {
-      const have = new Set(meta.tags);
-      if (!opts.tags.every((t) => have.has(t))) return false;
+  /**
+   * The search filters as SQL over `concepts` (`1` when there are none). They
+   * run inside the queries, not after the top `limit`, so concepts they drop
+   * can't crowd out the ones asked for.
+   */
+  #filterSql(opts: SearchOptions): { where: string; binds: string[] } {
+    const where: string[] = [];
+    const binds: string[] = [];
+    if (opts.type) {
+      where.push("concepts.type = ?");
+      binds.push(opts.type);
     }
-    return true;
+    if (opts.product) {
+      where.push("concepts.product = ?");
+      binds.push(opts.product);
+    }
+    for (const tag of opts.tags ?? []) {
+      where.push("EXISTS (SELECT 1 FROM json_each(concepts.tags) WHERE value = ?)");
+      binds.push(tag);
+    }
+    if (opts.hideDone) where.push("NOT (concepts.type = 'task' AND concepts.task_status IS 'done')");
+    return { where: where.join(" AND ") || "1", binds };
   }
 
-  /** `type` filters inside the query (not after the top `limit`), so other types can't crowd it out. */
-  #keywordSearch(query: string, limit: number, type?: string): SearchHit[] {
+  #keywordSearch(query: string, limit: number, opts: SearchOptions): SearchHit[] {
     // Never pass raw user input to MATCH: build an FTS query from tokenized,
     // quoted terms only.
     const terms = (query.match(/[\p{L}\p{N}_]+/gu) ?? []).slice(0, 32);
     if (terms.length === 0) return [];
     const ftsQuery = terms.map((t) => `"${t.replace(/"/g, "")}"`).join(" OR ");
-    const rows = (
-      type
-        ? this.#db
-            .prepare(
-              `SELECT concepts_fts.rowid AS rowid, bm25(concepts_fts) AS rank,
-                      snippet(concepts_fts, 1, '', '', '…', 16) AS snip
-               FROM concepts_fts JOIN concepts ON concepts.rowid = concepts_fts.rowid
-               WHERE concepts_fts MATCH ? AND concepts.type = ?
-               ORDER BY rank LIMIT ?`,
-            )
-            .all(ftsQuery, type, limit)
-        : this.#db
-            .prepare(
-              `SELECT rowid, bm25(concepts_fts) AS rank,
-                      snippet(concepts_fts, 1, '', '', '…', 16) AS snip
-               FROM concepts_fts WHERE concepts_fts MATCH ?
-               ORDER BY rank LIMIT ?`,
-            )
-            .all(ftsQuery, limit)
-    ) as { rowid: number; rank: number; snip: string | null }[];
+    const filter = this.#filterSql(opts);
+    const rows = this.#db
+      .prepare(
+        `SELECT concepts_fts.rowid AS rowid, bm25(concepts_fts) AS rank,
+                snippet(concepts_fts, 1, '', '', '…', 16) AS snip
+         FROM concepts_fts JOIN concepts ON concepts.rowid = concepts_fts.rowid
+         WHERE concepts_fts MATCH ? AND ${filter.where}
+         ORDER BY rank LIMIT ?`,
+      )
+      .all(ftsQuery, ...filter.binds, limit) as { rowid: number; rank: number; snip: string | null }[];
     const hits: SearchHit[] = [];
     for (const row of rows) {
       const crow = this.#db
@@ -821,7 +840,7 @@ export class Vault {
   }
 
   /** Returns null when embeddings are unavailable (caller falls back to keyword). */
-  async #semanticSearch(query: string, limit: number, type?: string): Promise<SearchHit[] | null> {
+  async #semanticSearch(query: string, limit: number, opts: SearchOptions): Promise<SearchHit[] | null> {
     const epoch = this.#embedderEpoch;
     const embedder = await this.#getEmbedder();
     if (!embedder) return null;
@@ -832,16 +851,13 @@ export class Vault {
       this.#embedderFailed(epoch);
       return null;
     }
-    const rows = (
-      type
-        ? this.#db
-            .prepare(
-              "SELECT embeddings.id AS id, embeddings.vector AS vector FROM embeddings JOIN concepts ON concepts.id = embeddings.id WHERE concepts.type = ?",
-            )
-            .all(type)
-        : // Vectors outlive an index rebuild (to be reused), so skip those whose concept is gone.
-          this.#db.prepare("SELECT id, vector FROM embeddings WHERE id IN (SELECT id FROM concepts)").all()
-    ) as { id: string; vector: Buffer }[];
+    const filter = this.#filterSql(opts);
+    const rows = this.#db
+      .prepare(
+        `SELECT embeddings.id AS id, embeddings.vector AS vector
+         FROM embeddings JOIN concepts ON concepts.id = embeddings.id WHERE ${filter.where}`,
+      )
+      .all(...filter.binds) as { id: string; vector: Buffer }[];
     const scored: { id: string; score: number }[] = [];
     for (const row of rows) {
       scored.push({ id: row.id, score: cosineSim(queryVec, unpackVector(row.vector)) });
@@ -997,7 +1013,7 @@ export class Vault {
 
   listConcepts(filter?: {
     product?: string;
-    type?: ConceptType;
+    type?: AnyConceptType;
     tag?: string;
     /** ISO day/date-time or "30d" (engine parseNotAccessedSince). */
     notAccessedSince?: string;
@@ -1244,9 +1260,13 @@ export class Vault {
       if (!readable(held)) throw new Error(unreadableNote(id, this.#rel(filePath)));
       data = readFrontmatter(held).frontmatter; // preserve unknown keys
     } else {
+      // The id names the file, so only a slug may: "../x" would leave the vault.
+      if (slugify(id) !== id) throw new Error(`invalid concept id ${JSON.stringify(id)}: a new id must be a slug (lowercase letters, digits and dashes)`);
       filePath = path.join(this.dir, "concepts", `${id}.md`);
       held = readRegularFile(filePath);
       if (held !== null) assertOwnNote(this.#rel(filePath), held, id);
+      // The same note, but saved since the index was built: an overwrite would lose its text.
+      if (held !== null) throw new Error(`${this.#rel(filePath)} already exists but is not indexed as "${id}"; fix or move that file first`);
       data = {};
     }
 
@@ -4083,7 +4103,8 @@ export class Vault {
    */
   async takeTask(args: { id?: string; takenBy?: string } = {}): Promise<{ task: Concept; priorMark: string | undefined }> {
     const takenBy = args.takenBy?.trim() || "an agent";
-    if (!this.#git) return this.#legacyTake(args.id, takenBy);
+    // On the write chain, so two claims in this process can't both see the task open.
+    if (!this.#git) return this.#serialized(() => this.#legacyTake(args.id, takenBy));
     return this.#commit<{ task: Concept; priorMark: string | undefined }>(async (ctx) => {
       const now = Date.now();
       let target = args.id;
@@ -4150,7 +4171,7 @@ export class Vault {
       target = open[0];
     }
     const priorMark = decisionsMark(target, this.decisionAck(target.id)?.at);
-    const task = await this.upsertConcept({
+    const task = await this.#upsertConceptLocked({
       id: target.id,
       title: target.title,
       body: this.getConcept(target.id)?.body ?? "",

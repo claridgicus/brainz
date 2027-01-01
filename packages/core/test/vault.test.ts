@@ -172,6 +172,20 @@ describe("search", () => {
     expect(limited.length).toBe(1);
   });
 
+  it("filters before the candidate cutoff, so better-ranked notes can't crowd matches out", async () => {
+    const files: Record<string, string> = {};
+    for (let i = 0; i < 60; i++) {
+      files[`a${i}.md`] = note({ id: `a${i}`, title: `Invoice ${i}`, type: "task", task_status: "done", product: "a" }, "invoice invoice invoice");
+    }
+    files["b.md"] = note({ id: "b", title: "Other", product: "b", tags: ["rare"] }, `One invoice mention in ${"much longer text ".repeat(40)}`);
+    const vault = await makeVault(files);
+    vault.recordAccess(Array.from({ length: 60 }, (_, i) => `a${i}`), "reader");
+    for (const filter of [{ product: "b" }, { tags: ["rare"] }, { hideDone: true }, { notAccessedSince: "1d" }]) {
+      const hits = await vault.search({ query: "invoice", limit: 5, ...filter });
+      expect(hits.map((h) => h.concept.id), JSON.stringify(filter)).toEqual(["b"]);
+    }
+  });
+
   it("hybrid and semantic silently fall back to keyword when embeddings unavailable", async () => {
     const vault = await makeVault(GRAPH);
     expect(vault.embeddingStatus).toBe("unavailable"); // provider "none"
@@ -294,6 +308,23 @@ describe("cloudflare embeddings", () => {
     expect(vault.embeddingStatus).toBe("unavailable");
     const hits = await vault.search({ query: "postgres" });
     expect(hits[0]?.concept.id).toBe("b"); // keyword fallback still works
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("notes indexed while embeddings were down are embedded once they work", async () => {
+    const dir = await makeCloudflareDir();
+    (await Vault.open(dir)).close(); // no credentials: indexed, no vectors
+    stubCreds();
+    const fetchSpy = vi.fn(async (_url: string | URL, init?: RequestInit) =>
+      okResponse((JSON.parse(String(init?.body)) as { text: string[] }).text),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+    const vault = await Vault.open(dir);
+    cleanups.push(async () => vault.close());
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect((await vault.search({ query: "storage", mode: "semantic" }))[0]?.concept.id).toBe("b");
+    fetchSpy.mockClear();
+    await vault.reindex(); // every vector is current: nothing to embed
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
@@ -483,6 +514,28 @@ describe("upsertConcept", () => {
       to: "api",
       relation: "constrains",
     });
+  });
+
+  it("refuses a new id that isn't a slug, so no write leaves concepts/", async () => {
+    const vault = await makeVault(GRAPH);
+    for (const id of ["../escaped", "../../README", "a/b", "Upper"]) {
+      await expect(vault.upsertConcept({ id, title: "X", body: "[[a]]" })).rejects.toThrow("invalid concept id");
+    }
+    expect(existsSync(path.join(vault.dir, "escaped.md"))).toBe(false);
+  });
+
+  it("refuses to overwrite a file that holds another concept", async () => {
+    const held = note({ id: "bar", title: "Bar" }, "Bar links [[a]].");
+    const vault = await makeVault({ ...GRAPH, "foo.md": held });
+    await expect(vault.upsertConcept({ id: "foo", title: "Foo", body: "[[a]]" })).rejects.toThrow("already holds another concept");
+    expect(await readFile(path.join(vault.dir, "concepts", "foo.md"), "utf8")).toBe(held);
+  });
+
+  it("of two take_task calls at once on a folder vault, one wins", async () => {
+    const vault = await makeVault({ "t.md": note({ id: "t", title: "T", type: "task", relations: { part_of: ["a"] } }, "Do it."), ...GRAPH });
+    const results = await Promise.allSettled([vault.takeTask({ id: "t", takenBy: "one" }), vault.takeTask({ id: "t", takenBy: "two" })]);
+    expect(results.map((r) => r.status)).toEqual(["fulfilled", "rejected"]);
+    expect(vault.getConcept("t")?.takenBy).toBe("one");
   });
 
   it("round-trips: written file parses back identically", async () => {
