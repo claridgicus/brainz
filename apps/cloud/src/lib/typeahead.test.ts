@@ -27,16 +27,16 @@ describe("createTypeahead", () => {
       ["lead scoring", "keyword"],
       ["lead scoring", "hybrid"],
     ]);
-    expect(show).toHaveBeenLastCalledWith([hit("hybrid")]);
+    expect(show).toHaveBeenLastCalledWith([hit("hybrid")], true);
   });
 
   it("takes the old hits down on an empty keyword result; only the hybrid search says there are none", async () => {
     const { show, box } = setup(async () => []);
     box.input("onboar");
     await vi.advanceTimersByTimeAsync(PAUSE_MS);
-    expect(show.mock.calls).toEqual([[null]]);
+    expect(show.mock.calls).toEqual([[null, false]]);
     await vi.advanceTimersByTimeAsync(SETTLED_MS);
-    expect(show.mock.calls).toEqual([[null], [[]]]);
+    expect(show.mock.calls).toEqual([[null, false], [[], false]]);
   });
 
   it("shows keyword hits that arrive after the hybrid search failed", async () => {
@@ -49,7 +49,7 @@ describe("createTypeahead", () => {
     expect(show).not.toHaveBeenCalled();
     answer([hit("kw")]);
     await vi.advanceTimersByTimeAsync(0);
-    expect(show.mock.calls).toEqual([[[hit("kw")]]]);
+    expect(show.mock.calls).toEqual([[[hit("kw")], false]]);
   });
 
   it("drops an answer to an older query, and everything after cancel", async () => {
@@ -74,6 +74,6 @@ describe("createTypeahead", () => {
     });
     box.input("lead");
     await vi.advanceTimersByTimeAsync(SETTLED_MS);
-    expect(show.mock.calls).toEqual([[[hit("kw")]]]);
+    expect(show.mock.calls).toEqual([[[hit("kw")], false]]);
   });
 });

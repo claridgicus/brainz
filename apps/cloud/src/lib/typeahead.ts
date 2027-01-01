@@ -12,12 +12,13 @@ export const PAUSE_MS = 140;
 export const SETTLED_MS = 600;
 
 /**
- * `show` gets each result list, or null to take the list down. An empty keyword
- * result takes it down rather than reading "no results": keyword search matches
- * whole words only, so a half-typed word finds nothing until the hybrid search
- * has run. A failed hybrid search leaves the keyword result as it is.
+ * `show` gets each result list, or null to take the list down; `refines` says
+ * the list replaces the keyword hits already shown for the same query. An empty
+ * keyword result takes it down rather than reading "no results": keyword search
+ * matches whole words only, so a half-typed word finds nothing until the hybrid
+ * search has run. A failed hybrid search leaves the keyword result as it is.
  */
-export function createTypeahead(search: TypeaheadSearch, show: (hits: SearchHit[] | null) => void) {
+export function createTypeahead(search: TypeaheadSearch, show: (hits: SearchHit[] | null, refines: boolean) => void) {
   let run = 0;
   let timers: ReturnType<typeof setTimeout>[] = [];
 
@@ -31,20 +32,22 @@ export function createTypeahead(search: TypeaheadSearch, show: (hits: SearchHit[
   function input(query: string): void {
     cancel();
     const q = query.trim();
-    if (!q) return show(null);
+    if (!q) return show(null, false);
     const mine = run;
     let settled = false;
+    let shown = false;
     timers = [
       setTimeout(async () => {
         const hits = await search(q, "keyword").catch(() => []);
         if (mine !== run || settled) return;
-        show(hits.length > 0 ? hits : null);
+        shown = hits.length > 0;
+        show(shown ? hits : null, false);
       }, PAUSE_MS),
       setTimeout(async () => {
         const hits = await search(q, "hybrid").catch(() => null);
         if (mine !== run || hits === null) return;
         settled = true;
-        show(hits);
+        show(hits, shown);
       }, SETTLED_MS),
     ];
   }

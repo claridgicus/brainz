@@ -23,10 +23,10 @@
 	let activeIdx = $state(-1);
 	const typeahead = createTypeahead(
 		(q, mode) => search(q, mode),
-		(found) => {
+		(found, refines) => {
 			if (!found) return hide();
 			// The hybrid hits replace the keyword ones: keep the highlighted hit.
-			const active = hits[activeIdx]?.id;
+			const active = refines ? hits[activeIdx]?.id : undefined;
 			hits = found;
 			activeIdx = found.length > 0 ? Math.max(0, found.findIndex((h) => h.id === active)) : -1;
 			open = true;
