@@ -182,6 +182,30 @@ describe("the inbox", () => {
     expect(indexed()).toEqual([{ vault_id: "a", decision_id: decision.id }]);
   });
 
+  it("finds a request asked while a rolled-back release without the inbox ran", async () => {
+    await call("a", "stats"); // indexed, with nothing pending
+    const { decision } = await vaults.a!.vault.askDecision({ question: "First?", askedBy: "lane", governs: ["root"] } as never);
+    // The old release knows nothing of the marker or its alarm.
+    vaults.a!.fake.db.prepare(`DELETE FROM meta WHERE key IN ('inbox_behind', 'inbox_alarm')`).run();
+    expect((await inbox("james")).items).toEqual([]);
+    vaults.a = await freshVault({ DB: d1 }, vaults.a!.fake);
+    // What an opening inbox does (the upgrade itself needs workerd).
+    await vaults.a.vault.fetch(new Request("https://vault-do/live", { headers: { [VAULT_ID_HEADER]: "a" } }));
+    expect((await inbox("james")).items.map((i) => i.decision.id)).toEqual([decision.id]);
+    expect(await countInbox(db, "james", new Date())).toBe(1);
+  });
+
+  it("publishes nothing when a vault restarts with its requests unchanged", async () => {
+    await ask("a", "First?");
+    await ask("a", "Second?");
+    const alarm = vaults.a!.fake.alarm();
+    const writes = vi.spyOn(d1, "batch");
+    vaults.a = await freshVault({ DB: d1 }, vaults.a!.fake);
+    await call("a", "stats");
+    expect(writes).not.toHaveBeenCalled();
+    expect(vaults.a.fake.alarm()).toBe(alarm);
+  });
+
   it("keeps a request marked that came while an earlier update was out", async () => {
     await call("a", "stats");
     const batch = d1.batch;

@@ -557,6 +557,9 @@ export class VaultDO {
       } else if (armed === null && (this.#metaGet("dream_alarm") ?? this.#metaGet("inbox_alarm")) !== null) {
         await this.#armAlarm();
       }
+      // A release without the inbox (a rollback) changes requests without marking the index. Every deploy restarts the vault.
+      const published = this.#metaGet("inbox_pending");
+      if (published !== null && published !== JSON.stringify(this.#pendingRequests().map((d) => d.id))) this.#atomic(() => this.#markInbox());
     });
   }
 
@@ -2357,6 +2360,13 @@ export class VaultDO {
     return JSON.parse(this.#metaGet("inbox_failed") ?? "null");
   }
 
+  /** Oldest first. For a pending request, `at` is when it was asked. */
+  #pendingRequests(): { id: string; askedAt: string }[] {
+    return this.#sql
+      .exec<{ id: string; askedAt: string }>(`SELECT id, at AS askedAt FROM ${REQUESTS} WHERE NOT answered ORDER BY ${REQUEST_ORDER}`)
+      .toArray();
+  }
+
   async #publishInbox(): Promise<void> {
     const db = this.#env.DB as unknown as InboxDb | undefined;
     const vaultId = this.#metaGet("vault_id");
@@ -2368,10 +2378,7 @@ export class VaultDO {
       this.#metaSet("inbox_behind", (mark = crypto.randomUUID()));
     }
     const known = stored === null ? null : (JSON.parse(stored) as string[]);
-    // For a pending request, `at` is when it was asked.
-    const pending = this.#sql
-      .exec<{ id: string; askedAt: string }>(`SELECT id, at AS askedAt FROM ${REQUESTS} WHERE NOT answered ORDER BY ${REQUEST_ORDER}`)
-      .toArray();
+    const pending = this.#pendingRequests();
     const ids = JSON.stringify(pending.map((d) => d.id));
     const failed = this.#inboxFailed();
     try {
