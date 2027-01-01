@@ -110,25 +110,34 @@ export function asStringArray(value: unknown): string[] {
   return [];
 }
 
+/** A note whose opening fence names a language other than YAML (`---js`). */
+export class FrontmatterLanguageError extends Error {
+  constructor(language: string) {
+    const shown = language.length > 40 ? `${language.slice(0, 40)}…` : language;
+    super(`frontmatter must be YAML, not ${JSON.stringify(shown)}: open it with a plain "---" line`);
+    this.name = "FrontmatterLanguageError";
+  }
+}
+
 /**
- * Refuse a note whose opening fence names a language other than YAML.
- * gray-matter picks its parser from that line, and its `---js` parser `eval`s
- * the block, so this must run before every `matter(text)` call: a note is
- * data from whoever wrote the vault and must never run.
+ * The text to hand gray-matter, once its opening fence is known to be YAML
+ * (else throws {@link FrontmatterLanguageError}). gray-matter picks its parser
+ * from that line, and its `---js` parser `eval`s the block, so no note may
+ * reach `matter()` without this: a note is data from whoever wrote the vault
+ * and must never run.
  */
-function assertYamlFrontmatter(markdown: string): void {
+function yamlOnly(markdown: string): string {
   const text = markdown.replace(/^\uFEFF/, ""); // gray-matter drops the BOM first
-  if (!text.startsWith("---") || text[3] === "-") return; // no frontmatter
-  const language = matter.language(text).name; // gray-matter's own reading of the fence
-  if (/^(ya?ml)?$/i.test(language)) return;
-  const shown = language.length > 40 ? `${language.slice(0, 40)}…` : language;
-  throw new Error(`frontmatter must be YAML, not ${JSON.stringify(shown)}: open it with a plain "---" line`);
+  if (!text.startsWith("---") || text[3] === "-") return markdown; // no frontmatter
+  const language = text.slice(3).split(/\r?\n/, 1)[0].trim();
+  if (!/^(ya?ml)?$/i.test(language)) throw new FrontmatterLanguageError(language);
+  // gray-matter misreads a fence that ends the file (it drops its last character).
+  return text.includes("\n") ? markdown : `${markdown}\n`;
 }
 
 /** Parse a markdown note (frontmatter + body) into meta, body, wiki-links and typed relations. */
 export function parseNote(markdown: string, opts: ParseNoteOptions): ParsedNote {
-  assertYamlFrontmatter(markdown);
-  const { data, content } = matter(markdown);
+  const { data, content } = matter(yamlOnly(markdown));
   const fm = data as Record<string, unknown>;
 
   const rawId = typeof fm.id === "string" ? fm.id.trim() : "";
@@ -218,8 +227,8 @@ export function readFrontmatter(markdown: string, opts: { strict?: boolean } = {
   frontmatter: Record<string, unknown>;
   content: string;
 } {
-  assertYamlFrontmatter(markdown);
-  const parsed = opts.strict ? matter(markdown, {}) : matter(markdown); // any options object skips the cache
+  const text = yamlOnly(markdown);
+  const parsed = opts.strict ? matter(text, {}) : matter(text); // any options object skips the cache
   return { frontmatter: { ...(parsed.data as Record<string, unknown>) }, content: parsed.content };
 }
 

@@ -5,6 +5,7 @@
  * committed, and a rebuild from history that keeps cursors valid.
  */
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync, mkdirSync, realpathSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import * as path from "node:path";
@@ -313,12 +314,93 @@ describe("git-backed writes", () => {
       await vault.upsertConcept({ id: "new", title: "New", body: "[[good]]\n", type: "concept", baseCommit: vault.rev! });
     }
     await vault.dream();
-    await expect(vault.upsertConcept({ id: "turns", title: "T", body: "b [[good]]\n", type: "concept" })).rejects.toThrow(
-      /frontmatter must be YAML/,
-    );
+    expect(vault.getConcept("turns")).toBeNull();
     expect(vault.getConcept("good")!.body).toContain("edited");
     expect(readFileSync(path.join(dir, "concepts", "turns.md"), "utf8")).toBe(js("turns"));
     expect(proof.__vaultRan).toBeUndefined();
+  });
+
+  const JSON_NOTE = (id: string) => `---json\n{"id": "${id}"}\n---\n\nkeep me\n`;
+
+  it.each([true, false])("creating a concept never replaces a file whose frontmatter can't be read (git: %s)", async (inGit) => {
+    const dir = tmp();
+    writeFileSync(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "t", embedding: { provider: "none" } }));
+    const month = new Date().toISOString().slice(0, 7);
+    const task = inGit ? `task/${month}/billing.md` : "concepts/billing.md";
+    const note = inGit ? "concept/ledger.md" : "concepts/ledger.md";
+    for (const [rel, text] of [
+      [task, JSON_NOTE("billing")],
+      [note, JSON_NOTE("ledger")],
+    ]) {
+      mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      writeFileSync(path.join(dir, rel), text);
+    }
+    if (inGit) await migrateVault(dir);
+    const vault = await open(dir);
+
+    await expect(vault.upsertConcept({ id: "ledger", title: "L", body: "b\n", type: "concept" })).rejects.toThrow(
+      /ledger\.md already exists and can't be read \(frontmatter must be YAML/,
+    );
+    const refused = await vault.createTask({ title: "Billing", body: "new\n" }, { allowOrphan: true });
+    expect(refused).toMatchObject({ ok: false, conflict: { conflict: "exists" } });
+    const forced = await vault.createTask({ title: "Billing", body: "new\n", force: true }, { allowOrphan: true });
+    expect(forced).toMatchObject({ ok: true, task: { id: "billing-2" } });
+    expect(readFileSync(path.join(dir, task), "utf8")).toBe(JSON_NOTE("billing"));
+    expect(readFileSync(path.join(dir, note), "utf8")).toBe(JSON_NOTE("ledger"));
+  });
+
+  it.each([true, false])("an index built before the YAML-only rule drops what it no longer accepts (git: %s)", async (inGit) => {
+    const dir = tmp();
+    writeFileSync(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "t", embedding: { provider: "none" } }));
+    mkdirSync(path.join(dir, "concepts"));
+    const file = path.join(dir, "concepts", "old.md");
+    writeFileSync(file, JSON_NOTE("old"));
+    writeFileSync(path.join(dir, "concepts", "good.md"), "---\nid: good\ntitle: Good\n---\n\nbody\n");
+    if (inGit) await migrateVault(dir);
+    (await Vault.open(dir)).close();
+    // The index as the earlier version left it: the note's row, its current hash, the older rules.
+    const db = new Database(path.join(dir, ".brainz", "index.db"));
+    db.prepare(
+      `INSERT INTO concepts (id, title, type, status, file_path, body, hash) VALUES ('old', 'old', 'concept', 'active', ?, 'keep me', ?)`,
+    ).run(file, createHash("sha256").update(JSON_NOTE("old")).digest("hex"));
+    db.pragma("user_version = 0");
+    db.prepare("UPDATE git_state SET value = '2' WHERE key = 'history_rules'").run();
+    db.close();
+    const vault = await open(dir);
+    expect(vault.listConcepts().map((c) => c.id)).toEqual(["good"]);
+  });
+
+  it("a hand edit to JavaScript frontmatter stays when the branch moved the same note, and other edits commit", async () => {
+    const { dir, vault } = await gitVault();
+    await vault.upsertConcept({ id: "a", title: "A", body: "one\n", type: "concept" });
+    await vault.upsertConcept({ id: "b", title: "B", body: "two [[a]]\n", type: "concept" });
+    const a = path.join(dir, "concept", "a.md");
+    const b = path.join(dir, "concept", "b.md");
+    const before = readFileSync(a, "utf8");
+    // The branch moves `a` with plain git; both files are then edited by hand.
+    writeFileSync(a, before.replace("one", "one on the branch"));
+    git(dir, "commit", "-qam", "edit a");
+    writeFileSync(a, JSON_NOTE("a"));
+    writeFileSync(b, readFileSync(b, "utf8").replace("two", "two by hand"));
+    await vault.reindex();
+    expect(readFileSync(a, "utf8")).toBe(JSON_NOTE("a"));
+    expect(git(dir, "show", "HEAD:concept/a.md")).toBe(JSON_NOTE("a").trim());
+    expect(vault.getConcept("b")!.body).toContain("two by hand");
+    expect(git(dir, "status", "--porcelain")).toBe("");
+  });
+
+  it("a baseCommit lookup passes over an unreadable file named like the concept", async () => {
+    const { dir, vault } = await gitVault();
+    mkdirSync(path.join(dir, "archive"));
+    mkdirSync(path.join(dir, "notes"));
+    writeFileSync(path.join(dir, "archive", "billing.md"), JSON_NOTE("billing"));
+    writeFileSync(path.join(dir, "notes", "ledger.md"), "---\nid: billing\ntitle: Billing\n---\n\none\n");
+    await vault.reindex();
+    const base = vault.rev!;
+    renameSync(path.join(dir, "notes", "ledger.md"), path.join(dir, "notes", "moved.md"));
+    await vault.reindex();
+    const saved = await vault.upsertConcept({ id: "billing", title: "Billing", body: "two\n", type: "concept", baseCommit: base });
+    expect(saved.body).toContain("two");
   });
 
   it("3-way merges an upsert with a stale baseCommit, and refuses an overlapping one", async () => {

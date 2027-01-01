@@ -46,6 +46,7 @@ import {
   startSweep,
   packVector,
   parseFields,
+  FrontmatterLanguageError,
   parseNote,
   readFrontmatter,
   CONCEPT_TYPES as ENGINE_CONCEPT_TYPES,
@@ -295,7 +296,7 @@ const COMMIT_ATTEMPTS = 24;
  * same commits would derive different events: an index built under another
  * value is rebuilt from history, so every clone agrees.
  */
-const HISTORY_RULES = "2";
+const HISTORY_RULES = "3"; // 3: notes with non-YAML frontmatter are not nodes
 
 /** The vault's own config file (committed in a git-backed vault). */
 const CONFIG_FILE = "brainz.config.json";
@@ -564,7 +565,15 @@ export class Vault {
     if (existing && existing.hash === hash) return; // unchanged: skip
 
     const fallbackId = path.basename(filePath).replace(/\.md$/i, "");
-    const { meta, body, wikiLinks, relations, frontmatter, fields } = parseNote(raw, { fallbackId });
+    let note: ParsedNote;
+    try {
+      note = parseNote(raw, { fallbackId });
+    } catch (err) {
+      // Refused for good, not a half-typed edit: what it said before is no longer in the vault.
+      if (existing && err instanceof FrontmatterLanguageError) this.#removeConcept(existing.id);
+      throw err;
+    }
+    const { meta, body, wikiLinks, relations, frontmatter, fields } = note;
     const concept: Concept = { ...meta, filePath, body };
     const lane = normalizeLane(frontmatter.lane);
     if (existing && existing.id !== concept.id) this.#removeConcept(existing.id);
@@ -1223,6 +1232,7 @@ export class Vault {
       data = readFrontmatter(raw).frontmatter; // preserve unknown keys
     } else {
       filePath = path.join(this.dir, "concepts", `${id}.md`);
+      if (fs.existsSync(filePath)) assertOwnNote(this.#rel(filePath), await fsp.readFile(filePath, "utf8"), id);
       data = {};
     }
 
@@ -2079,12 +2089,19 @@ export class Vault {
   ): Promise<{ task: Concept } | { existing: TaskGuardRecord } | { unlinked: true }> {
     const title = fields.title.trim();
     return this.#commit<{ task: Concept } | { existing: TaskGuardRecord } | { unlinked: true }>(async (ctx) => {
+      const now = new Date().toISOString();
       // The guard checked against `guardHead`; a newer head needs a new check.
       if (ctx.head !== guardHead) throw new HeadMoved();
       for (let n = 1; n < 10_000; n++) {
         const id = taskIdCandidate(base, n);
         if (await ctx.readNode(id)) {
           if (!unique) return { result: { existing: (await this.#guardRecord(id))! } };
+          continue;
+        }
+        // A file the index doesn't hold (its frontmatter can't be read) is never overwritten.
+        const notePath = nodePath({ id, type: "task", createdAt: now });
+        if ((await ctx.readText(notePath)) !== null) {
+          if (!unique) return { result: { existing: await this.#fileClaimant(this.#abs(notePath), id) } };
           continue;
         }
         // The orphan invariant against the head this commit lands on.
@@ -2096,13 +2113,12 @@ export class Vault {
           });
           if (!verdict.ok) return { result: { unlinked: true } };
         }
-        const now = new Date().toISOString();
         const data: Record<string, unknown> = {};
         this.#applyUpsertFields(data, { ...fields, id }, id, title);
         data.createdAt = now;
         data.updatedAt = now;
         return {
-          writes: [{ path: nodePath({ id, type: "task", createdAt: now }), content: canonicalNote(data, ensureNewline(fields.body)) }],
+          writes: [{ path: notePath, content: canonicalNote(data, ensureNewline(fields.body)) }],
           op: "create",
           actor: this.actor,
           summary: `Create task ${id}`,
@@ -2809,14 +2825,22 @@ export class Vault {
     if (!isSha(sha) || !objects.hasSync(sha)) throw new Error(`unknown baseCommit "${sha}"`);
     const tree = await this.#treeOf(sha);
     if (!tree) return null;
+    const nodeIn = (rel: string, raw: string, fallbackId: string): NodeAt | null => {
+      try {
+        return parseNote(raw, { fallbackId }).meta.id === id ? { path: rel, raw, doc: parseNodeDoc(raw) } : null;
+      } catch {
+        return null; // can't be parsed: not a node
+      }
+    };
     if (hint) {
       const raw = await this.#readTextAt(tree, hint);
-      if (raw !== null && parseNote(raw, { fallbackId: id }).meta.id === id) return { path: hint, raw, doc: parseNodeDoc(raw) };
+      const node = raw === null ? null : nodeIn(hint, raw, id);
+      if (node) return node;
     }
     for (const f of await listFiles(objects, tree)) {
       if (!isNodePath(f.path)) continue;
-      const raw = this.#blobText(f.sha);
-      if (noteIdAt(f.path, raw) === id) return { path: f.path, raw, doc: parseNodeDoc(raw) };
+      const node = nodeIn(f.path, this.#blobText(f.sha), path.posix.basename(f.path).replace(/\.md$/i, ""));
+      if (node) return node;
     }
     return null;
   }
@@ -3835,6 +3859,10 @@ export class Vault {
       }
       const type = typeof next.frontmatter.type === "string" ? next.frontmatter.type : "concept";
       const filePath = cur?.path ?? nodePath({ id, type, createdAt: next.frontmatter.createdAt });
+      if (!cur) {
+        const held = await ctx.readText(filePath);
+        if (held !== null) assertOwnNote(filePath, held, id);
+      }
       const note = opts.note?.replace(/\s+/g, " ").trim();
       return {
         writes: [{ path: filePath, content: canonicalNote(next.frontmatter, next.body) }],
@@ -4381,6 +4409,22 @@ class HeadMoved extends Error {
   constructor() {
     super("head moved");
   }
+}
+
+/**
+ * Throw unless the file at `rel`, where a new note `id` would be written, is
+ * that note already. The index leaves out a file it can't read, so "no such
+ * concept" does not mean the path is free.
+ */
+function assertOwnNote(rel: string, raw: string, id: string): void {
+  let held: string;
+  try {
+    readFrontmatter(raw, { strict: true });
+    held = parseNote(raw, { fallbackId: path.posix.basename(rel).replace(/\.md$/i, "") }).meta.id;
+  } catch (err) {
+    throw new Error(`can't write "${id}": ${rel} already exists and can't be read (${(err as Error).message.split("\n")[0]}); fix or move it first`);
+  }
+  if (held !== id) throw new Error(`can't write "${id}": ${rel} already holds the concept "${held}"`);
 }
 
 /** The id of the note at `rel`: its own, else its file name's. */

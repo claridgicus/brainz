@@ -294,6 +294,15 @@ describe("frontmatter is YAML only", () => {
     expect(readFrontmatter(`${fence}\nid: a\n---\nbody\n`)).toEqual({ frontmatter: { id: "a" }, content: "body\n" });
   });
 
+  it("reads the whole fence when nothing follows it", () => {
+    for (const fence of ["---x", "---js", "---jsx"]) {
+      expect(() => readFrontmatter(fence, { strict: true })).toThrow(/frontmatter must be YAML/);
+    }
+    for (const fence of ["---", "---yaml", "---yml"]) {
+      expect(readFrontmatter(fence, { strict: true })).toEqual({ frontmatter: {}, content: "" });
+    }
+  });
+
   it("leaves a body that starts with a longer rule alone", () => {
     expect(readFrontmatter("----js\ntext\n")).toEqual({ frontmatter: {}, content: "----js\ntext\n" });
   });
