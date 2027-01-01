@@ -161,6 +161,12 @@ export const GROUPS = {
 /** `test:all --scope marketing`: apps/marketing's predeploy subset. */
 export const MARKETING_STEPS = [
   {
+    // The docs page lists the MCP tools from the registry.
+    name: "build contracts (the docs page imports it)",
+    cmd: "npm",
+    args: ["run", "build", "-w", "@brainz/contracts"],
+  },
+  {
     name: "marketing svelte-check",
     cmd: "npm",
     args: ["run", "check", "-w", "brainz-marketing"],

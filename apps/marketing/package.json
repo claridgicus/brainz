@@ -10,7 +10,7 @@
   "engines": {
     "node": ">=26"
   },
-  "description": "Marketing site for Brainz (brownmatter.ai) — static SvelteKit, deployed to Cloudflare Workers static assets.",
+  "description": "Marketing site for Brainz (brownmatter.ai) \u2014 static SvelteKit, deployed to Cloudflare Workers static assets.",
   "scripts": {
     "dev": "vite dev",
     "build": "vite build && node scripts/generate-sitemap.mjs && node scripts/write-version.mjs",
@@ -21,6 +21,7 @@
     "deploy": "npm run build && wrangler deploy"
   },
   "devDependencies": {
+    "@brainz/contracts": "*",
     "@sveltejs/adapter-static": "^4.0.2",
     "@sveltejs/kit": "^3.6.0",
     "@sveltejs/vite-plugin-svelte": "^7.4.0",
