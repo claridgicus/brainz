@@ -34,6 +34,9 @@
 	);
 	onDestroy(typeahead.cancel);
 
+	// A blur closes the list a moment later, unless the box has focus again by then.
+	let blurTimer: ReturnType<typeof setTimeout> | undefined;
+
 	function hide() {
 		open = false;
 		hits = [];
@@ -87,7 +90,8 @@
 		bind:value={query}
 		oninput={() => typeahead.input(query)}
 		{onkeydown}
-		onblur={() => setTimeout(close, 150)}
+		onfocus={() => clearTimeout(blurTimer)}
+		onblur={() => (blurTimer = setTimeout(close, 150))}
 		class="input"
 		type="search"
 		placeholder="Search concepts…  ( / )"
