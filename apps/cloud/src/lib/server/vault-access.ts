@@ -8,6 +8,10 @@
  *   from missing ones (no tenancy-existence leak).
  * - Bearer `bz_` API key: scoped to exactly its vault, data-plane only.
  *
+ * A third, `bzd_` (SPEC-CLOUD.md "Terminal device login"), stands in for the
+ * session only on the account routes that opt in (`requireAccount`,
+ * `requireVaultAccess({ deviceToken: true })`); everywhere else it is a 401.
+ *
  * ============================ PINNED DECISION ============================
  * API keys carry their row's data-plane ROLE: `editor` for every key minted
  * in the dashboard or over MCP (and every key from before service
@@ -37,6 +41,7 @@ import { and, eq } from "drizzle-orm";
 import { hashApiKey, isApiKeyFormat, parseBearer } from "./api-keys";
 import { HttpError, requirePlatform } from "./api-util";
 import { createDb, schema } from "./db";
+import { resolveDeviceToken } from "./device-login";
 
 export type { VaultRole };
 
@@ -160,6 +165,8 @@ export async function memberRole(
 export interface VaultAccessOptions {
   /** Restrict to cookie sessions (vault mutation, key/member/invite management). */
   sessionOnly?: boolean;
+  /** Also accept a `bzd_` device token, acting as its account's user (vault key management). */
+  deviceToken?: boolean;
   /**
    * Minimum role required (default "viewer" — i.e. any member). Insufficient
    * role → 403 for a member; non-members are always 404. Bearer keys carry
@@ -183,13 +190,14 @@ export async function requireVaultAccess(
   const db = createDb(platform.env.DB);
   const required = opts.role ?? "viewer";
 
-  if (event.locals.user) {
+  const user = event.locals.user ?? (opts.deviceToken ? await resolveDeviceToken(event) : null);
+  if (user) {
     const rows = await db
       .select({ vault: schema.vault, role: schema.vaultMember.role })
       .from(schema.vaultMember)
       .innerJoin(schema.vault, eq(schema.vaultMember.vaultId, schema.vault.id))
       .where(
-        and(eq(schema.vaultMember.vaultId, vaultId), eq(schema.vaultMember.userId, event.locals.user.id)),
+        and(eq(schema.vaultMember.vaultId, vaultId), eq(schema.vaultMember.userId, user.id)),
       )
       .limit(1);
     // Non-member: 404, not 403 — foreign vaults must be indistinguishable
@@ -199,8 +207,8 @@ export async function requireVaultAccess(
     if (!roleSatisfies(role, required)) {
       throw new HttpError(403, insufficientRoleMessage(required));
     }
-    const accessor = event.locals.user.name?.trim() || "a user";
-    return { vault: rows[0].vault, via: "session", role, accessor, actor: `user:${event.locals.user.id}` };
+    const accessor = user.name?.trim() || "a user";
+    return { vault: rows[0].vault, via: "session", role, accessor, actor: `user:${user.id}` };
   }
 
   if (!opts.sessionOnly) {
@@ -232,4 +240,14 @@ export async function requireVaultAccess(
 export function requireUser(event: RequestEvent): NonNullable<App.Locals["user"]> {
   if (!event.locals.user) throw new HttpError(401, "authentication required");
   return event.locals.user;
+}
+
+/**
+ * Require a cookie session or a `bzd_` device token (401 otherwise) and return
+ * the account. Only for the routes SPEC-CLOUD.md "Terminal device login" lists.
+ */
+export async function requireAccount(event: RequestEvent): Promise<{ id: string }> {
+  const user = event.locals.user ?? (await resolveDeviceToken(event));
+  if (!user) throw new HttpError(401, "authentication required");
+  return user;
 }

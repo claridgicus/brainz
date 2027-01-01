@@ -1,0 +1,356 @@
+/**
+ * Terminal device login (SPEC-CLOUD.md "Terminal device login"): `brainz login`
+ * without a browser on the machine, after RFC 8628.
+ *
+ *   CLI  POST /api/device/code   → device code (secret) + user code (typed by a person)
+ *   user /device                 → signed in, sees who is asking, approves or denies
+ *   CLI  POST /api/device/token  → pending… then, once, a `bzd_` account token
+ *
+ * - Codes live DEVICE_CODE_TTL_SECONDS and are single-use: the exchange inserts
+ *   the token from the approved row and marks it used in one transaction.
+ * - At rest: device codes and tokens as SHA-256; user codes as an HMAC with the
+ *   auth secret (8 letters are too few for a plain hash).
+ * - Limits (insert-then-count rows in device_login_event): codes requested per
+ *   IP and overall, and user codes looked up per account, so nobody can search
+ *   for a stranger's pending code. Polling faster than the interval is a
+ *   `slow_down`, which lengthens it by 5 seconds.
+ * - A token acts as its account only on the routes that opt in (requireAccount,
+ *   `requireVaultAccess({ deviceToken: true })`): never vault content, `/mcp`,
+ *   members, or the account's other tokens.
+ */
+import type { D1Database } from "@cloudflare/workers-types";
+import type { RequestEvent } from "@sveltejs/kit";
+import type { DeviceCodeResponse, DeviceToken, DeviceTokenError, DeviceTokenResponse } from "@brainz/contracts";
+import { hashApiKey, parseBearer, randomToken } from "./api-keys";
+import { HttpError, requirePlatform } from "./api-util";
+import { rateLimitBucket, RATE_WINDOW_MS } from "./rate-limit";
+
+export const DEVICE_TOKEN_PREFIX = "bzd_";
+const DEVICE_CODE_PREFIX = "bzdc_";
+
+export const DEVICE_CODE_TTL_SECONDS = 10 * 60;
+export const DEVICE_POLL_INTERVAL_SECONDS = 5;
+const SLOW_DOWN_SECONDS = 5;
+const MAX_INTERVAL_SECONDS = 60;
+/** A poll this much early still counts as on time (network jitter). */
+const POLL_TOLERANCE_MS = 500;
+
+/** Codes one IP (IPv6: /48) may request per rolling hour. */
+export const DEVICE_START_LIMIT = 20;
+/** Backstop on codes requested per rolling hour by everyone together. */
+export const DEVICE_START_GLOBAL_LIMIT = 5_000;
+/** User codes one account may look up, approve or deny per rolling hour. */
+export const DEVICE_ENTER_LIMIT = 30;
+/** Device tokens (plus approved, not yet collected codes) one account may hold. */
+export const MAX_DEVICE_TOKENS_PER_USER = 20;
+
+/** The page where a person enters the code. */
+export const DEVICE_PATH = "/device";
+
+/** 20 consonants: no vowels (no words), nothing that reads as a digit. */
+const USER_CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXZ";
+const USER_CODE_LENGTH = 8;
+
+/** A user code as shown: `BCDF-GHJK`, uniformly random. */
+export function generateUserCode(): string {
+  let out = "";
+  while (out.length < USER_CODE_LENGTH) {
+    for (const b of crypto.getRandomValues(new Uint8Array(16))) {
+      // 240 = 12 × 20: dropping the rest keeps every letter equally likely.
+      if (b < 240 && out.length < USER_CODE_LENGTH) out += USER_CODE_ALPHABET[b % 20];
+    }
+  }
+  return `${out.slice(0, 4)}-${out.slice(4)}`;
+}
+
+/** What a person typed (any case, spaces, dashes) as `BCDF-GHJK`; null when it can't be a code. */
+export function normalizeUserCode(raw: string): string | null {
+  const letters = raw.toUpperCase().replace(/[\s\-–—_]/g, "");
+  if (letters.length !== USER_CODE_LENGTH) return null;
+  if ([...letters].some((c) => !USER_CODE_ALPHABET.includes(c))) return null;
+  return `${letters.slice(0, 4)}-${letters.slice(4)}`;
+}
+
+async function hashUserCode(code: string, secret: string): Promise<string> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = await crypto.subtle.sign("HMAC", key, enc.encode(`device-user-code:${code}`));
+  return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function isDeviceTokenFormat(token: string): boolean {
+  return /^bzd_[A-Za-z0-9]{40}$/.test(token);
+}
+
+async function countEvents(db: D1Database, bucket: string, now: Date): Promise<number> {
+  const row = await db
+    .prepare(`SELECT COUNT(*) AS n FROM device_login_event WHERE bucket = ? AND created_at > ?`)
+    .bind(bucket, now.getTime() - RATE_WINDOW_MS)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+/** Record one attempt; true when the bucket is over `limit`. A full bucket records nothing. */
+async function throttled(db: D1Database, bucket: string, limit: number, now: Date): Promise<boolean> {
+  if ((await countEvents(db, bucket, now)) >= limit) return true;
+  await db
+    .prepare(`INSERT INTO device_login_event (id, bucket, created_at) VALUES (?, ?, ?)`)
+    .bind(crypto.randomUUID(), bucket, now.getTime())
+    .run();
+  return (await countEvents(db, bucket, now)) > limit;
+}
+
+/** Delete expired codes and rate-limit rows past the window (each new request, and the daily cron). */
+export async function purgeDeviceLogins(db: D1Database, now: Date): Promise<void> {
+  await db.prepare(`DELETE FROM device_code WHERE expires_at < ?`).bind(now.getTime()).run();
+  await db.prepare(`DELETE FROM device_login_event WHERE created_at < ?`).bind(now.getTime() - RATE_WINDOW_MS).run();
+}
+
+/** POST /api/device/code. `bucketIp` is the rate-limit key, `ip` what the approval screen shows. */
+export async function startDeviceLogin(
+  db: D1Database,
+  opts: { clientName: string; ip: string | null; bucketIp: string; issuer: string; secret: string; now: Date },
+): Promise<DeviceCodeResponse> {
+  const { now } = opts;
+  await purgeDeviceLogins(db, now);
+  const total = await db
+    .prepare(`SELECT COUNT(*) AS n FROM device_login_event WHERE created_at > ? AND bucket LIKE 'start:%'`)
+    .bind(now.getTime() - RATE_WINDOW_MS)
+    .first<{ n: number }>();
+  if (
+    (total?.n ?? 0) >= DEVICE_START_GLOBAL_LIMIT ||
+    (await throttled(db, `start:${rateLimitBucket(opts.bucketIp, 48)}`, DEVICE_START_LIMIT, now))
+  ) {
+    throw new HttpError(429, "too many login requests; try again later");
+  }
+
+  const deviceCode = randomToken(DEVICE_CODE_PREFIX);
+  const deviceCodeHash = await hashApiKey(deviceCode);
+  // A user code clashes with a live one about once in 25 billion: draw again.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const userCode = generateUserCode();
+    const inserted = await db
+      .prepare(
+        `INSERT INTO device_code (device_code_hash, user_code_hash, client_name, ip, status, interval_seconds, created_at, expires_at)
+         VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)
+         ON CONFLICT (user_code_hash) DO NOTHING RETURNING 1 AS ok`,
+      )
+      .bind(
+        deviceCodeHash,
+        await hashUserCode(userCode, opts.secret),
+        opts.clientName,
+        opts.ip,
+        DEVICE_POLL_INTERVAL_SECONDS,
+        now.getTime(),
+        now.getTime() + DEVICE_CODE_TTL_SECONDS * 1000,
+      )
+      .first<{ ok: number }>();
+    if (!inserted) continue;
+    const page = `${opts.issuer}${DEVICE_PATH}`;
+    return {
+      device_code: deviceCode,
+      user_code: userCode,
+      verification_uri: page,
+      verification_uri_complete: `${page}?code=${userCode}`,
+      expires_in: DEVICE_CODE_TTL_SECONDS,
+      interval: DEVICE_POLL_INTERVAL_SECONDS,
+    };
+  }
+  throw new HttpError(503, "could not issue a login code; try again");
+}
+
+const POLL_ERRORS: Record<DeviceTokenError["error"], string> = {
+  authorization_pending: "waiting for someone to approve the code",
+  slow_down: "polling too fast; wait 5 more seconds between polls",
+  access_denied: "the request was denied",
+  expired_token: "the code expired before it was approved",
+  invalid_grant: "unknown or already used device code",
+};
+
+export type PollResult = { ok: true; body: DeviceTokenResponse } | { ok: false; body: DeviceTokenError };
+
+const refuse = (error: DeviceTokenError["error"]): PollResult => ({
+  ok: false,
+  body: { error, error_description: POLL_ERRORS[error] },
+});
+
+/** POST /api/device/token: one poll. The first poll after approval gets the token; later ones are `invalid_grant`. */
+export async function pollDeviceLogin(db: D1Database, deviceCode: string, now: Date): Promise<PollResult> {
+  const hash = await hashApiKey(deviceCode);
+  const row = await db
+    .prepare(`SELECT status, interval_seconds, last_polled_at, expires_at FROM device_code WHERE device_code_hash = ?`)
+    .bind(hash)
+    .first<{ status: string; interval_seconds: number; last_polled_at: number | null; expires_at: number }>();
+  if (!row || row.status === "used") return refuse("invalid_grant");
+  if (row.status === "denied") return refuse("access_denied");
+  if (row.expires_at <= now.getTime()) return refuse("expired_token");
+
+  if (row.status !== "approved") {
+    const tooFast =
+      row.last_polled_at !== null &&
+      now.getTime() - row.last_polled_at < row.interval_seconds * 1000 - POLL_TOLERANCE_MS;
+    const interval = tooFast
+      ? Math.min(row.interval_seconds + SLOW_DOWN_SECONDS, MAX_INTERVAL_SECONDS)
+      : row.interval_seconds;
+    await db
+      .prepare(`UPDATE device_code SET last_polled_at = ?, interval_seconds = ? WHERE device_code_hash = ?`)
+      .bind(now.getTime(), interval, hash)
+      .run();
+    return refuse(tooFast ? "slow_down" : "authorization_pending");
+  }
+
+  // One transaction: the token is made from the approved row, which is then
+  // used up, so concurrent polls can't both get one.
+  const token = randomToken(DEVICE_TOKEN_PREFIX);
+  const id = crypto.randomUUID();
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO device_token (id, user_id, name, token_hash, token_prefix, created_at)
+         SELECT ?, user_id, client_name, ?, ?, ? FROM device_code
+          WHERE device_code_hash = ? AND status = 'approved' AND expires_at > ?`,
+      )
+      .bind(id, await hashApiKey(token), `${token.slice(0, DEVICE_TOKEN_PREFIX.length + 5)}…`, now.getTime(), hash, now.getTime()),
+    db
+      .prepare(
+        `UPDATE device_code SET status = 'used'
+          WHERE device_code_hash = ? AND EXISTS (SELECT 1 FROM device_token WHERE id = ?)`,
+      )
+      .bind(hash, id),
+  ]);
+  const issued = await db
+    .prepare(`SELECT u.email AS email FROM device_token t JOIN user u ON u.id = t.user_id WHERE t.id = ?`)
+    .bind(id)
+    .first<{ email: string }>();
+  if (!issued) return refuse("invalid_grant");
+  return { ok: true, body: { access_token: token, token_type: "Bearer", token_id: id, account_email: issued.email } };
+}
+
+/** What the approval screen shows about a pending request. */
+export interface PendingDeviceLogin {
+  clientName: string;
+  ip: string | null;
+  createdAt: string;
+  expiresAt: string;
+}
+
+const TOO_MANY_CODES = "Too many codes entered. Wait an hour and try again.";
+const NOT_PENDING =
+  "That code isn't waiting for approval. It may have expired or been used: run `brainz login` again for a new one.";
+
+/** A signed-in user looks up the code they typed (counts against DEVICE_ENTER_LIMIT). */
+export async function findPendingDeviceLogin(
+  db: D1Database,
+  opts: { userId: string; userCode: string; secret: string; now: Date },
+): Promise<PendingDeviceLogin> {
+  const { now } = opts;
+  if (await throttled(db, `enter:${opts.userId}`, DEVICE_ENTER_LIMIT, now)) throw new HttpError(429, TOO_MANY_CODES);
+  const row = await db
+    .prepare(
+      `SELECT client_name, ip, created_at, expires_at FROM device_code
+        WHERE user_code_hash = ? AND status = 'pending' AND expires_at > ?`,
+    )
+    .bind(await hashUserCode(opts.userCode, opts.secret), now.getTime())
+    .first<{ client_name: string; ip: string | null; created_at: number; expires_at: number }>();
+  if (!row) throw new HttpError(404, NOT_PENDING);
+  return {
+    clientName: row.client_name,
+    ip: row.ip,
+    createdAt: new Date(row.created_at).toISOString(),
+    expiresAt: new Date(row.expires_at).toISOString(),
+  };
+}
+
+/** Approve or deny a pending code as `userId`; returns the client's name. Only the first decision counts. */
+export async function decideDeviceLogin(
+  db: D1Database,
+  opts: { userId: string; userCode: string; secret: string; approve: boolean; now: Date },
+): Promise<string> {
+  const { now, userId, approve } = opts;
+  if (await throttled(db, `enter:${userId}`, DEVICE_ENTER_LIMIT, now)) throw new HttpError(429, TOO_MANY_CODES);
+  const hash = await hashUserCode(opts.userCode, opts.secret);
+  const held = `(SELECT COUNT(*) FROM device_token WHERE user_id = ?)
+    + (SELECT COUNT(*) FROM device_code WHERE user_id = ? AND status = 'approved' AND expires_at > ?)`;
+  const t = now.getTime();
+  const decided = await db
+    .prepare(
+      `UPDATE device_code SET status = ?, user_id = ?
+        WHERE user_code_hash = ? AND status = 'pending' AND expires_at > ?
+          ${approve ? `AND ${held} < ?` : ""}
+        RETURNING client_name`,
+    )
+    .bind(
+      approve ? "approved" : "denied",
+      userId,
+      hash,
+      t,
+      ...(approve ? [userId, userId, t, MAX_DEVICE_TOKENS_PER_USER] : []),
+    )
+    .first<{ client_name: string }>();
+  if (decided) return decided.client_name;
+  if (approve) {
+    const row = await db.prepare(`SELECT ${held} AS n`).bind(userId, userId, t).first<{ n: number }>();
+    if ((row?.n ?? 0) >= MAX_DEVICE_TOKENS_PER_USER) {
+      throw new HttpError(
+        403,
+        `Your account already has ${MAX_DEVICE_TOKENS_PER_USER} signed-in devices. Revoke one on your account page first.`,
+      );
+    }
+  }
+  throw new HttpError(404, NOT_PENDING);
+}
+
+/** The account behind a `bzd_` bearer token, or null. Touches last_used_at out of band. */
+export async function resolveDeviceToken(
+  event: RequestEvent,
+): Promise<{ id: string; name: string | null; tokenId: string } | null> {
+  const token = parseBearer(event.request.headers.get("authorization"));
+  if (!token || !isDeviceTokenFormat(token)) return null;
+  const platform = requirePlatform(event);
+  const db: D1Database = platform.env.DB;
+  const now = Date.now();
+  const row = await db
+    .prepare(
+      `SELECT t.id AS token_id, u.id AS user_id, u.name AS name
+         FROM device_token t JOIN user u ON u.id = t.user_id
+        WHERE t.token_hash = ? AND (u.expires_at IS NULL OR u.expires_at >= ?)`,
+    )
+    .bind(await hashApiKey(token), now)
+    .first<{ token_id: string; user_id: string; name: string | null }>();
+  if (!row) return null;
+  platform.context.waitUntil(
+    db
+      .prepare(`UPDATE device_token SET last_used_at = ? WHERE id = ?`)
+      .bind(now, row.token_id)
+      .run()
+      .catch(() => {}),
+  );
+  return { id: row.user_id, name: row.name, tokenId: row.token_id };
+}
+
+/** An account's device tokens, newest first. */
+export async function listDeviceTokens(db: D1Database, userId: string): Promise<DeviceToken[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT id, name, token_prefix, created_at, last_used_at FROM device_token
+        WHERE user_id = ? ORDER BY created_at DESC, id`,
+    )
+    .bind(userId)
+    .all<{ id: string; name: string; token_prefix: string; created_at: number; last_used_at: number | null }>();
+  return results.map((r) => ({
+    id: r.id,
+    name: r.name,
+    tokenPrefix: r.token_prefix,
+    createdAt: new Date(r.created_at).toISOString(),
+    lastUsedAt: r.last_used_at === null ? null : new Date(r.last_used_at).toISOString(),
+  }));
+}
+
+/** Revoke one of the account's device tokens at once; false when it isn't theirs or is already gone. */
+export async function revokeDeviceToken(db: D1Database, userId: string, tokenId: string): Promise<boolean> {
+  const row = await db
+    .prepare(`DELETE FROM device_token WHERE id = ? AND user_id = ? RETURNING 1 AS ok`)
+    .bind(tokenId, userId)
+    .first<{ ok: number }>();
+  return row !== null;
+}

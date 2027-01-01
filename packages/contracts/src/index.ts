@@ -19,4 +19,5 @@ export * from "./mcp.js";
 export * from "./api.js";
 export * from "./cli.js";
 export * from "./oauth.js";
+export * from "./device-login.js";
 export * from "./git-merge.js";

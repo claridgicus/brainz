@@ -27,6 +27,18 @@ export function keyPrefixOf(key: string): string {
   return `${key.slice(0, API_KEY_PREFIX.length + 5)}…`;
 }
 
+/** `prefix` + `length` unbiased base62 chars (rejection sampling). */
+export function randomToken(prefix: string, length = 40): string {
+  let out = prefix;
+  while (out.length < prefix.length + length) {
+    for (const b of crypto.getRandomValues(new Uint8Array(length))) {
+      // 248 = 4 × 62: reject the tail so every char is equally likely.
+      if (b < 248 && out.length < prefix.length + length) out += ALPHABET[b % 62];
+    }
+  }
+  return out;
+}
+
 /** SHA-256 hex digest of the plaintext key (what we store / look up). */
 export async function hashApiKey(key: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));

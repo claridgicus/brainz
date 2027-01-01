@@ -9,7 +9,7 @@ import type {
   CliWorkflowJson,
   DreamSettingsPatchWire,
 } from "@brainz/contracts";
-import { BURNDOWN_METRIC_NAMES, burndownInputSchema, dreamSettingsPatchSchema, localDecisionsUnsupported } from "@brainz/contracts";
+import { BURNDOWN_METRIC_NAMES, burndownInputSchema, dreamSettingsPatchSchema, localDecisionsUnsupported, SERVICE_KEY_SCOPES } from "@brainz/contracts";
 import type { BurndownResult, Concept, ConceptType, SessionHookClient } from "@brainz/core";
 import {
   claudeCodeSessionHook,
@@ -36,6 +36,7 @@ import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import pc from "picocolors";
+import { createServiceKey, createVault, createVaultKey, DEFAULT_SERVER, defaultClientName, login, logout } from "./cloud.js";
 import { CliError } from "./errors.js";
 import { resolvePackageBin, runBin } from "./spawn.js";
 import { validateVault } from "./validate.js";
@@ -64,6 +65,8 @@ export interface CliIO {
   out(text: string): void;
   err(text: string): void;
   readStdin(): Promise<string>;
+  /** Wait between login polls. */
+  sleep(ms: number): Promise<void>;
 }
 
 /** Mutable per-invocation state threaded through command actions. */
@@ -1652,6 +1655,66 @@ export function buildProgram(ctx: Ctx): Command {
       ctx.exitCode = await runBin(bin, ["--vault", g.vaultDir, "--port", String(opts.port)]);
     });
 
+  // ---- Brainz Cloud account (cloud.ts) ------------------------------------
+  // `--json` only: these commands don't touch a local vault.
+  const isJson = (cmd: Command) => Boolean(cmd.optsWithGlobals<{ json?: boolean }>().json);
+  const JSON_FLAG = ["--json", "emit machine-readable JSON on stdout"] as const;
+
+  program
+    .command("login")
+    .description("sign this machine in to Brainz Cloud: prints a code to approve on a device where you're signed in (never opens a browser)")
+    .option("--server <url>", "Brainz Cloud address", process.env.BRAINZ_SERVER || DEFAULT_SERVER)
+    .option("--name <name>", "the name shown when you approve and on your account page", defaultClientName())
+    .option(...JSON_FLAG)
+    .action((opts: { server: string; name: string }, cmd: Command) => login(ctx, { ...opts, json: isJson(cmd) }));
+
+  program
+    .command("logout")
+    .description("revoke this machine's Brainz Cloud token and delete it")
+    .option(...JSON_FLAG)
+    .action((_opts, cmd: Command) => logout(ctx, { json: isJson(cmd) }));
+
+  program
+    .command("vault")
+    .description("manage your Brainz Cloud vaults (needs `brainz login`)")
+    .command("create <slug>")
+    .description("create a vault you own")
+    .option("--name <name>", "display name (default: the slug)")
+    .option(...JSON_FLAG)
+    .action((slug: string, opts: { name?: string }, cmd: Command) =>
+      createVault(ctx, { slug, name: opts.name, json: isJson(cmd) }),
+    );
+
+  program
+    .command("key")
+    .description("manage vault API keys (needs `brainz login`)")
+    .command("create")
+    .description("create an API key for a Brainz Cloud vault and write it to a file, never to the terminal")
+    .option("--vault <slug>", "the cloud vault's slug or id, not a local directory (required)")
+    .requiredOption("--out <file>", "new file for the key (mode 0600)")
+    .option("--name <name>", "the key's name in vault settings", defaultClientName())
+    .option(...JSON_FLAG)
+    .action((opts: { out: string; name: string }, cmd: Command) => {
+      // The program's own --vault (a directory, default cwd) takes the flag wherever it is typed.
+      const vault = program.getOptionValueSource("vault") === "cli" ? program.opts<{ vault: string }>().vault : "";
+      if (!vault) throw new CliError("key create: --vault <slug> is required");
+      return createVaultKey(ctx, { ...opts, vault, json: isJson(cmd) });
+    });
+
+  program
+    .command("service-key")
+    .description("manage account service keys (needs `brainz login`)")
+    .command("create")
+    .description("create a service key and write it to a file, never to the terminal")
+    .requiredOption("--prefix <prefix>", "slug prefix the key's vaults must start with, e.g. nf-store-")
+    .requiredOption("--out <file>", "new file for the key (mode 0600)")
+    .option("--name <name>", "the key's name on your account page (default: the prefix)")
+    .option("--scopes <a,b>", `comma-separated scopes (default: ${SERVICE_KEY_SCOPES.join(",")})`, parseList)
+    .option(...JSON_FLAG)
+    .action((opts: { prefix: string; out: string; name?: string; scopes?: string[] }, cmd: Command) =>
+      createServiceKey(ctx, { ...opts, json: isJson(cmd) }),
+    );
+
   return program;
 }
 
@@ -1666,6 +1729,7 @@ export async function runCli(argv: string[], io: Partial<CliIO> = {}): Promise<n
     out: io.out ?? ((text) => void process.stdout.write(text)),
     err: io.err ?? ((text) => void process.stderr.write(text)),
     readStdin: io.readStdin ?? readProcessStdin,
+    sleep: io.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
     exitCode: 0,
   };
   const program = buildProgram(ctx);

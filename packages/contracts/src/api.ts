@@ -462,7 +462,7 @@ export const serviceKeySchema = z.object({
 });
 export type ServiceKey = z.infer<typeof serviceKeySchema>;
 
-/** POST /api/account/service-keys (session only). */
+/** POST /api/account/service-keys (session or device token). */
 export const serviceKeyCreateRequestSchema = z
   .object({
     name: z.string().trim().min(1).max(100),
@@ -484,7 +484,7 @@ export const serviceKeyRevokeQuerySchema = z.object({
 });
 
 /**
- * POST /api/account/service-keys/:keyId/rotate (session only): give the key a
+ * POST /api/account/service-keys/:keyId/rotate (session or device token): give the key a
  * new secret. `keyPrefix` is the display prefix of the secret being replaced,
  * so a repeated or stale request is refused (409) instead of rotating twice.
  * Answers with serviceKeyCreateResponseSchema.

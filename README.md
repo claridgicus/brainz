@@ -149,6 +149,19 @@ brainz mcp [--vault dir]               # run the MCP stdio server
 brainz web [--vault dir --port 4680]   # run the graph-view web app
 ```
 
+Brainz Cloud account commands, for machines and agents with no browser:
+
+```
+brainz login [--server <url> --name <name>]   # prints a code to approve at /device wherever you're signed in
+brainz logout                                 # revoke this machine's token and delete it
+brainz vault create <slug> [--name]
+brainz key create --vault <slug> --out <file> [--name]              # the key goes to a new 0600 file, never the terminal
+brainz service-key create --prefix <p> --out <file> [--name --scopes a,b]
+```
+
+`login` never opens a browser. The token is kept in `~/.config/brainz/credentials` (0600); see and
+revoke signed-in devices on your account page. See SPEC-CLOUD.md "Terminal device login".
+
 `taskGuard` in `brainz.config.json` (all optional) tunes the duplicate check `create-task` and
 the `create_task` tool run: `similarity: false` turns the similar-task check off (a task whose id
 already exists is always refused), and the two thresholds (lexical 0.3–1, semantic 0.5–1) set how

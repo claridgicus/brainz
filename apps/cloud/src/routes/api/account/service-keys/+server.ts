@@ -1,5 +1,5 @@
 /**
- * GET/POST /api/account/service-keys — session only (keys can't mint keys).
+ * GET/POST /api/account/service-keys — session or `bzd_` device token (keys can't mint keys).
  * The signed-in account's `bzs_` service keys (SPEC-CLOUD.md "Service
  * provisioning"). POST (and `:keyId/rotate`) is the ONLY place a plaintext `bzs_` key appears.
  * At most MAX_SERVICE_KEYS_PER_USER active keys per account.
@@ -24,10 +24,10 @@ import {
   serviceKeyPrefixOf,
   serviceKeyToWire,
 } from "#lib/server/service-keys.ts";
-import { requireUser } from "#lib/server/vault-access.ts";
+import { requireAccount } from "#lib/server/vault-access.ts";
 
 export const GET = guarded(async (event) => {
-  const user = requireUser(event);
+  const user = await requireAccount(event);
   const db = createDb(requirePlatform(event).env.DB);
   const keys = await db
     .select()
@@ -50,7 +50,7 @@ export const GET = guarded(async (event) => {
 });
 
 export const POST = guarded(async (event) => {
-  const user = requireUser(event);
+  const user = await requireAccount(event);
   const body = await parseBody(event, serviceKeyCreateRequestSchema);
   const d1 = requirePlatform(event).env.DB;
   const db = createDb(d1);

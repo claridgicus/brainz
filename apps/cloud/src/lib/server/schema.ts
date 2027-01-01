@@ -387,6 +387,73 @@ export const serviceKeyEvent = sqliteTable(
   (t) => [index("service_key_event_key_created_at").on(t.serviceKeyId, t.createdAt)],
 );
 
+// --------------------------------------------------- terminal device login
+
+/**
+ * Pending `brainz login` requests (SPEC-CLOUD.md "Terminal device login").
+ * The device code is SHA-256 hashed; the short user code is an HMAC with the
+ * auth secret, because its 34 bits could be guessed from a plain hash.
+ * `status`: pending | approved | denied | used. Expired rows are deleted when
+ * a new code is requested and by the daily cron.
+ */
+export const deviceCode = sqliteTable(
+  "device_code",
+  {
+    deviceCodeHash: text("device_code_hash").primaryKey(),
+    userCodeHash: text("user_code_hash").notNull().unique(),
+    /** Self-asserted, shown on the approval screen. */
+    clientName: text("client_name").notNull(),
+    /** Where the request came from, shown on the approval screen. */
+    ip: text("ip"),
+    status: text("status").notNull().default("pending"),
+    /** Who approved or denied it. */
+    userId: text("user_id").references(() => user.id, { onDelete: "cascade" }),
+    intervalSeconds: integer("interval_seconds").notNull(),
+    lastPolledAt: integer("last_polled_at", { mode: "timestamp_ms" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [index("device_code_expires_at").on(t.expiresAt), index("device_code_user_id").on(t.userId)],
+);
+
+/**
+ * Account tokens a device login issued (`bzd_` + 40 base62), SHA-256 hashed.
+ * Revoking one deletes its row.
+ */
+export const deviceToken = sqliteTable(
+  "device_token",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    tokenHash: text("token_hash").notNull().unique(),
+    tokenPrefix: text("token_prefix").notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    lastUsedAt: integer("last_used_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [index("device_token_user_id").on(t.userId)],
+);
+
+/**
+ * Rate-limit rows of the device login, one per attempt. `bucket` is
+ * `start:<ip>` (codes requested) or `enter:<user id>` (codes looked up at
+ * /device). Rows past the hour are deleted like expired device codes.
+ */
+export const deviceLoginEvent = sqliteTable(
+  "device_login_event",
+  {
+    id: text("id").primaryKey(),
+    bucket: text("bucket").notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [
+    index("device_login_event_bucket_created_at").on(t.bucket, t.createdAt),
+    index("device_login_event_created_at").on(t.createdAt),
+  ],
+);
+
 // ------------------------------------------------ dreaming spend controls
 
 /**

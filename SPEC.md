@@ -236,7 +236,14 @@ brainz decision ask|list|get|answer       # not supported on local vaults yet: e
 brainz workflow [--set <file.json> | --reset]  # show / replace / reset the vault's task workflow
 brainz mcp [--vault dir]               # run MCP stdio server
 brainz web [--vault dir --port 4680]   # run graph-view web app
+brainz login [--server <url> --name <name>]  # sign this machine in to Brainz Cloud; prints a code, never opens a browser
+brainz logout                          # revoke the token and delete ~/.config/brainz/credentials
+brainz vault create <slug> [--name]    # create a cloud vault
+brainz key create --vault <slug> --out <file> [--name]  # cloud vault key into a new 0600 file (here --vault is a cloud slug or id)
+brainz service-key create --prefix <p> --out <file> [--name --scopes a,b]  # service key into a new 0600 file
 ```
+
+The last five talk to Brainz Cloud and touch no local vault: SPEC-CLOUD.md "Terminal device login".
 
 Global `--vault <dir>` (default cwd). Human-readable output; `--json` flag for machine output. Each `--json` shape is a schema in `@brainz/contracts` (`packages/contracts/src/cli.ts`): `init` prints `cliInitJsonSchema` (`{dir, created, skipped}` plus `git: {branch, commit}` with `--git`), `migrate` prints `cliMigrateJsonSchema` (`{status: "migrated"|"already", dir, branch, commit, historyCommits, events, concepts, edges}`) and `task-events` prints `cliTaskEventsJsonSchema` (the `task_events` output). `transition` prints `cliTransitionJsonSchema` (`{task, from, to}`, the `transition_task` output) and `workflow` prints `cliWorkflowJsonSchema` (`{workflow, isDefault}`).
 
