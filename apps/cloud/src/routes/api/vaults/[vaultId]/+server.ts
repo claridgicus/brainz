@@ -156,7 +156,7 @@ export const DELETE = guarded(async (event) => {
   // OAuth grants anchored on this vault: multi-vault grants move to another
   // vault they cover; single/selected grants left with nothing are deleted;
   // an "all" grant left with nothing lives on (anchor → NULL).
-  await prepareGrantsForVaultDelete(platform.env.DB, vault.id);
+  await prepareGrantsForVaultDelete(platform.env.DB, vault.id, new Date());
   // Everyone's view preferences for this vault go with it.
   await deleteVaultPrefs(platform.env.DB as unknown as PrefsDb, vault.id);
   await db.delete(schema.vault).where(eq(schema.vault.id, vault.id));

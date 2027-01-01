@@ -51,6 +51,17 @@ export interface OAuthDb {
   };
 }
 
+/** Plus D1's batch: every statement in one transaction, all or nothing. */
+export interface OAuthBatchDb extends OAuthDb {
+  batch(statements: readonly unknown[]): Promise<unknown>;
+}
+
+/** Run a batch; the number of rows each statement wrote. */
+async function batchChanges(db: OAuthBatchDb, statements: readonly unknown[]): Promise<number[]> {
+  const results = (await db.batch(statements)) as readonly { meta: { changes: number } }[];
+  return results.map((r) => r.meta.changes);
+}
+
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
 // -------------------------------------------------------------- constants
@@ -418,7 +429,7 @@ export async function purgeUnusedClients(db: OAuthDb, now: Date): Promise<void> 
 
 /**
  * The daily OAuth purge (Worker cron, see #lib/server/scheduled). In order:
- * codes a day past expiry; expired tokens and every token of a revoked grant;
+ * codes a day past expiry (and the hash of them their grants keep); expired tokens and every token of a revoked grant;
  * grants revoked over REVOKED_GRANT_RETENTION_MS ago and live grants with no
  * token left; then purgeUnusedClients, which now sees those grants gone.
  * Superseded-but-unexpired tokens stay: presenting one is reuse and must
@@ -428,6 +439,11 @@ export async function purgeUnusedClients(db: OAuthDb, now: Date): Promise<void> 
 export async function purgeExpiredOAuthState(db: OAuthDb, now: Date): Promise<void> {
   const t = now.getTime();
   await db.prepare(`DELETE FROM oauth_code WHERE expires_at < ?`).bind(t - EXPIRED_CODE_RETENTION_MS).run();
+  // The code hash a grant keeps for replay detection goes no sooner than the code row would.
+  await db
+    .prepare(`UPDATE oauth_grant SET code_hash = NULL WHERE code_hash IS NOT NULL AND created_at < ?`)
+    .bind(t - EXPIRED_CODE_RETENTION_MS - AUTHORIZATION_CODE_TTL_SECONDS * 1000)
+    .run();
   await db
     .prepare(
       `DELETE FROM oauth_token WHERE expires_at < ?
@@ -582,7 +598,10 @@ export async function fetchClientMetadataDocument(
   }
 }
 
-/** Stamp a DCR client's last authorize-page use (keeps it out of the purge). */
+/**
+ * Stamp a DCR client's last authorize-page use (keeps it out of the purge).
+ * prepareGrantsForVaultDelete stamps it too, for the grants it deletes.
+ */
 export async function touchClient(db: OAuthDb, clientId: string, now: Date): Promise<void> {
   await db
     .prepare(`UPDATE oauth_client SET last_used_at = ? WHERE client_id = ?`)
@@ -849,7 +868,7 @@ export async function createAuthorizationCode(
 // ---------------------------------------------------------------- token
 
 export interface TokenDeps {
-  db: OAuthDb;
+  db: OAuthBatchDb;
   now: Date;
   fetchImpl: FetchLike;
   /** Override REFRESH_REUSE_GRACE_SECONDS (env OAUTH_REFRESH_GRACE_SECONDS; the E2E shortens it). */
@@ -1009,30 +1028,6 @@ export async function coveredVaults(
   }));
 }
 
-/** Does the user (still) belong to at least one of these vaults? Returns those they do. */
-async function memberVaultsAmong(db: OAuthDb, userId: string, vaultIds: readonly string[]): Promise<string[]> {
-  if (vaultIds.length === 0) return [];
-  const row = await db
-    .prepare(
-      `SELECT json_group_array(vault_id) AS ids FROM vault_member
-       WHERE user_id = ? AND vault_id IN (SELECT value FROM json_each(?))`,
-    )
-    .bind(userId, JSON.stringify(vaultIds))
-    .first<{ ids: string }>();
-  const member = new Set(JSON.parse(row?.ids ?? "[]") as string[]);
-  // Keep the consent order (the first is the anchor).
-  return vaultIds.filter((id) => member.has(id));
-}
-
-/** Any vault the user belongs to (the anchor of an "all" grant), or null. */
-async function anyMemberVault(db: OAuthDb, userId: string): Promise<string | null> {
-  const row = await db
-    .prepare(`SELECT vault_id FROM vault_member WHERE user_id = ? ORDER BY created_at, vault_id LIMIT 1`)
-    .bind(userId)
-    .first<{ vault_id: string }>();
-  return row?.vault_id ?? null;
-}
-
 async function revokeGrant(db: OAuthDb, grantId: string, now: Date): Promise<void> {
   await db
     .prepare(`UPDATE oauth_grant SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`)
@@ -1043,64 +1038,66 @@ async function revokeGrant(db: OAuthDb, grantId: string, now: Date): Promise<voi
 /**
  * Revoke every token issued from `parentHash` except `keep`, AND all of their
  * descendants (a recursive walk down parent_hash), so a superseded chain dies
- * whole even if it had already rotated. Insert-then-revoke-others: when two
- * issuances from one parent interleave, the worst case is both pairs revoked
- * (the client re-authorizes), never two live chains.
+ * whole even if it had already rotated. Does nothing unless `keep` was issued.
  */
-export async function supersedeChildren(
+export function supersedeChildrenStatement(
   db: OAuthDb,
   parentHash: string,
-  keep: readonly string[],
+  keep: readonly [string, string],
   now: Date,
-): Promise<void> {
-  await db
+) {
+  return db
     .prepare(
       `WITH RECURSIVE doomed(hash) AS (
          SELECT token_hash FROM oauth_token WHERE parent_hash = ? AND token_hash NOT IN (?, ?)
          UNION
          SELECT t.token_hash FROM oauth_token t JOIN doomed d ON t.parent_hash = d.hash
        )
-       UPDATE oauth_token SET revoked_at = ? WHERE token_hash IN (SELECT hash FROM doomed) AND revoked_at IS NULL`,
+       UPDATE oauth_token SET revoked_at = ? WHERE token_hash IN (SELECT hash FROM doomed) AND revoked_at IS NULL
+         AND EXISTS (SELECT 1 FROM oauth_token WHERE token_hash = ?)`,
     )
-    .bind(parentHash, keep[0], keep[1], now.getTime())
-    .run();
+    .bind(parentHash, keep[0], keep[1], now.getTime(), keep[0]);
 }
 
 /**
- * Issue an access + refresh pair. `parentHash` is the refresh token it was
- * rotated from (null for the code exchange). With `supersedeSiblings`, every
- * OTHER pair issued from the same parent is revoked afterwards, so a parent
- * never has more than one live child chain (see rotateRefresh's grace path).
+ * A new access + refresh pair and the statements that store it, for the
+ * caller's batch. `parentHash` is the refresh token it is rotated from (null
+ * for the code exchange). The pair is stored only if `condition` (SQL with its
+ * binds) holds inside that transaction: both tokens or neither.
  */
-async function issueTokenPair(
+async function newTokenPair(
   db: OAuthDb,
   grantId: string,
   scope: string,
   now: Date,
-  parentHash: string | null = null,
-  supersedeSiblings = false,
-): Promise<OAuthTokenResponse> {
+  parentHash: string | null,
+  condition: { sql: string; binds: readonly unknown[] },
+) {
   const access = randomToken(ACCESS_TOKEN_PREFIX);
   const refresh = randomToken(REFRESH_TOKEN_PREFIX);
-  const [accessHash, refreshHash] = [await sha256Hex(access), await sha256Hex(refresh)];
-  const insert = `INSERT INTO oauth_token (token_hash, grant_id, kind, created_at, expires_at, parent_hash) VALUES (?, ?, ?, ?, ?, ?)`;
-  await db
-    .prepare(insert)
-    .bind(accessHash, grantId, "access", now.getTime(), now.getTime() + ACCESS_TOKEN_TTL_SECONDS * 1000, parentHash)
-    .run();
-  await db
-    .prepare(insert)
-    .bind(refreshHash, grantId, "refresh", now.getTime(), now.getTime() + REFRESH_TOKEN_TTL_SECONDS * 1000, parentHash)
-    .run();
-  if (supersedeSiblings && parentHash !== null) {
-    await supersedeChildren(db, parentHash, [accessHash, refreshHash], now);
-  }
-  return {
+  const accessHash = await sha256Hex(access);
+  const refreshHash = await sha256Hex(refresh);
+  const insert = (hash: string, kind: "access" | "refresh", ttlSeconds: number, sql: string, binds: readonly unknown[]) =>
+    db
+      .prepare(
+        `INSERT INTO oauth_token (token_hash, grant_id, kind, created_at, expires_at, parent_hash)
+         SELECT ?, ?, ?, ?, ?, ? WHERE ${sql}`,
+      )
+      .bind(hash, grantId, kind, now.getTime(), now.getTime() + ttlSeconds * 1000, parentHash, ...binds);
+  const response: OAuthTokenResponse = {
     access_token: access,
     token_type: "Bearer",
     expires_in: ACCESS_TOKEN_TTL_SECONDS,
     refresh_token: refresh,
     scope,
+  };
+  return {
+    response,
+    hashes: [accessHash, refreshHash] as const,
+    inserts: [
+      insert(accessHash, "access", ACCESS_TOKEN_TTL_SECONDS, condition.sql, condition.binds),
+      insert(refreshHash, "refresh", REFRESH_TOKEN_TTL_SECONDS, `EXISTS (SELECT 1 FROM oauth_token WHERE token_hash = ?)`, [accessHash]),
+    ],
   };
 }
 
@@ -1134,12 +1131,19 @@ async function exchangeCode(deps: TokenDeps, client: ResolvedClient, form: Recor
     .bind(now.getTime(), codeHash)
     .first<CodeRow>();
   if (!row) {
+    // OAuth 2.1 §4.1.3: a replayed code revokes the tokens it produced. If the
+    // first exchange is still in flight there is no grant yet; it finds the
+    // mark in its own transaction (below) and creates none.
     const replayed = await db
-      .prepare(`SELECT grant_id FROM oauth_code WHERE code_hash = ?`)
-      .bind(codeHash)
+      .prepare(`UPDATE oauth_code SET replayed_at = COALESCE(replayed_at, ?) WHERE code_hash = ? RETURNING grant_id`)
+      .bind(now.getTime(), codeHash)
       .first<{ grant_id: string | null }>();
-    // OAuth 2.1 §4.1.3: a replayed code revokes the tokens it produced.
-    if (replayed?.grant_id) await revokeGrant(db, replayed.grant_id, now);
+    // By code_hash too: the code row goes with its anchor vault, while a grant
+    // that covers other vaults lives on. (By id for grants older than 0023.)
+    await db
+      .prepare(`UPDATE oauth_grant SET revoked_at = ? WHERE revoked_at IS NULL AND (code_hash = ? OR id = ?)`)
+      .bind(now.getTime(), codeHash, replayed?.grant_id ?? null)
+      .run();
     throw new OAuthError("invalid_grant", "authorization code is invalid or already used");
   }
   if (row.expires_at < now.getTime()) throw new OAuthError("invalid_grant", "authorization code expired");
@@ -1158,37 +1162,45 @@ async function exchangeCode(deps: TokenDeps, client: ResolvedClient, form: Recor
   if ((await s256(verifier)) !== row.code_challenge) {
     throw new OAuthError("invalid_grant", "PKCE verification failed");
   }
-  // Membership is re-checked at exchange: only vaults the user still belongs to
-  // enter the grant, and a grant that would cover nothing is refused.
+  // Everything the exchange creates, in one transaction, so nothing can slip
+  // between the checks and the writes. No grant is created if the code was
+  // replayed meanwhile (or went with its anchor vault), or if the user belongs
+  // to none of the vaults any more; the rest hangs off the grant existing.
   const vaultScope: VaultScope = row.vault_scope ?? "single";
-  let vaultIds: string[];
-  if (vaultScope === "all") {
-    const anchor = (await memberVaultsAmong(db, row.user_id, [row.vault_id]))[0] ?? (await anyMemberVault(db, row.user_id));
-    vaultIds = anchor ? [anchor] : [];
-  } else {
-    const ticked = row.vault_ids ? (JSON.parse(row.vault_ids) as string[]) : [row.vault_id];
-    vaultIds = await memberVaultsAmong(db, row.user_id, ticked);
-  }
-  if (vaultIds.length === 0) {
-    throw new OAuthError("invalid_grant", "you no longer have access to that vault");
-  }
+  const ticked = vaultScope === "all" ? JSON.stringify([row.vault_id]) : (row.vault_ids ?? JSON.stringify([row.vault_id]));
   const grantId = crypto.randomUUID();
-  await db
-    .prepare(
-      `INSERT INTO oauth_grant (id, client_id, user_id, vault_id, scope, created_at, vault_scope) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(grantId, client.clientId, row.user_id, vaultIds[0], row.scope, now.getTime(), vaultScope)
-    .run();
-  if (vaultScope !== "all") {
-    for (const vaultId of vaultIds) {
-      await db
-        .prepare(`INSERT INTO oauth_grant_vault (grant_id, vault_id) VALUES (?, ?)`)
-        .bind(grantId, vaultId)
-        .run();
-    }
+  const ifGranted = { sql: `EXISTS (SELECT 1 FROM oauth_grant WHERE id = ?)`, binds: [grantId] };
+  const pair = await newTokenPair(db, grantId, row.scope, now, null, ifGranted);
+  const [granted] = await batchChanges(db, [
+    // The anchor: the first ticked vault the user belongs to; for "all", any
+    // other vault of theirs if the ticked one is gone.
+    db
+      .prepare(
+        `INSERT INTO oauth_grant (id, client_id, user_id, vault_id, scope, created_at, vault_scope, code_hash)
+         SELECT ?, ?, c.user_id, m.vault_id, ?, ?, ?, c.code_hash
+         FROM oauth_code c
+         JOIN vault_member m ON m.user_id = c.user_id
+         LEFT JOIN json_each(?) t ON t.value = m.vault_id
+         WHERE c.code_hash = ? AND c.replayed_at IS NULL AND (t.key IS NOT NULL OR ? = 'all')
+         ORDER BY t.key IS NULL, t.key, m.created_at, m.vault_id LIMIT 1`,
+      )
+      .bind(grantId, client.clientId, row.scope, now.getTime(), vaultScope, ticked, codeHash, vaultScope),
+    db
+      .prepare(
+        `INSERT INTO oauth_grant_vault (grant_id, vault_id)
+         SELECT g.id, m.vault_id FROM oauth_grant g JOIN vault_member m ON m.user_id = g.user_id
+         WHERE g.id = ? AND g.vault_scope <> 'all' AND m.vault_id IN (SELECT value FROM json_each(?))`,
+      )
+      .bind(grantId, ticked),
+    db
+      .prepare(`UPDATE oauth_code SET grant_id = ? WHERE code_hash = ? AND ${ifGranted.sql}`)
+      .bind(grantId, codeHash, ...ifGranted.binds),
+    ...pair.inserts,
+  ]);
+  if (!granted) {
+    throw new OAuthError("invalid_grant", "the code was already used, or you no longer have access to that vault");
   }
-  await db.prepare(`UPDATE oauth_code SET grant_id = ? WHERE code_hash = ?`).bind(grantId, codeHash).run();
-  return issueTokenPair(db, grantId, row.scope, now);
+  return pair.response;
 }
 
 /**
@@ -1202,6 +1214,9 @@ async function exchangeCode(deps: TokenDeps, client: ResolvedClient, form: Recor
  *   children has itself been used, i.e. the chain hasn't moved on yet;
  * - anything else — a superseded (revoked) sibling, a rotated token past the
  *   window, or one whose child already rotated — is reuse: the grant dies.
+ * Each rotation and each re-issue is ONE transaction that checks the presented
+ * token, stores the pair and claims the token or supersedes its siblings, so
+ * concurrent refreshes behave as if they had come one after the other.
  * So a thief replaying inside the window can at most displace the legitimate
  * chain, and the legitimate client's next refresh (now a revoked sibling)
  * trips reuse detection and revokes the grant.
@@ -1257,32 +1272,38 @@ async function rotateRefresh(deps: TokenDeps, client: ResolvedClient, form: Reco
     await revokeGrant(db, row.grant_id, now);
     throw new OAuthError("invalid_grant", "you no longer have access to that vault");
   }
-  const graceReissue = async () => {
-    const moved = await db
-      .prepare(
-        `SELECT COUNT(*) AS n FROM oauth_token WHERE parent_hash = ? AND kind = 'refresh' AND used_at IS NOT NULL`,
-      )
-      .bind(tokenHash)
-      .first<{ n: number }>();
-    // The chain already moved past this token: replaying it is reuse.
-    if ((moved?.n ?? 0) > 0) return reuse();
-    return issueTokenPair(db, row.grant_id, row.scope, now, tokenHash, true);
-  };
-  if (row.used_at !== null) {
-    const grace = deps.refreshGraceSeconds ?? REFRESH_REUSE_GRACE_SECONDS;
-    if (now.getTime() - row.used_at <= grace * 1000) return graceReissue();
+  if (row.used_at === null) {
+    // First use: rotate it, if it is still unused and not superseded.
+    const pair = await newTokenPair(db, row.grant_id, row.scope, now, tokenHash, {
+      sql: `EXISTS (SELECT 1 FROM oauth_token WHERE token_hash = ? AND used_at IS NULL AND revoked_at IS NULL)`,
+      binds: [tokenHash],
+    });
+    const [issued] = await batchChanges(db, [
+      ...pair.inserts,
+      db
+        .prepare(
+          `UPDATE oauth_token SET used_at = ? WHERE token_hash = ? AND used_at IS NULL
+             AND EXISTS (SELECT 1 FROM oauth_token WHERE token_hash = ?)`,
+        )
+        .bind(now.getTime(), tokenHash, pair.hashes[0]),
+    ]);
+    if (issued) return pair.response;
+    // A concurrent refresh of the same token came first: a grace re-issue, just below.
+  } else if (now.getTime() - row.used_at > (deps.refreshGraceSeconds ?? REFRESH_REUSE_GRACE_SECONDS) * 1000) {
     return reuse();
   }
-  const consumed = await db
-    .prepare(`UPDATE oauth_token SET used_at = ? WHERE token_hash = ? AND used_at IS NULL RETURNING token_hash`)
-    .bind(now.getTime(), tokenHash)
-    .first();
-  // Lost the race to a concurrent refresh of the same token: a grace re-issue.
-  if (!consumed) return graceReissue();
-  // First use also supersedes siblings: if a concurrent grace re-issue of the
-  // same parent already inserted its pair, the last insert wins (worst case
-  // both die) — never two live chains.
-  return issueTokenPair(db, row.grant_id, row.scope, now, tokenHash, true);
+  // Grace re-issue, unless the token was superseded or a child of it has
+  // already rotated (the chain moved past it): then it is reuse.
+  const pair = await newTokenPair(db, row.grant_id, row.scope, now, tokenHash, {
+    sql: `EXISTS (SELECT 1 FROM oauth_token WHERE token_hash = ? AND revoked_at IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM oauth_token WHERE parent_hash = ? AND kind = 'refresh' AND used_at IS NOT NULL)`,
+    binds: [tokenHash, tokenHash],
+  });
+  const [reissued] = await batchChanges(db, [
+    ...pair.inserts,
+    supersedeChildrenStatement(db, tokenHash, pair.hashes, now),
+  ]);
+  return reissued ? pair.response : reuse();
 }
 
 /** The token endpoint (RFC 6749 §3.2) — never throws; errors are RFC JSON. */
@@ -1493,15 +1514,24 @@ export async function resolveAccessToken(db: OAuthDb, token: string, now: Date):
  * 1. move it onto another vault it still covers: "selected" grants to
  *    another ticked vault, "all" grants to any other vault the user belongs to;
  * 2. delete the "single" / "selected" grants with nowhere to go (their tokens
- *    cascade), exactly as before the anchor became nullable.
+ *    cascade), exactly as before the anchor became nullable. Their DCR
+ *    clients are stamped first, so a cached client_id keeps working for
+ *    UNUSED_CLIENT_TTL_MS from the day the connection ended: this delete for
+ *    a live grant, its revocation for a revoked one (whose row kept the client
+ *    until now). Never back from a later use.
  * An "all" grant with nowhere to go keeps living: the delete sets its anchor
  * to NULL, /mcp 401s while it covers nothing, and it recovers when the user
- * creates or joins a vault. One batch, so the pair is atomic.
+ * creates or joins a vault. One batch, so it is atomic.
+ * Codes anchored on the vault go with it (ON DELETE CASCADE); a grant that
+ * lives on still knows its code by oauth_grant.code_hash.
  */
 export async function prepareGrantsForVaultDelete(
-  db: OAuthDb & { batch(statements: readonly unknown[]): Promise<unknown> },
+  db: OAuthBatchDb,
   vaultId: string,
+  now: Date,
 ): Promise<void> {
+  // The grants with nowhere to go, once the first statement moved the others.
+  const stranded = `FROM oauth_grant WHERE vault_id = ? AND vault_scope <> 'all'`;
   await db.batch([
     db
       .prepare(
@@ -1516,7 +1546,15 @@ export async function prepareGrantsForVaultDelete(
          WHERE vault_id = ? AND vault_scope <> 'single'`,
       )
       .bind(vaultId, vaultId, vaultId),
-    db.prepare(`DELETE FROM oauth_grant WHERE vault_id = ? AND vault_scope <> 'all'`).bind(vaultId),
+    db
+      .prepare(
+        `UPDATE oauth_client SET last_used_at = MAX(
+           COALESCE(last_used_at, created_at),
+           (SELECT MAX(COALESCE(revoked_at, ?)) ${stranded} AND client_id = oauth_client.client_id))
+         WHERE client_id IN (SELECT client_id ${stranded})`,
+      )
+      .bind(now.getTime(), vaultId, vaultId),
+    db.prepare(`DELETE ${stranded}`).bind(vaultId),
   ]);
 }
 
@@ -1581,8 +1619,11 @@ export function memberRemovalStatements<S>(
  * Each is guarded on the new vault existing, so a create refused by the
  * limits changes no grant.
  * - "single" becomes "selected", and its current vault gets an explicit join
- *   row (a deploy-window grant may have none) next to the new one;
- * - "selected" gains a join row;
+ *   row (a deploy-window grant may have none) next to the new one. Only if the
+ *   grant is still "single" and the user still a member there: `vaultScope`
+ *   and `coveredVaultIds` were read when the request started, and a member
+ *   removal since then must not be undone;
+ * - "selected" gains a join row for the new vault only (its others exist);
  * - "all" already covers every vault the user belongs to: no statement.
  * Generic over the statement type, like memberRemovalStatements.
  */
@@ -1592,16 +1633,24 @@ export function grantAddVaultStatements<S>(
 ): S[] {
   const { grantId, vaultScope, coveredVaultIds, newVaultId } = args;
   if (vaultScope === "all") return [];
-  const ifCreated = `WHERE EXISTS (SELECT 1 FROM vault WHERE id = ?)`;
+  const created = `EXISTS (SELECT 1 FROM vault WHERE id = ?)`;
   return [
-    db
-      .prepare(`UPDATE oauth_grant SET vault_scope = 'selected' WHERE id = ? AND vault_scope = 'single' AND EXISTS (SELECT 1 FROM vault WHERE id = ?)`)
-      .bind(grantId, newVaultId),
-    ...[...new Set([...coveredVaultIds, newVaultId])].map((vaultId) =>
+    // Before the upgrade below, while the grant still reads "single".
+    ...(vaultScope === "single" ? coveredVaultIds : []).map((vaultId) =>
       db
-        .prepare(`INSERT OR IGNORE INTO oauth_grant_vault (grant_id, vault_id) SELECT ?, ? ${ifCreated}`)
-        .bind(grantId, vaultId, newVaultId),
+        .prepare(
+          `INSERT OR IGNORE INTO oauth_grant_vault (grant_id, vault_id)
+           SELECT g.id, m.vault_id FROM oauth_grant g JOIN vault_member m ON m.user_id = g.user_id AND m.vault_id = ?
+           WHERE g.id = ? AND g.vault_scope = 'single' AND ${created}`,
+        )
+        .bind(vaultId, grantId, newVaultId),
     ),
+    db
+      .prepare(`UPDATE oauth_grant SET vault_scope = 'selected' WHERE id = ? AND vault_scope = 'single' AND ${created}`)
+      .bind(grantId, newVaultId),
+    db
+      .prepare(`INSERT OR IGNORE INTO oauth_grant_vault (grant_id, vault_id) SELECT ?, ? WHERE ${created}`)
+      .bind(grantId, newVaultId, newVaultId),
   ];
 }
 
