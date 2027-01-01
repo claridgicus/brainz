@@ -12,7 +12,7 @@
 
 <Seo {title} {description} path="/privacy" type="article" />
 
-<LegalPage heading="Privacy Policy" updated="1 January 2027">
+<LegalPage heading="Privacy Policy" updated="2 January 2027">
 	<p>
 		Brainz is a hosted knowledge graph for AI agents, run by Plutocracy Pty Ltd ("Brownmatter",
 		"we"). This policy covers <code>brainz.brownmatter.ai</code> (the dashboard, REST API and the
@@ -256,13 +256,13 @@
 	</p>
 	<ul>
 		<li>
-			<strong>1 January 2027:</strong> added what we store when you sign a device in with
-			<code>brainz login</code>, and how long we keep it.
-		</li>
-		<li>
-			<strong>1 January 2027:</strong> added that we store which account created each API key
+			<strong>2 January 2027:</strong> added that we store which account created each API key
 			(older keys may have none recorded), and that an owner's recorded keys for a vault are
 			deleted when they are removed from it or stop being an owner.
+		</li>
+		<li>
+			<strong>1 January 2027:</strong> added what we store when you sign a device in with
+			<code>brainz login</code>, and how long we keep it.
 		</li>
 		<li>
 			<strong>1 January 2027:</strong> when deleting a vault ends an app's only connection, the
