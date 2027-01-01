@@ -3,7 +3,7 @@
 	import LegalPage from "#lib/components/LegalPage.svelte";
 	import { APP_URL, SUPPORT_EMAIL } from "#lib/links.ts";
 
-	// Approved by James 2026-10-28; "Last access" approved 2026-12-14; Connected apps approved 2026-12-17; Service keys approved 2026-12-17; First-party page counts approved 2026-12-18; Page-change counts approved 2026-12-22; Changes log entries approved 2026-12-22; Service-key retention approved 2026-12-22; Key maker approved 2026-12-31. Signed-in devices approved 2027-01-01; Vault-delete app retention approved 2027-01-01. Every statement here is drawn from what
+	// Approved by James 2026-10-28; "Last access" approved 2026-12-14; Connected apps approved 2026-12-17; Service keys approved 2026-12-17; First-party page counts approved 2026-12-18; Page-change counts approved 2026-12-22; Changes log entries approved 2026-12-22; Service-key retention approved 2026-12-22; Key maker and its Changes entry approved 2026-12-31. Signed-in devices approved 2027-01-01; Vault-delete app retention approved 2027-01-01. Every statement here is drawn from what
 	// apps/cloud actually stores and sends — change the code, change this page.
 	const title = "Privacy Policy — Brainz";
 	const description =
@@ -257,6 +257,11 @@
 		<li>
 			<strong>1 January 2027:</strong> added what we store when you sign a device in with
 			<code>brainz login</code>, and how long we keep it.
+		</li>
+		<li>
+			<strong>1 January 2027:</strong> added that we store which account created each API key, and
+			that an owner's recorded keys for a vault are deleted when they are removed from it or stop
+			being an owner.
 		</li>
 		<li>
 			<strong>1 January 2027:</strong> when deleting a vault ends an app's only connection, the

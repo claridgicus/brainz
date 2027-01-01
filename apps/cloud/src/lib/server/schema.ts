@@ -162,7 +162,7 @@ export const vaultIcon = sqliteTable("vault_icon", {
  * Roles: "owner" | "editor" | "viewer" (vaultRoleSchema in @brainz/contracts).
  * Every vault creator gets an `owner` row at creation (backfilled for
  * pre-Wave-M vaults in the migration); `vault.owner_id` remains the canonical
- * creator marker but access checks go through THIS table. Migration 0021's
+ * creator marker but access checks go through THIS table. Migration 0022's
  * `vault_owner_removed` / `vault_owner_demoted` triggers delete the `bz_` keys
  * of whoever stops being an owner; drizzle doesn't track
  * triggers, so a rebuild of this table, `vault` or `api_key` must recreate them.
@@ -342,7 +342,7 @@ export const apiKey = sqliteTable(
      * before this column whose minter can't be known. SET NULL, not cascade: a
      * Worker from before the column (mid-deploy, or after a rollback) deletes a
      * claimed workspace's user. (Its keys on the vaults it hands over were already
-     * re-attributed by the `vault_owner_takes_keys` trigger, migration 0021.)
+     * re-attributed by the `vault_owner_takes_keys` trigger, migration 0022.)
      */
     createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
   },

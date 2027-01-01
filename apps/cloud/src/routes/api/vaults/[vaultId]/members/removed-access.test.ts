@@ -250,7 +250,7 @@ describe("service keys follow their account's membership", () => {
     const { bearer, vaultId } = await provisioned();
     const bobs = await mintKey("bob", vaultId);
     const legacy = await mintKey("alice", vaultId);
-    // As migration 0021 leaves a dashboard key on a vault others had joined.
+    // As migration 0022 leaves a dashboard key on a vault others had joined.
     d1.db.prepare(`UPDATE api_key SET created_by = NULL WHERE key_hash = ?`).run(await hashApiKey(legacy));
     expect((await call(serviceArchive.POST, { bearer, method: "POST", params: { vaultId } })).status).toBe(200);
     if (how === "removed") await remove("bob", vaultId, "alice");
@@ -328,9 +328,9 @@ describe("service keys follow their account's membership", () => {
   });
 });
 
-describe("migration 0021", () => {
+describe("migration 0022", () => {
   it("fills created_by only where certain, drops keys of removed service accounts, and outlives an old Worker's claim", async () => {
-    d1 = fakeD1({ through: 20 });
+    d1 = fakeD1({ through: 21 });
     const now = Date.now();
     const vaults = ["solo", "shared", "left", "svc", "gone"];
     for (const v of vaults) seedOwner(d1, `${v}-owner`, v);
@@ -362,7 +362,7 @@ describe("migration 0021", () => {
       .prepare(`INSERT INTO api_key (id, vault_id, name, key_hash, key_prefix, created_at) VALUES ('legacy', 'gone', 'k', ?, 'bz_', ?)`)
       .run(await hashApiKey(tokens.legacy), now);
     d1.db.prepare(`UPDATE vault SET archived_at = ? WHERE id IN ('gone', 'svc')`).run(now);
-    applyMigration(d1, 21);
+    applyMigration(d1, 22);
     // An archive nobody could lift any more is lifted; the other stands.
     expect(d1.db.prepare(`SELECT id FROM vault WHERE archived_at IS NOT NULL`).all()).toEqual([{ id: "svc" }]);
     d1.db.prepare(`UPDATE vault SET archived_at = NULL`).run();
@@ -402,7 +402,7 @@ describe("migration 0021", () => {
   });
 });
 
-/** Raw SQL as the Worker from before migration 0021 writes it, mid-deploy or after a rollback. */
+/** Raw SQL as the Worker from before migration 0022 writes it, mid-deploy or after a rollback. */
 describe("writes from an older Worker follow the same rules", () => {
   const insert = (id: string, vaultId: string, hash: string, createdAt: number) =>
     d1.db
