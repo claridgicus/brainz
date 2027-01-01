@@ -185,6 +185,7 @@ Agents and headless machines must create vaults and keys without driving a brows
 - **Limits** (D1 `device_login_event`, record then count, per rolling hour): 20 codes per IP (IPv6 /48), 5,000 overall, and 30 code lookups, approvals and denials per signed-in account, so nobody can search for a stranger's pending code.
 - **Retention**: expired codes (with their IP) and rate-limit rows older than an hour are deleted at the next login request and by the daily cron (`purgeDeviceLogins`).
 - **CLI**: `login` never opens a browser and prints no token; with `--json` the instructions go to stderr. The token is stored in `~/.config/brainz/credentials` (`$XDG_CONFIG_HOME` honoured; 0600, written to a temporary file and renamed). A new login revokes the token it replaces. `logout` revokes, then deletes the file, which it keeps if the server can't be reached. `--server` (or `BRAINZ_SERVER`) must be https, except on localhost. `key create` and `service-key create` create the `--out` file first (0600, never overwriting), so an unwritable path costs no key, and print only the key's first characters.
+- **Privacy**: `/privacy` "Signed-in devices" lists what is stored and for how long (wording approved by James, 2027-01-01).
 - Tests: `apps/cloud/src/routes/api/device/device-login.test.ts`, `packages/cli/test/cloud.test.ts`, and the real CLI against `wrangler dev` in `scripts/e2e.mjs`.
 
 ### Onboarding (`onboard` tool + CLI command)
