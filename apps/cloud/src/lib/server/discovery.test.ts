@@ -100,6 +100,20 @@ describe("MCP discovery documents", () => {
     expect(meta.agentEndpointApiKeyExtraTools).toEqual(AGENT_KEY_MCP_TOOLS.map((t) => t.name));
   });
 
+  it("skill.md names every remote tool and sets no concept count", () => {
+    const skill = readFileSync(join(appRoot, "static/skill.md"), "utf8");
+    const missing = [
+      ...PUBLIC_MCP_TOOL_NAMES,
+      ...MCP_TOOL_NAMES,
+      ...CLOUD_MCP_TOOL_NAMES,
+      ...MULTI_VAULT_MCP_TOOL_NAMES,
+      ...OAUTH_MCP_TOOL_NAMES,
+      ...AGENT_KEY_MCP_TOOLS.map((t) => t.name),
+    ].filter((name) => !new RegExp("`" + name + "\\b").test(skill));
+    expect(missing).toEqual([]);
+    expect(skill).not.toMatch(/\d+\s*[-–]\s*\d+ concepts/);
+  });
+
   it("links the public privacy, terms and support pages directories require", () => {
     const meta = (wellKnown._meta as Record<string, unknown>)["ai.brownmatter/brainz"];
     expect(meta).toMatchObject({
