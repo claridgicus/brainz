@@ -1,6 +1,6 @@
 /**
  * POST /api/account/service-keys/:keyId/rotate `{keyPrefix}` — give one of the
- * signed-in account's service keys a new secret (session only), shown once in
+ * signed-in account's service keys a new secret (session or `bzd_` device token), shown once in
  * this response. Same key: its id, prefix, scopes, vaults, minted vault keys
  * and activity stay. The previous secret keeps working for
  * SERVICE_KEY_ROTATION_OVERLAP_MS; there is only one, so rotating again ends
@@ -23,10 +23,10 @@ import {
   serviceKeyPrefixOf,
   serviceKeyToWire,
 } from "#lib/server/service-keys.ts";
-import { requireUser } from "#lib/server/vault-access.ts";
+import { requireAccount } from "#lib/server/vault-access.ts";
 
 export const POST = guarded(async (event) => {
-  const user = requireUser(event);
+  const user = await requireAccount(event);
   const body = await parseBody(event, serviceKeyRotateRequestSchema);
   const d1 = requirePlatform(event).env.DB;
   const db = createDb(d1);

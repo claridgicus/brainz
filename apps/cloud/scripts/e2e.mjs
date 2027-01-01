@@ -35,7 +35,8 @@
  * "unavailable"). That path is asserted, not fought.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { requireNode } from "../../../scripts/require-node.mjs";
@@ -69,6 +70,7 @@ import {
   DIRECTORY_MCP_TOOL_NAMES,
   listVaultsOutputSchema,
   createVaultOutputSchema,
+  deviceTokenListResponseSchema,
   memberListResponseSchema,
   onboardCompleteOutputSchema,
   onboardStatusOutputSchema,
@@ -159,6 +161,81 @@ async function api(method, pathName, { body, cookie = true, bearer, jar: cookieJ
   return { status: res.status, json, text, headers: res.headers };
 }
 
+/**
+ * Terminal device login (SPEC-CLOUD.md "Terminal device login") with the real
+ * CLI: `brainz login` waits, the session in `jar` approves its code at
+ * /device, then the CLI creates a vault and a key and logs out.
+ */
+async function deviceLoginSteps() {
+  const home = mkdtempSync(path.join(tmpdir(), "brainz-e2e-cli-"));
+  const cli = path.join(appDir, "..", "..", "packages", "cli", "dist", "bin.js");
+  const env = { ...process.env, XDG_CONFIG_HOME: home, NO_COLOR: "1" };
+  const brainz = (...args) => spawnSync(process.execPath, [cli, ...args], { env, encoding: "utf8", timeout: 60_000 });
+  const login = spawn(process.execPath, [cli, "login", "--server", BASE, "--name", "e2e terminal"], { env });
+  try {
+    let out = "";
+    login.stdout.on("data", (d) => (out += d));
+    login.stderr.on("data", (d) => (out += d));
+    const exited = new Promise((resolve) => login.on("exit", resolve));
+    const deadline = Date.now() + 30_000;
+    while (!/[A-Z]{4}-[A-Z]{4}/.test(out) && login.exitCode === null && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const code = out.match(/[A-Z]{4}-[A-Z]{4}/)?.[0] ?? "";
+    step("brainz login prints a code and waits", code !== "" && login.exitCode === null, out.slice(0, 200));
+
+    const anon = await fetch(`${BASE}/device?code=${code}`, { redirect: "manual" });
+    step("/device without a session → /login", anon.status === 303 && (anon.headers.get("location") ?? "").includes("/login?next="), `status ${anon.status}`);
+    const review = await api("GET", `/device?code=${code}`);
+    step("/device names the client that is asking", review.status === 200 && review.text.includes("e2e terminal"), `status ${review.status}`);
+
+    const account = review.text.match(/name="account" value="([^"]+)"/)?.[1] ?? "";
+    const approve = (origin) =>
+      fetch(`${BASE}/device?/approve`, {
+        method: "POST",
+        headers: { origin, accept: "text/html", cookie: cookieHeader(), "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ code, account }).toString(),
+      });
+    const crossSite = await approve("https://evil.example");
+    step("a cross-site approval is refused (403)", crossSite.status === 403, `status ${crossSite.status}`);
+    const approved = await approve(BASE);
+    step("approving signs the device in", approved.status === 200 && (await approved.text()).includes("Device signed in"), `status ${approved.status}`);
+    const exit = await Promise.race([exited, new Promise((r) => setTimeout(() => r("timeout"), 30_000))]);
+    step("brainz login finishes once approved, printing no token", exit === 0 && !out.includes("bzd_"), `exit ${exit}`);
+
+    const listed = await api("GET", "/api/account/device-tokens");
+    step(
+      "the account lists the device",
+      deviceTokenListResponseSchema.safeParse(listed.json).success && listed.json.tokens[0]?.name === "e2e terminal",
+      `status ${listed.status}`,
+    );
+    const { token } = JSON.parse(readFileSync(path.join(home, "brainz", "credentials"), "utf8"));
+    const mcp = await fetch(`${BASE}/mcp`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    step("a device token is refused by /mcp (401)", mcp.status === 401, `status ${mcp.status}`);
+
+    const made = brainz("vault", "create", "cli-made", "--json");
+    step("brainz vault create", made.status === 0, made.stderr.slice(0, 200));
+    const keyFile = path.join(home, "key");
+    const keyed = brainz("key", "create", "--vault", "cli-made", "--out", keyFile);
+    const key = existsSync(keyFile) ? readFileSync(keyFile, "utf8").trim() : "";
+    const self = await api("GET", "/api/keys/self", { cookie: false, bearer: key });
+    step("brainz key create writes a working key", keyed.status === 0 && self.json?.vaultSlug === "cli-made", keyed.stderr.slice(0, 200));
+
+    const out2 = brainz("logout");
+    const after = await api("GET", "/api/vaults", { cookie: false, bearer: token });
+    step("brainz logout revokes the token", out2.status === 0 && after.status === 401, `status ${after.status} ${out2.stderr.slice(0, 200)}`);
+    // Leave the account as it was for the steps that follow.
+    if (made.status === 0) await api("DELETE", `/api/vaults/${JSON.parse(made.stdout).id}`);
+  } finally {
+    login.kill();
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
 // ------------------------------------------------------------------ wrangler
 
 function run(cmd, args, opts = {}) {
@@ -194,6 +271,8 @@ async function main() {
     console.log("-- building app (vite build + DO patch)…");
     run("npm", ["run", "build"]);
   }
+  // The device login steps run the real CLI. Incremental: near-instant when it's built.
+  run("npx", ["tsc", "-b", path.join(appDir, "..", "..", "packages", "cli")]);
 
   rmSync(STATE_DIR, { recursive: true, force: true });
   console.log("-- applying D1 migrations to scratch state…");
@@ -690,6 +769,8 @@ async function main() {
       body: { name: "sneaky" },
     });
     step("keys can't mint keys (bearer → 401)", keyMint.status === 401, `status ${keyMint.status}`);
+
+    await deviceLoginSteps();
 
     // 9. MCP over HTTP with the bearer key
     const transport = new StreamableHTTPClientTransport(new URL(`${BASE}/mcp`), {

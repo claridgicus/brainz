@@ -10,6 +10,8 @@
 	onMount(() => {
 		hydrated = true;
 	});
+	const fmtDate = (iso: string) =>
+		new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 </script>
 
 <svelte:head><title>Account — Brainz</title></svelte:head>
@@ -52,6 +54,51 @@
 		{/if}
 	</section>
 
+	<section class="card" data-testid="device-tokens">
+		<h2>Signed-in devices</h2>
+		<p class="muted">
+			Terminals you signed in with <code>brainz login</code>. Each one can list and create vaults, manage
+			API keys for the vaults you own, and create and rotate service keys. Devices name themselves.
+			Revoking one signs it out at once; keys it created keep working.
+		</p>
+
+		{#if form?.deviceRevoked}
+			<p class="notice" role="status">Revoked. That device is signed out.</p>
+		{/if}
+		{#if form?.deviceError}
+			<p class="error-text" role="alert">{form.deviceError}</p>
+		{/if}
+
+		{#if data.devices === null}
+			<p class="error-text" role="alert">Couldn't load your devices. Reload to try again.</p>
+		{:else if data.devices.length === 0}
+			<p class="muted">No devices are signed in.</p>
+		{:else}
+			<ul class="devices">
+				{#each data.devices as device (device.id)}
+					<li data-testid="device-token">
+						<div class="device">
+							<p><strong>{device.name}</strong> <code>{device.tokenPrefix}</code></p>
+							<p class="muted meta">
+								{#if device.pending}
+									Approved, waiting for the device to connect
+								{:else}
+									Signed in {fmtDate(device.createdAt)} · last used {device.lastUsedAt
+										? fmtDate(device.lastUsedAt)
+										: "never"}
+								{/if}
+							</p>
+						</div>
+						<form method="POST" action="?/revokeDevice" use:enhance>
+							<input type="hidden" name="tokenId" value={device.id} />
+							<button type="submit" class="btn btn-danger btn-sm" aria-label="Revoke {device.name}">Revoke</button>
+						</form>
+					</li>
+				{/each}
+			</ul>
+		{/if}
+	</section>
+
 	<ServiceKeysSection initialKeys={data.serviceKeys} />
 </main>
 
@@ -74,5 +121,32 @@
 	}
 	.notice {
 		margin: 0 0 12px;
+	}
+	.devices {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+	}
+	.devices li {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		padding: 12px 0;
+		border-top: 1px solid var(--border);
+	}
+	.devices li:first-child {
+		border-top: none;
+	}
+	.device {
+		flex: 1;
+		min-width: 0;
+	}
+	.device p {
+		margin: 0;
+		overflow-wrap: anywhere;
+	}
+	.device .meta {
+		margin-top: 2px;
+		font-size: 12.5px;
 	}
 </style>

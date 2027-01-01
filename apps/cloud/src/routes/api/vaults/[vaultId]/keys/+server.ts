@@ -1,5 +1,5 @@
 /**
- * GET/POST /api/vaults/:vaultId/keys — session only (keys can't mint keys),
+ * GET/POST /api/vaults/:vaultId/keys — session or `bzd_` device token (keys can't mint keys),
  * OWNER role only (Wave M: key management is owner-only; editors/viewers get
  * 403). POST is the ONLY place the plaintext `bz_` key ever appears.
  */
@@ -26,6 +26,7 @@ function toWire(k: typeof schema.apiKey.$inferSelect) {
 export const GET = guarded(async (event) => {
   const { vault } = await requireVaultAccess(event, event.params.vaultId!, {
     sessionOnly: true,
+    deviceToken: true,
     role: "owner",
   });
   const db = createDb(requirePlatform(event).env.DB);
@@ -40,6 +41,7 @@ export const GET = guarded(async (event) => {
 export const POST = guarded(async (event) => {
   const { vault } = await requireVaultAccess(event, event.params.vaultId!, {
     sessionOnly: true,
+    deviceToken: true,
     role: "owner",
   });
   const body = await parseBody(event, apiKeyCreateRequestSchema);

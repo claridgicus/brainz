@@ -1,5 +1,5 @@
 /**
- * GET/POST /api/vaults (session only).
+ * GET/POST /api/vaults (session or `bzd_` device token).
  * GET lists vaults by MEMBERSHIP (Wave M) with the caller's role + a cheap
  * memberCount; POST creates a vault AND its creator's `owner` member row
  * (#lib/server/vaults, shared with the OAuth consent page's "+ New vault").
@@ -9,7 +9,7 @@ import { vaultCreateRequestSchema, type VaultRole } from "@brainz/contracts";
 import { count, eq, inArray } from "drizzle-orm";
 import { guarded, parseBody, requirePlatform } from "#lib/server/api-util.ts";
 import { createDb, schema } from "#lib/server/db.ts";
-import { requireUser } from "#lib/server/vault-access.ts";
+import { requireAccount } from "#lib/server/vault-access.ts";
 import { createVault, vaultLimitsFromEnv } from "#lib/server/vaults.ts";
 
 function toWire(
@@ -29,7 +29,7 @@ function toWire(
 }
 
 export const GET = guarded(async (event) => {
-  const user = requireUser(event);
+  const user = await requireAccount(event);
   const db = createDb(requirePlatform(event).env.DB);
   // Membership is the access source of truth: every vault the user is a
   // member of, with THEIR role on it.
@@ -58,7 +58,7 @@ export const GET = guarded(async (event) => {
 });
 
 export const POST = guarded(async (event) => {
-  const user = requireUser(event);
+  const user = await requireAccount(event);
   const body = await parseBody(event, vaultCreateRequestSchema);
   const { env } = requirePlatform(event);
   const vault = await createVault(env.DB, user.id, body, { limits: vaultLimitsFromEnv(env) });

@@ -4,11 +4,14 @@
  * MCP clients, with a Revoke button each (SPEC-CLOUD "Connected apps"). A
  * grant belongs to the user, not to one vault, so the list lives here; vault
  * settings shows the same list filtered to that vault. It also holds "Service
- * keys" (`bzs_…`, SPEC-CLOUD "Service provisioning"); /settings redirects here.
+ * keys" (`bzs_…`, SPEC-CLOUD "Service provisioning"), and "Signed-in devices"
+ * (`brainz login` tokens, SPEC-CLOUD "Terminal device login"). /settings
+ * redirects here.
  */
 import { error, fail } from "@sveltejs/kit";
-import type { ConnectedApp, ServiceKey } from "@brainz/contracts";
+import type { ConnectedApp, DeviceToken, ServiceKey } from "@brainz/contracts";
 import { createApi } from "#lib/api.ts";
+import { listDeviceTokens, revokeDeviceToken } from "#lib/server/device-login.ts";
 import { listConnectedApps, revokeConnectedApp } from "#lib/server/oauth.ts";
 import type { Actions, PageServerLoad } from "./$types";
 
@@ -21,11 +24,17 @@ export const load: PageServerLoad = async ({ locals, platform, fetch }) => {
   } catch (err) {
     console.error("connected apps load failed:", err);
   }
+  let devices: DeviceToken[] | null = null;
+  try {
+    devices = await listDeviceTokens(platform.env.DB, locals.user.id);
+  } catch (err) {
+    console.error("device tokens load failed:", err);
+  }
   // Best effort, like the apps: null renders an inline error in the section.
   const serviceKeys = await createApi(fetch)
     .listServiceKeys()
     .catch(() => null as ServiceKey[] | null);
-  return { apps, serviceKeys };
+  return { apps, devices, serviceKeys };
 };
 
 export const actions: Actions = {
@@ -38,5 +47,14 @@ export const actions: Actions = {
     const revoked = await revokeConnectedApp(platform.env.DB, locals.user.id, grantId, new Date());
     if (!revoked) return fail(404, { grantId, error: "That app is no longer connected." });
     return { revoked: grantId };
+  },
+  /** Sign one of the caller's devices out; its token stops working at once. */
+  revokeDevice: async ({ request, locals, platform }) => {
+    if (!locals.user || !platform) return fail(401, { deviceError: "Sign in again to revoke a device." });
+    const tokenId = String((await request.formData()).get("tokenId") ?? "");
+    if (!tokenId) return fail(400, { deviceError: "Missing device." });
+    const revoked = await revokeDeviceToken(platform.env.DB, locals.user.id, tokenId);
+    if (!revoked) return fail(404, { deviceError: "That device is no longer signed in." });
+    return { deviceRevoked: tokenId };
   },
 };

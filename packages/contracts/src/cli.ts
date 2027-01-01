@@ -12,7 +12,7 @@ import {
   searchHitSchema,
   vaultStatsSchema,
 } from "./domain.js";
-import { orphanAttachReportSchema } from "./api.js";
+import { apiKeyCreateResponseSchema, orphanAttachReportSchema, serviceKeySchema, vaultSchema } from "./api.js";
 import { createTaskResolutionFields, transitionTaskOutputSchema } from "./mcp.js";
 import { taskFeedResultSchema } from "./task-feed.js";
 import { taskWorkflowResponseSchema } from "./workflow.js";
@@ -148,3 +148,31 @@ export type CliTransitionJson = z.infer<typeof cliTransitionJsonSchema>;
 /** `brainz workflow [--set | --reset] --json` → `{workflow, isDefault}`, the same shape as REST …/task-workflow. */
 export const cliWorkflowJsonSchema = taskWorkflowResponseSchema;
 export type CliWorkflowJson = z.infer<typeof cliWorkflowJsonSchema>;
+
+/** `brainz login --json` (stdout once approved; the code to approve goes to stderr). Never the token. */
+export const cliLoginJsonSchema = z
+  .object({ server: z.string(), email: z.string(), credentials: z.string() })
+  .strict();
+export type CliLoginJson = z.infer<typeof cliLoginJsonSchema>;
+
+/** `brainz logout --json`; `loggedOut: false` when this machine was not signed in. */
+export const cliLogoutJsonSchema = z.object({ loggedOut: z.boolean() }).strict();
+export type CliLogoutJson = z.infer<typeof cliLogoutJsonSchema>;
+
+/** `brainz vault create --json` → the vault, as POST /api/vaults returns it. */
+export const cliVaultCreateJsonSchema = vaultSchema;
+export type CliVaultCreateJson = z.infer<typeof cliVaultCreateJsonSchema>;
+
+/** `brainz key create --json`: where the key was written, never the key. */
+export const cliKeyCreateJsonSchema = apiKeyCreateResponseSchema
+  .pick({ id: true, name: true, keyPrefix: true, vaultId: true })
+  .extend({ vaultSlug: z.string(), file: z.string() })
+  .strict();
+export type CliKeyCreateJson = z.infer<typeof cliKeyCreateJsonSchema>;
+
+/** `brainz service-key create --json`: where the key was written, never the key. */
+export const cliServiceKeyCreateJsonSchema = serviceKeySchema
+  .pick({ id: true, name: true, keyPrefix: true, scopes: true, vaultPrefix: true })
+  .extend({ file: z.string() })
+  .strict();
+export type CliServiceKeyCreateJson = z.infer<typeof cliServiceKeyCreateJsonSchema>;

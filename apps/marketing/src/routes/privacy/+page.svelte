@@ -3,7 +3,7 @@
 	import LegalPage from "#lib/components/LegalPage.svelte";
 	import { APP_URL, SUPPORT_EMAIL } from "#lib/links.ts";
 
-	// Approved by James 2026-10-28; "Last access" approved 2026-12-14; Connected apps approved 2026-12-17; Service keys approved 2026-12-17; First-party page counts approved 2026-12-18; Page-change counts approved 2026-12-22; Changes log entries approved 2026-12-22; Service-key retention approved 2026-12-22. Every statement here is drawn from what
+	// Approved by James 2026-10-28; "Last access" approved 2026-12-14; Connected apps approved 2026-12-17; Service keys approved 2026-12-17; First-party page counts approved 2026-12-18; Page-change counts approved 2026-12-22; Changes log entries approved 2026-12-22; Service-key retention approved 2026-12-22. Signed-in devices approved 2027-01-01. Every statement here is drawn from what
 	// apps/cloud actually stores and sends — change the code, change this page.
 	const title = "Privacy Policy — Brainz";
 	const description =
@@ -12,12 +12,14 @@
 
 <Seo {title} {description} path="/privacy" type="article" />
 
-<LegalPage heading="Privacy Policy" updated="22 December 2026">
+<LegalPage heading="Privacy Policy" updated="1 January 2027">
 	<p>
 		Brainz is a hosted knowledge graph for AI agents, run by Plutocracy Pty Ltd ("Brownmatter",
 		"we"). This policy covers <code>brainz.brownmatter.ai</code> (the dashboard, REST API and the
 		remote MCP server at <code>/mcp</code>) and this site, <code>brownmatter.ai</code>. The
-		open-source Brainz CLI and local MCP server run on your own machine and send us nothing.
+		open-source Brainz CLI and local MCP server run on your own machine and send us nothing, unless
+		you sign the CLI in to your account with <code>brainz login</code> (see "Signed-in devices"
+		below).
 	</p>
 
 	<h2 id="what-we-store">What we store</h2>
@@ -52,6 +54,17 @@
 			keys (<code>bzs_…</code>) are stored the same way, with their scopes and vault prefix. Every
 			call a service key makes is logged (the action, its outcome, the vault and key it touched, the
 			time and the caller's IP address) so you can review it in Account settings.
+		</li>
+		<li>
+			<strong>Signed-in devices:</strong> when you run <code>brainz login</code>, the CLI sends us a
+			name for the device (by default it includes the computer's host name). We store that name, the
+			IP address the request came from and the time, and show them to you before you approve.
+			Until the request is deleted, we also keep which account approved or denied it. Once
+			you approve, we store the device's name, a SHA-256 hash of its access token, the token's first
+			characters, and when it was created and last used. The one-time codes are stored only as
+			hashes; the hash of the code the CLI used stays with the device's record as its ID. To limit
+			abuse we also record the IP address (for IPv6, its /48 network) and time of each login
+			request, and the account and time of each code entered.
 		</li>
 		<li>
 			<strong>Connected apps (OAuth):</strong> when you connect an app such as Claude or
@@ -173,13 +186,21 @@
 			yet delete them automatically; email us to have one removed.
 		</li>
 		<li>
-			Rate-limit records and request logs: we do not yet delete rate-limit records automatically.
+			Rate-limit records and request logs: we do not yet delete rate-limit records automatically,
+			except where this list says so.
 			Request logs are kept for Cloudflare's Workers Logs retention period.
 		</li>
 		<li>Page-view counts: three months, then deleted automatically.</li>
 		<li>
 			Service-key activity records: 90 days. Once a day we delete older ones; all of them are
 			deleted with your account.
+		</li>
+		<li>
+			Signed-in devices: a login request expires after 10 minutes, and its rate-limit records after an
+			hour. We delete both, including the IP address, when the next login request arrives or once a
+			day, whichever is first. A device stays signed in until you revoke it on your account page or
+			run <code>brainz logout</code>, which deletes its record straight away, or until your account is
+			deleted.
 		</li>
 		<li>
 			Connected apps: authorization codes expire after 5 minutes, access tokens after 1 hour
@@ -230,6 +251,10 @@
 		above.
 	</p>
 	<ul>
+		<li>
+			<strong>1 January 2027:</strong> added what we store when you sign a device in with
+			<code>brainz login</code>, and how long we keep it.
+		</li>
 		<li>
 			<strong>22 December 2026:</strong> page counts now also include changes of page inside the
 			site, not only full page loads.
