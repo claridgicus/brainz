@@ -32,11 +32,13 @@
     "@brainz/core": "*",
     "@brainz/mcp-server": "*",
     "@brainz/web": "*",
+    "better-sqlite3": "^12.11.1",
     "commander": "^12.1.0",
     "gray-matter": "^4.0.3",
     "picocolors": "^1.1.1"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^20.17.0",
     "typescript": "~6.0.3",
     "zod": "^3.25.76",

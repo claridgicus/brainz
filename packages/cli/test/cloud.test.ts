@@ -1,5 +1,5 @@
 /** `brainz login` and the account commands against a stubbed Brainz Cloud. */
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -118,7 +118,7 @@ describe("login", () => {
       email: "me@example.com",
     });
     expect(await mode(credentials())).toBe("600");
-    expect(await readdir(path.dirname(credentials()))).toEqual(["credentials"]);
+    expect(await readdir(path.dirname(credentials()))).toEqual(["credentials", "credentials.lock"]);
   });
 
   it("introduces the machine with a name the server accepts", async () => {
@@ -139,7 +139,7 @@ describe("login", () => {
   it.each([
     ["access_denied", "denied"],
     ["expired_token", "expired"],
-    ["invalid_grant", "expired"],
+    ["invalid_grant", "already used"],
   ])("fails on %s and stores nothing", async (error, message) => {
     answers["POST /api/device/token"] = [pending(error)];
     const res = await run(["login"]);
@@ -170,7 +170,7 @@ describe("login", () => {
     answers["DELETE /api/device/token"] = [[503, null], [204, null]];
     const res = await run(["login"]);
     expect(res.code).toBe(1);
-    expect(res.err).toContain("keeps its previous sign-in");
+    expect(res.err).toContain("earlier sign-in is still there");
     expect(res.err).not.toContain("could not be revoked either");
     expect(calls.filter((c) => c.route === "DELETE /api/device/token").map((c) => c.auth)).toEqual([
       `Bearer ${old}`,
@@ -180,6 +180,17 @@ describe("login", () => {
 
     answers["DELETE /api/device/token"] = [new Error("offline")];
     expect((await run(["login"])).err).toContain("could not be revoked either");
+    expect(await readFile(credentials(), "utf8")).toContain(old);
+  });
+
+  it("keeps the previous sign-in alive when the new one can't be written", async () => {
+    const old = `bzd_${"O".repeat(40)}`;
+    await saveLogin(old);
+    answers["POST /api/device/token"] = [[200, GRANTED]];
+    // A directory in the way of the temporary file fails like a full disk, for any user.
+    await mkdir(`${credentials()}.tmp`);
+    expect((await run(["login"])).code).toBe(1);
+    expect(calls.filter((c) => c.route === "DELETE /api/device/token").map((c) => c.auth)).toEqual([`Bearer ${TOKEN}`]);
     expect(await readFile(credentials(), "utf8")).toContain(old);
   });
 
@@ -225,17 +236,39 @@ describe("logout", () => {
   });
 });
 
-describe("logout during a login", () => {
-  it("leaves the newer sign-in alone", async () => {
-    await saveLogin(`bzd_${"O".repeat(40)}`);
-    const stub = globalThis.fetch;
+describe("logins and logouts at the same time", () => {
+  /** A server that knows which tokens are live and answers slowly enough for requests to overlap. */
+  const serve = () => {
+    const live = new Set<string>();
+    let issued = 0;
     vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
-      const saved = JSON.parse(await readFile(credentials(), "utf8"));
-      await writeFile(credentials(), JSON.stringify({ ...saved, token: TOKEN }));
-      return stub(url, init);
+      const route = `${init.method} ${new URL(url).pathname}`;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      if (route === "POST /api/device/code") return Response.json(CODE);
+      if (route === "POST /api/device/token") {
+        const token = `bzd_${String(issued++).padStart(40, "0")}`;
+        live.add(token);
+        return Response.json({ ...GRANTED, access_token: token });
+      }
+      const bearer = new Headers(init.headers).get("authorization")!.slice("Bearer ".length);
+      return new Response(null, { status: live.delete(bearer) ? 204 : 401 });
     });
-    expect((await run(["logout"])).code).toBe(0);
-    expect(await readFile(credentials(), "utf8")).toContain(TOKEN);
+    return live;
+  };
+
+  it("leaves exactly the saved login alive, and nothing after logout", async () => {
+    const live = serve();
+    const codes = await Promise.all([1, 2, 3].map(async () => (await run(["login"])).code));
+    expect(codes).toEqual([0, 0, 0]);
+    expect([...live]).toEqual([JSON.parse(await readFile(credentials(), "utf8")).token]);
+
+    await Promise.all([run(["login"]), run(["logout"])]);
+    const saved = await readFile(credentials(), "utf8").then((t) => [JSON.parse(t).token], () => []);
+    expect([...live]).toEqual(saved);
+
+    await run(["logout"]);
+    expect([...live]).toEqual([]);
+    await expect(stat(credentials())).rejects.toThrow();
   });
 });
 
@@ -279,6 +312,11 @@ describe("vaults and keys", () => {
     answers["POST /api/vaults/v1/keys"] = [[401, { error: "authentication required" }]];
     const out = path.join(dir, "key");
     expect((await run(["key", "create", "--vault", "mine", "--out", out])).err).toContain("brainz login");
+    await expect(stat(out)).rejects.toThrow();
+
+    // No answer: the server may have made the key.
+    answers["POST /api/vaults/v1/keys"] = [new Error("connection reset")];
+    expect((await run(["key", "create", "--vault", "mine", "--out", out])).err).toContain(`${SERVER}/v/v1/settings`);
     await expect(stat(out)).rejects.toThrow();
   });
 

@@ -65,8 +65,8 @@ export interface CliIO {
   out(text: string): void;
   err(text: string): void;
   readStdin(): Promise<string>;
-  /** Wait between login polls. */
-  sleep(ms: number): Promise<void>;
+  /** Wait between login polls; real time when left out. */
+  sleep?(ms: number): Promise<void>;
 }
 
 /** Mutable per-invocation state threaded through command actions. */

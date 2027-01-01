@@ -10,7 +10,17 @@
 
 	const fmtTime = (iso: string) =>
 		new Date(iso).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }) + " UTC";
+
+	// A double click would send the decision twice, and the second answer ("no such code") would hide the first.
+	let sent = false;
+	const once = (e: SubmitEvent) => {
+		if (sent) e.preventDefault();
+		sent = true;
+	};
 </script>
+
+<!-- Coming back with the browser's Back button may restore the page as it was left. -->
+<svelte:window onpageshow={() => (sent = false)} />
 
 <svelte:head><title>Sign in a device — Brainz</title></svelte:head>
 
@@ -59,11 +69,11 @@
 			Only approve if you just ran <code>brainz login</code> yourself and your terminal shows this same
 			code. If someone sent you this link or code, deny it.
 		</p>
-		<form method="POST" action="?/approve">
+		<form method="POST" action="?/approve" onsubmit={once}>
 			<input type="hidden" name="code" value={data.userCode} />
 			<button type="submit" class="btn btn-primary wide">Approve</button>
 		</form>
-		<form method="POST" action="?/deny">
+		<form method="POST" action="?/deny" onsubmit={once}>
 			<input type="hidden" name="code" value={data.userCode} />
 			<button type="submit" class="btn btn-ghost wide">Deny</button>
 		</form>

@@ -23,6 +23,7 @@ import {
   vaultListResponseSchema,
   vaultSchema,
 } from "@brainz/contracts";
+import Database from "better-sqlite3";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -33,6 +34,9 @@ import type { Ctx } from "./program.js";
 
 export const DEFAULT_SERVER = "https://brainz.brownmatter.ai";
 const REQUEST_TIMEOUT_MS = 30_000;
+/** Longer than a holder can take: it makes one request under the lock. */
+const LOCK_TIMEOUT_MS = REQUEST_TIMEOUT_MS + 10_000;
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** "brainz CLI on <hostname>": how this machine introduces itself on the approval screen. */
 export function defaultClientName(): string {
@@ -82,19 +86,53 @@ async function readCredentials(): Promise<Credentials | null> {
   return creds;
 }
 
-/** Written to a new 0600 file and renamed over the old one, so it is never readable by others or half-written. */
-async function writeCredentials(creds: Credentials): Promise<void> {
-  const file = credentialsPath();
+/**
+ * Run `fn` while no other `brainz` process replaces or removes the credentials.
+ * The lock is an exclusive SQLite transaction on an empty file beside them, so
+ * the system drops it when its holder dies and no one has to judge it stale.
+ */
+async function withCredentialsLock<T>(fn: () => Promise<T>): Promise<T> {
+  const file = `${credentialsPath()}.lock`;
   await fsp.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.tmp`;
-  await fsp.rm(tmp, { force: true });
+  const db = new Database(file, { timeout: 0 });
   try {
-    await fsp.writeFile(tmp, `${JSON.stringify(creds, null, 2)}\n`, { mode: 0o600, flag: "wx" });
-    await fsp.rename(tmp, file);
-  } catch (err) {
-    await fsp.rm(tmp, { force: true });
-    throw err;
+    for (const deadline = Date.now() + LOCK_TIMEOUT_MS; ; ) {
+      try {
+        db.exec("BEGIN EXCLUSIVE");
+        break;
+      } catch (err) {
+        if (!isCode(err, "SQLITE_BUSY")) throw err;
+        if (Date.now() >= deadline) throw new CliError("another `brainz login` or `brainz logout` is still running");
+      }
+      await wait(100);
+    }
+    return await fn();
+  } finally {
+    db.close();
   }
+}
+
+/**
+ * Save `next`, revoking the login it replaces. The new file is complete before
+ * that token is revoked, so a full disk costs no working login, and the old
+ * file stays until it is revoked, so a failure can be retried. Renaming means
+ * the credentials are never half-written or readable by others.
+ */
+async function replaceCredentials(next: Credentials): Promise<void> {
+  const file = credentialsPath();
+  const tmp = `${file}.tmp`;
+  await withCredentialsLock(async () => {
+    await fsp.rm(tmp, { force: true });
+    try {
+      await fsp.writeFile(tmp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+      const previous = await readCredentials();
+      if (previous) await revokeToken(previous);
+      await fsp.rename(tmp, file);
+    } catch (err) {
+      await fsp.rm(tmp, { force: true });
+      throw err;
+    }
+  });
 }
 
 async function requireCredentials(): Promise<Credentials> {
@@ -219,7 +257,7 @@ export async function login(ctx: Ctx, opts: { server: string; name: string; json
   // Slow or timed-out requests count towards the expiry too.
   const deadline = Date.now() + code.expires_in * 1000;
   for (let waited = 0; waited < code.expires_in && Date.now() < deadline; waited += interval) {
-    await ctx.sleep(interval * 1000);
+    await (ctx.sleep ?? wait)(interval * 1000);
     let res: ApiResult;
     try {
       res = await send(server, "POST", "/api/device/token", {
@@ -238,26 +276,24 @@ export async function login(ctx: Ctx, opts: { server: string; name: string; json
         continue;
       }
       if (refused.data.error === "access_denied") throw new CliError("login: the request was denied");
+      if (refused.data.error === "invalid_grant") {
+        // Used already: an earlier answer carrying the token may have been lost on the way.
+        throw new CliError(
+          `login: the code was already used. If "${opts.name}" is listed at ${server}/account, revoke it, ` +
+            "then run `brainz login` again",
+        );
+      }
       break;
     }
     const token = parsed("login", deviceTokenResponseSchema, res);
     const next: Credentials = { server, token: token.access_token, tokenId: token.token_id, email: token.account_email };
-    // The token this one replaces goes first: once its file is overwritten, nothing here could revoke it.
-    // Every failure leaves at most one live token, and the file that holds it.
     try {
-      // Read now, not when the login began: another login may have finished since.
-      const previous = await readCredentials();
-      if (previous) await revokeToken(previous);
+      await replaceCredentials(next);
     } catch (err) {
       throw new CliError(
-        `login: ${reason(err)}. This machine keeps its previous sign-in; try again, or revoke it on your ` +
-          `account page and delete ${credentialsPath()}${await discardToken(next)}`,
+        `login: could not save the sign-in to ${credentialsPath()}: ${reason(err)}. ` +
+          `Any earlier sign-in is still there${await discardToken(next)}`,
       );
-    }
-    try {
-      await writeCredentials(next);
-    } catch (err) {
-      throw new CliError(`login: could not write ${credentialsPath()}: ${reason(err)}${await discardToken(next)}`);
     }
     if (opts.json) {
       printJson(ctx, { server, email: token.account_email, credentials: credentialsPath() } satisfies CliLoginJson);
@@ -270,13 +306,16 @@ export async function login(ctx: Ctx, opts: { server: string; name: string; json
 }
 
 export async function logout(ctx: Ctx, opts: { json: boolean }): Promise<void> {
-  const creds = await readCredentials();
-  if (creds) {
-    // A failure keeps the file, so logout can be retried.
-    await revokeToken(creds);
-    // A login that finished meanwhile wrote its own token: leave that one.
-    if ((await readCredentials())?.token === creds.token) await fsp.rm(credentialsPath(), { force: true });
-  }
+  const creds =
+    (await readCredentials()) &&
+    (await withCredentialsLock(async () => {
+      const current = await readCredentials();
+      if (!current) return null;
+      // A failure keeps the file, so logout can be retried.
+      await revokeToken(current);
+      await fsp.rm(credentialsPath(), { force: true });
+      return current;
+    }));
   if (opts.json) printJson(ctx, { loggedOut: creds !== null } satisfies CliLogoutJson);
   else ctx.out(creds ? `Signed out of ${creds.server}; the token is revoked.\n` : "Not signed in.\n");
 }
@@ -300,11 +339,15 @@ export async function createVault(ctx: Ctx, opts: { slug: string; name?: string;
 /**
  * Create `file` (0600, must not exist) and fill it with the secret `mint`
  * returns. The file comes first, so a path that can't be written never costs a
- * key; it is removed again when minting fails.
+ * key; it is removed again when minting fails. `where` is the page that lists
+ * the key, for when the answer is lost and it may exist all the same.
  */
 async function writeSecret<T extends { id: string; key: string }>(
   file: string,
-  mint: () => Promise<T>,
+  command: string,
+  schema: z.ZodType<T>,
+  where: string,
+  mint: () => Promise<ApiResult>,
 ): Promise<T> {
   let handle: fsp.FileHandle;
   try {
@@ -313,15 +356,20 @@ async function writeSecret<T extends { id: string; key: string }>(
     if (isCode(err, "EEXIST")) throw new CliError(`--out: ${file} already exists; pick a new file`);
     throw new CliError(`--out: could not create ${file}: ${reason(err)}`);
   }
+  let res: ApiResult | null = null;
   let minted: T | null = null;
   try {
-    minted = await mint();
+    res = await mint();
+    minted = parsed(command, schema, res);
     await handle.writeFile(`${minted.key}\n`);
     await handle.sync();
     return minted;
   } catch (err) {
     await fsp.rm(file, { force: true });
-    if (!minted) throw err;
+    if (!minted) {
+      if (res && res.status >= 400 && res.status < 500) throw err; // Refused: there is no key.
+      throw new CliError(`${reason(err)}. The key may have been created: check ${where} and revoke it before trying again`);
+    }
     throw new CliError(`could not write ${file} (${reason(err)}); revoke the unused key ${minted.id} in Brainz`);
   } finally {
     await handle.close();
@@ -349,15 +397,12 @@ export async function createVaultKey(
   }
   const vault = owned[0]!;
   const file = path.resolve(opts.out);
-  const key = await writeSecret(file, async () =>
-    parsed(
-      "key create",
-      apiKeyCreateResponseSchema,
-      await send(creds.server, "POST", `/api/vaults/${encodeURIComponent(vault.id)}/keys`, {
-        token: creds.token,
-        body: { name: opts.name },
-      }),
-    ),
+  const settings = `${creds.server}/v/${vault.id}/settings`;
+  const key = await writeSecret(file, "key create", apiKeyCreateResponseSchema, settings, () =>
+    send(creds.server, "POST", `/api/vaults/${encodeURIComponent(vault.id)}/keys`, {
+      token: creds.token,
+      body: { name: opts.name },
+    }),
   );
   if (opts.json) {
     printJson(ctx, {
@@ -379,15 +424,12 @@ export async function createServiceKey(
 ): Promise<void> {
   const creds = await requireCredentials();
   const file = path.resolve(opts.out);
-  const key = await writeSecret(file, async () =>
-    parsed(
-      "service-key create",
-      serviceKeyCreateResponseSchema,
-      await send(creds.server, "POST", "/api/account/service-keys", {
-        token: creds.token,
-        body: { name: opts.name ?? opts.prefix, scopes: opts.scopes ?? SERVICE_KEY_SCOPES, vaultPrefix: opts.prefix },
-      }),
-    ),
+  const account = `${creds.server}/account`;
+  const key = await writeSecret(file, "service-key create", serviceKeyCreateResponseSchema, account, () =>
+    send(creds.server, "POST", "/api/account/service-keys", {
+      token: creds.token,
+      body: { name: opts.name ?? opts.prefix, scopes: opts.scopes ?? SERVICE_KEY_SCOPES, vaultPrefix: opts.prefix },
+    }),
   );
   if (opts.json) {
     printJson(ctx, {

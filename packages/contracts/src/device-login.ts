@@ -9,14 +9,14 @@ import { z } from "zod";
 /**
  * The name the requesting client gives itself, shown on the approval screen.
  * No control, format (bidi, zero-width) or unassigned characters, so it can't
- * disguise what the screen says.
+ * disguise what the screen says, and at least one character that shows.
  */
 export const deviceClientNameSchema = z
   .string()
   .trim()
   .min(1)
   .max(80)
-  .regex(/^[^\p{C}\p{Zl}\p{Zp}]+$/u, "clientName must be plain text on one line");
+  .regex(/^(?=.*[^\s\p{M}\p{DI}])[^\p{C}\p{Zl}\p{Zp}]+$/u, "clientName must be plain text on one line");
 
 /** POST /api/device/code (no auth). */
 export const deviceCodeRequestSchema = z.object({ clientName: deviceClientNameSchema }).strict();

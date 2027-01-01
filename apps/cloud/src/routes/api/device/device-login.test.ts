@@ -248,7 +248,7 @@ describe("requesting codes", () => {
   });
 
   it("refuses names that could disguise the approval screen", () => {
-    for (const clientName of ["", "  ", "a\nb", "a\u202eb", "a\u200bb", "a\u2028b", "x".repeat(81)]) {
+    for (const clientName of ["", "  ", "a\nb", "a\u202eb", "a\u200bb", "a\u2028b", "\ufe0f", "\u3164", "x".repeat(81)]) {
       expect(deviceCodeRequestSchema.safeParse({ clientName }).success, JSON.stringify(clientName)).toBe(false);
     }
     expect(deviceCodeRequestSchema.safeParse({ clientName: "brainz CLI on Zoë's box" }).success).toBe(true);
