@@ -4,8 +4,9 @@
  * MCP clients, with a Revoke button each (SPEC-CLOUD "Connected apps"). A
  * grant belongs to the user, not to one vault, so the list lives here; vault
  * settings shows the same list filtered to that vault. It also holds "Service
- * keys" (`bzs_…`, SPEC-CLOUD "Service provisioning"), and "Signed-in devices"
- * (`brainz login` tokens, SPEC-CLOUD "Terminal device login"). /settings
+ * keys" (`bzs_…`, SPEC-CLOUD "Service provisioning"), "Signed-in devices"
+ * (`brainz login` tokens, SPEC-CLOUD "Terminal device login") and
+ * "Notifications" (the devices that get decision notifications). /settings
  * redirects here.
  */
 import { error, fail } from "@sveltejs/kit";
@@ -34,7 +35,10 @@ export const load: PageServerLoad = async ({ locals, platform, fetch }) => {
   const serviceKeys = await createApi(fetch)
     .listServiceKeys()
     .catch(() => null as ServiceKey[] | null);
-  return { apps, devices, serviceKeys };
+  const push = await createApi(fetch)
+    .pushDevices()
+    .catch(() => null);
+  return { apps, devices, serviceKeys, push };
 };
 
 export const actions: Actions = {

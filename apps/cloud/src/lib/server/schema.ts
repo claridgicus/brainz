@@ -750,3 +750,67 @@ export const userPrefsRate = sqliteTable("user_prefs_rate", {
   windowStart: integer("window_start", { mode: "timestamp_ms" }).notNull(),
   count: integer("count").notNull(),
 });
+
+// --------------------------------------------------- decision inbox + push
+
+/**
+ * Which decision requests are pending, per vault (SPEC-CLOUD.md "Decision
+ * inbox"): ids (which have words from the request's title)
+ * and times only, the rest stays in the vault. Derived: each
+ * VaultDO replaces its own rows whenever its pending set changes, so the inbox
+ * and badge don't have to ask every vault.
+ */
+export const pendingDecision = sqliteTable(
+  "pending_decision",
+  {
+    vaultId: text("vault_id")
+      .notNull()
+      .references(() => vault.id, { onDelete: "cascade" }),
+    decisionId: text("decision_id").notNull(),
+    askedAt: text("asked_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.vaultId, t.decisionId] })],
+);
+
+/** Vaults whose `pending_decision` rows are there; the inbox asks any other vault itself. */
+export const inboxIndexed = sqliteTable("inbox_indexed", {
+  vaultId: text("vault_id")
+    .primaryKey()
+    .references(() => vault.id, { onDelete: "cascade" }),
+});
+
+/** "Ask me later" and "Hold": a request hidden from one user's inbox until a time, or (`until` null) until they release it. */
+export const decisionLater = sqliteTable(
+  "decision_later",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    vaultId: text("vault_id")
+      .notNull()
+      .references(() => vault.id, { onDelete: "cascade" }),
+    decisionId: text("decision_id").notNull(),
+    until: integer("until", { mode: "timestamp_ms" }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.vaultId, t.decisionId] }),
+    index("decision_later_vault_id").on(t.vaultId, t.decisionId),
+  ],
+);
+
+/** A browser that gets Web Push notifications. `id` is the SHA-256 of the endpoint. */
+export const pushSubscription = sqliteTable(
+  "push_subscription",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    endpoint: text("endpoint").notNull(),
+    p256dh: text("p256dh").notNull(),
+    auth: text("auth").notNull(),
+    label: text("label").notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [index("push_subscription_user_id").on(t.userId)],
+);

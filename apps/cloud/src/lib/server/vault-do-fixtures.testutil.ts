@@ -25,16 +25,21 @@ export function fakeState() {
       };
     },
   };
+  let alarm: number | null = null;
+  const sockets: { sent: string[]; send(m: string): void; close(): void }[] = [];
+  const background: Promise<unknown>[] = [];
   const state = {
+    getWebSockets: () => sockets,
+    waitUntil: (p: Promise<unknown>) => void background.push(p),
     storage: {
       sql,
       // DO transactionSync: everything inside commits or rolls back together.
       transactionSync<T>(fn: () => T): T {
         return db.transaction(fn)();
       },
-      getAlarm: async () => null,
-      setAlarm: async () => {},
-      deleteAlarm: async () => {},
+      getAlarm: async () => alarm,
+      setAlarm: async (at: number) => void (alarm = at),
+      deleteAlarm: async () => void (alarm = null),
       deleteAll: async () => {},
     },
     blockConcurrencyWhile(fn: () => Promise<unknown>) {
@@ -42,13 +47,12 @@ export function fakeState() {
       return ready;
     },
   };
-  return { state, ready: () => ready, db };
+  return { state, ready: () => ready, db, sockets, background, alarm: () => alarm };
 }
 
-/** A new VaultDO on its own database. */
-export async function freshVault() {
-  const fake = fakeState();
-  const vault = new VaultDO(fake.state as never, {});
+/** A new VaultDO on its own database, or on `fake`'s: the same vault after a restart. */
+export async function freshVault(env: unknown = {}, fake = fakeState()) {
+  const vault = new VaultDO(fake.state as never, env);
   await fake.ready();
   return { vault, fake };
 }

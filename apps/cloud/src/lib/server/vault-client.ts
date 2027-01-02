@@ -7,6 +7,7 @@ import type { DurableObjectNamespace } from "@cloudflare/workers-types";
 import type {
   AnswerDecisionInput,
   AskDecisionInput,
+  DecisionRequestView,
   ListDecisionsInput,
   BurndownOptions,
   BurndownResult,
@@ -40,7 +41,7 @@ import type {
   WireNeighbor,
   WireRelated,
 } from "./vault-do";
-import { VAULT_ID_HEADER } from "./do-helpers";
+import { LIVE_ACTOR_HEADER, VAULT_ID_HEADER } from "./do-helpers";
 import type {
   AnswerDecisionOutput,
   AskDecisionOutput,
@@ -199,6 +200,8 @@ export interface VaultClient {
   askDecision(args: AskDecisionInput): Promise<AskDecisionOutput>;
   getDecision(args: { id: string }): Promise<GetDecisionOutput>;
   listDecisions(args?: ListDecisionsInput): Promise<ListDecisionsOutput>;
+  /** Pending requests for one person's inbox; `hidden`: the ids they put off or hold, listed apart. */
+  inboxDecisions(hidden: string[]): Promise<{ total: number; waiting: DecisionRequestView[]; hidden: DecisionRequestView[] }>;
   /** `actor`: the authenticated caller, recorded on the `decision_answered` event. */
   answerDecision(args: AnswerDecisionInput & { actor?: string }): Promise<AnswerDecisionOutput>;
   onboarding(): Promise<{ onboardedAt: string | null }>;
@@ -219,6 +222,14 @@ export interface VaultClient {
   dreamRevert(id: string, opts?: { actor?: string }): Promise<DreamRevertResult>;
   dreamConfigure(patch: DreamSettingsPatch): Promise<DreamStatusResult>;
   dreamApply(id: string, proposals?: number[], opts?: { actor?: string }): Promise<DreamApplyResult>;
+}
+
+/** Open the vault's "pending requests changed" socket for `actor` (see VaultDO `#openLive`). */
+export async function openLiveSocket(ns: DurableObjectNamespace, vaultId: string, actor: string): Promise<Response> {
+  const res = await ns.get(ns.idFromName(vaultId)).fetch("https://vault-do/live", {
+    headers: { upgrade: "websocket", [VAULT_ID_HEADER]: vaultId, [LIVE_ACTOR_HEADER]: actor },
+  });
+  return res as unknown as Response;
 }
 
 /** Get the typed client for a vault's DO. `vaultId` is the DO name. */
@@ -282,6 +293,7 @@ export function vaultClient(ns: DurableObjectNamespace, vaultId: string): VaultC
     askDecision: (args) => call("askDecision", args),
     getDecision: (args) => call("getDecision", args),
     listDecisions: (args = {}) => call("listDecisions", args),
+    inboxDecisions: (hidden) => call("inboxDecisions", { hidden }),
     answerDecision: (args) => call("answerDecision", args),
     onboarding: () => call("onboarding"),
     setOnboardedAt: (onboardedAt) => call("setOnboardedAt", { onboardedAt }),

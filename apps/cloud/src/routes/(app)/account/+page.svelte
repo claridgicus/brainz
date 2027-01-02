@@ -2,6 +2,7 @@
 	import { enhance } from "$app/forms";
 	import { onMount } from "svelte";
 	import ConnectedAppList from "#lib/components/ConnectedAppList.svelte";
+	import NotificationsSection from "#lib/components/NotificationsSection.svelte";
 	import ServiceKeysSection from "#lib/components/ServiceKeysSection.svelte";
 
 	let { data, form } = $props();
@@ -99,6 +100,7 @@
 		{/if}
 	</section>
 
+	<NotificationsSection initial={data.push} />
 	<ServiceKeysSection initialKeys={data.serviceKeys} />
 </main>
 

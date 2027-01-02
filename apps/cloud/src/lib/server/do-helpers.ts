@@ -212,6 +212,9 @@ export function buildGraphPayload(concepts: ConceptMeta[], edges: Edge[]): Graph
 /** Header every Worker → DO call carries, so the DO knows which vault (and owner) it is. */
 export const VAULT_ID_HEADER = "x-brainz-vault-id";
 
+/** Who opened a live socket (`user:<id>`): the DO caps sockets per person. */
+export const LIVE_ACTOR_HEADER = "x-brainz-live-actor";
+
 /**
  * The graph payload as GET …/graph serves it: done tasks and every edge
  * touching one are left out unless `includeDone` (SPEC.md "Done tasks are

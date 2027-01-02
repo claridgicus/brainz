@@ -97,6 +97,7 @@ function vaultWith(overrides: Partial<VaultClient>): VaultClient {
     ackDecisions: async (args) => notFound(args.id),
     askDecision: async () => notFound("d"),
     getDecision: async (args) => notFound(args.id),
+    inboxDecisions: async () => ({ total: 0, waiting: [], hidden: [] }),
     listDecisions: async () => ({ total: 0, decisions: [] }),
     answerDecision: async (args) => notFound(args.id),
     transitionTask: async (args) => notFound(args.id),

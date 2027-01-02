@@ -32,3 +32,8 @@ BYOK_ENCRYPTION_KEY=dev-insecure-byok-key-change-me
 # at connect time; it is served verbatim at /.well-known/openai-apps-challenge
 # (404 while unset). Production: `wrangler secret put OPENAI_APPS_CHALLENGE`.
 # OPENAI_APPS_CHALLENGE=
+
+# Optional: decision notifications (Web Push). `node scripts/vapid-keys.mjs`
+# prints a pair; without them Account says notifications aren't set up.
+# VAPID_PUBLIC_KEY=
+# VAPID_PRIVATE_KEY=
