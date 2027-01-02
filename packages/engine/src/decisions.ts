@@ -19,7 +19,7 @@
  *   taken task in that scope's closure gets a `decision` feed event naming
  *   the scope (`via`). A concept that gains a part_of / realizes edge brings
  *   the decisions above it to the live tasks below it the same way
- *   ({@link inheritedByMoveEvents}).
+ *   ({@link inheritedByMoveEvents}; cloud only).
  * - **Pending decision requests** decide nothing yet: hosts pass their type as
  *   `PENDING_DECISION_TYPE` (engine `decisionFlowType`), which is neither a
  *   decision nor a scope here. Answering one reads as a decision created.

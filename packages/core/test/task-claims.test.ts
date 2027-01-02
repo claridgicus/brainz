@@ -27,7 +27,7 @@ async function makeVault(git: boolean): Promise<Vault> {
   return vault;
 }
 
-describe("git vault lanes and moves", () => {
+describe("git vault lanes", () => {
   it("clear_lane on a taken task keeps the heartbeat until the claim ends", async () => {
     const vault = await makeVault(true);
     await vault.upsertConcept({ id: "t1", title: "T1", body: "b", type: "task" });
@@ -110,27 +110,6 @@ describe("git vault lanes and moves", () => {
     await expect(again.takeTask({ id: "t1", takenBy: "B" })).rejects.toThrow(/already taken/);
     expect((await again.clearLane("t1")).lane).toEqual({ updatedAt: lane!.updatedAt });
     await expect(again.takeTask({ id: "t1", takenBy: "B" })).rejects.toThrow(/already taken/);
-  });
-
-  it("a feature joining an epic feeds the epic's decisions to its live tasks", async () => {
-    const vault = await makeVault(true);
-    await vault.upsertConcept({ id: "e1", title: "E1", body: "b", type: "epic" });
-    await vault.upsertConcept({ id: "d1", title: "D1", body: "b", type: "decision", relations: { governs: ["e1"] } });
-    await vault.upsertConcept({ id: "f1", title: "F1", body: "b", type: "feature", relations: { related_to: ["e1"] } });
-    await vault.upsertConcept({ id: "t1", title: "T1", body: "b", type: "task", relations: { part_of: ["f1"] } });
-    const start = (await vault.taskFeed({ since: "now" })).cursor;
-    await vault.upsertConcept({ id: "f1", title: "F1", body: "b", relations: { part_of: ["e1"], related_to: ["e1"] } });
-    const events = (await vault.taskFeed({ since: start })).events.filter((e) => e.kind === "decision");
-    expect(events).toEqual([expect.objectContaining({ task: "t1", concept: "d1", change: "linked", via: "e1" })]);
-    // An index built before moves delivered anything is rebuilt, like a fresh clone's.
-    vault.close();
-    const db = new Database(path.join(vault.dir, ".brainz", "index.db"));
-    db.prepare("DELETE FROM git_event WHERE kind = 'decision'").run();
-    db.prepare("UPDATE git_state SET value = '2' WHERE key = 'history_rules'").run();
-    db.close();
-    const again = await Vault.open(vault.dir);
-    cleanups.push(() => again.close());
-    expect((await again.taskFeed({ since: start })).events.filter((e) => e.kind === "decision")).toEqual(events);
   });
 });
 

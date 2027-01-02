@@ -5,9 +5,7 @@ import {
   SCOPE_SUGGESTION_TYPES,
   capDecisions,
   clearedLane,
-  inheritedByMoveEvents,
   laneAsRead,
-  membershipGrew,
   decisionsMark,
   isDecisionType,
   markNewDecisions,
@@ -299,8 +297,7 @@ const COMMIT_ATTEMPTS = 24;
 /**
  * The rules a git vault's task history is derived by. Change it whenever the
  * same commits would derive different events: an index built under another
- * value is rebuilt from history, so every clone agrees. 3: a move under a
- * scope delivers its decisions.
+ * value is rebuilt from history, so every clone agrees.
  */
 const HISTORY_RULES = "3"; // 3: notes with unreadable frontmatter are not nodes
 /**
@@ -3272,25 +3269,6 @@ export class Vault {
         for (const e of fanOutDecisionEvents(prev, next, at, tasksIn, { editedFields, existing: feed })) {
           out.push({ event: e, hidden: false });
         }
-      }
-    }
-    const inbound = this.#db.prepare("SELECT 1 FROM edges WHERE to_id = ? AND relation IN ('part_of', 'realizes') LIMIT 1");
-    const grew = ids.some((id) => {
-      const b = before.get(id) ?? null;
-      const a = after.get(id) ?? null;
-      // A new concept nothing is part of yet reaches no task: skip reading the graph.
-      return membershipGrew(b, a) && ((b !== null && a!.meta.type === "task") || inbound.get(id) !== undefined);
-    });
-    if (grew) {
-      const metas = new Map(this.listConcepts().map((m) => [m.id, m]));
-      for (const e of inheritedByMoveEvents({
-        moved: new Map(ids.map((id) => [id, { before: before.get(id) ?? null, after: after.get(id) ?? null }])),
-        edges: edges ?? this.edges(),
-        metaOf: (id) => metas.get(id),
-        at,
-        existing: out.map((d) => d.event),
-      })) {
-        out.push({ event: e, hidden: false });
       }
     }
     // A commit that changes a decision and a task linked to it reports the link once.
