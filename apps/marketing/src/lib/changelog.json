@@ -1,7 +1,21 @@
 {
   "title": "Brainz changelog",
-  "mchangelog": "832ab6e97c6c8ac8a6924b4e6380e47e60cfedde",
+  "mchangelog": "8fe1664648ddf870f31da3a048e787a86c5c1a27",
   "days": [
+    {
+      "date": "2027-01-02",
+      "added": [],
+      "fixed": [
+        {
+          "text": "Never run code from a note's frontmatter",
+          "pr": 95,
+          "breaking": false,
+          "sha": "8fe1664648ddf870f31da3a048e787a86c5c1a27"
+        }
+      ],
+      "improved": [],
+      "changed": []
+    },
     {
       "date": "2027-01-01",
       "added": [
