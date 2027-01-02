@@ -3,7 +3,7 @@
 	import LegalPage from "#lib/components/LegalPage.svelte";
 	import { APP_URL, SUPPORT_EMAIL } from "#lib/links.ts";
 
-	// Approved by James 2026-10-28; "Last access" approved 2026-12-14; Connected apps approved 2026-12-17; Service keys approved 2026-12-17; First-party page counts approved 2026-12-18; Page-change counts approved 2026-12-22; Changes log entries approved 2026-12-22; Service-key retention approved 2026-12-22. Signed-in devices approved 2027-01-01; Vault-delete app retention approved 2027-01-01. Every statement here is drawn from what
+	// Approved by James 2026-10-28; "Last access" approved 2026-12-14; Connected apps approved 2026-12-17; Service keys approved 2026-12-17; First-party page counts approved 2026-12-18; Page-change counts approved 2026-12-22; Changes log entries approved 2026-12-22; Service-key retention approved 2026-12-22; Key maker and its Changes entry approved 2026-12-31. Signed-in devices approved 2027-01-01; Vault-delete app retention approved 2027-01-01. Every statement here is drawn from what
 	// apps/cloud actually stores and sends — change the code, change this page.
 	const title = "Privacy Policy — Brainz";
 	const description =
@@ -12,7 +12,7 @@
 
 <Seo {title} {description} path="/privacy" type="article" />
 
-<LegalPage heading="Privacy Policy" updated="1 January 2027">
+<LegalPage heading="Privacy Policy" updated="2 January 2027">
 	<p>
 		Brainz is a hosted knowledge graph for AI agents, run by Plutocracy Pty Ltd ("Brownmatter",
 		"we"). This policy covers <code>brainz.brownmatter.ai</code> (the dashboard, REST API and the
@@ -53,7 +53,10 @@
 			keys apart), its name and when it was last used. We never store the full key. Account service
 			keys (<code>bzs_…</code>) are stored the same way, with their scopes and vault prefix. Every
 			call a service key makes is logged (the action, its outcome, the vault and key it touched, the
-			time and the caller's IP address) so you can review it in Account settings.
+			time and the caller's IP address) so you can review it in Account settings. For each API key
+			we also store which account created it; keys from before January 2027 may have no account
+			recorded. When an owner is removed from a vault or stops being an owner, the keys we have
+			recorded as theirs for that vault are deleted.
 		</li>
 		<li>
 			<strong>Signed-in devices:</strong> when you run <code>brainz login</code>, the CLI sends us a
@@ -252,6 +255,11 @@
 		above.
 	</p>
 	<ul>
+		<li>
+			<strong>2 January 2027:</strong> added that we store which account created each API key
+			(older keys may have none recorded), and that an owner's recorded keys for a vault are
+			deleted when they are removed from it or stop being an owner.
+		</li>
 		<li>
 			<strong>1 January 2027:</strong> added what we store when you sign a device in with
 			<code>brainz login</code>, and how long we keep it.

@@ -12,11 +12,11 @@ let vaultRows: unknown[] = [];
 
 vi.mock("#lib/server/db.ts", () => {
   const chain: Record<string, unknown> = {};
-  for (const m of ["select", "from", "where", "limit", "innerJoin", "update", "set"]) chain[m] = () => chain;
+  for (const m of ["select", "from", "where", "limit", "innerJoin", "leftJoin", "update", "set"]) chain[m] = () => chain;
   (chain as { then: unknown }).then = (resolve: (rows: unknown[]) => unknown) => resolve(vaultRows);
   return {
     createDb: () => chain,
-    schema: { vault: {}, apiKey: {}, user: {}, vaultMember: { role: {}, vaultId: {}, userId: {} }, vaultInvite: {} },
+    schema: { vault: {}, apiKey: {}, user: {}, serviceKey: {}, vaultMember: { role: {}, vaultId: {}, userId: {} }, vaultInvite: {} },
   };
 });
 
@@ -59,7 +59,7 @@ it("a signed-in editor is the actor", async () => {
 });
 
 it("an API key is the actor", async () => {
-  vaultRows = [{ key: { id: "k1", name: "orch-key", role: null }, vault: { id: "vault-1", archivedAt: null }, ownerExpiresAt: null }];
+  vaultRows = [{ key: { id: "k1", name: "orch-key", role: null }, vault: { id: "vault-1", archivedAt: null }, ownerExpiresAt: null, minterRole: "owner" }];
   expect((await apply({}, { user: null, bearer: `bz_${"a".repeat(32)}` })).status).toBe(200);
   expect(calls).toEqual([["/dreamApply", { id: "d1", actor: "key:k1" }]]);
 });

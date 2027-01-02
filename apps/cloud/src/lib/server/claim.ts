@@ -160,7 +160,7 @@ export interface ClaimDb {
    * user's own member rows cascade away with their deletion), stamp the claim
    * approved, then DELETE the provisional user (which cascades away its
    * now-empty rows). api_key rows are vault_id-scoped, so they follow the
-   * vault automatically — no key move needed. All in one D1 batch.
+   * vault automatically; the keys the provisional user minted change hands. All in one D1 batch.
    *
    * Anything but "moved" changed nothing:
    *  - "conflict": the target account changed after the renames were picked (a
@@ -376,7 +376,10 @@ export function claimDbFrom(db: Db): ClaimDb {
       //     session-access source of truth). Upsert: if they were somehow already a member (e.g. via a
       //     prior invite), promote that row to owner instead of failing the
       //     (vault_id, user_id) unique index,
-      //  2b. reassign those same vaults to the existing user,
+      //  2b. reassign those same vaults to the existing user. The
+      //     `vault_owner_takes_keys` trigger (migration 0024) makes them the
+      //     minter of the provisional user's keys there: a key works only
+      //     while its minter is an owner,
       //  3. stamp the claim approved (audit trail; survives the user delete
       //     because account_claims.user_id points at the provisional row —
       //     which we delete last, cascading the claim away),

@@ -16,7 +16,7 @@ vi.mock("$app/server", () => ({ getRequestEvent: () => ({}) }));
 
 import { PRODUCTION_ORIGIN } from "./auth.js";
 import { placeholderEmail } from "./claim.js";
-import { fakeD1, seedOwner } from "./fake-d1.testutil";
+import { fakeD1, seedMember, seedOwner } from "./fake-d1.testutil";
 import { handleMcpRequest, type McpSurface } from "./mcp-endpoint";
 import { MAGIC_LINK_IP_LIMIT } from "./rate-limit.js";
 import { generateServiceKey, serviceKeyPrefixOf } from "./service-keys";
@@ -38,8 +38,9 @@ const VAULT_DO = {
 async function addKey(vaultId: string, role: "editor" | "viewer"): Promise<string> {
   const key = generateApiKey();
   d1.db
-    .prepare(`INSERT INTO api_key (id, vault_id, name, key_hash, key_prefix, created_at, role) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-    .run(crypto.randomUUID(), vaultId, `${role} key`, await hashApiKey(key), "bz_xxxxx…", Date.now(), role);
+    .prepare(`INSERT INTO api_key (id, vault_id, name, key_hash, key_prefix, created_at, role, created_by)
+       SELECT ?, id, ?, ?, ?, ?, ?, owner_id FROM vault WHERE id = ?`)
+    .run(crypto.randomUUID(), `${role} key`, await hashApiKey(key), "bz_xxxxx…", Date.now(), role, vaultId);
   return key;
 }
 
@@ -82,7 +83,9 @@ beforeEach(() => {
   doCalls = [];
   d1 = fakeD1();
   seedOwner(d1, "u1", "personal");
+  seedMember(d1, "personal", "u1", "owner");
   seedOwner(d1, "u1b", "service-vault");
+  seedMember(d1, "service-vault", "u1b", "owner");
   d1.db.prepare(`UPDATE vault SET provisioned_by = 'sk1' WHERE id = 'service-vault'`).run();
 });
 

@@ -115,7 +115,7 @@ describe("createVault", () => {
     const d1 = setup();
     const also = (vaultId: string) => [
       d1
-        .prepare(`INSERT INTO api_key (id, vault_id, name, key_hash, key_prefix, created_at) SELECT ?, ?, 'k', ?, 'bz_x', 0 ${IF_VAULT_CREATED}`)
+        .prepare(`INSERT INTO api_key (id, vault_id, name, key_hash, key_prefix, created_at) SELECT ?, ?, 'k', ?, 'bz_x', ${NOW.getTime()} ${IF_VAULT_CREATED}`)
         .bind(crypto.randomUUID(), vaultId, `hash-${vaultId}`, vaultId),
     ];
     const vault = await createVault(d1, "u1", { name: "keyed" }, { limits: LIMITS, now: NOW, also });

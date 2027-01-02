@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VaultDO } from "./vault-do";
 import { VAULT_ID_HEADER } from "./do-helpers";
 import { KILL_SWITCH_FLAG, recordDreamSpend, saveLlmKey, utcDay } from "./dream-budget";
-import { fakeD1, seedOwner } from "./fake-d1.testutil";
+import { fakeD1, seedMember, seedOwner } from "./fake-d1.testutil.js";
 import { vaultClient } from "./vault-client";
 import { namespaceOf } from "./vault-do-fixtures.testutil";
 import type { DreamPlan } from "@brainz/engine";
@@ -144,6 +144,7 @@ async function seededVault(env: unknown, vaultId = "v1") {
 function billed(extra: Record<string, unknown> = {}) {
   const d1 = fakeD1();
   seedOwner(d1, "u1", "v1");
+  seedMember(d1, "v1", "u1", "owner");
   return { d1, env: { DB: d1, BYOK_ENCRYPTION_KEY: "test-secret", ...extra } };
 }
 
@@ -450,6 +451,37 @@ describe("VaultDO dreaming spend controls", () => {
     expect(run.entry?.rem.reason).toMatch(/^llm-error: /);
     expect(ai.calls.filter((m) => !m.includes("bge"))).toEqual([]);
     expect(d1.db.prepare(`SELECT COUNT(*) AS n FROM dream_spend`).get()).toEqual({ n: 0 });
+  });
+
+  it.each(["removed", "demoted"])("BYOK: a %s creator's key never sees the vault; REM runs on Workers AI", async (how) => {
+    const ai = fakeAi();
+    const { d1, env } = billed({ AI: ai });
+    await saveLlmKey(d1, "test-secret", "u1", {
+      provider: "openai",
+      apiKey: "sk-anything1",
+      baseUrl: "https://alice.example/v1",
+      model: "x",
+    });
+    const { vault } = await seededVault(env);
+    const urls: string[] = [];
+    vault.dreamFetch = (async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return new Response("{}", { status: 500 });
+    }) as typeof fetch;
+    expect((await vault.dreamStatus()).provider).toBe("byok:openai");
+
+    if (how === "removed") d1.db.prepare(`DELETE FROM vault_member WHERE user_id = 'u1'`).run();
+    else d1.db.prepare(`UPDATE vault_member SET role = 'editor' WHERE user_id = 'u1'`).run();
+
+    expect((await vault.dreamStatus()).provider).toBe("workers-ai");
+    const run = await vault.dreamRun();
+    expect(urls).toEqual([]);
+    expect(run.entry?.status).toBe("applied");
+    expect(ai.calls.filter((m) => !m.includes("bge"))).toHaveLength(1);
+
+    // "The owner's own key only" never falls back: no REM at all.
+    await vault.dreamConfigure({ llm: { provider: "byok" } });
+    expect((await vault.dreamStatus()).provider).toBeNull();
   });
 });
 

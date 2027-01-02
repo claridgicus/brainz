@@ -111,6 +111,12 @@ export interface CreateVaultOptions {
    * personal vaults.
    */
   provisionedBy?: string;
+  /**
+   * The `bz_` key the call arrived on (an api_key id). Checked again with the
+   * insert: a key revoked while the call was in flight (its minter removed, say)
+   * creates nothing.
+   */
+  callingKeyId?: string;
   /** Tenant metadata stored with a service vault (JSON-encoded). */
   metadata?: Record<string, string>;
 }
@@ -118,9 +124,13 @@ export interface CreateVaultOptions {
 /** SQL suffix for an `also` statement: bind the new vault id once more. */
 export const IF_VAULT_CREATED = "WHERE EXISTS (SELECT 1 FROM vault WHERE id = ?)";
 
+/** The calling key still works on a vault of this account. Binds the key id, then the account. */
+const CALLING_KEY_WORKS = `EXISTS (SELECT 1 FROM api_key k JOIN vault kv ON kv.id = k.vault_id
+  WHERE k.id = ? AND kv.owner_id = ? AND kv.archived_at IS NULL)`;
+
 /**
- * Create a vault owned by `ownerId`. Throws HttpError 400 (no slug), 409
- * (slug taken), 403 (vault cap) or 429 (hourly limit).
+ * Create a vault owned by `ownerId`. Throws HttpError 400 (no slug), 401 (the
+ * calling key was revoked), 409 (slug taken), 403 (vault cap) or 429 (hourly limit).
  */
 export async function createVault(
   db: VaultCreateDb,
@@ -141,6 +151,8 @@ export async function createVault(
   const kind = personal ? "provisioned_by IS NULL" : "provisioned_by IS NOT NULL";
   const reserved = personal ? `AND NOT ${SLUG_IN_ACTIVE_SERVICE_PREFIX}` : "";
   const reservedArgs = personal ? [ownerId, slug] : [];
+  const callingKey = opts.callingKeyId === undefined ? "" : `AND ${CALLING_KEY_WORKS}`;
+  const callingKeyArgs = opts.callingKeyId === undefined ? [] : [opts.callingKeyId, ownerId];
   const metadataJson = opts.metadata && Object.keys(opts.metadata).length > 0 ? JSON.stringify(opts.metadata) : null;
 
   const vault: VaultRow = {
@@ -171,9 +183,10 @@ export async function createVault(
            WHERE (SELECT COUNT(*) FROM vault WHERE owner_id = ? AND ${kind} AND created_at > ?) < ?
              AND (SELECT COUNT(*) FROM vault WHERE owner_id = ? AND ${kind}) < ?
              AND NOT EXISTS (SELECT 1 FROM vault WHERE owner_id = ? AND slug = ?)
-             ${reserved}`,
+             ${reserved}
+             ${callingKey}`,
         )
-        .bind(vault.id, ownerId, slug, vault.name, now.getTime(), provisionedBy, metadataJson, ownerId, windowStart, createsPerHour, ownerId, maxVaultsPerUser, ownerId, slug, ...reservedArgs),
+        .bind(vault.id, ownerId, slug, vault.name, now.getTime(), provisionedBy, metadataJson, ownerId, windowStart, createsPerHour, ownerId, maxVaultsPerUser, ownerId, slug, ...reservedArgs, ...callingKeyArgs),
       db
         .prepare(
           `INSERT INTO vault_member (id, vault_id, user_id, role, created_at)
@@ -192,6 +205,11 @@ export async function createVault(
 
   const created = await db.prepare(`SELECT 1 AS ok FROM vault WHERE id = ?`).bind(vault.id).first<{ ok: number }>();
   if (created) return vault;
+
+  if (opts.callingKeyId !== undefined) {
+    const works = await db.prepare(`SELECT ${CALLING_KEY_WORKS} AS ok`).bind(...callingKeyArgs).first<{ ok: number }>();
+    if (!works?.ok) throw new HttpError(401, "this API key no longer works; no vault was created");
+  }
 
   const why = await db
     .prepare(

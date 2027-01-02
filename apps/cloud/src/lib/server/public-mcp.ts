@@ -189,6 +189,7 @@ export async function handleSignup(input: SignupInput, deps: SignupDeps): Promis
         lastUsedAt: null,
         role: "editor",
         mintedBy: null,
+        createdBy: userId,
       },
     });
 

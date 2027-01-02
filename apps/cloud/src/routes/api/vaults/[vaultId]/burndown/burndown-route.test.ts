@@ -13,13 +13,13 @@ let lastQuery: Record<string, unknown> | null = null;
 
 vi.mock("#lib/server/db.ts", () => {
   const chain: Record<string, unknown> = {};
-  for (const m of ["select", "from", "where", "limit", "innerJoin", "update", "set"]) {
+  for (const m of ["select", "from", "where", "limit", "innerJoin", "leftJoin", "update", "set"]) {
     chain[m] = () => chain;
   }
   (chain as { then: unknown }).then = (resolve: (rows: unknown[]) => unknown) => resolve(vaultRows);
   return {
     createDb: () => chain,
-    schema: { vault: {}, apiKey: {}, vaultMember: { role: {}, vaultId: {}, userId: {} }, vaultInvite: {} },
+    schema: { vault: {}, apiKey: {}, serviceKey: {}, vaultMember: { role: {}, vaultId: {}, userId: {} }, vaultInvite: {} },
   };
 });
 

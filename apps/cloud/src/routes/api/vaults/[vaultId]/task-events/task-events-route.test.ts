@@ -17,7 +17,7 @@ let clientCalls = 0;
 
 vi.mock("#lib/server/db.ts", () => {
   const chain: Record<string, unknown> = {};
-  for (const m of ["select", "from", "where", "limit", "innerJoin", "update", "set"]) {
+  for (const m of ["select", "from", "where", "limit", "innerJoin", "leftJoin", "update", "set"]) {
     chain[m] = () => chain;
   }
   (chain as { then: unknown }).then = (resolve: (rows: unknown[]) => unknown) => resolve(vaultRows);
@@ -27,7 +27,7 @@ vi.mock("#lib/server/db.ts", () => {
       vault: {},
       apiKey: {},
       user: {},
-      vaultMember: { role: {}, vaultId: {}, userId: {} },
+      serviceKey: {}, vaultMember: { role: {}, vaultId: {}, userId: {} },
       vaultInvite: {},
     },
   };
@@ -96,7 +96,7 @@ function event(opts: {
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (opts.bearer) {
     headers.authorization = `Bearer ${BEARER}`;
-    vaultRows = [{ key: { id: "k1" }, vault: { id: opts.keyVault ?? "vault-1", ownerId: "user-9" }, ownerExpiresAt: null }];
+    vaultRows = [{ key: { id: "k1" }, vault: { id: opts.keyVault ?? "vault-1", ownerId: "user-9" }, ownerExpiresAt: null, minterRole: "owner" }];
   } else {
     vaultRows = opts.role ? [{ vault: { id: "vault-1", ownerId: "user-9" }, role: opts.role }] : [];
   }
@@ -177,7 +177,7 @@ describe("GET /api/keys/self", () => {
     const self = await import("../../../keys/self/+server");
     const ev = event({ path: "x", bearer: true });
     vaultRows = [
-      { key: { id: "k1", name: "runner" }, vault: { id: "vault-1", slug: "brainz", name: "Brainz" }, ownerExpiresAt: null },
+      { key: { id: "k1", name: "runner" }, vault: { id: "vault-1", slug: "brainz", name: "Brainz" }, ownerExpiresAt: null, minterRole: "owner" },
     ];
     const res = await self.GET(ev);
     expect(res.status).toBe(200);

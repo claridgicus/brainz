@@ -15,7 +15,7 @@ let clientCalls = 0;
 
 vi.mock("#lib/server/db.ts", () => {
   const chain: Record<string, unknown> = {};
-  for (const m of ["select", "from", "where", "limit", "innerJoin", "update", "set"]) {
+  for (const m of ["select", "from", "where", "limit", "innerJoin", "leftJoin", "update", "set"]) {
     chain[m] = () => chain;
   }
   (chain as { then: unknown }).then = (resolve: (rows: unknown[]) => unknown) => resolve(vaultRows);
@@ -25,7 +25,7 @@ vi.mock("#lib/server/db.ts", () => {
       vault: {},
       apiKey: {},
       user: {},
-      vaultMember: { role: {}, vaultId: {}, userId: {} },
+      serviceKey: {}, vaultMember: { role: {}, vaultId: {}, userId: {} },
       vaultInvite: {},
     },
   };
@@ -88,7 +88,7 @@ function event(opts: {
   if (opts.bearer) {
     headers.authorization = `Bearer ${BEARER}`;
     vaultRows = [
-      { key: { id: "k1", name: "runner" }, vault: { id: opts.keyVault ?? "vault-1", ownerId: "user-9" }, ownerExpiresAt: null },
+      { key: { id: "k1", name: "runner" }, vault: { id: opts.keyVault ?? "vault-1", ownerId: "user-9" }, ownerExpiresAt: null, minterRole: "owner" },
     ];
   } else {
     vaultRows = opts.role ? [{ vault: { id: "vault-1", ownerId: "user-9" }, role: opts.role }] : [];

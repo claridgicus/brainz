@@ -11,7 +11,7 @@ import { generateApiKey, hashApiKey } from "./api-keys";
 // auth.ts (pulled in via the magic-link path) imports $app/server at load.
 vi.mock("$app/server", () => ({ getRequestEvent: () => ({}) }));
 
-import { fakeD1, seedOwner } from "./fake-d1.testutil";
+import { fakeD1, seedMember, seedOwner } from "./fake-d1.testutil";
 import { handleMcpRequest, type McpSurface } from "./mcp-endpoint";
 import type { VaultScope } from "./oauth";
 import type { VaultDO } from "./vault-do";
@@ -27,11 +27,13 @@ beforeEach(async () => {
   await vault.upsertConcept({ id: "t", title: "Theme publish fails", body: "b", type: "task" });
 });
 
-/** A `bz_` key `k1` on v1. */
+/** A `bz_` key `k1` on v1, minted by its owner "minter". */
 async function apiKey(role: "editor" | "viewer"): Promise<string> {
   const key = generateApiKey();
+  seedOwner(d1, "minter", "elsewhere");
+  seedMember(d1, "v1", "minter", "owner");
   d1.db
-    .prepare(`INSERT INTO api_key (id, vault_id, name, key_hash, key_prefix, created_at, role) VALUES ('k1', 'v1', 'orch-key', ?, 'bz_xxxxx…', ?, ?)`)
+    .prepare(`INSERT INTO api_key (id, vault_id, name, key_hash, key_prefix, created_at, role, created_by) VALUES ('k1', 'v1', 'orch-key', ?, 'bz_xxxxx…', ?, ?, 'minter')`)
     .run(await hashApiKey(key), Date.now(), role);
   return key;
 }

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   byokDreamLlm,
   chooseDreamProvider,
+  dreamAccount,
   dailyCapUsd,
   decryptSecret,
   dreamCostUsd,
@@ -21,8 +22,9 @@ import {
   worstCaseCostUsd,
 } from "./dream-budget";
 import { DREAM_LLM_PRICE_USD_PER_M, workersAiDreamLlm } from "./dream-llm";
-import { fakeD1, seedOwner } from "./fake-d1.testutil";
+import { fakeD1, seedMember, seedOwner } from "./fake-d1.testutil.js";
 
+const U1 = { userId: "u1", mayUseKey: true };
 const SECRET = "test-byok-secret";
 const NOW = new Date("2026-10-28T12:00:00.000Z");
 
@@ -146,6 +148,39 @@ describe("BYOK encryption", () => {
 });
 
 describe("chooseDreamProvider", () => {
+  it("a loaded key is not used once a claim gave the vault to another account", async () => {
+    const d1 = await setup({ byok: "openai" });
+    seedMember(d1, "v1", "u1", "owner");
+    seedOwner(d1, "u2", "v2");
+    seedMember(d1, "v1", "u2", "owner");
+    const fetchFn = vi.fn() as unknown as typeof fetch;
+    const { llm } = await chooseDreamProvider({ db: d1, env, ai: chatAi(), account: await dreamAccount(d1, "v1"), now: NOW, fetchFn });
+    d1.db.prepare(`UPDATE vault SET owner_id = 'u2' WHERE id = 'v1'`).run();
+    await expect(llm!.complete({ system: "s", user: "vault excerpt", maxTokens: 10 })).rejects.toThrow("no longer an owner");
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it.each(["openai", "anthropic"] as const)(
+    "%s: no request leaves once the key's account lost the vault, not even a client's retry",
+    async (byok) => {
+      const d1 = await setup({ byok });
+      seedMember(d1, "v1", "u1", "owner");
+      let sent = 0;
+      // The account is removed while its first request is pending, which then fails retryably.
+      const fetchFn = (async () => {
+        sent++;
+        d1.db.prepare(`DELETE FROM vault_member WHERE vault_id = 'v1' AND user_id = 'u1'`).run();
+        return new Response("{}", { status: 429, headers: { "content-type": "application/json", "retry-after-ms": "1" } });
+      }) as typeof fetch;
+      const account = await dreamAccount(d1, "v1");
+      const { llm } = await chooseDreamProvider({ db: d1, env, ai: chatAi(), account, now: NOW, fetchFn });
+      const request = { system: "s", user: "vault excerpt", maxTokens: 10 };
+      await expect(llm!.complete(request)).rejects.toThrow();
+      await expect(llm!.complete(request)).rejects.toThrow();
+      expect(sent).toBe(1);
+    },
+  );
+
   async function setup(opts: { spent?: number; kill?: string; byok?: "anthropic" | "openai" } = {}) {
     const d1 = fakeD1();
     seedOwner(d1);
@@ -169,7 +204,7 @@ describe("chooseDreamProvider", () => {
   it("runs on metered Workers AI under the cap and records the step's spend", async () => {
     const d1 = await setup({ spent: 0.5 });
     const ai = chatAi({ prompt_tokens: 1000, completion_tokens: 1000 });
-    const choice = await chooseDreamProvider({ db: d1, env, ai, ownerId: "u1", now: NOW });
+    const choice = await chooseDreamProvider({ db: d1, env, ai, account: U1, now: NOW });
     expect(choice).toMatchObject({ provider: "workers-ai", killSwitch: "off", spend: { usd: 0.5, capUsd: 1 } });
     await choice.llm!.complete({ system: "s", user: "u", maxTokens: 10 });
     await choice.llm!.complete({ system: "s", user: "u", maxTokens: 10 });
@@ -183,7 +218,7 @@ describe("chooseDreamProvider", () => {
     // Room for one step, not two.
     const d1 = await setup({ spent: 1 - 1.5 * worst });
     const ai = chatAi({ prompt_tokens: 100, completion_tokens: 50 });
-    const args = { db: d1, env, ai, ownerId: "u1", now: NOW };
+    const args = { db: d1, env, ai, account: U1, now: NOW };
     const [a, b] = [await chooseDreamProvider(args), await chooseDreamProvider(args)];
     expect(await a.meter!.reserve(step)).toBeNull();
     const refused = await b.meter!.reserve(step);
@@ -214,7 +249,7 @@ describe("chooseDreamProvider", () => {
   it("an empty answer is still billed at its reported usage", async () => {
     const d1 = await setup();
     const ai = { run: async () => ({ response: "", usage: { prompt_tokens: 500, completion_tokens: 1 } }) };
-    const choice = await chooseDreamProvider({ db: d1, env, ai, ownerId: "u1", now: NOW });
+    const choice = await chooseDreamProvider({ db: d1, env, ai, account: U1, now: NOW });
     const request = { system: "s", user: "u", maxTokens: 10 };
     await choice.meter!.reserve([request]);
     await expect(choice.llm!.complete(request)).rejects.toThrow(/no completion/);
@@ -228,7 +263,7 @@ describe("chooseDreamProvider", () => {
   ])("a sent call of unknown cost keeps its reservation, one never sent is refunded: %s", async (_name, run) => {
     const d1 = await setup();
     const ai = { run };
-    const choice = await chooseDreamProvider({ db: d1, env, ai, ownerId: "u1", now: NOW });
+    const choice = await chooseDreamProvider({ db: d1, env, ai, account: U1, now: NOW });
     const request = { system: "s", user: "u", maxTokens: 1500 };
     await choice.meter!.reserve([request]);
     await choice.meter!.flush();
@@ -245,7 +280,7 @@ describe("chooseDreamProvider", () => {
     try {
       vi.setSystemTime(new Date("2026-10-28T23:59:59.990Z"));
       const d1 = await setup();
-      const choice = await chooseDreamProvider({ db: d1, env, ai: chatAi(), ownerId: "u1" });
+      const choice = await chooseDreamProvider({ db: d1, env, ai: chatAi(), account: U1 });
       const request = { system: "s", user: "u", maxTokens: 1500 };
       const reserving = choice.meter!.reserve([request]);
       vi.setSystemTime(new Date("2026-10-29T00:00:00.010Z"));
@@ -265,7 +300,7 @@ describe("chooseDreamProvider", () => {
   it("skips REM with reason budget once today's cap is spent", async () => {
     const d1 = await setup({ spent: 1 });
     const ai = chatAi();
-    const choice = await chooseDreamProvider({ db: d1, env, ai, ownerId: "u1", now: NOW });
+    const choice = await chooseDreamProvider({ db: d1, env, ai, account: U1, now: NOW });
     expect(choice.llm).toBeNull();
     expect(choice.skipReason).toMatch(/^budget: /);
     // Directory policy: tool-visible text never upsells or asks for a key.
@@ -276,7 +311,7 @@ describe("chooseDreamProvider", () => {
       db: d1,
       env: { ...env, DREAM_DAILY_USD_PER_ACCOUNT: "2" },
       ai,
-      ownerId: "u1",
+      account: U1,
       now: NOW,
     });
     expect(raised.provider).toBe("workers-ai");
@@ -285,20 +320,20 @@ describe("chooseDreamProvider", () => {
 
   it("kill switch workers-ai stops operator-paid calls but BYOK keeps running", async () => {
     const plain = await setup({ kill: "workers-ai" });
-    const off = await chooseDreamProvider({ db: plain, env, ai: chatAi(), ownerId: "u1", now: NOW });
+    const off = await chooseDreamProvider({ db: plain, env, ai: chatAi(), account: U1, now: NOW });
     expect(off).toMatchObject({ llm: null, killSwitch: "workers-ai" });
     expect(off.skipReason).toMatch(/^disabled: /);
     expect(off.skipReason).not.toMatch(/add your own|upgrade|subscri|plan\b/i);
 
     const byok = await setup({ kill: "workers-ai", byok: "anthropic" });
-    const on = await chooseDreamProvider({ db: byok, env, ai: chatAi(), ownerId: "u1", now: NOW });
+    const on = await chooseDreamProvider({ db: byok, env, ai: chatAi(), account: U1, now: NOW });
     expect(on.provider).toBe("byok:anthropic");
     expect(on.llm?.name).toMatch(/^byok:anthropic/);
   });
 
   it("kill switch all stops BYOK too; the wrangler var applies without D1", async () => {
     const d1 = await setup({ kill: "all", byok: "anthropic" });
-    const choice = await chooseDreamProvider({ db: d1, env, ai: chatAi(), ownerId: "u1", now: NOW });
+    const choice = await chooseDreamProvider({ db: d1, env, ai: chatAi(), account: U1, now: NOW });
     expect(choice).toMatchObject({ llm: null, provider: null, killSwitch: "all" });
     expect(choice.skipReason).toMatch(/^disabled: /);
     expect(choice.skipReason).not.toMatch(/add your own|upgrade|subscri|plan\b/i);
@@ -306,7 +341,7 @@ describe("chooseDreamProvider", () => {
       db: await setup(),
       env: { ...env, DREAMING_AI_DISABLED: "1" },
       ai: chatAi(),
-      ownerId: "u1",
+      account: U1,
       now: NOW,
     });
     expect(viaVar).toMatchObject({ llm: null, killSwitch: "workers-ai" });
@@ -329,20 +364,20 @@ describe("chooseDreamProvider", () => {
         },
       }),
     };
-    const choice = await chooseDreamProvider({ db, env, ai: chatAi(), ownerId: "u1", now: NOW });
+    const choice = await chooseDreamProvider({ db, env, ai: chatAi(), account: U1, now: NOW });
     expect(choice).toMatchObject({ llm: null, killSwitch: "all" });
   });
 
   it("a BYOK key is used even over the cap, and is never metered", async () => {
     const d1 = await setup({ spent: 5, byok: "openai" });
     const ai = chatAi();
-    const choice = await chooseDreamProvider({ db: d1, env, ai, ownerId: "u1", now: NOW });
+    const choice = await chooseDreamProvider({ db: d1, env, ai, account: U1, now: NOW });
     expect(choice.provider).toBe("byok:openai");
     expect(choice.meter).toBeUndefined();
   });
 
   it("fails closed without an owner to bill", async () => {
-    const choice = await chooseDreamProvider({ db: fakeD1(), env, ai: chatAi(), ownerId: null, now: NOW });
+    const choice = await chooseDreamProvider({ db: fakeD1(), env, ai: chatAi(), account: null, now: NOW });
     expect(choice.llm).toBeNull();
     expect(choice.skipReason).toMatch(/^budget: /);
   });

@@ -24,7 +24,7 @@ import {
   normalizeUserCode,
   purgeDeviceLogins,
 } from "#lib/server/device-login.ts";
-import { fakeD1, seedOwner } from "#lib/server/fake-d1.testutil.ts";
+import { fakeD1, seedMember, seedOwner } from "#lib/server/fake-d1.testutil.ts";
 import * as page from "../../device/+page.server";
 import * as deviceTokens from "../account/device-tokens/+server";
 import * as deviceToken from "../account/device-tokens/[tokenId]/+server";
@@ -38,6 +38,7 @@ import * as vault from "../vaults/[vaultId]/+server";
 import * as concepts from "../vaults/[vaultId]/concepts/+server";
 import * as vaultKeys from "../vaults/[vaultId]/keys/+server";
 import * as members from "../vaults/[vaultId]/members/+server";
+import * as member from "../vaults/[vaultId]/members/[userId]/+server";
 import * as code from "./code/+server";
 import * as token from "./token/+server";
 
@@ -340,6 +341,60 @@ describe("what a token can do", () => {
     const { access_token: bearer } = await signIn();
     d1.db.prepare(`UPDATE user SET expires_at = ? WHERE id = 'u1'`).run(T0 - 1);
     expect((await call(vaults.GET, { bearer })).status).toBe(401);
+  });
+});
+
+describe("vault keys a token makes follow its account", () => {
+  const v1 = { vaultId: "v1" };
+  const mint = (bearer: string) => call(vaultKeys.POST, { bearer, params: v1, body: { name: "k" } });
+  const keyWorks = async (bearer: string) => (await call(keySelf.GET, { bearer })).status;
+  const makers = () => d1.db.prepare(`SELECT created_by FROM api_key WHERE vault_id = 'v1'`).pluck().all();
+  const end = {
+    removed: () => call(member.DELETE, { user: "u1", method: "DELETE", params: { ...v1, userId: "u2" } }),
+    demoted: () => call(member.PATCH, { user: "u1", method: "PATCH", params: { ...v1, userId: "u2" }, body: { role: "editor" } }),
+  };
+
+  it.each([["removed", 204, 404], ["demoted", 200, 403]] as const)(
+    "a co-owner who is %s loses the key and can't make another",
+    async (how, changed, refused) => {
+      seedMember(d1, "v1", "u2", "owner");
+      const bearer = (await signIn("u2")).access_token;
+      const key = apiKeyCreateResponseSchema.parse((await mint(bearer)).json).key;
+      expect(makers()).toEqual(["u2"]);
+      expect(await keyWorks(key)).toBe(200);
+
+      expect((await end[how]()).status).toBe(changed);
+      expect(makers()).toEqual([]);
+      expect(await keyWorks(key)).toBe(401);
+      expect((await mint(bearer)).status).toBe(refused);
+      expect((await call(vaultKeys.GET, { bearer, params: v1 })).status).toBe(refused);
+
+      // Ownership given back revives no key, but a new one can be made.
+      if (how === "removed") seedMember(d1, "v1", "u2", "owner");
+      else d1.db.prepare(`UPDATE vault_member SET role = 'owner' WHERE vault_id = 'v1' AND user_id = 'u2'`).run();
+      expect(await keyWorks(key)).toBe(401);
+      expect((await mint(bearer)).status).toBe(201);
+    },
+  );
+
+  it("one removed while the key is being made gets none", async () => {
+    seedMember(d1, "v1", "u2", "owner");
+    const bearer = (await signIn("u2")).access_token;
+    const prepare = d1.prepare.bind(d1);
+    const spy = vi.spyOn(d1, "prepare").mockImplementation((sql: string) => {
+      if (sql.includes("INSERT INTO api_key")) d1.db.prepare(`DELETE FROM vault_member WHERE vault_id = 'v1' AND user_id = 'u2'`).run();
+      return prepare(sql);
+    });
+    expect((await mint(bearer)).status).toBe(404);
+    spy.mockRestore();
+    expect(makers()).toEqual([]);
+  });
+
+  it("an archived vault takes no new key", async () => {
+    const bearer = (await signIn()).access_token;
+    d1.db.prepare(`UPDATE vault SET archived_at = 1 WHERE id = 'v1'`).run();
+    expect((await mint(bearer)).status).toBe(409);
+    expect(makers()).toEqual([]);
   });
 });
 
