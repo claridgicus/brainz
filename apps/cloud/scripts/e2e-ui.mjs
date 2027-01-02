@@ -262,6 +262,12 @@ async function burndownJourney(vaultId, task) {
 
     // A new milestone (no milestone parent exists for it) relates to a concept
     // through the form's "Relates to" picker (the orphan guard refuses one linked to nothing).
+    // The API has the iteration before the page does: its form closes on the
+    // save's response, then the reloaded list moves the layout. Click after both.
+    const settled = await browserUntil(
+      `(() => { const b = document.querySelector('[data-testid="new-milestone"]'); return !!b && !b.disabled && [...document.querySelectorAll('.containers li')].some((li) => li.textContent.includes('Sprint 2')); })()`,
+    );
+    step("browser: the saved iteration is listed and its form closes", settled !== null, settled === null ? browserDiagnostics() : "");
     agentBrowser(["click", '[data-testid="new-milestone"]']);
     const msForm = await browserUntil(`!!document.querySelector('#bd-title') && !!document.querySelector('#bd-link')`);
     step("browser: the milestone form offers a Relates to picker", msForm !== null, msForm === null ? browserDiagnostics() : "");

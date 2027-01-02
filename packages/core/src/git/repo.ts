@@ -10,6 +10,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { FsObjectStore, blobSha } from "./fs-objects.js";
 import { acquireLock, FsRefStore } from "./fs-refs.js";
+import { assertVaultPath, makeVaultDir, readVaultBytes, writeVaultFile } from "../vault-fs.js";
 import { parseIndex, serializeIndex, statFields, type GitIndex, type IndexEntry } from "./index-file.js";
 
 export interface GitDirs {
@@ -183,15 +184,19 @@ export function ignoredPaths(root: string, dirs: GitDirs, rels: readonly string[
   return new Set(res.stdout.toString("utf8").split("\0").filter(Boolean));
 }
 
-/** Create an empty repository at `root/.git` (like `git init -b <branch>`). */
+/** Create an empty repository at `root/.git` (like `git init -b <branch>`), or complete a stray one; through no symlink. */
 export function initRepo(root: string, branch = "main"): GitDirs {
   const gitDir = path.join(root, ".git");
-  for (const d of ["objects/info", "objects/pack", "refs/heads", "refs/tags", "info"]) {
-    fs.mkdirSync(path.join(gitDir, d), { recursive: true });
-  }
+  const folders = ["objects/info", "objects/pack", "refs/heads", "refs/tags", "info"];
+  // All of it checked before the first is created.
+  for (const rel of [...folders, "HEAD", "config", "description", "info/exclude"]) assertVaultPath(root, path.join(gitDir, rel));
+  for (const d of folders) makeVaultDir(root, path.join(gitDir, d));
   const write = (rel: string, text: string) => {
-    const file = path.join(gitDir, rel);
-    if (!fs.existsSync(file)) fs.writeFileSync(file, text);
+    try {
+      writeVaultFile(root, path.join(gitDir, rel), text, "create");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err; // else kept as it is
+    }
   };
   write("HEAD", `ref: refs/heads/${branch}\n`);
   write(
@@ -315,7 +320,7 @@ export class GitRepo {
         }
         // The tree's mode (an executable stays 100755), else the entry's own.
         const mode = c.mode && sha === c.sha ? Number.parseInt(c.mode, 8) : (prev?.stat[6] ?? 0o100644);
-        const stat = cleanStat(path.join(this.root, c.path), sha, mode);
+        const stat = cleanStat(this.root, path.join(this.root, c.path), sha, mode);
         if (stat === null && sha === current) continue;
         const extended = (prev?.extended ?? 0) & ~INTENT_TO_ADD;
         byPath.set(c.path, {
@@ -364,10 +369,10 @@ export function stagedSha(entry: IndexEntry | undefined): string | null {
 }
 
 /** The file's stat fields when it holds exactly `sha`, else null. Stat first: a later write then never looks clean. */
-function cleanStat(file: string, sha: string, mode: number): number[] | null {
+function cleanStat(root: string, file: string, sha: string, mode: number): number[] | null {
   try {
     const stat = statFields(file, mode);
-    return blobSha(fs.readFileSync(file)) === sha ? stat : null;
+    return blobSha(readVaultBytes(root, file)) === sha ? stat : null;
   } catch {
     return null;
   }

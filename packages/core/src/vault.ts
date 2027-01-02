@@ -198,6 +198,17 @@ import { configDistance, mergeConfig, parseConfigText } from "./config.js";
 import { openDb } from "./db.js";
 import { blobSha } from "./git/fs-objects.js";
 import { acquireLock } from "./git/fs-refs.js";
+import {
+  VaultPathError,
+  assertVaultDb,
+  assertVaultPath,
+  makeVaultDir,
+  readVaultBytes,
+  readVaultText,
+  removeVaultFile,
+  symlinkOnPath,
+  writeVaultFile,
+} from "./vault-fs.js";
 import { type IndexEntry, parseIndex } from "./git/index-file.js";
 import { GitRepo, type StageChange, damagedGitError, ignoredPaths, inspectGitDir, stagedSha } from "./git/repo.js";
 import { openMetaDb, readLaneMeta, stateGet, stateSet, writeLaneMeta, type LaneMeta } from "./meta-db.js";
@@ -297,7 +308,7 @@ const COMMIT_ATTEMPTS = 24;
  * same commits would derive different events: an index built under another
  * value is rebuilt from history, so every clone agrees.
  */
-const HISTORY_RULES = "3"; // 3: notes with unreadable frontmatter are not nodes
+const HISTORY_RULES = "4"; // 3: notes with unreadable frontmatter are not nodes; 4: nor are tracked symlinks
 /**
  * Where a commit's event numbers start once the history holds a note whose
  * frontmatter can't be read. Rules 2 could count such notes, so a cursor it gave out
@@ -473,13 +484,20 @@ export class Vault {
   /** Open (creating dirs/config if missing) and reindex a vault directory. */
   static async open(dir: string): Promise<Vault> {
     let abs = path.resolve(dir);
-    await fsp.mkdir(path.join(abs, "concepts"), { recursive: true });
-    await fsp.mkdir(path.join(abs, ".brainz"), { recursive: true });
+    // A symlinked concepts/ is left as it is: its notes are not the vault's,
+    // and writes into it are refused. The rest must be real, checked before
+    // anything is created.
+    const concepts = path.join(abs, "concepts");
+    await fsp.mkdir(abs, { recursive: true });
+    const configPath = path.join(abs, CONFIG_FILE);
+    assertVaultPath(abs, configPath);
+    for (const db of ["index.db", "meta.db"]) assertVaultDb(abs, path.join(abs, ".brainz", db));
+    if (symlinkOnPath(abs, concepts) === null) makeVaultDir(abs, concepts);
+    makeVaultDir(abs, path.join(abs, ".brainz"));
 
-    const configPath = path.join(abs, "brainz.config.json");
     let config: VaultConfig;
     if (fs.existsSync(configPath)) {
-      const raw = JSON.parse(await fsp.readFile(configPath, "utf8")) as Partial<VaultConfig>;
+      const raw = JSON.parse(readVaultText(abs, configPath)) as Partial<VaultConfig>;
       config = {
         ...raw,
         name: typeof raw.name === "string" && raw.name ? raw.name : path.basename(abs),
@@ -487,7 +505,7 @@ export class Vault {
       };
     } else {
       config = { name: path.basename(abs), embedding: { provider: "cloudflare" } };
-      await fsp.writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`);
+      writeVaultFile(abs, configPath, `${JSON.stringify(config, null, 2)}\n`);
     }
 
     // A git vault has one spelling: a symlink and the real path index the
@@ -498,6 +516,7 @@ export class Vault {
       await vault.reindex();
       return vault;
     }
+    assertVaultPath(abs, path.join(abs, ".git"));
     const own = inspectGitDir(abs);
     if (own.state === "damaged") throw damagedGitError(own);
     if (own.state !== "repo") {
@@ -507,7 +526,7 @@ export class Vault {
     }
     const repo = new GitRepo(abs, own.dirs);
     const branch = vaultBranch(config, repo);
-    const vault = new Vault(abs, openBranchIndex(path.join(abs, ".brainz"), branch), config);
+    const vault = new Vault(abs, openBranchIndex(abs, branch), config);
     vault.#git = { repo, branch, meta: openMetaDb(path.join(abs, ".brainz", "meta.db")) };
     await vault.reindex();
     return vault;
@@ -545,7 +564,8 @@ export class Vault {
 
   /** Reindex a single file (or remove its rows if the file is gone). */
   async #reindexFile(filePath: string): Promise<void> {
-    if (!fs.existsSync(filePath)) {
+    // A symlink is no note, as in the scan: the watcher reports one (and what it points at) too.
+    if (!fs.existsSync(filePath) || symlinkOnPath(this.dir, filePath) !== null) {
       const row = this.#db
         .prepare("SELECT id FROM concepts WHERE file_path = ?")
         .get(filePath) as { id: string } | undefined;
@@ -558,7 +578,7 @@ export class Vault {
   }
 
   #indexFile(filePath: string, pending: PendingEmbedding[]): void {
-    const raw = fs.readFileSync(filePath, "utf8");
+    const raw = readVaultText(this.dir, filePath);
     this.#indexNote(filePath, raw, sha256(raw), pending);
   }
 
@@ -659,6 +679,14 @@ export class Vault {
         pending.push({ id: concept.id, text: `${concept.title}\n\n${concept.body}`, hash });
       }
     }
+  }
+
+  /** The indexed files at `at`, or below it when it was a folder. */
+  #indexedUnder(at: string): string[] {
+    const rows = this.#db
+      .prepare("SELECT file_path FROM concepts WHERE file_path = ? OR substr(file_path, 1, ?) = ?")
+      .all(at, at.length + 1, at + path.sep) as { file_path: string }[];
+    return rows.map((r) => r.file_path);
   }
 
   #removeConcept(id: string): void {
@@ -1240,12 +1268,12 @@ export class Vault {
     let held: string | null; // the file as it is now, if there is one
     if (existing) {
       filePath = existing.filePath;
-      held = await fsp.readFile(filePath, "utf8");
+      held = readVaultText(this.dir, filePath);
       if (!readable(held)) throw new Error(unreadableNote(id, this.#rel(filePath)));
       data = readFrontmatter(held).frontmatter; // preserve unknown keys
     } else {
       filePath = path.join(this.dir, "concepts", `${id}.md`);
-      held = readRegularFile(filePath);
+      held = readRegularFile(this.dir, filePath);
       if (held !== null) assertOwnNote(this.#rel(filePath), held, id);
       data = {};
     }
@@ -1287,14 +1315,14 @@ export class Vault {
       }
     }
     const before = this.#taskState(id);
-    await fsp.mkdir(path.dirname(filePath), { recursive: true });
+    this.#assertHistoryWritable();
     // Saved by hand since it was read above: one that no longer reads as a note is never replaced.
     const inTheWay = `can't write "${id}": ${this.#rel(filePath)} is in the way (saved meanwhile, or not a regular file); nothing was written`;
-    const now = held === null ? null : readRegularFile(filePath);
+    const now = held === null ? null : readRegularFile(this.dir, filePath);
     if (now !== held && now !== null && (!existing || !readable(now))) throw new Error(inTheWay);
     try {
       // A new file is created exclusively: nothing there is truncated, nor a symlink followed.
-      fs.writeFileSync(filePath, serializeNote(data, body), { flag: held === null ? "wx" : "w" });
+      writeVaultFile(this.dir, filePath, serializeNote(data, body), held === null ? "create" : "replace");
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
       throw new Error(inTheWay);
@@ -1459,9 +1487,13 @@ export class Vault {
       ...(opts.reparentTo !== undefined ? { reparentTo: opts.reparentTo } : {}),
     });
     if (!verdict.ok) throw new Error(orphanConflictMessage(verdict));
+    // Every file this touches, checked before the first link is written.
+    this.#assertHistoryWritable();
+    assertVaultPath(this.dir, existing.filePath);
+    for (const n of verdict.reparent ?? []) assertVaultPath(this.dir, this.getConcept(n)!.filePath);
     for (const n of verdict.reparent ?? []) await this.#linkLocked(n, opts.reparentTo!, "related_to");
     const before = this.#taskState(id);
-    await fsp.rm(existing.filePath, { force: true });
+    removeVaultFile(this.dir, existing.filePath);
     // File is gone → #reindexFile drops the concept's rows (and its edges/FTS/
     // embedding via #removeConcept).
     await this.#reindexFile(existing.filePath);
@@ -1479,7 +1511,7 @@ export class Vault {
     const source = this.getConcept(from);
     if (!source) throw new Error(`unknown concept: ${from}`);
 
-    const raw = await fsp.readFile(source.filePath, "utf8");
+    const raw = readVaultText(this.dir, source.filePath);
     const parsed = readFrontmatter(raw);
     const data = parsed.frontmatter;
     const relations =
@@ -1497,7 +1529,8 @@ export class Vault {
     data.relations = relations;
 
     const before = this.#taskState(from);
-    await fsp.writeFile(source.filePath, serializeNote(data, parsed.content));
+    this.#assertHistoryWritable();
+    writeVaultFile(this.dir, source.filePath, serializeNote(data, parsed.content));
     await this.#reindexFile(source.filePath);
     this.#recordTaskDiff(before, this.#taskState(from));
   }
@@ -1571,11 +1604,17 @@ export class Vault {
           this.taskEvents().filter((e) => e.task === before.meta.id),
         )
       : [];
-    fs.mkdirSync(path.dirname(this.taskEventsPath), { recursive: true });
-    fs.appendFileSync(
+    writeVaultFile(
+      this.dir,
       this.taskEventsPath,
       [...missing, ...events].map((e) => `${JSON.stringify(e)}\n`).join(""),
+      "append",
     );
+  }
+
+  /** Refuse a folder vault's write before it touches a note when its task history could not be recorded after. */
+  #assertHistoryWritable(): void {
+    assertVaultPath(this.dir, this.taskEventsPath);
   }
 
   /** The recorded task history (malformed lines are skipped), in file order. */
@@ -1583,7 +1622,7 @@ export class Vault {
     if (this.#git) return this.#loggedTaskEvents();
     let raw: string;
     try {
-      raw = fs.readFileSync(this.taskEventsPath, "utf8");
+      raw = readVaultText(this.dir, this.taskEventsPath);
     } catch {
       return [];
     }
@@ -1629,11 +1668,6 @@ export class Vault {
   // ------------------------------------------------------------------ watch
 
   watch(onChange?: () => void): () => void {
-    const watcher = chokidarWatch(this.dir, {
-      ignored: (p: string) =>
-        p.split(path.sep).some((seg) => seg === ".brainz" || seg === "node_modules" || seg === ".git"),
-      ignoreInitial: true,
-    });
     const pendingPaths = new Set<string>();
     let timer: NodeJS.Timeout | null = null;
     const configPath = path.join(this.dir, CONFIG_FILE);
@@ -1669,6 +1703,19 @@ export class Vault {
         })();
       }, 200);
     };
+    const watcher = chokidarWatch(this.dir, {
+      ignored: (p: string) => {
+        if (p.split(path.sep).some((seg) => seg === ".brainz" || seg === "node_modules" || seg === ".git")) return true;
+        // A symlink is not followed. (The root may be one: `followSymlinks: false` would not watch it.)
+        if (!path.resolve(p).startsWith(this.dir + path.sep)) return false;
+        const link = symlinkOnPath(this.dir, p);
+        if (link === null) return false;
+        // Ignoring it also drops the event that the notes it replaced are gone.
+        if (!this.#git && !this.#closed) for (const file of this.#indexedUnder(this.#abs(link))) schedule(file);
+        return true;
+      },
+      ignoreInitial: true,
+    });
     watcher.on("add", schedule);
     watcher.on("change", schedule);
     watcher.on("unlink", schedule);
@@ -2124,7 +2171,7 @@ export class Vault {
         }
         // A file the index doesn't hold (its frontmatter can't be read) is never overwritten.
         const notePath = nodePath({ id, type: "task", createdAt: now });
-        if ((await ctx.readText(notePath)) !== null || this.#unreadableInWorktree(notePath) !== null) {
+        if ((await ctx.readText(notePath)) !== null || this.#unreadableInWorktree(notePath) !== null || this.#isSymlink(notePath)) {
           if (!unique) return { result: { existing: await this.#fileClaimant(this.#abs(notePath), id) } };
           continue;
         }
@@ -2221,7 +2268,8 @@ export class Vault {
   ): Promise<{ task: Concept } | { existing: TaskGuardRecord } | { unlinked: true }> {
     const title = fields.title.trim();
     const body = fields.body.endsWith("\n") ? fields.body : `${fields.body}\n`;
-    await fsp.mkdir(path.join(this.dir, "concepts"), { recursive: true });
+    makeVaultDir(this.dir, path.join(this.dir, "concepts"));
+    this.#assertHistoryWritable();
     for (let n = 1; n < 10_000; n++) {
       const id = taskIdCandidate(base, n);
       const filePath = path.join(this.dir, "concepts", `${id}.md`);
@@ -2241,7 +2289,7 @@ export class Vault {
         if (!verdict.ok) return { unlinked: true };
       }
       try {
-        await fsp.writeFile(filePath, serializeNote(data, body), { flag: "wx" });
+        writeVaultFile(this.dir, filePath, serializeNote(data, body), "create");
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
         if (!unique) return { existing: await this.#fileClaimant(filePath, id) };
@@ -2266,7 +2314,7 @@ export class Vault {
       if (rec) return rec;
     }
     try {
-      const raw = readRegularFile(filePath);
+      const raw = readRegularFile(this.dir, filePath);
       if (raw !== null) return this.#recordFromRaw(raw, id);
     } catch {
       /* can't be parsed: only its path is known */
@@ -2288,8 +2336,9 @@ export class Vault {
       if (!c) return null;
       let raw: string;
       try {
-        raw = await fsp.readFile(c.filePath, "utf8");
-      } catch {
+        raw = readVaultText(this.dir, c.filePath);
+      } catch (err) {
+        if (err instanceof VaultPathError) throw err;
         return null;
       }
       const current = this.#recordFromRaw(raw, id);
@@ -2311,9 +2360,10 @@ export class Vault {
       }
       const body = write.body.endsWith("\n") ? write.body : `${write.body}\n`;
       // Another process may have written the file meanwhile: compare, then write.
-      if ((await fsp.readFile(c.filePath, "utf8")) !== raw) continue;
+      if (readVaultText(this.dir, c.filePath) !== raw) continue;
       const before = this.#taskState(id);
-      await fsp.writeFile(c.filePath, serializeNote(data, body));
+      this.#assertHistoryWritable();
+      writeVaultFile(this.dir, c.filePath, serializeNote(data, body));
       await this.#reindexFile(c.filePath);
       this.#recordTaskDiff(before, this.#taskState(id));
       const saved = this.getConcept(id);
@@ -2347,7 +2397,7 @@ export class Vault {
         const node = await this.#readNodeAt(await this.#treeOf(this.rev), id);
         if (node) return { ...this.#recordFromRaw(node.raw, id), id: c.id };
       }
-      return { ...this.#recordFromRaw(await fsp.readFile(c.filePath, "utf8"), id), id: c.id };
+      return { ...this.#recordFromRaw(readVaultText(this.dir, c.filePath), id), id: c.id };
     } catch {
       return {
         id: c.id,
@@ -2384,7 +2434,16 @@ export class Vault {
 
   async #writeConfig(): Promise<void> {
     const configPath = path.join(this.dir, "brainz.config.json");
-    await fsp.writeFile(configPath, `${JSON.stringify(this.#config, null, 2)}\n`);
+    writeVaultFile(this.dir, configPath, `${JSON.stringify(this.#config, null, 2)}\n`);
+  }
+
+  /**
+   * Refuse a dream before it applies anything when what it saves after could
+   * not be written: its record (which is what undoes it) and `lastDreamAt`.
+   */
+  #assertDreamWritable(id?: string): void {
+    assertVaultPath(this.dir, id === undefined ? this.#dreamsDir() : path.join(this.#dreamsDir(), `${id}.json`));
+    assertVaultPath(this.dir, path.join(this.dir, CONFIG_FILE));
   }
 
   #dreamsDir(): string {
@@ -2453,7 +2512,7 @@ export class Vault {
             mtime = new Date(0).toISOString();
           }
         } else {
-          raw = await fsp.readFile(meta.filePath, "utf8");
+          raw = readVaultText(this.dir, meta.filePath);
           mtime = (await fsp.stat(meta.filePath)).mtime.toISOString();
         }
         parsed = parseNote(raw, { fallbackId: path.basename(meta.filePath, ".md") });
@@ -2498,9 +2557,11 @@ export class Vault {
     opts: { llm?: DreamLlm | null; trigger?: DreamTrigger; options?: Partial<DreamOptions> } = {},
   ): Promise<{ status: "done" | "idle"; id: string | null; entry?: DreamDiaryEntry }> {
     const now = new Date().toISOString();
+    this.#assertDreamWritable();
     const { snapshot } = await this.#dreamSnapshot();
     let id = dreamId(now);
-    for (let n = 2; fs.existsSync(path.join(this.#dreamsDir(), `${id}.json`)); n++) {
+    // lstat: a dangling symlink has taken the name too.
+    for (let n = 2; fs.lstatSync(path.join(this.#dreamsDir(), `${id}.json`), { throwIfNoEntry: false }); n++) {
       id = `${dreamId(now)}-${n}`;
     }
     const settings = this.dreamSettings();
@@ -2534,6 +2595,7 @@ export class Vault {
         : null;
     const proposing = settings.mode === "propose" && plan?.status === "apply";
 
+    this.#assertDreamWritable(id);
     const result = plan?.status === "apply" && !proposing ? await this.#applyDreamPlan(plan, live.files) : null;
     const ops = result?.ops ?? [];
     // An aborted apply (a file changed since the plan) wrote nothing: the
@@ -2548,8 +2610,8 @@ export class Vault {
       // Propose mode keeps the staged material + only the accepted proposals for `applyDream`.
       ...(proposing && plan ? { pending: { ...state, rem: { ...state.rem, proposals: plan.accepted } } } : {}),
     };
-    await fsp.mkdir(this.#dreamsDir(), { recursive: true });
-    await fsp.writeFile(
+    writeVaultFile(
+      this.dir,
       path.join(this.#dreamsDir(), `${id}.json`),
       `${JSON.stringify(record, null, 2)}\n`,
     );
@@ -2598,13 +2660,7 @@ export class Vault {
       const skippedWrites: string[] = [];
       // Every file the plan touches (writes and deletes) must be as it read it.
       for (const o of all) {
-        let current: string | null = null;
-        try {
-          current = await fsp.readFile(o.filePath, "utf8");
-        } catch {
-          current = null;
-        }
-        if (current !== o.beforeRaw) skippedWrites.push(o.id);
+        if (rawNow(this.dir, o.filePath) !== o.beforeRaw) skippedWrites.push(o.id);
       }
       const deletes = all.filter((x) => x.afterRaw === null);
       if (skippedWrites.length > 0) {
@@ -2659,6 +2715,7 @@ export class Vault {
       const state = { ...pending, rem: { ...pending.rem, proposals: selectProposals(pending.rem.proposals, selected) } };
       plan = planDeep(state, snapshot, { now, options: dreamOptionsFromSettings(this.dreamSettings()) });
       if (plan.status === "apply") {
+        assertVaultPath(this.dir, path.join(this.#dreamsDir(), `${id}.json`));
         const result = await this.#applyDreamPlan(plan, files);
         // The vault changed under the approved proposals: nothing was written,
         // and the proposals stay pending (decide again on the current vault).
@@ -2673,7 +2730,7 @@ export class Vault {
     }
     const entry = decideEntry(record.entry, plan, selected, now);
     const next: LocalDreamRecord = { entry, ops };
-    await fsp.writeFile(path.join(this.#dreamsDir(), `${id}.json`), `${JSON.stringify(next, null, 2)}\n`);
+    writeVaultFile(this.dir, path.join(this.#dreamsDir(), `${id}.json`), `${JSON.stringify(next, null, 2)}\n`);
     const applied = plan?.status === "apply" ? plan.applied.length : 0;
     return {
       id,
@@ -2686,11 +2743,8 @@ export class Vault {
 
   async #writeDreamFiles(writes: { filePath: string; raw: string | null }[]): Promise<void> {
     for (const w of writes) {
-      if (w.raw === null) await fsp.rm(w.filePath, { force: true });
-      else {
-        await fsp.mkdir(path.dirname(w.filePath), { recursive: true });
-        await fsp.writeFile(w.filePath, w.raw);
-      }
+      if (w.raw === null) removeVaultFile(this.dir, w.filePath);
+      else writeVaultFile(this.dir, w.filePath, w.raw);
     }
     for (const w of writes) await this.#reindexFile(w.filePath);
   }
@@ -2699,7 +2753,7 @@ export class Vault {
     if (!/^[a-z0-9-]+$/.test(id)) return null;
     try {
       return JSON.parse(
-        await fsp.readFile(path.join(this.#dreamsDir(), `${id}.json`), "utf8"),
+        readVaultText(this.dir, path.join(this.#dreamsDir(), `${id}.json`)),
       ) as LocalDreamRecord;
     } catch {
       return null;
@@ -2759,13 +2813,7 @@ export class Vault {
     } else {
       const conflicts: string[] = [];
       for (const op of record.ops) {
-        let current: string | null = null;
-        try {
-          current = await fsp.readFile(op.filePath, "utf8");
-        } catch {
-          current = null;
-        }
-        if (current !== op.afterRaw) conflicts.push(op.id);
+        if (rawNow(this.dir, op.filePath) !== op.afterRaw) conflicts.push(op.id);
       }
       if (conflicts.length > 0) return { id, reverted: false, restored: 0, conflicts };
       await this.#writeDreamFiles(
@@ -2778,7 +2826,8 @@ export class Vault {
       revertedAt: new Date().toISOString(),
     };
     entry.markdown = renderDiaryEntry(entry);
-    await fsp.writeFile(
+    writeVaultFile(
+      this.dir,
       path.join(this.#dreamsDir(), `${id}.json`),
       `${JSON.stringify({ ...record, entry }, null, 2)}\n`,
     );
@@ -2823,9 +2872,25 @@ export class Vault {
 
   /** The working tree's text at `rel` when its frontmatter can't be read (a hand edit not committed yet), else null. */
   #unreadableInWorktree(rel: string): string | null {
-    const raw = readRegularFile(this.#abs(rel));
+    const raw = readRegularFile(this.dir, this.#abs(rel));
     return raw === null || readable(raw) ? null : raw;
   }
+
+  /** Whether `rel` itself is a symlink in the working tree (not only reached through one). */
+  #isSymlink(rel: string): boolean {
+    return symlinkOnPath(this.dir, this.#abs(rel)) === rel;
+  }
+
+  /** Say once per process that `link` keeps brainz from using `rel`'s file. */
+  #warnSymlink(rel: string, link: string): void {
+    if (this.#symlinkWarned.has(link)) return;
+    this.#symlinkWarned.add(link);
+    process.stderr.write(
+      `brainz: ${link} is a symlink, which brainz never follows: ${rel} is left as committed, and its file is not read or written until the real one is back\n`,
+    );
+  }
+
+  #symlinkWarned = new Set<string>();
 
   async #treeOf(commit: string | null): Promise<string | null> {
     return commit ? (await readCommit(this.#git!.repo.objects, commit)).tree : null;
@@ -2834,7 +2899,7 @@ export class Vault {
   async #readTextAt(tree: string | null, rel: string): Promise<string | null> {
     if (!tree) return null;
     const entry = await readPath(this.#git!.repo.objects, tree, rel);
-    if (!entry || entry.mode === "40000" || entry.mode === "040000") return null;
+    if (!entry || !isRegularFile(entry.mode)) return null; // a tracked symlink holds a path, not a note
     return this.#blobText(entry.sha);
   }
 
@@ -2871,7 +2936,7 @@ export class Vault {
       if (node) return node;
     }
     for (const f of await listFiles(objects, tree)) {
-      if (!isNodePath(f.path)) continue;
+      if (!isNodePath(f.path) || !isRegularFile(f.mode)) continue;
       const node = nodeIn(f.path, this.#blobText(f.sha), path.posix.basename(f.path).replace(/\.md$/i, ""));
       if (node) return node;
     }
@@ -3004,7 +3069,7 @@ export class Vault {
         const changes = await diffTrees(objects, await this.#treeOf(parent), commit.tree);
         const files = changes
           .filter((c) => isNodePath(c.path))
-          .map((c) => ({ ...c, text: c.newSha !== null ? this.#blobText(c.newSha) : null }));
+          .map((c) => ({ ...c, text: c.newSha !== null && isRegularFile(c.newMode) ? this.#blobText(c.newSha) : null }));
         const pending: PendingEmbedding[] = [];
         const applied = this.#db
           .transaction(() => {
@@ -3282,6 +3347,8 @@ export class Vault {
       };
       const p = await plan(ctx);
       if ("result" in p) return p.result;
+      // Refused before the commit: the sync that follows could not write the file.
+      for (const w of p.writes) assertVaultPath(this.dir, this.#abs(w.path));
       const changes: PathChange[] = p.writes.map((w) => ({
         path: w.path,
         sha: w.content === null ? null : objects.writeSync(textBlob(w.content)),
@@ -3433,9 +3500,23 @@ export class Vault {
         } catch {
           continue;
         }
+        const link = symlinkOnPath(this.dir, file);
+        if (link !== null) {
+          // Not the vault's file, wherever it leads: kept, like a hand edit,
+          // until the real one is back. (A tracked symlink was no note: null.)
+          // A tracked symlink the branch dropped: the link is the user's, nothing waits for it.
+          const untracked = c.newSha === null && !isRegularFile(c.oldMode);
+          if (!untracked) this.#warnSymlink(c.path, link);
+          if (!untracked && (isNodePath(c.path) || c.path === CONFIG_FILE)) {
+            const from = isRegularFile(c.oldMode) ? c.oldSha : null;
+            g.meta.prepare("INSERT OR IGNORE INTO worktree_pin (path, base_sha) VALUES (?, ?)").run(c.path, from);
+          }
+          stage(c.path, c.newSha, c.newMode, c.oldSha, between);
+          continue;
+        }
         let current: Buffer | null = null;
         try {
-          current = fs.readFileSync(file);
+          current = readVaultBytes(this.dir, file);
         } catch {
           current = null;
         }
@@ -3455,12 +3536,10 @@ export class Vault {
           }
           if (c.newSha === null) {
             if (!isNodePath(c.path) && !unstaged.has(c.path) && !index?.has(c.path)) continue;
-            fs.rmSync(file, { force: true });
+            removeVaultFile(this.dir, file);
             this.#pruneEmptyDirs(path.dirname(file));
           } else {
-            fs.mkdirSync(path.dirname(file), { recursive: true });
-            fs.writeFileSync(file, g.repo.objects.getSync(c.newSha)!.data);
-            if (c.newMode === "100755") fs.chmodSync(file, 0o755);
+            writeVaultFile(this.dir, file, g.repo.objects.getSync(c.newSha)!.data, "replace", c.newMode === "100755" ? 0o755 : undefined);
           }
         }
         stage(c.path, c.newSha, c.newMode, c.oldSha, between);
@@ -3614,7 +3693,7 @@ export class Vault {
     for (const file of scanned) {
       if (ignored.has(this.#rel(file))) continue;
       try {
-        worktree.set(this.#rel(file), fs.readFileSync(file, "utf8"));
+        worktree.set(this.#rel(file), readVaultText(this.dir, file));
       } catch {
         /* vanished mid-scan */
       }
@@ -3631,6 +3710,13 @@ export class Vault {
     const stale: string[] = [];
     for (const rel of new Set([...worktree.keys(), ...baseFiles.keys(), ...pins.keys()])) {
       const content = worktree.get(rel) ?? null;
+      // A symlink where the file (or its folder) was is neither a delete nor
+      // the file put back: nothing to commit, and nothing to write through it.
+      const link = content === null ? symlinkOnPath(this.dir, this.#abs(rel)) : null;
+      if (link !== null) {
+        this.#warnSymlink(rel, link);
+        continue;
+      }
       const base = pins.has(rel) ? pins.get(rel)! : (baseFiles.get(rel) ?? null);
       const sha = content === null ? null : blobSha(content);
       if (sha !== base && rel === CONFIG_FILE && !this.#committableConfig(content)) continue;
@@ -3641,11 +3727,8 @@ export class Vault {
     for (const rel of stale) {
       const want = baseFiles.get(rel) ?? null;
       const file = this.#abs(rel);
-      if (want === null) fs.rmSync(file, { force: true });
-      else {
-        fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.writeFileSync(file, g.repo.objects.getSync(want)!.data);
-      }
+      if (want === null) removeVaultFile(this.dir, file);
+      else writeVaultFile(this.dir, file, g.repo.objects.getSync(want)!.data);
       // The sync that follows brings the index entry along.
       g.meta.prepare("INSERT OR IGNORE INTO worktree_unstaged (path, index_sha) VALUES (?, ?)").run(rel, pins.get(rel) ?? "");
       g.meta.prepare("DELETE FROM worktree_pin WHERE path = ?").run(rel);
@@ -3700,13 +3783,13 @@ export class Vault {
       const file = this.#abs(rel);
       let now: string | null = null;
       try {
-        now = fs.readFileSync(file, "utf8");
+        now = readVaultText(this.dir, file);
       } catch {
         now = null;
       }
       if (now !== edit.content) continue;
-      if (content === null) fs.rmSync(file, { force: true });
-      else fs.writeFileSync(file, content);
+      if (content === null) removeVaultFile(this.dir, file);
+      else writeVaultFile(this.dir, file, content);
     }
   }
 
@@ -3781,6 +3864,7 @@ export class Vault {
   /** Merge a change into the vault settings (brainz.config.json); a commit in a git vault. */
   async #updateConfig(mutate: (config: VaultConfig) => void): Promise<void> {
     if (!this.#git) {
+      assertVaultPath(this.dir, path.join(this.dir, CONFIG_FILE));
       mutate(this.#config);
       await this.#writeConfig();
       return;
@@ -4465,12 +4549,22 @@ class HeadMoved extends Error {
 }
 
 /** A regular file's text, or null when there is none. A symlink is not followed: it may lead out of the vault. */
-function readRegularFile(file: string): string | null {
+function readRegularFile(root: string, file: string): string | null {
   try {
-    return fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() ? fs.readFileSync(file, "utf8") : null;
+    if (symlinkOnPath(root, file) !== null) return null;
+    return fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() ? readVaultText(root, file) : null;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw err;
+  }
+}
+
+/** A note's text as a dream compares it: null when there is no file, undefined (equal to no revision) for a path brainz won't use. */
+function rawNow(root: string, file: string): string | null | undefined {
+  try {
+    return readVaultText(root, file);
+  } catch (err) {
+    return err instanceof VaultPathError ? undefined : null;
   }
 }
 
@@ -4619,7 +4713,8 @@ function vaultBranch(config: VaultConfig, repo: GitRepo): string {
  * `index-<slug>-<hash>.db` beside it. The hash tells apart names that slug alike,
  * including on a case-insensitive file system.
  */
-function openBranchIndex(brainzDir: string, branch: string): DatabaseType.Database {
+function openBranchIndex(root: string, branch: string): DatabaseType.Database {
+  const brainzDir = path.join(root, ".brainz");
   const shared = openDb(path.join(brainzDir, "index.db"));
   const owner = shared
     .transaction(() => {
@@ -4632,5 +4727,7 @@ function openBranchIndex(brainzDir: string, branch: string): DatabaseType.Databa
   if (owner === branch) return shared;
   shared.close();
   const slug = slugify(branch).slice(0, 40);
-  return openDb(path.join(brainzDir, `index-${slug}-${sha256(branch).slice(0, 12)}.db`));
+  const own = path.join(brainzDir, `index-${slug}-${sha256(branch).slice(0, 12)}.db`);
+  assertVaultDb(root, own);
+  return openDb(own);
 }

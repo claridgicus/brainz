@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, symlinkSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -123,6 +123,25 @@ describe("brainz init", () => {
     expect(config.name).toBe(path.basename(dir));
     expect(config.embedding).toEqual({ provider: "cloudflare" });
     expect(res.out).toContain("CLOUDFLARE_ACCOUNT_ID");
+  });
+
+  it("writes nothing through a symlink in the directory", async () => {
+    const dir = await makeDir();
+    const away = await makeDir();
+    symlinkSync(away, path.join(dir, "concepts"));
+    const res = await run(["init", dir]);
+    expect(res.code).not.toBe(0);
+    expect(res.err).toContain("is a symlink");
+    expect(readdirSync(away)).toEqual([]);
+    expect(readdirSync(dir)).toEqual(["concepts"]); // nothing half scaffolded
+
+    const other = await makeDir();
+    symlinkSync(path.join(away, "config.json"), path.join(other, "brainz.config.json"));
+    expect((await run(["init", other, "--git"])).err).toContain("is a symlink");
+    expect(readdirSync(other)).toEqual(["brainz.config.json"]);
+    const linked = await run(["init", other, "--json"]);
+    expect(JSON.parse(linked.out).skipped).toContain("brainz.config.json");
+    expect(readdirSync(away)).toEqual([]);
   });
 
   it("skips existing files on re-run", async () => {

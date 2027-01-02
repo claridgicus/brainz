@@ -41,6 +41,7 @@ import { blobSha } from "./git/fs-objects.js";
 import { parseIndex, statFields } from "./git/index-file.js";
 import { GitRepo, damagedGitError, enclosingRepo, ignoredPaths, initRepo, inspectGitDir } from "./git/repo.js";
 import { openMetaDb, stateSet } from "./meta-db.js";
+import { assertVaultDb, assertVaultPath, readVaultBytes, readVaultText, removeVaultFile, writeVaultFile } from "./vault-fs.js";
 import { Vault, fileBirth, isNodePath } from "./vault.js";
 
 export interface MigrateOptions {
@@ -65,6 +66,7 @@ export interface MigrateResult {
 }
 
 const HISTORY_FILE = path.join("history", "task-events.jsonl");
+const UNMIGRATED_FILE = path.join("history", "task-events.unmigrated.jsonl");
 const IGNORED = [".brainz/", ".dreams/"];
 
 const OP_OF: Record<string, BrainzOp> = {
@@ -159,8 +161,11 @@ export async function migrateVault(dir: string, opts: MigrateOptions = {}): Prom
   // The real path, as Vault.open uses: paths are computed relative to it.
   const abs = fs.realpathSync(path.resolve(dir));
   const configPath = path.join(abs, "brainz.config.json");
+  assertVaultPath(abs, configPath);
+  // Looked at before it is followed: it may lead to another repository.
+  assertVaultPath(abs, path.join(abs, ".git"));
   let config: Record<string, unknown> = {};
-  if (fs.existsSync(configPath)) config = JSON.parse(fs.readFileSync(configPath, "utf8")) as Record<string, unknown>;
+  if (fs.existsSync(configPath)) config = JSON.parse(readVaultText(abs, configPath)) as Record<string, unknown>;
   // A damaged .git (repository data without a valid HEAD) is refused before
   // anything changes: initialising over it could lose what it still holds.
   const own = inspectGitDir(abs);
@@ -184,6 +189,10 @@ export async function migrateVault(dir: string, opts: MigrateOptions = {}): Prom
       vault.close();
     }
   }
+  // What the migration reads and rewrites besides the notes: refused before
+  // anything changes when a symlink leads to it, so nothing is half migrated.
+  for (const rel of [".gitignore", ".brainz", HISTORY_FILE, UNMIGRATED_FILE]) assertVaultPath(abs, path.join(abs, rel));
+  for (const db of ["index.db", "meta.db"]) assertVaultDb(abs, path.join(abs, ".brainz", db));
   if (opts.embedded) {
     throw new Error(
       "embedded vaults (committing into the enclosing repository) are not supported yet; use --standalone to give the vault its own repository",
@@ -207,7 +216,7 @@ export async function migrateVault(dir: string, opts: MigrateOptions = {}): Prom
   const births = new Map<string, string>();
   try {
     events = sortTaskEvents(legacy.taskEvents()).filter((e) => !Number.isNaN(Date.parse(e.at)));
-    rawHistory = fs.existsSync(path.join(abs, HISTORY_FILE)) ? fs.readFileSync(path.join(abs, HISTORY_FILE), "utf8") : "";
+    rawHistory = fs.existsSync(path.join(abs, HISTORY_FILE)) ? readVaultText(abs, path.join(abs, HISTORY_FILE)) : "";
     for (const m of legacy.listConcepts()) {
       titles.set(m.id, m.title);
       paths.set(m.id, path.relative(legacy.dir, m.filePath).split(path.sep).join("/"));
@@ -292,7 +301,7 @@ export async function migrateVault(dir: string, opts: MigrateOptions = {}): Prom
     config.branch = branch;
     const configText = `${JSON.stringify(config, null, 2)}\n`;
     const gitignorePath = path.join(abs, ".gitignore");
-    const ignoreLines = fs.existsSync(gitignorePath) ? fs.readFileSync(gitignorePath, "utf8") : "";
+    const ignoreLines = fs.existsSync(gitignorePath) ? readVaultText(abs, gitignorePath) : "";
     const missing = IGNORED.filter((l) => !ignoreLines.split(/\r?\n/).includes(l));
     const gitignore = missing.length > 0 ? `${ignoreLines}${ignoreLines && !ignoreLines.endsWith("\n") ? "\n" : ""}${missing.join("\n")}\n` : ignoreLines;
 
@@ -301,7 +310,7 @@ export async function migrateVault(dir: string, opts: MigrateOptions = {}): Prom
     const candidates = scanNodes(abs);
     const ignored = ignoredPaths(abs, dirs, candidates);
     for (const rel of candidates) {
-      if (!ignored.has(rel)) files.set(rel, fs.readFileSync(path.join(abs, ...rel.split("/"))));
+      if (!ignored.has(rel)) files.set(rel, readVaultBytes(abs, path.join(abs, ...rel.split("/"))));
     }
     files.set("brainz.config.json", Buffer.from(configText));
     files.set(".gitignore", Buffer.from(gitignore));
@@ -377,7 +386,7 @@ export async function migrateVault(dir: string, opts: MigrateOptions = {}): Prom
     // 3. The working tree matches the import: .gitignore, no JSONL, the index,
     // and the config last: "store": "git" marks a migration that finished,
     // so a run interrupted before it resumes (above) instead of stopping short.
-    fs.writeFileSync(gitignorePath, gitignore);
+    writeVaultFile(abs, gitignorePath, gitignore);
     // Index entries change only for the paths the import changed against the
     // tree the index was based on (the repository's previous head, if any):
     // everything else the index holds (staged hunks, a `git rm --cached`) is kept.
@@ -405,7 +414,7 @@ export async function migrateVault(dir: string, opts: MigrateOptions = {}): Prom
         const file = path.join(abs, ...f.path.split("/"));
         let stat = [0, 0, 0, 0, 0, 0, Number.parseInt(f.mode, 8), 0, 0, 0];
         try {
-          if (blobSha(fs.readFileSync(file)) === f.sha) stat = statFields(file, Number.parseInt(f.mode, 8));
+          if (blobSha(readVaultBytes(abs, file)) === f.sha) stat = statFields(file, Number.parseInt(f.mode, 8));
         } catch {
           /* tracked but not on disk: git compares the content */
         }
@@ -440,12 +449,12 @@ export async function migrateVault(dir: string, opts: MigrateOptions = {}): Prom
     } finally {
       meta.close();
     }
-    fs.writeFileSync(configPath, configText);
+    writeVaultFile(abs, configPath, configText);
     // Only now that the vault opens on git: nothing writes the JSONL anymore.
     if (unmigrated.length > 0) {
-      fs.writeFileSync(path.join(abs, "history", "task-events.unmigrated.jsonl"), `${unmigrated.join("\n")}\n`);
+      writeVaultFile(abs, path.join(abs, UNMIGRATED_FILE), `${unmigrated.join("\n")}\n`);
     }
-    fs.rmSync(path.join(abs, HISTORY_FILE), { force: true });
+    removeVaultFile(abs, path.join(abs, HISTORY_FILE));
     try {
       fs.rmdirSync(path.join(abs, "history"));
     } catch {

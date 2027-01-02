@@ -30,6 +30,9 @@ import {
   Vault,
   gitStoreRequired,
   migrateVault,
+  VaultPathError,
+  assertVaultPath,
+  writeVaultFile,
 } from "@brainz/core";
 import { Command, CommanderError, InvalidArgumentError, Option } from "commander";
 import * as fs from "node:fs";
@@ -466,14 +469,25 @@ export function buildProgram(ctx: Ctx): Command {
     const created: string[] = [];
     const skipped: string[] = [];
 
-    await fsp.mkdir(path.join(dir, "concepts"), { recursive: true });
+    await fsp.mkdir(dir, { recursive: true });
+    try {
+      // Before the first file is written; with --git, also what migrate would refuse after.
+      for (const rel of ["concepts", ...(opts.git ? ["brainz.config.json", ".gitignore", ".git", ".brainz", "history"] : [])]) {
+        assertVaultPath(dir, path.join(dir, rel));
+      }
+    } catch (err) {
+      throw new CliError((err as Error).message);
+    }
     const writeIfMissing = async (relPath: string, content: string): Promise<void> => {
-      const full = path.join(dir, relPath);
-      if (fs.existsSync(full)) {
+      try {
+        // Never through a symlink: one in the file's place counts as there.
+        writeVaultFile(dir, path.join(dir, relPath), content, "create");
+      } catch (err) {
+        if (err instanceof VaultPathError) throw new CliError(err.message);
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
         skipped.push(relPath);
         return;
       }
-      await fsp.writeFile(full, content);
       created.push(relPath);
     };
 
