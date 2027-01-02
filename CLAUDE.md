@@ -14,6 +14,7 @@ npm workspaces monorepo (Node >= 26, the current LTS: root `.nvmrc`, every packa
 - `packages/cli` — `@brainz/cli`, the `brainz` command (binary `dist/bin.js`)
 - `packages/web` — `@brainz/web`, graph-view server + esbuild-bundled frontend (`frontend/` → `dist/public`)
 - `apps/cloud` — `@brainz/cloud`, SvelteKit app deployed as ONE Cloudflare Worker (https://brainz.brownmatter.ai): dashboard + REST API + remote MCP `/mcp`. One Durable Object per vault (`VaultDO`, DO SQLite = all vault content); D1 is only the control plane (Better Auth, vault registry, hashed API keys)
+- `apps/marketing` — `brainz-marketing`, the static SvelteKit site (brownmatter.ai). Its `npm test` ends with a check over `build/`, so build it first
 - `examples/demo-vault` — seeded demo vault used by tests and manual verification
 - `demos` — `@brainz/demos`, the screencast recorder (Playwright + ffmpeg, ported from manifold): records `apps/cloud` on the root `compose.yaml` stack into `apps/marketing/static/demos/`, embedded with `#lib/components/Demo.svelte`. `mheavy npm run demos:record`, `npm run demos:check` (CI, warn-only). See demos/README.md
 
@@ -23,6 +24,7 @@ npm workspaces monorepo (Node >= 26, the current LTS: root `.nvmrc`, every packa
 - Commands (run in `apps/cloud`): `npm run dev` (vite HMR + a sidecar wrangler dev hosting VaultDO), `npm run preview:local` (build + wrangler dev, no CF login), `npm test` (vitest), `npm run e2e` (full journey vs wrangler dev), `npm run db:generate` / `db:migrate:local` (drizzle → D1). Copy `.dev.vars.example` → `.dev.vars` and migrate before first run.
 - `npm run build` = `vite build` + `scripts/patch-worker.mjs`, which appends the `VaultDO` export to the adapter-generated `.svelte-kit/cloudflare/_worker.js` (adapter-cloudflare can't export DO classes). Never edit `_worker.js` by hand; never point wrangler `main` at a source file (the adapter overwrites whatever `main` names).
 - Wire shapes come from `@brainz/contracts` (`MCP_TOOLS`, `api.ts`) — REST/MCP responses must safeParse against them; don't invent shapes.
+- **Adding, renaming or changing an MCP tool** updates all of these in the same commit: the registry (`packages/contracts/src/mcp.ts`), both handler maps (`packages/mcp-server/src/server.ts`, `apps/cloud/src/lib/server/mcp.ts`), `apps/cloud/static/.well-known/mcp.json` with its `mcp/server-card.json` alias, `apps/cloud/static/skill.md` (hand-written tool list and workflow), SPEC.md's tool table and the marketing docs page (`apps/marketing/src/routes/docs/+page.svelte`). `discovery.test.ts` fails when the JSON files or skill.md miss a tool; nothing checks the prose.
 - Backend/UI file ownership is listed in SPEC-CLOUD.md ("File ownership") and apps/cloud/README.md.
 - UI layout: splash `/` + `/login`/`/signup` (Better Auth svelte client), session-guarded `(app)` group (`/dashboard`, `/v/[slug]` graph workspace, `/v/[slug]/settings`); slugs map to vault ids via `GET /api/vaults` in `(app)/v/[slug]/+layout.server.ts`; the typed REST client is `src/lib/api.ts` (parses every response with `@brainz/contracts`); UI journey check: `node scripts/e2e-ui.mjs`.
 
@@ -32,10 +34,24 @@ From the repo root:
 
 ```sh
 npm install
-npm run build        # all packages (tsc -b; web also runs scripts/build-frontend.mjs)
-npm test             # vitest per package
+
+# While iterating: only what you touched
+npx tsc -b packages/cli                                   # incremental; typechecks and builds every package
+npx vitest run packages/core/test/vault.test.ts           # one package test file (-t "name" for one test)
+npm test -w @brainz/cloud -- src/lib/server/mcp.test.ts   # one cloud test file
+
+# Everything
+npm run build        # all workspaces
 npm run typecheck
+npm test             # every unit suite; builds what it needs
+npm run test:all     # THE gate, same steps as CI: typecheck, unit, build, marketing check, E2E (TESTING.md)
 ```
+
+Packages import each other from `dist/`, so run the `tsc -b` line after editing engine, contracts or
+core and before a targeted test. `packages/web`'s tests also need `npm run build -w @brainz/web`.
+
+Before reporting a change as done, run `npm run test:all` (marketing only:
+`node scripts/test-all.mjs --scope marketing`), unless your brief names another finish step that runs it.
 
 Packages use TypeScript **project references** (`composite: true`, `tsc -b`), so building
 any package builds its workspace dependencies first — build order does not matter.

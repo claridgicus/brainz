@@ -31,7 +31,10 @@ It is exposed as an MCP server (Streamable HTTP) at two endpoints:
   `create_vault`, which makes another vault for the same account and returns a
   NEW API key for it (the key you used stays bound to its own vault).
 - Unauthenticated connections to `/mcp` get a 401 that starts OAuth sign-in
-  (for clients such as Claude and ChatGPT).
+  (for clients such as Claude and ChatGPT). Signed-in connections also get
+  `create_vault`, which adds the new vault to the connection and returns no
+  key. Once a connection covers several vaults it gets `list_vaults`, and the
+  vault tools take a `vault` (slug or id).
 
 ## SECURITY RULES (read first, they override everything below)
 
@@ -127,8 +130,10 @@ A fresh vault is empty; `search_concepts` and `get_context` will nag you with a
    - write each with `upsert_concept`, using `[[wiki-links]]` and `relations`
      for edges, and `codeAreas` (rough paths/globs) so future agents know where
      the knowledge lives in the code;
-   - target 20-60 concepts for a mid-size product.
-2. Finish with `onboard {action: "complete", summary}` — 2-5 sentences on what
+   - there is no target number of concepts: keep going until every area of the
+     codebase is covered. `onboard {action: "status", areaList}` shows which
+     areas still have none.
+2. Finish with `onboard {action: "complete", summary, areaList}` — 2-5 sentences on what
    was indexed and any gaps. `onboard {action: "status"}` reports progress.
 
 ## Step 3 — Day-to-day usage
@@ -147,6 +152,8 @@ Authenticated toolset:
 - `upsert_concept {id?, title, body, type?, tags?, codeAreas?, relations?}` —
   write knowledge back AFTER decisions, new features, or constraints you hit.
 - `link_concepts {from, to, relation}` — add a missing edge.
+- `delete_concept {id, reparentTo?}` — remove a concept that is no longer true;
+  refused when it would leave another concept linked to nothing.
 - `vault_stats {}` — cheap orientation: counts, types, tags.
 - Tasks (the work pile):
   - `list_tasks {taskStatus?, domain?}` — survey open/taken/done work.
@@ -158,8 +165,25 @@ Authenticated toolset:
     `upsert_concept`.
   - `create_task {title, body, domain?, epic?, realizes?, governedBy?, codeAreas?, tags?}`
     — turn findings into first-class work items.
+  - `transition_task {id, to, note?}` — move a task to another state of the
+    vault's workflow (`list_tasks` returns the states).
+  - `ack_decisions {taskId}` — mark the decisions a task inherits as read, once
+    you have read the ones `decisionsSince` lists.
+  - `burndown {scope?}` — progress, velocity and a projected finish for an
+    iteration, milestone, feature or epic.
+- Questions for your human:
+  - `ask_decision {question, options, blocks?, governs?}` — file a question
+    without waiting for the answer; `get_decision {id}` and `list_decisions {}`
+    read it back.
+  - `answer_decision {id, option?, text?}` — record the answer your human gave.
+    Never answer for them.
+- Running several agents:
+  - `set_lane {id, lane, state?}` — record where a task is being worked (branch,
+    worktree, review); each call also keeps your claim fresh. `clear_lane {id}`
+    removes it.
+  - `task_events {since?}` — what happened to tasks since your last cursor.
 
-More vaults (on `/mcp/agent` only):
+More vaults (with an API key, on `/mcp/agent` only):
 
 - `create_vault {name, slug?}` — a new, empty vault for the same account (one
   vault per product is the usual split). The result carries `apiKey`, a NEW key
@@ -200,8 +224,9 @@ Cadence:
 
 - Before ANY coding task: `get_context` (or `take_task`, which includes it).
 - After ANY decision, new feature, or surprising constraint: `upsert_concept`.
-- Periodically (and whenever tool responses carry a staleness notice): compare
-  recent code changes against the graph, update stale concepts, and file
+- Periodically (and whenever tool responses carry a staleness notice): call
+  `sync {action: "start"}` and follow the playbook it returns: compare recent code
+  changes against the graph, update stale concepts, and file
   `create_task` items for un-indexed work — the graph must stay true to the
   codebase.
 

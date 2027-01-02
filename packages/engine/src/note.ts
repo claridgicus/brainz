@@ -249,9 +249,10 @@ export function parseNote(markdown: string, opts: ParseNoteOptions): ParsedNote 
  * (leading newline preserved) — for read-modify-write flows that must keep
  * unknown frontmatter keys and byte-identical bodies.
  *
- * Throws on frontmatter that isn't YAML (`---js`) or is broken, every time.
+ * Throws on frontmatter that isn't YAML (`---js`) or is broken, every time
+ * (which `strict`, still accepted, once had to ask for).
  */
-export function readFrontmatter(markdown: string): {
+export function readFrontmatter(markdown: string, _opts?: { strict?: boolean }): {
   frontmatter: Record<string, unknown>;
   content: string;
 } {

@@ -490,9 +490,9 @@ export class Vault {
       await fsp.writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`);
     }
 
-    // A git vault has one spelling: a symlink and the real path index the
-    // same rows (its index stores absolute paths).
-    if (config.store === "git") abs = await fsp.realpath(abs);
+    // A vault has one spelling: a symlink and the real path index the same
+    // rows (the index stores absolute paths).
+    abs = await fsp.realpath(abs);
     if (config.store !== "git") {
       const vault = new Vault(abs, openDb(path.join(abs, ".brainz", "index.db")), config);
       await vault.reindex();
@@ -522,30 +522,57 @@ export class Vault {
       await this.#gitRefresh();
       return;
     }
-    const files = this.#scanMarkdownFiles();
+    await this.#indexFolder();
+  }
+
+  /**
+   * What each note's file looked like when #indexFolder last read it. Cleared
+   * when a concept leaves the index: its file may come back, or a second file
+   * may hold its id, with a stat that never moved.
+   */
+  #fileStamps = new Map<string, string>();
+
+  /** Index a folder vault's notes and drop the gone ones; with `changedOnly`, read only files whose stat moved. */
+  async #indexFolder(changedOnly = false): Promise<void> {
+    const unreadable: string[] = [];
+    const files = this.#scanMarkdownFiles(unreadable);
     const pending: PendingEmbedding[] = [];
     const seen = new Set<string>();
     for (const file of files) {
       seen.add(file);
       try {
+        // Stat before the read: a save in between is a new stamp next time.
+        const st = fs.statSync(file);
+        const stamp = `${st.ino}:${st.mtimeMs}:${st.ctimeMs}:${st.size}`;
+        if (changedOnly && this.#fileStamps.get(file) === stamp) continue;
         this.#indexFile(file, pending);
+        // Only once indexed (a failure is tried again next time), and not for a
+        // file just written: a second save in the same clock tick has the same stamp.
+        if (Date.now() - Math.max(st.mtimeMs, st.ctimeMs) > 100) this.#fileStamps.set(file, stamp);
       } catch {
         // Unreadable/unparsable file: skip rather than crash the whole reindex.
       }
     }
-    // Drop rows for files that no longer exist.
+    // Drop rows for files that no longer exist (a folder that can't be read says nothing about its files).
     const rows = this.#db
       .prepare("SELECT id, file_path FROM concepts")
       .all() as Pick<ConceptRow, "id" | "file_path">[];
-    for (const row of rows) {
-      if (!seen.has(row.file_path)) this.#removeConcept(row.id);
+    const gone = rows.filter(
+      (row) => !seen.has(row.file_path) && !unreadable.some((dir) => row.file_path.startsWith(dir + path.sep)),
+    );
+    // A note can have moved, or another process indexed it under another path,
+    // with a stat that never changed: read them all before dropping any.
+    if (changedOnly && gone.length > 0) {
+      await this.#embedPending(pending);
+      return this.#indexFolder();
     }
+    for (const row of gone) this.#removeConcept(row.id);
     await this.#embedPending(pending);
   }
 
   /** Reindex a single file (or remove its rows if the file is gone). */
   async #reindexFile(filePath: string): Promise<void> {
-    if (!fs.existsSync(filePath)) {
+    if (isMissing(filePath)) {
       const row = this.#db
         .prepare("SELECT id FROM concepts WHERE file_path = ?")
         .get(filePath) as { id: string } | undefined;
@@ -661,7 +688,12 @@ export class Vault {
     }
   }
 
+  /**
+   * Drop a concept's rows. Its side metadata (access, acks) stays: its file may
+   * come back, moved or after a branch switch. Only {@link #forget} drops that.
+   */
   #removeConcept(id: string): void {
+    this.#fileStamps.clear();
     const row = this.#db
       .prepare("SELECT rowid FROM concepts WHERE id = ?")
       .get(id) as { rowid: number } | undefined;
@@ -669,22 +701,24 @@ export class Vault {
     this.#db.prepare("DELETE FROM concepts WHERE id = ?").run(id);
     this.#db.prepare("DELETE FROM edges WHERE from_id = ?").run(id);
     this.#db.prepare("DELETE FROM embeddings WHERE id = ?").run(id);
-    // A git vault keeps side metadata across a node's removal: a commit can
-    // move a node (delete + add), and history can bring it back.
-    if (!this.#git) {
-      this.#db.prepare("DELETE FROM concept_access WHERE id = ?").run(id);
-      this.#db.prepare("DELETE FROM decision_ack WHERE task = ?").run(id);
-      this.#accessThrottle.forget(id);
-    }
   }
 
-  #scanMarkdownFiles(): string[] {
+  /** Drop a folder vault's side metadata for an id: its concept was deleted, or a new one takes the id. */
+  #forget(id: string): void {
+    this.#db.prepare("DELETE FROM concept_access WHERE id = ?").run(id);
+    this.#db.prepare("DELETE FROM decision_ack WHERE task = ?").run(id);
+    this.#accessThrottle.forget(id);
+  }
+
+  /** The vault's note files; folders that couldn't be listed are added to `unreadable`. */
+  #scanMarkdownFiles(unreadable: string[] = []): string[] {
     const out: string[] = [];
     const walk = (dir: string): void => {
       let entries: fs.Dirent[];
       try {
         entries = fs.readdirSync(dir, { withFileTypes: true });
       } catch {
+        if (dir === this.dir || !isMissing(dir)) unreadable.push(dir);
         return;
       }
       for (const entry of entries) {
@@ -1225,7 +1259,8 @@ export class Vault {
 
   async #upsertConceptLocked(
     input: UpsertInput & { baseCommit?: string },
-    opts: { allowOrphan?: boolean; lifecycle?: boolean } & TransitionContext,
+    /** `editBody` (folder vaults): the new body, made from the one in the file as this write reads it. */
+    opts: { allowOrphan?: boolean; lifecycle?: boolean; editBody?: (stored: string) => string } & TransitionContext,
   ): Promise<Concept & { autoLinked?: { id: string; relation: string }; rev?: string }> {
     const title = input.title?.trim();
     if (!title) throw new Error("upsertConcept requires a non-empty title");
@@ -1238,11 +1273,14 @@ export class Vault {
     let filePath: string;
     let data: Record<string, unknown>;
     let held: string | null; // the file as it is now, if there is one
+    let newBody = input.body;
     if (existing) {
       filePath = existing.filePath;
       held = await fsp.readFile(filePath, "utf8");
       if (!readable(held)) throw new Error(unreadableNote(id, this.#rel(filePath)));
-      data = readFrontmatter(held).frontmatter; // preserve unknown keys
+      const note = readFrontmatter(held);
+      data = note.frontmatter; // preserve unknown keys
+      if (opts.editBody) newBody = opts.editBody(note.content);
     } else {
       filePath = path.join(this.dir, "concepts", `${id}.md`);
       held = readRegularFile(filePath);
@@ -1250,7 +1288,7 @@ export class Vault {
       data = {};
     }
 
-    const body = input.body.endsWith("\n") ? input.body : `${input.body}\n`;
+    const body = ensureNewline(newBody);
     // Typed fields (SPEC.md "Typed concept schemas"): the resulting map and
     // body must satisfy the resulting type's schema, else nothing is written.
     // Lifecycle writes keep the stored values and skip the check.
@@ -1262,6 +1300,8 @@ export class Vault {
     // Absent `fields` leaves the frontmatter key exactly as stored (even a
     // hand-written value that isn't a map); only an explicit input writes it.
     this.#applyUpsertFields(data, { ...input, fields: input.fields === undefined ? undefined : fields }, id, title);
+    // No updatedAt: the file's mtime dates the last write, hand edits included.
+    if (!existing && data.createdAt === undefined) data.createdAt = new Date().toISOString();
 
     // Frontmatter may hold a single string per relation (`part_of: auth`): normalised like parseNote.
     const relationsOf = () =>
@@ -1299,6 +1339,7 @@ export class Vault {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
       throw new Error(inTheWay);
     }
+    if (held === null) this.#forget(id);
     await this.#reindexFile(filePath);
     this.#recordTaskDiff(before, this.#taskState(id), { ...(opts.by ? { by: opts.by } : {}), ...(opts.note ? { note: opts.note } : {}) });
 
@@ -1367,9 +1408,7 @@ export class Vault {
     // one task in this process can't both pass the check against the same
     // state (the cloud does the same in one #atomic section).
     return this.#serialized(async () => {
-      const task = this.getConcept(args.id);
-      if (!task) throw new Error(`no task with id "${args.id}"`);
-      if (task.type !== "task") throw new Error(`concept "${args.id}" is not a task`);
+      const task = await this.#freshTask(args.id);
       const wf = this.taskWorkflow();
       const from = task.state ?? effectiveTaskState(task, wf);
       const target = checkTransition(wf, from, args.to);
@@ -1379,7 +1418,7 @@ export class Vault {
       const note = args.note?.trim();
       const saved = await this.#upsertConceptLocked(
         { id: task.id, title: task.title, body: task.body, state: target.id, ...lifecycle },
-        { by, lifecycle: true, ...(note ? { note } : {}) },
+        { by, lifecycle: true, editBody: (stored) => stored, ...(note ? { note } : {}) },
       );
       return { task: saved, from, to: target.id };
     });
@@ -1465,6 +1504,7 @@ export class Vault {
     // File is gone → #reindexFile drops the concept's rows (and its edges/FTS/
     // embedding via #removeConcept).
     await this.#reindexFile(existing.filePath);
+    this.#forget(id);
     this.#recordTaskDiff(before, null);
     return verdict.reparent && verdict.reparent.length > 0 ? { deleted: true, reparented: verdict.reparent } : { deleted: true };
   }
@@ -1530,6 +1570,14 @@ export class Vault {
     if (this.#git || m.type !== "task" || m.createdAt) return m;
     const born = fileBirth(m.filePath);
     return born === undefined ? m : { ...m, createdAt: born };
+  }
+
+  /** Tasks by creation, then id: the order list_tasks shows and take_task claims in. */
+  oldestFirst(tasks: ConceptMeta[]): ConceptMeta[] {
+    return tasks
+      .map((m) => ({ m, at: Date.parse(this.#datedMeta(m).createdAt ?? "") || 0 }))
+      .sort((a, b) => a.at - b.at || a.m.id.localeCompare(b.m.id))
+      .map(({ m }) => m);
   }
 
   #recordTaskDiff(
@@ -2232,6 +2280,7 @@ export class Vault {
       }
       const data: Record<string, unknown> = {};
       this.#applyUpsertFields(data, { ...fields, id }, id, title);
+      data.createdAt = new Date().toISOString();
       const before = this.#taskState(id);
       // The orphan invariant, re-checked right before the write (no await in
       // between): a link target deleted since the guard's check must not
@@ -2247,6 +2296,7 @@ export class Vault {
         if (!unique) return { existing: await this.#fileClaimant(filePath, id) };
         continue;
       }
+      this.#forget(id);
       await this.#reindexFile(filePath);
       this.#recordTaskDiff(before, this.#taskState(id));
       const saved = this.getConcept(id);
@@ -3770,12 +3820,15 @@ export class Vault {
   }
 
   /**
-   * Bring the index and the settings up to the branch head (git vaults; a no-op otherwise).
-   * Long-running readers (the MCP server, the web app) call it before a read
-   * so writes from other processes are seen.
+   * Bring the index and the settings up to the branch head (git vaults), or
+   * the index up to the note files as they are now (folder vaults). The MCP
+   * server calls it before every tool call, so writes from other processes,
+   * an editor or git pull are seen.
    */
   async refresh(): Promise<void> {
     if (this.#git) await this.#syncIndex();
+    // Behind our own writes, which may have a file half written.
+    else await this.#serialized(() => this.#indexFolder(true));
   }
 
   /** Merge a change into the vault settings (brainz.config.json); a commit in a git vault. */
@@ -4087,17 +4140,20 @@ export class Vault {
     return this.#commit<{ task: Concept; priorMark: string | undefined }>(async (ctx) => {
       const now = Date.now();
       let target = args.id;
+      let cur = target ? await ctx.readNode(target) : null;
       if (!target) {
-        const claimable = this.listConcepts({ type: "task" })
-          .filter((m) => {
-            const status = m.taskStatus ?? "open";
-            return status === "open" || (status === "taken" && !isClaimFresh(m.takenAt, m.lane, now));
-          })
-          .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id));
-        if (claimable.length === 0) throw new Error("no open tasks to take");
-        target = claimable[0].id;
+        const claimable = this.listConcepts({ type: "task" }).filter((m) => {
+          const status = m.taskStatus ?? "open";
+          return status === "open" || (status === "taken" && !isClaimFresh(m.takenAt, m.lane, now));
+        });
+        for (const m of this.oldestFirst(claimable)) {
+          cur = await ctx.readNode(m.id).catch(() => null); // can't be read: pass over it (a claim by id says why)
+          if (!cur) continue;
+          target = m.id;
+          break;
+        }
+        if (!target) throw new Error("no open tasks to take");
       }
-      const cur = await ctx.readNode(target);
       if (!cur) throw new Error(`no task with id "${target}"`);
       const note = parseNote(cur.raw, { fallbackId: target });
       if (note.meta.type !== "task") throw new Error(`concept "${target}" is not a task`);
@@ -4130,54 +4186,77 @@ export class Vault {
     });
   }
 
-  /** take_task on a folder vault: check, then write (no cross-process atomicity; see SPEC.md "Known limitations"). */
+  /**
+   * A folder vault's task as its file stands now, so a claim another process
+   * wrote is seen. Call it inside the write chain.
+   */
+  async #freshTask(id: string): Promise<Concept> {
+    const indexed = this.getConcept(id);
+    if (indexed) await this.#reindexFile(indexed.filePath);
+    const task = this.getConcept(id);
+    if (!task) throw new Error(`no task with id "${id}"`);
+    if (task.type !== "task") throw new Error(`concept "${id}" is not a task`);
+    return task;
+  }
+
+  /**
+   * take_task on a folder vault: check, then write, one claim at a time on
+   * this Vault (not atomic across processes or a second open; see SPEC.md "Known limitations").
+   */
   async #legacyTake(id: string | undefined, takenBy: string): Promise<{ task: Concept; priorMark: string | undefined }> {
-    let target: ConceptMeta;
-    if (id) {
-      const concept = this.getConcept(id);
-      if (!concept) throw new Error(`no task with id "${id}"`);
-      if (concept.type !== "task") throw new Error(`concept "${id}" is not a task`);
-      const status = concept.taskStatus ?? "open";
+    return this.#serialized(async () => {
+      const target = id ? await this.#freshTask(id) : await this.#nextOpenTask();
+      const status = target.taskStatus ?? "open";
       if (status !== "open") {
-        throw new Error(`task "${id}" is already ${status}` + (concept.takenBy ? ` (by ${concept.takenBy})` : ""));
+        throw new Error(`task "${target.id}" is already ${status}` + (target.takenBy ? ` (by ${target.takenBy})` : ""));
       }
-      target = concept;
-    } else {
-      const open = this.listConcepts({ type: "task" })
-        .filter((m) => (m.taskStatus ?? "open") === "open")
-        .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id));
-      if (open.length === 0) throw new Error("no open tasks to take");
-      target = open[0];
+      const priorMark = decisionsMark(target, this.decisionAck(target.id)?.at);
+      const task = await this.#upsertConceptLocked({
+        id: target.id,
+        title: target.title,
+        body: target.body,
+        type: "task",
+        taskStatus: "taken",
+        takenBy,
+        takenAt: new Date().toISOString(),
+      }, { lifecycle: true, editBody: (stored) => stored });
+      return { task, priorMark };
+    });
+  }
+
+  /** The oldest open task whose file still says so. */
+  async #nextOpenTask(): Promise<Concept> {
+    const open = this.oldestFirst(
+      this.listConcepts({ type: "task" }).filter((m) => (m.taskStatus ?? "open") === "open"),
+    );
+    for (const m of open) {
+      try {
+        await this.#reindexFile(m.filePath);
+      } catch {
+        continue; // can't be read: pass over it (a claim by id says why)
+      }
+      const task = this.getConcept(m.id);
+      if (task?.type === "task" && (task.taskStatus ?? "open") === "open") return task;
     }
-    const priorMark = decisionsMark(target, this.decisionAck(target.id)?.at);
-    const task = await this.upsertConcept({
-      id: target.id,
-      title: target.title,
-      body: this.getConcept(target.id)?.body ?? "",
-      type: "task",
-      taskStatus: "taken",
-      takenBy,
-      takenAt: new Date().toISOString(),
-    }, { lifecycle: true });
-    return { task, priorMark };
+    throw new Error("no open tasks to take");
   }
 
   /** complete_task: mark done and append the outcome as an `## Outcome` section. */
   async completeTask(id: string, outcome: string): Promise<Concept> {
     const text = outcome?.trim();
     if (!this.#git) {
-      const concept = this.getConcept(id);
-      if (!concept) throw new Error(`no task with id "${id}"`);
-      if (concept.type !== "task") throw new Error(`concept "${id}" is not a task`);
-      if (!text) throw new Error("complete_task requires a non-empty `outcome`");
-      return this.upsertConcept({
-        id: concept.id,
-        title: concept.title,
-        body: `${outcomeBase(concept.body)}\n## Outcome\n\n${text}\n`,
-        type: "task",
-        taskStatus: "done",
-        doneAt: new Date().toISOString(),
-      }, { lifecycle: true });
+      return this.#serialized(async () => {
+        const concept = await this.#freshTask(id);
+        if (!text) throw new Error("complete_task requires a non-empty `outcome`");
+        return this.#upsertConceptLocked({
+          id: concept.id,
+          title: concept.title,
+          body: concept.body,
+          type: "task",
+          taskStatus: "done",
+          doneAt: new Date().toISOString(),
+        }, { lifecycle: true, editBody: (stored) => `${outcomeBase(stored)}\n## Outcome\n\n${text}\n` });
+      });
     }
     return this.#commit<Concept>(async (ctx) => {
       const cur = await ctx.readNode(id);
@@ -4414,6 +4493,17 @@ export class MergeConflictError extends Error {
 /** A task body ready for an appended section: trailing blank lines collapsed to one newline. */
 function outcomeBase(body: string): string {
   return body.endsWith("\n") ? body.replace(/\n+$/, "\n") : `${body}\n`;
+}
+
+/** Nothing is at `p`. False when that can't be told (a folder on the way can't be read). */
+function isMissing(p: string): boolean {
+  try {
+    fs.statSync(p);
+    return false;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR";
+  }
 }
 
 /** When a file was created on this disk (its mtime where the filesystem doesn't say), ISO. */

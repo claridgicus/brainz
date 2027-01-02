@@ -1,6 +1,8 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
+import nodeFs, { writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { cp, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -641,6 +643,155 @@ describe("task tools", () => {
     const done = await callJson("complete_task", { id: created.id, outcome: "Shipped." });
     expect(done.task.taskStatus).toBe("done");
     expect(done.reminder).toContain("upsert_concept");
+  });
+
+  it("take_task without an id claims the oldest task, and overlapping calls claim different ones", async () => {
+    // Title order is the reverse of creation order.
+    const ids: string[] = [];
+    for (const title of ["Zebra login repair", "Mango export button", "Apple dark theme"]) {
+      const made = await callJson("create_task", { title, body: title, domain: "auth-system", force: true });
+      expect(typeof made.createdAt).toBe("string");
+      ids.push(made.id);
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    // Claim anything an earlier test left open, so only these three are on the pile.
+    for (const t of (await callJson("list_tasks", { taskStatus: "open" })).tasks) {
+      if (!ids.includes(t.id)) await callJson("take_task", { id: t.id });
+    }
+    const taken = await Promise.all([1, 2, 3].map((n) => callJson("take_task", { takenBy: `worker-${n}` })));
+    expect(taken.map((t) => t.task.id)).toEqual(ids);
+    expect(taken.map((t) => t.task.takenBy)).toEqual(["worker-1", "worker-2", "worker-3"]);
+  });
+
+  it("take_task and complete_task keep an edit made to the note's file meanwhile", async () => {
+    const made = await callJson("create_task", { title: "Import spreadsheets", body: "Original scope.", domain: "auth-system", force: true });
+    const append = async (line: string) =>
+      writeFile(made.filePath, `${await readFile(made.filePath, "utf8")}\n${line}\n`);
+    await append("Must also handle UTF-16 files.");
+    expect((await callJson("take_task", { id: made.id })).body).toContain("UTF-16");
+    await append("And empty rows.");
+    await callJson("complete_task", { id: made.id, outcome: "Shipped." });
+    const note = await readFile(made.filePath, "utf8");
+    expect(note).toContain("UTF-16");
+    expect(note).toContain("And empty rows.");
+    expect(note).toContain("## Outcome");
+  });
+
+  it("sees notes edited, added and removed outside the server, but not through a symlink or in a dot folder", async () => {
+    const found = async (query: string) =>
+      (await callJson("search_concepts", { query, mode: "keyword" })).hits.map((h: { id: string }) => h.id);
+    const outside = await mkdtemp(path.join(tmpdir(), "brainz-mcp-outside-"));
+    try {
+      const note = path.join(tmpVault, "concepts", "quokka-facts.md");
+      await writeFile(note, "---\ntitle: Quokka facts\n---\nQuokkas smile. See [[auth-system]].\n");
+      expect(await found("quokkas")).toEqual(["quokka-facts"]);
+      await writeFile(note, "---\ntitle: Quokka facts\n---\nWombats dig. See [[auth-system]].\n");
+      expect(await found("wombats")).toEqual(["quokka-facts"]);
+      await rm(note);
+      expect(await found("wombats")).toEqual([]);
+
+      await writeFile(path.join(outside, "secret.md"), "---\ntitle: Secret\n---\nNumbat plans.\n");
+      await symlink(outside, path.join(tmpVault, "linked"));
+      await mkdir(path.join(tmpVault, ".drafts"));
+      await writeFile(path.join(tmpVault, ".drafts", "d.md"), "---\ntitle: D\n---\nNumbat draft.\n");
+      expect(await found("numbat")).toEqual([]);
+    } finally {
+      await rm(path.join(tmpVault, "linked"), { force: true });
+      await rm(path.join(tmpVault, ".drafts"), { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("finds notes again after their folder was away, and an edit saved while a write runs", async () => {
+    const ids = async () => (await callJson("list_concepts")).concepts.map((c: { id: string }) => c.id);
+    const before = await ids();
+    const concepts = path.join(tmpVault, "concepts");
+    await rename(concepts, path.join(tmpVault, ".concepts"));
+    try {
+      expect((await ids()).length).toBeLessThan(before.length);
+    } finally {
+      await rename(path.join(tmpVault, ".concepts"), concepts);
+    }
+    expect(await ids()).toEqual(before);
+
+    const note = (await callJson("get_concept", { id: "rate-limiting" })).filePath as string;
+    const raw = await readFile(note, "utf8");
+    const write = callJson("upsert_concept", { title: "Busy write", body: "See [[auth-system]]." });
+    writeFileSync(note, `${raw}\nEdited while busy.\n`);
+    expect((await callJson("get_concept", { id: "rate-limiting" })).body).toContain("Edited while busy.");
+    await write;
+    await callJson("delete_concept", { id: "busy-write" });
+    await writeFile(note, raw);
+  });
+
+  it("a broken hand edit is refused by later writes, never overwritten", async () => {
+    const made = await callJson("create_task", { title: "Rotate keys", body: "Quarterly.", domain: "auth-system", force: true });
+    const good = await readFile(made.filePath, "utf8");
+    const broken = good.replace("---\n", "---\nowner: [sam\n");
+    await writeFile(made.filePath, broken);
+    // Nor when the server never saw the good version.
+    const unseen = path.join(tmpVault, "concepts", "never-indexed.md");
+    await writeFile(unseen, broken);
+    for (let i = 0; i < 2; i++) {
+      for (const [name, args] of [
+        ["upsert_concept", { id: made.id, title: "Rotate keys", body: "New. [[auth-system]]" }],
+        ["take_task", { id: made.id }],
+        ["link_concepts", { from: made.id, to: "rate-limiting" }],
+        ["upsert_concept", { id: "never-indexed", title: "Never", body: "New. [[auth-system]]" }],
+      ] as const) {
+        expect((await callTool(name, args)).isError, name).toBe(true);
+      }
+    }
+    expect(await readFile(made.filePath, "utf8")).toBe(broken);
+    expect(await readFile(unseen, "utf8")).toBe(broken);
+    // A note filed under another note's name isn't replaced either.
+    await writeFile(unseen, "---\nid: some-other-note\n---\nSee [[auth-system]].\n");
+    expect((await callTool("upsert_concept", { id: "never-indexed", title: "Never", body: "New. [[auth-system]]" })).isError).toBe(true);
+    expect(await readFile(unseen, "utf8")).toContain("some-other-note");
+    await rm(unseen);
+    await writeFile(made.filePath, good);
+    expect((await callJson("take_task", { id: made.id })).task.taskStatus).toBe("taken");
+  });
+
+  it("keeps its notes and what it knows of them while their folder can't be read", async () => {
+    await callJson("get_concept", { id: "rate-limiting", accessedBy: "reader-1" });
+    // Not chmod: root, which some test machines run as, reads the folder anyway.
+    const readdirSync = nodeFs.readdirSync;
+    let refused = 0;
+    nodeFs.readdirSync = ((dir: string, ...rest: []) => {
+      if (path.basename(dir) !== "concepts") return readdirSync(dir, ...rest);
+      refused++;
+      throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+    }) as typeof readdirSync;
+    syncBuiltinESMExports();
+    try {
+      await callJson("vault_stats");
+    } finally {
+      nodeFs.readdirSync = readdirSync;
+      syncBuiltinESMExports();
+    }
+    expect(refused).toBeGreaterThan(0);
+    expect((await callJson("get_concept", { id: "rate-limiting" })).lastAccessedBy).toBe("reader-1");
+  });
+
+  it("lists tasks without createdAt by their file's age", async () => {
+    const files = ["zz-undated", "aa-undated"].map((id) => path.join(tmpVault, "concepts", `${id}.md`));
+    for (const file of files) {
+      await writeFile(file, "---\ntype: task\n---\nSee [[auth-system]].\n");
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const ids = (await callJson("list_tasks")).tasks.map((t: { id: string }) => t.id);
+    expect(ids.filter((id: string) => id.endsWith("-undated"))).toEqual(["zz-undated", "aa-undated"]);
+    for (const file of files) await rm(file);
+  });
+
+  it("orders tasks by the moment they were created, whatever offset it is written in", async () => {
+    const dates = { "aa-offset": "2026-01-02T01:00:00+10:00", "zz-offset": "2026-01-01T18:00:00Z" };
+    const files = Object.entries(dates).map(([id, at]) => [path.join(tmpVault, "concepts", `${id}.md`), at] as const);
+    for (const [file, at] of files) await writeFile(file, `---\ntype: task\ncreatedAt: "${at}"\n---\nSee [[auth-system]].\n`);
+    const ids = (await callJson("list_tasks")).tasks.map((t: { id: string }) => t.id);
+    expect(ids.filter((id: string) => id.endsWith("-offset"))).toEqual(["aa-offset", "zz-offset"]);
+    for (const [file] of files) await rm(file);
   });
 
   it("take_task and complete_task keep a task that fails a newly added schema moving (no re-validation)", async () => {

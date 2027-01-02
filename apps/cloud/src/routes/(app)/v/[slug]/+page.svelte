@@ -515,7 +515,7 @@
 			<h1 class="visually-hidden">{vault.name}</h1>
 		</div>
 
-		<SearchBox search={(q) => api.search(vault.id, q)} onpick={navigate} colors={typeColors} />
+		<SearchBox search={(q, mode) => api.search(vault.id, q, mode)} onpick={navigate} colors={typeColors} />
 
 		<div class="layout-toggle" role="group" aria-label="Graph layout" data-testid="layout-toggle">
 			<button

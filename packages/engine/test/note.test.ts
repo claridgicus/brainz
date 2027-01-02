@@ -193,6 +193,8 @@ describe("serializeNote / readFrontmatter", () => {
     for (let i = 0; i < 2; i++) {
       expect(() => readFrontmatter(broken)).toThrow();
       expect(() => parseNote(broken, { fallbackId: "x" })).toThrow();
+      // Callers from when only `strict` always threw still compile.
+      expect(() => readFrontmatter(broken, { strict: false })).toThrow();
     }
   });
 

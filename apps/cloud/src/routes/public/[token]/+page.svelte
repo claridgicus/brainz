@@ -114,7 +114,7 @@
 				<span class="badge role-viewer" title="Anonymous read-only view">read-only</span>
 			</div>
 
-			<SearchBox search={(q) => api.search(q)} onpick={navigate} colors={typeColors} />
+			<SearchBox search={(q, mode) => api.search(q, mode)} onpick={navigate} colors={typeColors} />
 
 			<div class="legend" role="group" aria-label="Node types">
 				{#each ALL_TYPES as t (t)}

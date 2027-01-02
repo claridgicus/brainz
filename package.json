@@ -13,7 +13,7 @@
   },
   "scripts": {
     "build": "npm run build --workspaces --if-present",
-    "test": "npm test --workspaces --if-present && npm run test:integrations && npm run test:scripts",
+    "test": "tsc -b packages/cli && npm test -w @brainz/engine -w @brainz/contracts -w @brainz/core -w @brainz/mcp-server -w @brainz/cli -w @brainz/web -w @brainz/cloud -w @brainz/demos && npm run test:unit -w brainz-marketing && npm run test:integrations && npm run test:scripts",
     "test:all": "node scripts/test-all.mjs",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test:integrations": "node --test integrations/claude-code/brainz-orchestrate/test/brainz-orch.test.mjs integrations/claude/test/brainz-plugin.test.mjs",

@@ -196,7 +196,7 @@ import type {
   OrphanGuardWrite,
   TaskGuardRecord,
   TaskGuardSettings,
-  Concept,
+  ContextSource,
   ConceptMeta,
   ConceptStatus,
   ConceptType,
@@ -425,10 +425,13 @@ interface ConceptRow {
   updated_at: string | null;
 }
 
-/** The concept columns #rowToMeta reads: what listTasks selects (no body, relations or hash). */
-const TASK_META_COLUMNS =
+/** The concept columns #rowToMeta reads: what reads of metadata alone select (no body, relations or hash). */
+const CONCEPT_META_COLUMNS =
   "id, title, type, status, product, tags_json, code_areas_json, task_status, taken_by, taken_at, " +
   "done_at, start_date, end_date, estimate, lane_json, workflow_state, refs_json, created_at, updated_at";
+
+/** For #rowToMeta where nobody reads the last access: skips its lookup. */
+const NO_ACCESS = new Map<string, { at: string; by: string }>();
 
 /** A concept_type registry row. */
 interface TypeRow {
@@ -1939,7 +1942,7 @@ export class VaultDO {
           ? { sql: " AND (task_status IS NULL OR task_status = 'open')", args: [] as string[] }
           : { sql: " AND task_status = ?", args: [filter.taskStatus] };
     const rows = this.#sql
-      .exec<ConceptRow>(`SELECT ${TASK_META_COLUMNS} FROM concept WHERE type = 'task'${status.sql}`, ...status.args)
+      .exec<ConceptRow>(`SELECT ${CONCEPT_META_COLUMNS} FROM concept WHERE type = 'task'${status.sql}`, ...status.args)
       .toArray();
     let domainOf: ((id: string) => string[]) | null = null;
     if (filter.domain) {
@@ -2893,34 +2896,42 @@ export class VaultDO {
     };
   }
 
+  /**
+   * The graph as engine assembleContext reads it: one row at a time, by id, so
+   * a briefing reads the concepts it reaches and the bodies it returns, never
+   * the whole vault's.
+   */
+  #contextSource(): ContextSource {
+    const metas = new Map<string, ConceptMeta | null>();
+    return {
+      edges: this.#edges(),
+      getMeta: (id) => {
+        let meta = metas.get(id);
+        // No access lookup: only the concepts returned need it (getConcept).
+        if (meta === undefined) metas.set(id, (meta = this.#getMeta(id, NO_ACCESS)));
+        return meta;
+      },
+      getConcept: (id) => {
+        const row = this.#getRow(id);
+        if (!row) return null;
+        return {
+          ...this.#rowToMeta(row),
+          body: row.body,
+          ...(row.fields_json ? { fields: parseFieldsJson(row.fields_json) } : {}),
+        };
+      },
+    };
+  }
+
   /** Assemble a context bundle for explicit seed ids (reuses engine assembleContext). */
   #assemble(
     seedIds: string[],
     depth: number,
     tokenBudget: number,
   ): { markdown: string; included: string[]; truncated: boolean; approxTokens: number } {
-    const rows = this.#sql.exec<ConceptRow>(`SELECT * FROM concept`).toArray();
-    const concepts = new Map<string, Concept>();
-    const access = this.#accessMap();
-    for (const row of rows) {
-      concepts.set(row.id, {
-        ...this.#rowToMeta(row, access),
-        body: row.body,
-        ...(row.fields_json ? { fields: parseFieldsJson(row.fields_json) } : {}),
-      });
-    }
     const bundle = assembleContext(
       seedIds,
-      {
-        edges: this.#edges(),
-        getMeta: (id) => {
-          const c = concepts.get(id);
-          if (!c) return null;
-          const { body: _body, ...meta } = c;
-          return meta;
-        },
-        getConcept: (id) => concepts.get(id) ?? null,
-      },
+      this.#contextSource(),
       { depth, tokenBudget },
     );
     return {
@@ -3140,22 +3151,12 @@ export class VaultDO {
       seedIds.push(...hits.map((h) => h.id));
     }
 
-    // Preload the (vault-local, synchronous) graph and drive engine logic.
-    const rows = this.#sql.exec<ConceptRow>(`SELECT * FROM concept`).toArray();
-    const concepts = new Map<string, Concept>();
-    const access = this.#accessMap();
-    for (const row of rows) {
-      concepts.set(row.id, {
-        ...this.#rowToMeta(row, access),
-        body: row.body,
-        ...(row.fields_json ? { fields: parseFieldsJson(row.fields_json) } : {}),
-      });
-    }
+    const source = this.#contextSource();
     // A task passed by id gets the decisions it inherits (SPEC.md "Decision
     // flow"), counted against the token budget before the briefing is trimmed.
     const tokenBudget = args.tokenBudget ?? 4000;
     const taskIds = [...new Set(args.ids ?? [])]
-      .filter((id) => concepts.get(id)?.type === "task")
+      .filter((id) => source.getMeta(id)?.type === "task")
       .slice(0, DECISION_FLOW_CONTEXT_TASKS);
     const flows: Array<{ flow: { decisions: InheritedDecision[]; total: number }; heading?: string }> = [];
     if (taskIds.length > 0) {
@@ -3163,23 +3164,14 @@ export class VaultDO {
       const graph = this.#decisionGraph(metas);
       for (const id of taskIds) {
         const d = this.#taskDecisions(id, undefined, graph, metas);
-        const heading = taskIds.length > 1 ? `Decisions for ${concepts.get(id)!.title} (${id})` : undefined;
+        const heading = taskIds.length > 1 ? `Decisions for ${source.getMeta(id)!.title} (${id})` : undefined;
         flows.push({ flow: { decisions: d.decisions, total: d.decisionsTotal }, ...(heading ? { heading } : {}) });
       }
     }
-    const fit = fitDecisionsSections(flows, (cid) => concepts.get(cid)?.title, tokenBudget);
+    const fit = fitDecisionsSections(flows, (cid) => source.getMeta(cid)?.title, tokenBudget);
     const bundle = assembleContext(
       seedIds,
-      {
-        edges: this.#edges(),
-        getMeta: (id) => {
-          const c = concepts.get(id);
-          if (!c) return null;
-          const { body: _body, ...meta } = c;
-          return meta;
-        },
-        getConcept: (id) => concepts.get(id) ?? null,
-      },
+      source,
       { depth: args.depth, tokenBudget: fit.remaining, product: args.product, hideDone: args.hideDone },
     );
     // Every concept the briefing returned counts as accessed (after the read).
@@ -4133,9 +4125,11 @@ export class VaultDO {
     return rows.length > 0 ? rows[0] : null;
   }
 
-  #getMeta(id: string): ConceptMeta | null {
-    const row = this.#getRow(id);
-    return row ? this.#rowToMeta(row) : null;
+  #getMeta(id: string, access?: Map<string, { at: string; by: string }>): ConceptMeta | null {
+    const rows = this.#sql
+      .exec<ConceptRow>(`SELECT ${CONCEPT_META_COLUMNS} FROM concept WHERE id = ?`, id)
+      .toArray();
+    return rows.length > 0 ? this.#rowToMeta(rows[0], access) : null;
   }
 
   /** `access` is a preloaded #accessMap() for bulk reads; otherwise one point lookup. */

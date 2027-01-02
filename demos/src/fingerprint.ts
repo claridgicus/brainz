@@ -28,6 +28,8 @@ export const IMPLICIT_DEPENDENCIES: ReadonlyArray<string> = [
   "apps/cloud/src/routes/+layout.svelte",
   "apps/cloud/src/routes/(app)/+layout.svelte",
   "apps/cloud/src/lib/components/**",
+  // When SearchBox.svelte searches, and so when its results show.
+  "apps/cloud/src/lib/typeahead.ts",
 ];
 
 /**
