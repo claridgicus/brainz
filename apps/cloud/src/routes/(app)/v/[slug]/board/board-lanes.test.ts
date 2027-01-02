@@ -414,6 +414,8 @@ describe("lane badge", () => {
 		expect(laneBadgeOf(task({ id: "a", title: "A", tags: ["job-stuck"] }))).toMatchObject({ state: "stuck", label: "stuck" });
 		expect(laneBadgeOf(task({ id: "b", title: "B", lane: { branch: "x" } }))).toMatchObject({ state: "lane", label: "lane · x" });
 		expect(laneBadgeOf(task({ id: "c", title: "C", tags: ["ready"] }))).toBeNull();
+		// Only the claim's heartbeat, as clear_lane leaves a taken task.
+		expect(laneBadgeOf(task({ id: "d", title: "D", taskStatus: "taken", lane: { updatedAt: "2026-11-20T00:00:00.000Z" } }))).toBeNull();
 	});
 });
 

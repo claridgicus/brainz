@@ -369,6 +369,7 @@ function fakeVault(): FakeVault {
       target.body = `${target.body}\n## Outcome\n\n${args.outcome}\n`;
       return { task: taskMeta(target), reminder: TASK_COMPLETE_REMINDER };
     },
+    appendTaskSection: async () => ({ found: false, reopened: false }),
     reopenTask: async (args) => {
       const target = state.tasks.find((t) => t.id === args.id);
       if (!target) throw new VaultDoError(`no task with id "${args.id}"`, 404);

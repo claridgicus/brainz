@@ -449,7 +449,10 @@ describe("VaultDO lease: a claim with no heartbeat", () => {
     // A lane heartbeat dates it again.
     await vault.setLane({ id: "t1", lane: { branch: "a" } });
     expect(vault.listTasks({}).tasks[0]).not.toHaveProperty("staleClaim");
+    // Clearing the lane keeps that heartbeat; with nothing to date it the claim is stale again.
     await vault.clearLane({ id: "t1" });
+    await expect(vault.takeTask({ takenBy: "other" })).rejects.toThrow(/no open tasks/);
+    fake.db.prepare(`UPDATE concept SET lane_json = NULL WHERE id = 't1'`).run();
     expect((await vault.takeTask({ takenBy: "other" })).task).toMatchObject({ id: "t1", takenBy: "other" });
   });
 });

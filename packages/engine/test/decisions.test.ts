@@ -213,6 +213,11 @@ describe("capDecisions", () => {
     expect(capped.map((d) => d.id)).not.toContain("d29");
     expect(capDecisions(list.slice(0, 5), 30)).toHaveLength(5);
   });
+
+  it("grows past the cap rather than drop a new one", () => {
+    const list = Array.from({ length: 40 }, (_, i) => ({ id: `d${i}`, ...(i >= 5 ? { new: true as const } : {}) }));
+    expect(capDecisions(list, 30)).toEqual(list.slice(5));
+  });
 });
 
 describe("new decisions are never lost to the cap", () => {
@@ -251,6 +256,15 @@ describe("fitDecisionsSections", () => {
     })),
   });
 
+  it("says how many of the decisions it cut are new", () => {
+    const all = Array.from({ length: 40 }, (_, i) => i);
+    const fit = fitDecisionsSections([{ flow: many(40, all) }], () => "Epic", 800);
+    const shown = fit.section.match(/\*\*NEW\*\*/g)!.length;
+    expect(shown).toBeLessThan(40);
+    expect(fit.section).toContain(`…and ${40 - shown} more (${40 - shown} of them new).`);
+    expect(fit.section).toContain("40 new since");
+  });
+
   it("keeps sections within half the budget, cutting old ones before new ones", () => {
     const fit = fitDecisionsSections([{ flow: many(30, [29]) }], () => "Epic", 400);
     expect(fit.truncated).toBe(true);
@@ -261,6 +275,10 @@ describe("fitDecisionsSections", () => {
   });
 
   it("leaves a small section whole and splits the half between several tasks", () => {
+    // A title is looked up once, however much is cut (each lookup is a query in the cloud).
+    let lookups = 0;
+    fitDecisionsSections([{ flow: many(1000) }], () => (lookups++, "Epic"), 4000);
+    expect(lookups).toBeLessThanOrEqual(1);
     const small = fitDecisionsSections([{ flow: many(2) }], () => "Epic", 4000);
     expect(small.truncated).toBe(false);
     expect(small.section).toContain("decision-number-1");

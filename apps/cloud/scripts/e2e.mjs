@@ -1241,8 +1241,9 @@ async function main() {
     step("REST task-events with a bad cursor answers reset + the head", reset.json?.reset === true && reset.json?.cursor === feed.json.cursor);
     const laneDel = await api("DELETE", `/api/vaults/${vaultId}/tasks/${laneTask.id}/lane`, { cookie: false, bearer });
     step(
-      "REST DELETE .../lane clears the lane and job-* tags",
-      laneDel.status === 200 && laneDel.json?.task?.lane === undefined && !laneDel.json?.task?.tags?.some((t) => t.startsWith("job-")),
+      "REST DELETE .../lane clears the lane and job-* tags (a taken task keeps only its heartbeat)",
+      laneDel.status === 200 &&
+        Object.keys(laneDel.json?.task?.lane ?? {}).join() === "updatedAt" && !laneDel.json?.task?.tags?.some((t) => t.startsWith("job-")),
       `status ${laneDel.status}`,
     );
     await mcp.callTool({ name: "complete_task", arguments: { id: laneTask.id, outcome: "e2e lane landed" } });

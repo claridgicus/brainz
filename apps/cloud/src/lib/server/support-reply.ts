@@ -27,6 +27,7 @@ import {
   type InboundRecord,
 } from "./support-inbox";
 import { escalationAddress } from "./support-email";
+import type { TaskSectionAppend } from "./task-section";
 
 async function loadEmailMessageCtor(): Promise<
   new (from: string, to: string, raw: string) => unknown
@@ -42,10 +43,8 @@ export interface SupportTaskVault {
   getConcept(id: string): Promise<{
     concept: { id: string; title: string; body: string; tags: string[] } | null;
   }>;
-  upsertConcept(
-    input: { id: string; title: string; body: string; type: "task"; tags: string[] },
-    opts?: { lifecycle?: boolean },
-  ): Promise<unknown>;
+  /** Append to the task as stored now (never from the copy read earlier). */
+  appendTaskSection(args: TaskSectionAppend): Promise<{ found: boolean }>;
 }
 
 /** D1Like plus `all()`, which the thread lookup needs. */
@@ -178,8 +177,10 @@ export function buildReplyMime(args: {
   return mime.asRaw();
 }
 
-function appendSection(body: string, section: string): string {
-  return `${body.replace(/\n+$/, "")}\n\n${section}\n`;
+/** Log a draft or a sent reply on the task. The support_message row already holds it if the task is gone. */
+async function logOnTask(vault: SupportTaskVault, args: TaskSectionAppend): Promise<void> {
+  const { found } = await vault.appendTaskSection(args);
+  if (!found) console.warn(`[support] task ${args.id} was deleted; its reply is only in support_message`);
 }
 
 function newMessageId(): string {
@@ -210,16 +211,11 @@ export async function supportReply(
       )
       .bind(crypto.randomUUID(), concept.id, SUPPORT_ADDRESS, thread.to, thread.subject, text, actor.label, text.length, now.getTime())
       .run();
-    await vault.upsertConcept({
+    await logOnTask(vault, {
       id: concept.id,
-      title: concept.title,
-      type: "task",
-      tags: [...new Set([...concept.tags, "draft"])],
-      body: appendSection(
-        concept.body,
-        `## Draft reply ${at} by ${actor.label} (to ${thread.to}, awaiting approval)\n\n${quoteUntrusted(text)}`,
-      ),
-    }, { lifecycle: true });
+      tags: { add: ["draft"] },
+      section: `## Draft reply ${at} by ${actor.label} (to ${thread.to}, awaiting approval)\n\n${quoteUntrusted(text)}`,
+    });
     const draftsLastHour = await db
       .prepare(`SELECT count(*) AS n FROM support_message WHERE direction = 'draft' AND created_at >= ?`)
       .bind(now.getTime() - 60 * 60 * 1000)
@@ -275,28 +271,38 @@ export async function supportReply(
       .run();
     throw new HttpError(502, "the reply could not be sent");
   }
-  await db
-    .prepare(
-      `INSERT INTO support_message (id, direction, message_id, task_id, from_addr, to_addr, subject, disposition, note, body_text, actor, size, created_at)
-       VALUES (?, 'out', ?, ?, ?, ?, ?, 'sent', ?, ?, ?, ?, ?)`,
-    )
-    .bind(crypto.randomUUID(), messageId, concept.id, SUPPORT_ADDRESS, thread.to, thread.subject, delivered ? null : "dev: not delivered", text!, actor.label, raw.length, now.getTime())
-    .run();
+  // The mail is out: an error from here on would only make the caller send it
+  // twice, so each step is tried on its own and a failure is logged.
+  const record = async (what: string, step: () => Promise<unknown>): Promise<void> => {
+    try {
+      await step();
+    } catch (err) {
+      console.error(`[support] reply ${messageId} on task ${concept.id} was sent, but ${what} failed`, err);
+    }
+  };
+  await record("recording it", () =>
+    db
+      .prepare(
+        `INSERT INTO support_message (id, direction, message_id, task_id, from_addr, to_addr, subject, disposition, note, body_text, actor, size, created_at)
+         VALUES (?, 'out', ?, ?, ?, ?, ?, 'sent', ?, ?, ?, ?, ?)`,
+      )
+      .bind(crypto.randomUUID(), messageId, concept.id, SUPPORT_ADDRESS, thread.to, thread.subject, delivered ? null : "dev: not delivered", text!, actor.label, raw.length, now.getTime())
+      .run(),
+  );
   // A send settles every pending draft on the thread (approved as-is or superseded).
-  await db
-    .prepare(`UPDATE support_message SET disposition = 'sent' WHERE task_id = ? AND direction = 'draft' AND disposition = 'draft'`)
-    .bind(concept.id)
-    .run();
-  await vault.upsertConcept({
-    id: concept.id,
-    title: concept.title,
-    type: "task",
-    tags: concept.tags.filter((t) => t !== "draft"),
-    body: appendSection(
-      concept.body,
-      `## Reply sent ${at} by ${actor.label} to ${thread.to}${delivered ? "" : " (dev: not delivered)"}\n\n_Message-ID <${messageId}>_\n\n${quoteUntrusted(text!)}`,
-    ),
-  }, { lifecycle: true }); // after the send: a schema refusal here would make a retry send twice
+  await record("settling its drafts", () =>
+    db
+      .prepare(`UPDATE support_message SET disposition = 'sent' WHERE task_id = ? AND direction = 'draft' AND disposition = 'draft'`)
+      .bind(concept.id)
+      .run(),
+  );
+  await record("logging it on the task", () =>
+    logOnTask(vault, {
+      id: concept.id,
+      tags: { remove: ["draft"] },
+      section: `## Reply sent ${at} by ${actor.label} to ${thread.to}${delivered ? "" : " (dev: not delivered)"}\n\n_Message-ID <${messageId}>_\n\n${quoteUntrusted(text!)}`,
+    }),
+  );
   return { taskId: concept.id, mode: "send", to: thread.to, subject: thread.subject, messageId, inReplyTo: thread.inReplyTo, delivered, at };
 }
 

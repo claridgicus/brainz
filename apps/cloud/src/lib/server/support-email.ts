@@ -21,6 +21,7 @@
 import type { R2Bucket } from "@cloudflare/workers-types";
 import type { CloudEnv } from "../../app.d";
 import type { D1Like } from "./dream-budget";
+import { patchTags, type TaskSectionAppend } from "./task-section";
 import { vaultClient, VaultDoError } from "./vault-client";
 import {
   DEFAULT_ESCALATE_TO,
@@ -47,7 +48,7 @@ import {
   parseInbound,
   senderAuthenticated,
   supportTaskId,
-  taskTags,
+  inboundTagPatch,
 } from "./support-inbox";
 
 /** The slice of a ForwardableEmailMessage the handler uses. */
@@ -62,7 +63,6 @@ export interface InboundEmail {
 
 /** The slice of the vault client the inbox writes through. */
 export interface SupportVault {
-  getConcept(id: string): Promise<{ concept: { id: string; title: string; body: string; tags: string[]; taskStatus?: string } | null }>;
   upsertConcept(input: {
     id: string;
     title: string;
@@ -72,7 +72,8 @@ export interface SupportVault {
     taskStatus?: "open";
     relations?: Record<string, string[]>;
   }, opts?: { lifecycle?: boolean }): Promise<unknown>;
-  reopenTask(args: { id: string }): Promise<unknown>;
+  /** Append to a thread's task as stored now (never from an earlier copy); `found: false` = no such task. */
+  appendTaskSection(args: TaskSectionAppend): Promise<{ found: boolean }>;
   /** Create a system concept if it is missing (past the orphan guard, logged; server-side only). */
   ensureSystemConcept(input: { id: string; title: string; type: string; body: string }): Promise<unknown>;
 }
@@ -248,18 +249,13 @@ async function writeTask(
   opts: SectionOpts,
 ): Promise<string> {
   if (existingTaskId) {
-    const { concept } = await vault.getConcept(existingTaskId);
-    if (concept) {
-      await vault.upsertConcept({
-        id: concept.id,
-        title: concept.title,
-        type: "task",
-        body: `${concept.body.replace(/\n+$/, "")}\n\n${inboundSection(msg, classification, now, opts)}`,
-        tags: taskTags(concept.tags, classification, opts.escalated),
-      }, { lifecycle: true }); // inbox bookkeeping: never refused by a typed schema
-      if (concept.taskStatus === "done") await vault.reopenTask({ id: concept.id });
-      return concept.id;
-    }
+    const { found } = await vault.appendTaskSection({
+      id: existingTaskId,
+      section: inboundSection(msg, classification, now, opts),
+      tags: inboundTagPatch(classification, opts.escalated),
+      reopenIfDone: true,
+    });
+    if (found) return existingTaskId;
   }
   const id = supportTaskId(msg.subject, msg.messageId, now);
   await vault.ensureSystemConcept({
@@ -274,7 +270,7 @@ async function writeTask(
     type: "task",
     taskStatus: "open",
     body: newTaskBody(msg, classification, now, opts),
-    tags: taskTags([], classification, opts.escalated),
+    tags: patchTags([], inboundTagPatch(classification, opts.escalated)),
     relations: { part_of: [SUPPORT_INBOX_ID] },
   }, { lifecycle: true });
   return id;

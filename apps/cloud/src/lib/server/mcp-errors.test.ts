@@ -68,6 +68,7 @@ function vaultWith(overrides: Partial<VaultClient>): VaultClient {
       throw new VaultDoError("no open tasks to take", 400);
     },
     completeTask: async () => notFound("ghost"),
+    appendTaskSection: async () => ({ found: false, reopened: false }),
     reopenTask: async () => notFound("ghost"),
     createTask: async () => {
       throw new VaultDoError("VaultDO createTask failed", 500);

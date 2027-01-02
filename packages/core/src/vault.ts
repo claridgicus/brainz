@@ -4,6 +4,8 @@ import {
   DecisionGraph,
   SCOPE_SUGGESTION_TYPES,
   capDecisions,
+  clearedLane,
+  laneAsRead,
   decisionsMark,
   isDecisionType,
   markNewDecisions,
@@ -200,7 +202,7 @@ import { blobSha } from "./git/fs-objects.js";
 import { acquireLock } from "./git/fs-refs.js";
 import { type IndexEntry, parseIndex } from "./git/index-file.js";
 import { GitRepo, type StageChange, damagedGitError, ignoredPaths, inspectGitDir, stagedSha } from "./git/repo.js";
-import { openMetaDb, readLaneMeta, stateGet, stateSet, writeLaneMeta, type LaneMeta } from "./meta-db.js";
+import { openMetaDb, readLaneMeta, stateGet, stateSet, readClaimHeartbeat, writeClaimHeartbeat, writeLaneMeta, type LaneMeta } from "./meta-db.js";
 import { dropStaleClaim } from "./claim.js";
 import { serializeDreamConcept, type LocalDreamOp, type LocalDreamRecord } from "./dream.js";
 import { createEmbedder, type Embedder, type EmbeddingConfig } from "./embeddings.js";
@@ -898,15 +900,25 @@ export class Vault {
   #rowLane(row: ConceptRow): TaskLane | undefined {
     const committed = this.#committedLane(row);
     if (!this.#git) return committed;
-    const meta = readLaneMeta(this.#git.meta, row.id);
-    if (!meta) return committed;
+    const meta: LaneMeta = readLaneMeta(this.#git.meta, row.id) ?? {};
+    const heartbeatAt = this.#heartbeat(row.id, row.task_status, row.taken_at);
     return normalizeLane({
       ...(committed ?? {}),
       ...(meta.machine ? { machine: meta.machine } : {}),
       ...(meta.worktree ? { worktree: meta.worktree } : {}),
       ...(meta.terminal ? { terminal: meta.terminal } : {}),
-      ...(meta.heartbeatAt ? { updatedAt: meta.heartbeatAt } : {}),
+      ...(heartbeatAt ? { updatedAt: heartbeatAt } : {}),
     });
+  }
+
+  /**
+   * When a task's lane last showed life: lane_meta's heartbeat or, for a taken
+   * task, its claim's own one, whichever is later.
+   */
+  #heartbeat(id: string, taskStatus: string | null | undefined, takenAt: string | null | undefined): string | undefined {
+    const lane = readLaneMeta(this.#git!.meta, id)?.heartbeatAt;
+    const claim = taskStatus === "taken" ? readClaimHeartbeat(this.#git!.meta, id, takenAt) : undefined;
+    return lane && claim ? (lane > claim ? lane : claim) : (claim ?? lane);
   }
 
   #accessMap(): Map<string, { at: string; by: string }> {
@@ -956,7 +968,7 @@ export class Vault {
     if (row.product !== null) meta.product = row.product;
     if (row.created_at !== null) meta.createdAt = row.created_at;
     if (row.updated_at !== null) meta.updatedAt = row.updated_at;
-    const lane = this.#rowLane(row);
+    const lane = laneAsRead(meta.taskStatus, this.#rowLane(row));
     if (lane) meta.lane = lane;
     const last = access
       ? access.get(row.id)
@@ -1904,14 +1916,54 @@ export class Vault {
    * Replace the task workflow in brainz.config.json (validated; throws
    * WorkflowConfigError), or with null go back to the default. Tasks keep
    * their stored state; one the new workflow lacks reads as its bucket's
-   * first state.
+   * first state. A folder vault logs a `transition` for every task whose
+   * effective state this changes (a git vault's history is its commits, and
+   * this one changes no task).
    */
   async configureTaskWorkflow(raw: unknown): Promise<TaskWorkflow> {
     const parsed = raw === null ? null : parseWorkflow(raw);
-    await this.#updateConfig((config) => {
-      if (parsed === null) delete config.taskWorkflow;
-      else config.taskWorkflow = parsed;
+    const save = () =>
+      this.#updateConfig((config) => {
+        if (parsed === null) delete config.taskWorkflow;
+        else config.taskWorkflow = parsed;
+      });
+    if (this.#git) {
+      await save();
+      return this.taskWorkflow();
+    }
+    const next = workflowOrDefault(parsed ?? undefined);
+    const at = new Date().toISOString();
+    const stored = this.#db.prepare("SELECT id, task_status, state FROM concepts WHERE type = 'task' ORDER BY id").all() as Pick<
+      ConceptRow,
+      "id" | "task_status" | "state"
+    >[];
+    const moved = stored.flatMap((t) => {
+      const task = {
+        ...(t.task_status ? { taskStatus: t.task_status as NonNullable<ConceptMeta["taskStatus"]> } : {}),
+        ...(t.state ? { state: t.state } : {}),
+      };
+      const from = effectiveTaskState(task, this.taskWorkflow());
+      const to = effectiveTaskState(task, next);
+      return from === to ? [] : [{ at, task: t.id, kind: "transition", from, to, note: "workflow changed" }];
     });
+    // History first: saved the other way round, a failed append would lose the
+    // moves (a retry starts from the new states). If the settings then can't be
+    // saved, the moves are logged back; the shared log is only ever appended to.
+    const append = (events: object[]): void => {
+      if (events.length === 0) return;
+      fs.mkdirSync(path.dirname(this.taskEventsPath), { recursive: true });
+      fs.appendFileSync(this.taskEventsPath, events.map((e) => `${JSON.stringify(e)}\n`).join(""));
+    };
+    const before = this.#config.taskWorkflow;
+    append(moved);
+    try {
+      await save();
+    } catch (err) {
+      if (before === undefined) delete this.#config.taskWorkflow;
+      else this.#config.taskWorkflow = before;
+      append(moved.map((e) => ({ ...e, from: e.to, to: e.from, note: "workflow change not saved" })));
+      throw err;
+    }
     return this.taskWorkflow();
   }
 
@@ -4102,7 +4154,7 @@ export class Vault {
       const note = parseNote(cur.raw, { fallbackId: target });
       if (note.meta.type !== "task") throw new Error(`concept "${target}" is not a task`);
       const status = note.meta.taskStatus ?? "open";
-      const heartbeat = readLaneMeta(this.#git!.meta, target)?.heartbeatAt;
+      const heartbeat = this.#heartbeat(target, status, note.meta.takenAt);
       const stale =
         status === "taken" &&
         !isClaimFresh(note.meta.takenAt, heartbeat ? { updatedAt: heartbeat } : undefined, now);
@@ -4241,11 +4293,17 @@ export class Vault {
         else if (typeof v === "string" && v.trim()) merged[k] = v.trim().slice(0, 500);
       }
       writeLaneMeta(g.meta, args.id, merged);
+      const task = this.#getMeta(args.id);
+      if (task?.taskStatus === "taken") writeClaimHeartbeat(g.meta, args.id, task.takenAt, now);
     })();
     return this.#savedConcept(args.id);
   }
 
-  /** clear_lane: drop the task's lane (committed and private) and its `job-*` tags. Git vaults only. */
+  /**
+   * clear_lane: drop the task's lane (committed and private) and its `job-*`
+   * tags. A taken task keeps the heartbeat (engine clearedLane), so its claim
+   * stays as fresh as it was. Git vaults only.
+   */
   async clearLane(id: string): Promise<Concept> {
     const g = this.#requireGit("clear_lane");
     await this.#commit<void>(async (ctx) => {
@@ -4266,7 +4324,12 @@ export class Vault {
         done: () => undefined,
       };
     });
-    writeLaneMeta(g.meta, id, null);
+    g.meta.transaction(() => {
+      const task = this.#getMeta(id);
+      const kept = clearedLane(task?.taskStatus, task?.lane)?.updatedAt;
+      if (kept) writeClaimHeartbeat(g.meta, id, task!.takenAt, kept);
+      writeLaneMeta(g.meta, id, null);
+    })();
     return this.#savedConcept(id);
   }
 

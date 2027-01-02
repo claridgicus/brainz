@@ -23,6 +23,15 @@ export function openMetaDb(file: string): Database.Database {
       terminal     TEXT,
       heartbeat_at TEXT
     );
+    -- The last heartbeat of each claim on a task (claim = its takenAt, '' for
+    -- none). lane_meta has one row per task for every branch of the vault, so
+    -- a claim's lease is kept here, where no other branch's lane write touches it.
+    CREATE TABLE IF NOT EXISTS claim_heartbeat (
+      task  TEXT NOT NULL,
+      claim TEXT NOT NULL,
+      at    TEXT NOT NULL,
+      PRIMARY KEY (task, claim)
+    );
     CREATE TABLE IF NOT EXISTS store_state (
       key   TEXT PRIMARY KEY,
       value TEXT NOT NULL
@@ -90,6 +99,25 @@ export function writeLaneMeta(db: Database.Database, id: string, meta: LaneMeta 
      ON CONFLICT(id) DO UPDATE SET machine = excluded.machine, worktree = excluded.worktree,
        terminal = excluded.terminal, heartbeat_at = excluded.heartbeat_at`,
   ).run(id, meta.machine ?? null, meta.worktree ?? null, meta.terminal ?? null, meta.heartbeatAt ?? null);
+}
+
+/** How long a claim's heartbeat is kept: well past the claim TTL, after which it counts for nothing. */
+const CLAIM_HEARTBEAT_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** The last heartbeat of the claim taken at `takenAt`. */
+export function readClaimHeartbeat(db: Database.Database, task: string, takenAt: string | null | undefined): string | undefined {
+  const row = db.prepare("SELECT at FROM claim_heartbeat WHERE task = ? AND claim = ?").get(task, takenAt ?? "") as
+    | { at: string }
+    | undefined;
+  return row?.at;
+}
+
+/** Record a heartbeat of the claim taken at `takenAt`; an older one never replaces a newer one. */
+export function writeClaimHeartbeat(db: Database.Database, task: string, takenAt: string | null | undefined, at: string): void {
+  db.prepare("DELETE FROM claim_heartbeat WHERE at < ?").run(new Date(Date.now() - CLAIM_HEARTBEAT_KEEP_MS).toISOString());
+  db.prepare(
+    "INSERT INTO claim_heartbeat (task, claim, at) VALUES (?, ?, ?) ON CONFLICT(task, claim) DO UPDATE SET at = max(at, excluded.at)",
+  ).run(task, takenAt ?? "", at);
 }
 
 export function stateGet(db: Database.Database, table: string, key: string): string | null {

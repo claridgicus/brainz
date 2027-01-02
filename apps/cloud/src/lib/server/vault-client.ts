@@ -41,6 +41,7 @@ import type {
   WireRelated,
 } from "./vault-do";
 import { VAULT_ID_HEADER } from "./do-helpers";
+import type { TaskSectionAppend } from "./task-section";
 import type {
   AnswerDecisionOutput,
   AskDecisionOutput,
@@ -137,6 +138,8 @@ export interface VaultClient {
   }>;
   takeTask(args?: { id?: string; takenBy?: string; actor?: string }): Promise<TakeTaskWithDecisions>;
   completeTask(args: { id: string; outcome: string; actor?: string }): Promise<CompleteTaskResult>;
+  /** Server-side only (support mail): append to a task as stored now, patch its tags, reopen it if done. */
+  appendTaskSection(args: TaskSectionAppend): Promise<{ found: boolean; reopened: boolean }>;
   reopenTask(args: { id: string; actor?: string }): Promise<{
     task: ToolConceptMeta & { createdAt?: string; updatedAt?: string };
   }>;
@@ -151,7 +154,7 @@ export interface VaultClient {
   }>;
   taskWorkflow(): Promise<{ workflow: TaskWorkflow; isDefault: boolean }>;
   /** null resets to the default; an invalid workflow ⇒ 400 with details {fieldErrors}. */
-  configureTaskWorkflow(workflow: unknown): Promise<{ workflow: TaskWorkflow; isDefault: boolean }>;
+  configureTaskWorkflow(workflow: unknown, opts?: { actor?: string }): Promise<{ workflow: TaskWorkflow; isDefault: boolean }>;
   configureTaskGuard(patch: Partial<TaskGuardSettings>): Promise<TaskGuardSettings>;
   /** Server-side only: create a system concept if missing, past the orphan guard (logged). */
   ensureSystemConcept(input: { id: string; title: string; type: string; body: string }): Promise<{ created: boolean }>;
@@ -253,12 +256,14 @@ export function vaultClient(ns: DurableObjectNamespace, vaultId: string): VaultC
     listTasks: (filter = {}) => call("listTasks", filter),
     takeTask: (args = {}) => call("takeTask", args),
     completeTask: (args) => call("completeTask", args),
+    appendTaskSection: (args) => call("appendTaskSection", args),
     reopenTask: (args) => call("reopenTask", args),
     createTask: (req, opts) => call("createTask", { ...req, ...(opts?.actor ? { actor: opts.actor } : {}) }),
     taskGuard: () => call("taskGuard"),
     transitionTask: (args) => call("transitionTask", args),
     taskWorkflow: () => call("taskWorkflow"),
-    configureTaskWorkflow: (workflow) => call("configureTaskWorkflow", { workflow }),
+    configureTaskWorkflow: (workflow, opts) =>
+      call("configureTaskWorkflow", { workflow, ...(opts?.actor ? { actor: opts.actor } : {}) }),
     configureTaskGuard: (patch) => call("configureTaskGuard", patch),
     attachOrphans: (args) => call("attachOrphans", args),
     ensureSystemConcept: (input) => call("ensureSystemConcept", input),

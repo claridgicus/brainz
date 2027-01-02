@@ -521,7 +521,7 @@ async function laneJourney(vaultId) {
   const del = await api("DELETE", `/api/vaults/${vaultId}/tasks/${task.id}/lane`);
   step("lane: DELETE .../lane → 200, no job-* tags", del.status === 200 && !del.json?.task?.tags?.some((t) => t.startsWith("job-")), `status ${del.status}`);
   const after = await page("/v/ui-vault/board");
-  step("board SSR: no badge once the lane is cleared", !after.html.includes('data-lane-state="stuck"'));
+  step("board SSR: no badge once the lane is cleared", !/data-lane-state="(stuck|lane)"/.test(after.html));
 }
 
 async function featuresJourney() {

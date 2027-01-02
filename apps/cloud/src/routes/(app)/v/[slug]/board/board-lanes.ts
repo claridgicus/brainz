@@ -8,6 +8,7 @@ import {
 	allowedTransitions,
 	effectiveTaskState,
 	isDefaultWorkflow,
+	isHeartbeatOnlyLane,
 	laneStateOf,
 	nearestContainer,
 	scopeClosure,
@@ -381,7 +382,8 @@ export interface LaneBadge {
 
 export function laneBadgeOf(t: TaskMeta): LaneBadge | null {
 	const state = laneStateOf(t.tags);
-	const lane = t.lane;
+	// What clear_lane leaves on a taken task is the claim's heartbeat, not a lane.
+	const lane = isHeartbeatOnlyLane(t.lane) ? undefined : t.lane;
 	if (!state && !lane) return null;
 	const kind = state ?? "lane";
 	const label = lane?.branch ? `${kind} · ${lane.branch}` : kind;
