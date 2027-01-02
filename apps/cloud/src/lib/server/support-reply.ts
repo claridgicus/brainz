@@ -236,18 +236,16 @@ export async function supportReply(
     }
   }
   let text = req.text;
-  let approved: string | undefined;
   if (req.fromDraft) {
     const draft = await db
       .prepare(
-        `SELECT id, body_text FROM support_message WHERE task_id = ? AND direction = 'draft' AND disposition = 'draft'
+        `SELECT body_text FROM support_message WHERE task_id = ? AND direction = 'draft' AND disposition = 'draft'
          ORDER BY created_at DESC LIMIT 1`,
       )
       .bind(concept.id)
-      .first<{ id: string; body_text: string }>();
+      .first<{ body_text: string }>();
     if (!draft) throw new HttpError(409, "this task has no pending draft");
     text = draft.body_text;
-    approved = draft.id;
   }
   const sentLastHour = await db
     .prepare(`SELECT count(*) AS n FROM support_message WHERE direction = 'out' AND disposition = 'sent' AND created_at >= ?`)
@@ -259,32 +257,11 @@ export async function supportReply(
 
   const messageId = newMessageId();
   const raw = buildReplyMime({ to: thread.to, subject: thread.subject, text: text!, messageId, inReplyTo: thread.inReplyTo, references: thread.references });
-  // A send settles every pending draft on the thread (approved as-is or
-  // superseded). They stop being pending before the mail goes out, so whatever
-  // fails after it, and whoever approves at the same time, none is sent twice.
-  const drafts = (
-    await db
-      .prepare(
-        `UPDATE support_message SET disposition = 'sending' WHERE task_id = ? AND direction = 'draft' AND disposition = 'draft' RETURNING id`,
-      )
-      .bind(concept.id)
-      .all<{ id: string }>()
-  ).results.map((d) => d.id);
-  const settle = async (disposition: "sent" | "draft"): Promise<void> => {
-    for (const id of drafts) {
-      await db.prepare(`UPDATE support_message SET disposition = ? WHERE id = ?`).bind(disposition, id).run();
-    }
-  };
-  if (approved !== undefined && !drafts.includes(approved)) {
-    await settle("draft");
-    throw new HttpError(409, "this draft is already being sent");
-  }
   let delivered: boolean;
   try {
     delivered = await send(SUPPORT_ADDRESS, thread.to, raw);
   } catch (err) {
     console.error(`[support] reply send to ${thread.to} failed`, err);
-    await settle("draft").catch((e) => console.error(`[support] the drafts on task ${concept.id} were not put back`, e));
     await db
       .prepare(
         `INSERT INTO support_message (id, direction, message_id, task_id, from_addr, to_addr, subject, disposition, note, body_text, actor, size, created_at)
@@ -312,7 +289,13 @@ export async function supportReply(
       .bind(crypto.randomUUID(), messageId, concept.id, SUPPORT_ADDRESS, thread.to, thread.subject, delivered ? null : "dev: not delivered", text!, actor.label, raw.length, now.getTime())
       .run(),
   );
-  await record("settling its drafts", () => settle("sent"));
+  // A send settles every pending draft on the thread (approved as-is or superseded).
+  await record("settling its drafts", () =>
+    db
+      .prepare(`UPDATE support_message SET disposition = 'sent' WHERE task_id = ? AND direction = 'draft' AND disposition = 'draft'`)
+      .bind(concept.id)
+      .run(),
+  );
   await record("logging it on the task", () =>
     logOnTask(vault, {
       id: concept.id,

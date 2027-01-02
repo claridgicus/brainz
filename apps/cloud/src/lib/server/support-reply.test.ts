@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { supportReplyRequestSchema, supportReplyResponseSchema } from "@brainz/contracts";
 import { fakeD1 } from "./fake-d1.testutil";
 import { fakeVault, rawEmail } from "./support-fixtures.testutil";
@@ -180,40 +180,6 @@ describe("supportReply — sending", () => {
     const pending = d1.db.prepare(`SELECT count(*) AS n FROM support_message WHERE disposition = 'draft'`).get() as { n: number };
     expect(pending.n).toBe(0);
     await expectHttp(supportReply(env, vault, james, req({ taskId, mode: "send", fromDraft: true }), send), 409);
-  });
-
-  it("a draft that was sent can't be sent again, though settling it fails", async () => {
-    const { d1, vault, env, taskId, sent, send } = await setup();
-    await supportReply(env, vault, agent, req({ taskId, text: "Draft" }), send, at(1));
-    const before = sent.length;
-    const flaky = {
-      ...env,
-      DB: {
-        prepare: (q: string) =>
-          sent.length > before && /^\s*UPDATE/.test(q)
-            ? { bind: () => ({ run: () => Promise.reject(new Error("D1")), all: () => Promise.reject(new Error("D1")) }) }
-            : d1.prepare(q),
-      },
-    } as unknown as typeof env;
-    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-    const res = await supportReply(flaky, vault, james, req({ taskId, mode: "send", fromDraft: true }), send, at(2));
-    logged.mockRestore();
-    expect(res).toMatchObject({ mode: "send", delivered: true });
-    await expectHttp(supportReply(env, vault, james, req({ taskId, mode: "send", fromDraft: true }), send, at(3)), 409);
-    expect(sent).toHaveLength(before + 1);
-  });
-
-  it("two approvals of one draft at once send it once, and a failed send leaves it pending", async () => {
-    const { vault, env, taskId, sent, send } = await setup();
-    await supportReply(env, vault, agent, req({ taskId, text: "Draft" }), send, at(1));
-    const approve = (via = send) => supportReply(env, vault, james, req({ taskId, mode: "send", fromDraft: true }), via, at(2));
-    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-    await expectHttp(approve(() => Promise.reject(new Error("no route"))), 502);
-    logged.mockRestore();
-    const before = sent.length;
-    const got = await Promise.allSettled([approve(), approve()]);
-    expect(got.map((g) => g.status).sort()).toEqual(["fulfilled", "rejected"]);
-    expect(sent).toHaveLength(before + 1);
   });
 
   it("logs a failed send and returns 502 without logging it on the task", async () => {

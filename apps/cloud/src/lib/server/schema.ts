@@ -696,7 +696,7 @@ export const supportMessage = sqliteTable(
     replyTo: text("reply_to"),
     subject: text("subject").notNull().default(""),
     category: text("category"),
-    /** in: task | escalated | dropped | rejected | stored · out: sent | failed · draft: draft | sending (its mail is going out) | sent */
+    /** in: task | escalated | dropped | rejected | stored · out: sent | failed · draft: draft | sent */
     disposition: text("disposition").notNull(),
     /** Drop/reject reason, or the classifier's reason. */
     note: text("note"),
