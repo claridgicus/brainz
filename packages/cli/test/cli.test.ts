@@ -485,8 +485,27 @@ describe("brainz validate", () => {
     expect(res.code).toBe(1);
     const result = JSON.parse(res.out);
     expect(
-      result.errors.some((e: { message: string }) => e.message.includes("unparseable frontmatter")),
-    ).toBe(true);
+      result.errors.map((e: { message: string }) => e.message),
+    ).toEqual([expect.stringMatching(/^unparseable frontmatter: broken YAML at line \d+, column \d+: \S/)]);
+  });
+
+  it("reports a JavaScript frontmatter block without running it", async () => {
+    const dir = await makeDir();
+    await mkdir(path.join(dir, "concepts"), { recursive: true });
+    await writeFile(path.join(dir, "brainz.config.json"), '{"name":"js-fm","embedding":{"provider":"none"}}\n');
+    await writeFile(path.join(dir, "concepts", "good.md"), "---\nid: good\ntitle: Good\n---\n\nbody\n");
+    await writeFile(
+      path.join(dir, "concepts", "evil.md"),
+      '---js\n{ id: (globalThis.__validateRan = true, "evil") }\n---\n\nbody\n',
+    );
+    const res = await run(["validate", "--vault", dir, "--json"]);
+    expect((globalThis as { __validateRan?: boolean }).__validateRan).toBeUndefined();
+    expect(res.code).toBe(1);
+    const result = JSON.parse(res.out);
+    expect(result.errors).toEqual([
+      { file: path.join("concepts", "evil.md"), message: expect.stringMatching(/^unparseable frontmatter: frontmatter must be YAML, not "js"/) },
+    ]);
+    expect(result.concepts).toBe(1);
   });
 });
 

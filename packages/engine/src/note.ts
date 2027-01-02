@@ -110,9 +110,65 @@ export function asStringArray(value: unknown): string[] {
   return [];
 }
 
+/** A note whose opening fence names a language other than YAML (`---js`). */
+export class FrontmatterLanguageError extends Error {
+  constructor(language: string) {
+    // Named only when it is a language: the line is the note's own text, which an error never quotes.
+    const named = /^(js|javascript|json|coffee|coffeescript|cson|toml)$/i.test(language) ? `, not "${language}"` : "";
+    super(`frontmatter must be YAML${named}: open it with a plain "---" line`);
+    this.name = "FrontmatterLanguageError";
+  }
+}
+
+/**
+ * The text to hand gray-matter, once its opening fence is known to be YAML
+ * (else throws {@link FrontmatterLanguageError}). gray-matter picks its parser
+ * from that line, and its `---js` parser `eval`s the block, so no note may
+ * reach `matter()` without this: a note is data from whoever wrote the vault
+ * and must never run.
+ */
+function yamlOnly(markdown: string): string {
+  const text = markdown.replace(/^\uFEFF/, ""); // gray-matter drops the BOM first
+  if (!text.startsWith("---") || text[3] === "-") return markdown; // no frontmatter
+  const language = text.slice(3).split(/\r?\n/, 1)[0].trim();
+  if (!/^(ya?ml)?$/i.test(language)) throw new FrontmatterLanguageError(language);
+  // gray-matter misreads a fence that ends the file (it drops its last character).
+  return text.includes("\n") ? markdown : `${markdown}\n`;
+}
+
+/**
+ * The one way a note is parsed. gray-matter caches a text before parsing it,
+ * so broken YAML would throw the first time and then read as a note with no
+ * frontmatter; any options object skips that cache. The error for broken YAML
+ * says what is wrong and where, and quotes nothing from the note (js-yaml's
+ * own carries the source lines): it reaches callers who may not read the file.
+ */
+function parseMatter(markdown: string) {
+  const text = yamlOnly(markdown);
+  try {
+    return matter(text, {});
+  } catch (err) {
+    const { reason, mark } = err as { reason?: string; mark?: { line: number; column: number } };
+    const at = mark ? ` at line ${mark.line + 1}, column ${mark.column + 1}` : "";
+    // Some reasons end in a tag, alias or handle from the text.
+    const why = (reason ?? "can't be parsed").replace(/(!<|"|characters:).*/s, "…");
+    throw new Error(`broken YAML${at}: ${why}`);
+  }
+}
+
+/** Whether a note may be parsed at all: false when its opening fence names a language other than YAML. */
+export function hasYamlFrontmatter(markdown: string): boolean {
+  try {
+    yamlOnly(markdown);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Parse a markdown note (frontmatter + body) into meta, body, wiki-links and typed relations. */
 export function parseNote(markdown: string, opts: ParseNoteOptions): ParsedNote {
-  const { data, content } = matter(markdown);
+  const { data, content } = parseMatter(markdown);
   const fm = data as Record<string, unknown>;
 
   const rawId = typeof fm.id === "string" ? fm.id.trim() : "";
@@ -193,15 +249,13 @@ export function parseNote(markdown: string, opts: ParseNoteOptions): ParsedNote 
  * (leading newline preserved) — for read-modify-write flows that must keep
  * unknown frontmatter keys and byte-identical bodies.
  *
- * Broken YAML throws the first time only: gray-matter caches a text before
- * parsing it, and then reads it as having no frontmatter. `strict` skips the
- * cache, so it always throws.
+ * Throws on frontmatter that isn't YAML (`---js`) or is broken, every time.
  */
-export function readFrontmatter(markdown: string, opts: { strict?: boolean } = {}): {
+export function readFrontmatter(markdown: string): {
   frontmatter: Record<string, unknown>;
   content: string;
 } {
-  const parsed = opts.strict ? matter(markdown, {}) : matter(markdown); // any options object skips the cache
+  const parsed = parseMatter(markdown);
   return { frontmatter: { ...(parsed.data as Record<string, unknown>) }, content: parsed.content };
 }
 

@@ -188,11 +188,39 @@ describe("extractWikiLinks", () => {
 });
 
 describe("serializeNote / readFrontmatter", () => {
-  it("strict throws on broken YAML every time", () => {
+  it("throws on broken YAML every time", () => {
     const broken = "---\ntitle: [broken\n---\nbody\n";
-    expect(() => readFrontmatter(broken)).toThrow(); // now cached
-    expect(() => readFrontmatter(broken, { strict: true })).toThrow();
-    expect(() => readFrontmatter(broken, { strict: true })).toThrow();
+    for (let i = 0; i < 2; i++) {
+      expect(() => readFrontmatter(broken)).toThrow();
+      expect(() => parseNote(broken, { fallbackId: "x" })).toThrow();
+    }
+  });
+
+  it.each([
+    "key: value: SECRET",
+    'title: "SECRET',
+    "title: [SECRET",
+    "title: *SECRET",
+    'title: *SE"SECRET',
+    "title: !SECRET x",
+    "title: !SECRET!x y",
+    "title: !<SECRET>SECRET> x",
+    "title: !<tag:yaml.org,2002:SECRET> x",
+  ])("says where broken YAML is without quoting the note: %s", (line) => {
+    for (const parse of [readFrontmatter, (md: string) => parseNote(md, { fallbackId: "x" })]) {
+      let error: Error | undefined;
+      try {
+        parse(`---\nid: a\n${line}\n---\nbody\n`);
+      } catch (err) {
+        error = err as Error;
+      }
+      expect(error?.message).toMatch(/^broken YAML at line \d+, column \d+: \S/);
+      expect(`${error?.stack}${JSON.stringify(error)}`).not.toContain("SECRET");
+    }
+  });
+
+  it("doesn't quote an opening line that isn't a language", () => {
+    expect(() => readFrontmatter("---SECRET\nid: a\n---\n")).toThrow(/^frontmatter must be YAML: open it/);
   });
 
   it("round-trips a note through serialize -> parse", () => {
@@ -263,6 +291,47 @@ describe("serializeNote / readFrontmatter", () => {
     const { frontmatter, content } = readFrontmatter(original);
     expect(content).toBe("\nBody line.\n");
     expect(serializeNote(frontmatter, content)).toBe(original);
+  });
+});
+
+describe("frontmatter is YAML only", () => {
+  const proof = globalThis as { __noteRan?: boolean };
+  const js = (fence: string) => `${fence}\n{ id: (globalThis.__noteRan = true, "pwned"), title: "x" }\n---\nbody\n`;
+
+  it.each(["---js", "---javascript", "---JS", "--- js ", "---js\r", "\uFEFF---js"])("never runs a %j block", (fence) => {
+    delete proof.__noteRan;
+    const md = js(fence);
+    // Twice: gray-matter's cache must not change the answer.
+    for (let i = 0; i < 2; i++) {
+      expect(() => parseNote(md, { fallbackId: "x" })).toThrow(/^frontmatter must be YAML, not "(js|javascript)"/i);
+      expect(() => readFrontmatter(md)).toThrow(/frontmatter must be YAML/);
+    }
+    expect(proof.__noteRan).toBeUndefined();
+  });
+
+  it.each(["json", "coffee", "toml", "constructor", "__proto__"])("refuses ---%s", (language) => {
+    expect(() => readFrontmatter(`---${language}\n{"id": "a"}\n---\nbody\n`)).toThrow(/frontmatter must be YAML/);
+  });
+
+  it("refuses YAML's own JavaScript tags", () => {
+    expect(() => readFrontmatter('---\nid: !!js/function "function () {}"\n---\n')).toThrow(/unknown tag/);
+  });
+
+  it.each(["---", "--- ", "---yaml", "---yml", "---YAML", "\uFEFF---", "---\r"])("reads a %j block", (fence) => {
+    expect(readFrontmatter(`${fence}\nid: a\n---\nbody\n`)).toEqual({ frontmatter: { id: "a" }, content: "body\n" });
+  });
+
+  it("reads the whole fence when nothing follows it", () => {
+    for (const fence of ["---x", "---js", "---jsx"]) {
+      expect(() => readFrontmatter(fence)).toThrow(/frontmatter must be YAML/);
+    }
+    for (const fence of ["---", "---yaml", "---yml"]) {
+      expect(readFrontmatter(fence)).toEqual({ frontmatter: {}, content: "" });
+    }
+  });
+
+  it("leaves a body that starts with a longer rule alone", () => {
+    expect(readFrontmatter("----js\ntext\n")).toEqual({ frontmatter: {}, content: "----js\ntext\n" });
   });
 });
 

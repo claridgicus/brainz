@@ -30,6 +30,7 @@ export {
   ONBOARDING_SUMMARY_ID,
   onboardingPlaybook,
   computeCoverage,
+  readFrontmatter,
   slugify,
   SYNC_STALENESS_DAYS,
   SYNC_STALENESS_MS,

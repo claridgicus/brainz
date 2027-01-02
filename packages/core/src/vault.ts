@@ -46,6 +46,8 @@ import {
   startSweep,
   packVector,
   parseFields,
+  FrontmatterLanguageError,
+  hasYamlFrontmatter,
   parseNote,
   readFrontmatter,
   CONCEPT_TYPES as ENGINE_CONCEPT_TYPES,
@@ -154,6 +156,7 @@ import type {
   LinkSuggestion,
   OrphanAttachReport,
   OrphanGuardView,
+  ParsedNote,
   TaskStatus,
   CreateTaskRequest,
   DuplicateMergeWrite,
@@ -294,7 +297,15 @@ const COMMIT_ATTEMPTS = 24;
  * same commits would derive different events: an index built under another
  * value is rebuilt from history, so every clone agrees.
  */
-const HISTORY_RULES = "2";
+const HISTORY_RULES = "3"; // 3: notes with unreadable frontmatter are not nodes
+/**
+ * Where a commit's event numbers start once the history holds a note whose
+ * frontmatter can't be read. Rules 2 could count such notes, so a cursor it gave out
+ * part-way through a commit (`tf2.<sha>.<n>`) may count events that are gone.
+ * Numbered past any of those, the commit is read again from its start, never
+ * short. Every other history keeps its numbers.
+ */
+const REFUSED_NOTE_EVENT_BASE = 1_000_000;
 
 /** The vault's own config file (committed in a git-backed vault). */
 const CONFIG_FILE = "brainz.config.json";
@@ -560,10 +571,19 @@ export class Vault {
     const existing = this.#db
       .prepare("SELECT id, hash FROM concepts WHERE file_path = ?")
       .get(filePath) as { id: string; hash: string } | undefined;
-    if (existing && existing.hash === hash) return; // unchanged: skip
+    // Unchanged: skip, unless a version that still read non-YAML notes indexed it.
+    if (existing && existing.hash === hash && hasYamlFrontmatter(raw)) return;
 
     const fallbackId = path.basename(filePath).replace(/\.md$/i, "");
-    const { meta, body, wikiLinks, relations, frontmatter, fields } = parseNote(raw, { fallbackId });
+    let note: ParsedNote;
+    try {
+      note = parseNote(raw, { fallbackId });
+    } catch (err) {
+      // Refused for good, not a half-typed edit: what it said before is no longer in the vault.
+      if (existing && err instanceof FrontmatterLanguageError) this.#removeConcept(existing.id);
+      throw err;
+    }
+    const { meta, body, wikiLinks, relations, frontmatter, fields } = note;
     const concept: Concept = { ...meta, filePath, body };
     const lane = normalizeLane(frontmatter.lane);
     if (existing && existing.id !== concept.id) this.#removeConcept(existing.id);
@@ -819,7 +839,8 @@ export class Vault {
               "SELECT embeddings.id AS id, embeddings.vector AS vector FROM embeddings JOIN concepts ON concepts.id = embeddings.id WHERE concepts.type = ?",
             )
             .all(type)
-        : this.#db.prepare("SELECT id, vector FROM embeddings").all()
+        : // Vectors outlive an index rebuild (to be reused), so skip those whose concept is gone.
+          this.#db.prepare("SELECT id, vector FROM embeddings WHERE id IN (SELECT id FROM concepts)").all()
     ) as { id: string; vector: Buffer }[];
     const scored: { id: string; score: number }[] = [];
     for (const row of rows) {
@@ -1216,12 +1237,16 @@ export class Vault {
     const existing = this.getConcept(id);
     let filePath: string;
     let data: Record<string, unknown>;
+    let held: string | null; // the file as it is now, if there is one
     if (existing) {
       filePath = existing.filePath;
-      const raw = await fsp.readFile(filePath, "utf8");
-      data = readFrontmatter(raw).frontmatter; // preserve unknown keys
+      held = await fsp.readFile(filePath, "utf8");
+      if (!readable(held)) throw new Error(unreadableNote(id, this.#rel(filePath)));
+      data = readFrontmatter(held).frontmatter; // preserve unknown keys
     } else {
       filePath = path.join(this.dir, "concepts", `${id}.md`);
+      held = readRegularFile(filePath);
+      if (held !== null) assertOwnNote(this.#rel(filePath), held, id);
       data = {};
     }
 
@@ -1263,7 +1288,17 @@ export class Vault {
     }
     const before = this.#taskState(id);
     await fsp.mkdir(path.dirname(filePath), { recursive: true });
-    await fsp.writeFile(filePath, serializeNote(data, body));
+    // Saved by hand since it was read above: one that no longer reads as a note is never replaced.
+    const inTheWay = `can't write "${id}": ${this.#rel(filePath)} is in the way (saved meanwhile, or not a regular file); nothing was written`;
+    const now = held === null ? null : readRegularFile(filePath);
+    if (now !== held && now !== null && (!existing || !readable(now))) throw new Error(inTheWay);
+    try {
+      // A new file is created exclusively: nothing there is truncated, nor a symlink followed.
+      fs.writeFileSync(filePath, serializeNote(data, body), { flag: held === null ? "wx" : "w" });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      throw new Error(inTheWay);
+    }
     await this.#reindexFile(filePath);
     this.#recordTaskDiff(before, this.#taskState(id), { ...(opts.by ? { by: opts.by } : {}), ...(opts.note ? { note: opts.note } : {}) });
 
@@ -2078,12 +2113,19 @@ export class Vault {
   ): Promise<{ task: Concept } | { existing: TaskGuardRecord } | { unlinked: true }> {
     const title = fields.title.trim();
     return this.#commit<{ task: Concept } | { existing: TaskGuardRecord } | { unlinked: true }>(async (ctx) => {
+      const now = new Date().toISOString();
       // The guard checked against `guardHead`; a newer head needs a new check.
       if (ctx.head !== guardHead) throw new HeadMoved();
       for (let n = 1; n < 10_000; n++) {
         const id = taskIdCandidate(base, n);
         if (await ctx.readNode(id)) {
           if (!unique) return { result: { existing: (await this.#guardRecord(id))! } };
+          continue;
+        }
+        // A file the index doesn't hold (its frontmatter can't be read) is never overwritten.
+        const notePath = nodePath({ id, type: "task", createdAt: now });
+        if ((await ctx.readText(notePath)) !== null || this.#unreadableInWorktree(notePath) !== null) {
+          if (!unique) return { result: { existing: await this.#fileClaimant(this.#abs(notePath), id) } };
           continue;
         }
         // The orphan invariant against the head this commit lands on.
@@ -2095,13 +2137,12 @@ export class Vault {
           });
           if (!verdict.ok) return { result: { unlinked: true } };
         }
-        const now = new Date().toISOString();
         const data: Record<string, unknown> = {};
         this.#applyUpsertFields(data, { ...fields, id }, id, title);
         data.createdAt = now;
         data.updatedAt = now;
         return {
-          writes: [{ path: nodePath({ id, type: "task", createdAt: now }), content: canonicalNote(data, ensureNewline(fields.body)) }],
+          writes: [{ path: notePath, content: canonicalNote(data, ensureNewline(fields.body)) }],
           op: "create",
           actor: this.actor,
           summary: `Create task ${id}`,
@@ -2225,10 +2266,12 @@ export class Vault {
       if (rec) return rec;
     }
     try {
-      return this.#recordFromRaw(await fsp.readFile(filePath, "utf8"), id);
+      const raw = readRegularFile(filePath);
+      if (raw !== null) return this.#recordFromRaw(raw, id);
     } catch {
-      return { id, title: id, type: "concept", body: "", tags: [], codeAreas: [], relations: {} };
+      /* can't be parsed: only its path is known */
     }
+    return { id, title: id, type: "concept", body: "", tags: [], codeAreas: [], relations: {} };
   }
 
   /**
@@ -2299,11 +2342,11 @@ export class Vault {
   async #guardRecord(id: string): Promise<TaskGuardRecord | null> {
     const c = this.getConcept(id);
     if (!c) return null;
-    if (this.#git) {
-      const node = await this.#readNodeAt(await this.#treeOf(this.rev), id);
-      if (node) return { ...this.#recordFromRaw(node.raw, id), id: c.id };
-    }
     try {
+      if (this.#git) {
+        const node = await this.#readNodeAt(await this.#treeOf(this.rev), id);
+        if (node) return { ...this.#recordFromRaw(node.raw, id), id: c.id };
+      }
       return { ...this.#recordFromRaw(await fsp.readFile(c.filePath, "utf8"), id), id: c.id };
     } catch {
       return {
@@ -2398,6 +2441,7 @@ export class Vault {
     for (const meta of this.listConcepts()) {
       let raw: string;
       let mtime: string;
+      let parsed: ParsedNote;
       try {
         if (this.#git) {
           const node = await this.#readNodeAt(tree, meta.id);
@@ -2412,10 +2456,10 @@ export class Vault {
           raw = await fsp.readFile(meta.filePath, "utf8");
           mtime = (await fsp.stat(meta.filePath)).mtime.toISOString();
         }
+        parsed = parseNote(raw, { fallbackId: path.basename(meta.filePath, ".md") });
       } catch {
-        continue;
+        continue; // unreadable or unparsable: the dream leaves the note alone
       }
-      const parsed = parseNote(raw, { fallbackId: path.basename(meta.filePath, ".md") });
       files.set(meta.id, { filePath: meta.filePath, raw });
       concepts.push({
         id: meta.id,
@@ -2777,6 +2821,12 @@ export class Vault {
     return Buffer.from(obj.data).toString("utf8");
   }
 
+  /** The working tree's text at `rel` when its frontmatter can't be read (a hand edit not committed yet), else null. */
+  #unreadableInWorktree(rel: string): string | null {
+    const raw = readRegularFile(this.#abs(rel));
+    return raw === null || readable(raw) ? null : raw;
+  }
+
   async #treeOf(commit: string | null): Promise<string | null> {
     return commit ? (await readCommit(this.#git!.repo.objects, commit)).tree : null;
   }
@@ -2798,6 +2848,7 @@ export class Vault {
     const rel = this.#rel(row.file_path);
     const raw = await this.#readTextAt(tree, rel);
     if (raw === null) return null;
+    if (!readable(raw)) throw new Error(unreadableNote(id, rel));
     return { path: rel, raw, doc: parseNodeDoc(raw) };
   }
 
@@ -2807,15 +2858,22 @@ export class Vault {
     if (!isSha(sha) || !objects.hasSync(sha)) throw new Error(`unknown baseCommit "${sha}"`);
     const tree = await this.#treeOf(sha);
     if (!tree) return null;
+    const nodeIn = (rel: string, raw: string, fallbackId: string): NodeAt | null => {
+      try {
+        return parseNote(raw, { fallbackId }).meta.id === id ? { path: rel, raw, doc: parseNodeDoc(raw) } : null;
+      } catch {
+        return null; // can't be parsed: not a node
+      }
+    };
     if (hint) {
       const raw = await this.#readTextAt(tree, hint);
-      if (raw !== null && parseNote(raw, { fallbackId: id }).meta.id === id) return { path: hint, raw, doc: parseNodeDoc(raw) };
+      const node = raw === null ? null : nodeIn(hint, raw, id);
+      if (node) return node;
     }
     for (const f of await listFiles(objects, tree)) {
       if (!isNodePath(f.path)) continue;
-      const raw = this.#blobText(f.sha);
-      const base = path.posix.basename(f.path).replace(/\.md$/i, "");
-      if (parseNote(raw, { fallbackId: base }).meta.id === id) return { path: f.path, raw, doc: parseNodeDoc(raw) };
+      const node = nodeIn(f.path, this.#blobText(f.sha), path.posix.basename(f.path).replace(/\.md$/i, ""));
+      if (node) return node;
     }
     return null;
   }
@@ -2855,11 +2913,26 @@ export class Vault {
     }
   }
 
+  /** Drop the rows an earlier version indexed from notes with non-YAML frontmatter (once per set of rules). */
+  #dropRefusedRows(): void {
+    if (this.#gitStateGet("refused_swept") === HISTORY_RULES) return;
+    this.#db
+      .transaction(() => {
+        for (const row of this.#db.prepare("SELECT id, hash FROM concepts").all() as { id: string; hash: string }[]) {
+          if (isSha(row.hash) && this.#git!.repo.objects.hasSync(row.hash) && !hasYamlFrontmatter(this.#blobText(row.hash))) {
+            this.#removeConcept(row.id);
+          }
+        }
+        this.#gitStateSet("refused_swept", HISTORY_RULES);
+      })
+      .immediate();
+  }
+
   /** Forget the index (rows, history, position) so the next sync replays from the root commit. */
   #clearGitIndex(): void {
     this.#db.exec(`
       DELETE FROM concepts; DELETE FROM concepts_fts; DELETE FROM edges;
-      DELETE FROM git_commit; DELETE FROM git_event; DELETE FROM git_state WHERE key = 'indexed_commit';
+      DELETE FROM git_commit; DELETE FROM git_event; DELETE FROM git_state WHERE key IN ('indexed_commit', 'refused_note');
     `);
   }
 
@@ -2877,7 +2950,10 @@ export class Vault {
     // history. So is one whose history was derived by older rules.
     const current = (): boolean =>
       this.#gitStateGet("vault_root") === this.dir && this.#gitStateGet("history_rules") === HISTORY_RULES;
-    if (!current()) {
+    // (Older rules with no branch to replay: the index is kept, as below, without the notes no longer accepted.)
+    const replayable = this.#gitStateGet("vault_root") !== this.dir || g.repo.refs.readSync(g.branch) !== null;
+    if (!current() && !replayable) this.#dropRefusedRows();
+    else if (!current()) {
       this.#db
         .transaction(() => {
           if (current()) return;
@@ -2974,6 +3050,7 @@ export class Vault {
           touched.add(parseNote(f.text, { fallbackId: path.posix.basename(f.path).replace(/\.md$/i, "") }).meta.id);
         } catch {
           /* unparsable: not indexed */
+          this.#gitStateSet("refused_note", "1");
         }
       }
     }
@@ -3007,6 +3084,7 @@ export class Vault {
       `INSERT INTO git_event (pos, n, at, task, kind, by, scope, points, backfilled, hidden, data)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
+    const firstN = this.#gitStateGet("refused_note") ? REFUSED_NOTE_EVENT_BASE : 0;
     events.forEach(({ event: e, hidden: derivedHidden }, n) => {
       const hidden = derivedHidden || preImport;
       const data: Record<string, unknown> = {};
@@ -3020,7 +3098,7 @@ export class Vault {
       if (e.note !== undefined) data.note = e.note;
       insert.run(
         pos,
-        n,
+        firstN + n,
         e.at,
         e.task,
         e.kind,
@@ -3834,6 +3912,10 @@ export class Vault {
       }
       const type = typeof next.frontmatter.type === "string" ? next.frontmatter.type : "concept";
       const filePath = cur?.path ?? nodePath({ id, type, createdAt: next.frontmatter.createdAt });
+      if (!cur) {
+        const held = (await ctx.readText(filePath)) ?? this.#unreadableInWorktree(filePath);
+        if (held !== null) assertOwnNote(filePath, held, id);
+      }
       const note = opts.note?.replace(/\s+/g, " ").trim();
       return {
         writes: [{ path: filePath, content: canonicalNote(next.frontmatter, next.body) }],
@@ -4382,6 +4464,41 @@ class HeadMoved extends Error {
   }
 }
 
+/** A regular file's text, or null when there is none. A symlink is not followed: it may lead out of the vault. */
+function readRegularFile(file: string): string | null {
+  try {
+    return fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() ? fs.readFileSync(file, "utf8") : null;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+/** The refusal to touch a note that can't be read. Quotes nothing from it, as the YAML error would. */
+const unreadableNote = (id: string, rel: string): string =>
+  `can't use "${id}": ${rel} already exists and its frontmatter can't be read (see \`brainz validate\`); fix or move it first`;
+
+/** Whether a note's frontmatter can be read. */
+function readable(raw: string): boolean {
+  try {
+    readFrontmatter(raw);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Throw unless the file at `rel`, where a new note `id` would be written, is
+ * that note already. The index leaves out a file it can't read, so "no such
+ * concept" does not mean the path is free. The message quotes nothing from
+ * the file: the caller may not be allowed to read it.
+ */
+function assertOwnNote(rel: string, raw: string, id: string): void {
+  if (!readable(raw)) throw new Error(unreadableNote(id, rel));
+  if (noteIdAt(rel, raw) !== id) throw new Error(`can't write "${id}": ${rel} already holds another concept`);
+}
+
 /** The id of the note at `rel`: its own, else its file name's. */
 function noteIdAt(rel: string, raw: string | null): string {
   const fallback = path.posix.basename(rel).replace(/\.md$/i, "");
@@ -4417,8 +4534,14 @@ function mergeHandEdit(
   }
   const parse = (raw: string | null): NodeDoc | null => (raw === null ? null : parseNodeDoc(raw));
   const canonical = (doc: NodeDoc | null): string | null => (doc ? canonicalNote(doc.frontmatter, doc.body) : null);
-  const [o, t] = [parse(ours), parse(theirs)];
-  const merged = mergeNode(parse(base), o, t, { id: noteIdAt(rel, theirs ?? ours) });
+  let docs: (NodeDoc | null)[];
+  try {
+    docs = [base, ours, theirs].map(parse);
+  } catch {
+    return { conflict: true }; // a version can't be parsed
+  }
+  const [b, o, t] = docs as [NodeDoc | null, NodeDoc | null, NodeDoc | null];
+  const merged = mergeNode(b, o, t, { id: noteIdAt(rel, theirs ?? ours) });
   if (merged.status === "conflict") return { conflict: true };
   const text = canonical(merged.node);
   return { conflict: false, text: text === canonical(o) ? ours : text === canonical(t) ? theirs : text };
@@ -4440,7 +4563,7 @@ function mergePreferring(rel: string, base: string | null, other: string, winner
     if (configDistance(merged, w) === 0) return winner;
     return configDistance(merged, o) === 0 ? other : `${JSON.stringify(merged, null, 2)}\n`;
   }
-  const parse = (raw: string): NodeDoc => parseNodeDoc(raw, { strict: true });
+  const parse = (raw: string): NodeDoc => parseNodeDoc(raw);
   const [o, w] = [parse(other), parse(winner)];
   const merged = mergeNode(base === null ? null : parse(base), o, w, { prefer: "theirs", wholeLists });
   if (merged.status === "conflict" || merged.node === null) return winner; // neither happens with `prefer` and both sides present

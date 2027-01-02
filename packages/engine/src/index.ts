@@ -23,6 +23,8 @@ export type {
 export { slugify } from "./slugify.js";
 
 export {
+  FrontmatterLanguageError,
+  hasYamlFrontmatter,
   CANONICAL_KEY_ORDER,
   CONCEPT_TYPES,
   canonicalFrontmatter,
