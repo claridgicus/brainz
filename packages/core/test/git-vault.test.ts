@@ -429,6 +429,72 @@ describe("git-backed writes", () => {
     expect(vault.listConcepts().map((c) => c.id)).toEqual(["good"]);
   });
 
+  it("create_task never replaces a committed note with broken YAML", async () => {
+    const { dir, vault } = await gitVault();
+    const rel = `task/${new Date().toISOString().slice(0, 7)}/rotate-keys.md`;
+    const broken = "---\nid: rotate-keys\ntype: task\ntitle: [broken\n---\n\nkeep me\n";
+    mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    writeFileSync(path.join(dir, rel), broken);
+    await vault.reindex(); // commits it
+    if (hasGit) expect(`${git(dir, "show", `HEAD:${rel}`)}\n`).toBe(broken);
+    const head = vault.rev;
+    expect(await vault.createTask({ title: "Rotate keys", body: "new\n" }, { allowOrphan: true })).toMatchObject({ ok: false });
+    expect(vault.rev).toBe(head);
+    const forced = await vault.createTask({ title: "Rotate keys", body: "new\n", force: true }, { allowOrphan: true });
+    expect(forced).toMatchObject({ ok: true, task: { id: "rotate-keys-2" } });
+    expect(readFileSync(path.join(dir, rel), "utf8")).toBe(broken);
+  });
+
+  it("an upgraded vault and a fresh one agree on a task whose YAML a later commit broke", async () => {
+    const { dir, vault } = await gitVault();
+    const file = path.join(dir, "concepts", "t.md");
+    writeFileSync(file, "---\nid: t\ntitle: T\ntype: task\ntask_status: open\n---\n\nbody\n");
+    await vault.reindex();
+    writeFileSync(file, "---\nid: t\ntitle: [broken\ntype: task\n---\n\nbody\n");
+    await vault.reindex();
+    const pos = vault.rev!;
+    vault.close();
+    // What rules 2 derived: the broken note read as a plain concept, its task deleted.
+    const db = new Database(path.join(dir, ".brainz", "index.db"));
+    db.prepare("UPDATE concepts SET type = 'concept', task_status = NULL WHERE id = 't'").run();
+    db.prepare(
+      `INSERT INTO git_event (pos, n, at, task, kind, by, scope, points, backfilled, hidden, data)
+       SELECT pos, 0, at, 't', 'deleted', NULL, NULL, NULL, 0, 0, '{}' FROM git_commit WHERE sha = ?`,
+    ).run(pos);
+    db.prepare("UPDATE git_state SET value = '2' WHERE key = 'history_rules'").run();
+    db.close();
+    const seen = async (at: string) => {
+      const v = await open(at);
+      const { events } = await v.taskFeed({});
+      return { tasks: v.listConcepts({ type: "task" }).map((t) => [t.id, t.taskStatus]), events: events.map((e) => [e.task, e.kind]) };
+    };
+    const clone = tmp();
+    cpSync(dir, clone, { recursive: true, filter: (src) => path.basename(src) !== ".brainz" });
+    const fresh = await seen(clone);
+    expect(fresh).toEqual({ tasks: [["t", "open"]], events: [["t", "created"]] });
+    expect(await seen(dir)).toEqual(fresh);
+  });
+
+  it.each([true, false])("take_task passes over a task that can't be read, and claims by the moment of creation (git: %s)", async (inGit) => {
+    const dir = tmp();
+    writeFileSync(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "t", embedding: { provider: "none" } }));
+    mkdirSync(path.join(dir, "concepts"));
+    const save = (id: string, at: string, title = id) =>
+      writeFileSync(path.join(dir, "concepts", `${id}.md`), `---\nid: ${id}\ntitle: ${title}\ntype: task\ncreatedAt: "${at}"\n---\n\nbody\n`);
+    save("bad", "2025-01-01T00:00:00Z");
+    save("later", "2026-01-01T18:00:00Z");
+    save("earlier", "2026-01-02T01:00:00+10:00"); // 15:00Z, though its text sorts last
+    if (inGit) await migrateVault(dir);
+    const vault = await open(dir);
+    save("bad", "2025-01-01T00:00:00Z", "[broken");
+    await vault.reindex();
+    expect(vault.oldestFirst(vault.listConcepts({ type: "task" })).map((t) => t.id)).toEqual(["bad", "earlier", "later"]);
+    await expect(vault.takeTask({ id: "bad" })).rejects.toThrow(/broken YAML|can't be read/);
+    expect((await vault.takeTask()).task.id).toBe("earlier");
+    expect((await vault.takeTask()).task.id).toBe("later");
+    await expect(vault.takeTask()).rejects.toThrow("no open tasks to take");
+  });
+
   it("a file saved where a new note is about to be written is never truncated", async () => {
     const dir = tmp();
     writeFileSync(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "t", embedding: { provider: "none" } }));

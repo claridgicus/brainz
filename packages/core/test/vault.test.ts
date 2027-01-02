@@ -1,6 +1,6 @@
 import Database from "better-sqlite3";
 import matter from "gray-matter";
-import { mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, symlink, writeFile, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -906,5 +906,44 @@ describe("last accessed (SPEC.md \"Last accessed\")", () => {
     await writeFile(path.join(dir, "concepts", "b.md"), plain("b"));
     await again.reindex();
     expect(again.getConcept("b")?.lastAccessedAt).toBeUndefined();
+  });
+
+  it("a refresh keeps access and acks when another process opened the vault through a symlink", async () => {
+    const vault = await makeVault({ "a.md": plain("a"), "t.md": "---\ntype: task\n---\nSee [[a]].\n" });
+    await new Promise((r) => setTimeout(r, 150)); // a file just saved is always read again
+    await vault.refresh();
+    vault.recordAccess(["a"], "me");
+    const { ackedAt } = vault.ackDecisions("t", "me");
+    const link = `${vault.dir}-link`;
+    await symlink(vault.dir, link);
+    cleanups.push(() => rm(link));
+    const other = await Vault.open(link);
+    cleanups.push(async () => other.close());
+    expect(other.getConcept("a")?.filePath).toBe(vault.getConcept("a")?.filePath);
+    // As an older brainz process, which doesn't resolve the link, leaves the index.
+    const db = new Database(path.join(vault.dir, ".brainz", "index.db"));
+    db.prepare("UPDATE concepts SET file_path = replace(file_path, ?, ?)").run(vault.dir, link);
+    db.close();
+    for (const v of [vault, other]) {
+      await v.refresh();
+      expect(v.listConcepts().map((c) => c.id).sort()).toEqual(["a", "t"]);
+      expect(v.getConcept("a")?.lastAccessedBy).toBe("me");
+      expect(v.decisionAck("t")?.at).toBe(ackedAt);
+    }
+  });
+
+  it("a note whose file is away for a while keeps its access; a new note of that id starts afresh", async () => {
+    const vault = await makeVault({ "a.md": plain("a"), "b.md": plain("b") });
+    vault.recordAccess(["a", "b"], "me");
+    const concepts = path.join(vault.dir, "concepts");
+    await rename(path.join(concepts, "a.md"), path.join(vault.dir, "a.away"));
+    await rm(path.join(concepts, "b.md"));
+    await vault.refresh();
+    expect(vault.listConcepts()).toEqual([]);
+    await rename(path.join(vault.dir, "a.away"), path.join(concepts, "a.md"));
+    await vault.refresh();
+    expect(vault.getConcept("a")?.lastAccessedBy).toBe("me");
+    await vault.upsertConcept({ id: "b", title: "B", body: "new [[a]]\n" });
+    expect(vault.getConcept("b")?.lastAccessedAt).toBeUndefined();
   });
 });

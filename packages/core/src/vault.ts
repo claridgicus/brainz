@@ -490,9 +490,9 @@ export class Vault {
       await fsp.writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`);
     }
 
-    // A git vault has one spelling: a symlink and the real path index the
-    // same rows (its index stores absolute paths).
-    if (config.store === "git") abs = await fsp.realpath(abs);
+    // A vault has one spelling: a symlink and the real path index the same
+    // rows (the index stores absolute paths).
+    abs = await fsp.realpath(abs);
     if (config.store !== "git") {
       const vault = new Vault(abs, openDb(path.join(abs, ".brainz", "index.db")), config);
       await vault.reindex();
@@ -560,9 +560,14 @@ export class Vault {
     const gone = rows.filter(
       (row) => !seen.has(row.file_path) && !unreadable.some((dir) => row.file_path.startsWith(dir + path.sep)),
     );
+    // A note can have moved, or another process indexed it under another path,
+    // with a stat that never changed: read them all before dropping any.
+    if (changedOnly && gone.length > 0) {
+      await this.#embedPending(pending);
+      return this.#indexFolder();
+    }
     for (const row of gone) this.#removeConcept(row.id);
     await this.#embedPending(pending);
-    if (changedOnly && gone.length > 0) await this.#indexFolder(true);
   }
 
   /** Reindex a single file (or remove its rows if the file is gone). */
@@ -683,6 +688,10 @@ export class Vault {
     }
   }
 
+  /**
+   * Drop a concept's rows. Its side metadata (access, acks) stays: its file may
+   * come back, moved or after a branch switch. Only {@link #forget} drops that.
+   */
   #removeConcept(id: string): void {
     this.#fileStamps.clear();
     const row = this.#db
@@ -692,13 +701,13 @@ export class Vault {
     this.#db.prepare("DELETE FROM concepts WHERE id = ?").run(id);
     this.#db.prepare("DELETE FROM edges WHERE from_id = ?").run(id);
     this.#db.prepare("DELETE FROM embeddings WHERE id = ?").run(id);
-    // A git vault keeps side metadata across a node's removal: a commit can
-    // move a node (delete + add), and history can bring it back.
-    if (!this.#git) {
-      this.#db.prepare("DELETE FROM concept_access WHERE id = ?").run(id);
-      this.#db.prepare("DELETE FROM decision_ack WHERE task = ?").run(id);
-      this.#accessThrottle.forget(id);
-    }
+  }
+
+  /** Drop a folder vault's side metadata for an id: its concept was deleted, or a new one takes the id. */
+  #forget(id: string): void {
+    this.#db.prepare("DELETE FROM concept_access WHERE id = ?").run(id);
+    this.#db.prepare("DELETE FROM decision_ack WHERE task = ?").run(id);
+    this.#accessThrottle.forget(id);
   }
 
   /** The vault's note files; folders that couldn't be listed are added to `unreadable`. */
@@ -1330,6 +1339,7 @@ export class Vault {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
       throw new Error(inTheWay);
     }
+    if (held === null) this.#forget(id);
     await this.#reindexFile(filePath);
     this.#recordTaskDiff(before, this.#taskState(id), { ...(opts.by ? { by: opts.by } : {}), ...(opts.note ? { note: opts.note } : {}) });
 
@@ -1494,6 +1504,7 @@ export class Vault {
     // File is gone → #reindexFile drops the concept's rows (and its edges/FTS/
     // embedding via #removeConcept).
     await this.#reindexFile(existing.filePath);
+    this.#forget(id);
     this.#recordTaskDiff(before, null);
     return verdict.reparent && verdict.reparent.length > 0 ? { deleted: true, reparented: verdict.reparent } : { deleted: true };
   }
@@ -2285,6 +2296,7 @@ export class Vault {
         if (!unique) return { existing: await this.#fileClaimant(filePath, id) };
         continue;
       }
+      this.#forget(id);
       await this.#reindexFile(filePath);
       this.#recordTaskDiff(before, this.#taskState(id));
       const saved = this.getConcept(id);
@@ -4128,17 +4140,20 @@ export class Vault {
     return this.#commit<{ task: Concept; priorMark: string | undefined }>(async (ctx) => {
       const now = Date.now();
       let target = args.id;
+      let cur = target ? await ctx.readNode(target) : null;
       if (!target) {
-        const claimable = this.listConcepts({ type: "task" })
-          .filter((m) => {
-            const status = m.taskStatus ?? "open";
-            return status === "open" || (status === "taken" && !isClaimFresh(m.takenAt, m.lane, now));
-          })
-          .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id));
-        if (claimable.length === 0) throw new Error("no open tasks to take");
-        target = claimable[0].id;
+        const claimable = this.listConcepts({ type: "task" }).filter((m) => {
+          const status = m.taskStatus ?? "open";
+          return status === "open" || (status === "taken" && !isClaimFresh(m.takenAt, m.lane, now));
+        });
+        for (const m of this.oldestFirst(claimable)) {
+          cur = await ctx.readNode(m.id).catch(() => null); // can't be read: pass over it (a claim by id says why)
+          if (!cur) continue;
+          target = m.id;
+          break;
+        }
+        if (!target) throw new Error("no open tasks to take");
       }
-      const cur = await ctx.readNode(target);
       if (!cur) throw new Error(`no task with id "${target}"`);
       const note = parseNote(cur.raw, { fallbackId: target });
       if (note.meta.type !== "task") throw new Error(`concept "${target}" is not a task`);
@@ -4215,7 +4230,11 @@ export class Vault {
       this.listConcepts({ type: "task" }).filter((m) => (m.taskStatus ?? "open") === "open"),
     );
     for (const m of open) {
-      await this.#reindexFile(m.filePath);
+      try {
+        await this.#reindexFile(m.filePath);
+      } catch {
+        continue; // can't be read: pass over it (a claim by id says why)
+      }
       const task = this.getConcept(m.id);
       if (task?.type === "task" && (task.taskStatus ?? "open") === "open") return task;
     }

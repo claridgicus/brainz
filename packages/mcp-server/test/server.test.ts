@@ -786,11 +786,11 @@ describe("task tools", () => {
   });
 
   it("orders tasks by the moment they were created, whatever offset it is written in", async () => {
-    const dates = { "aa-offset": "2026-01-02T01:00:00+10:00", "zz-offset": "2026-01-01T12:00:00Z" };
+    const dates = { "aa-offset": "2026-01-02T01:00:00+10:00", "zz-offset": "2026-01-01T18:00:00Z" };
     const files = Object.entries(dates).map(([id, at]) => [path.join(tmpVault, "concepts", `${id}.md`), at] as const);
     for (const [file, at] of files) await writeFile(file, `---\ntype: task\ncreatedAt: "${at}"\n---\nSee [[auth-system]].\n`);
     const ids = (await callJson("list_tasks")).tasks.map((t: { id: string }) => t.id);
-    expect(ids.filter((id: string) => id.endsWith("-offset"))).toEqual(["zz-offset", "aa-offset"]);
+    expect(ids.filter((id: string) => id.endsWith("-offset"))).toEqual(["aa-offset", "zz-offset"]);
     for (const [file] of files) await rm(file);
   });
 
