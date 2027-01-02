@@ -146,7 +146,7 @@ describe("a reply that was sent", () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const sent = await supportReply(flaky, broken, actor, { taskId: first.taskId!, text: "Hi.", mode: "send" }, async () => true, at(4));
     expect(sent).toMatchObject({ mode: "send", delivered: true });
-    expect(logged).toHaveBeenCalledTimes(2); // the row and the task; there is no draft to settle
+    expect(logged).toHaveBeenCalledTimes(3); // the row, settling the drafts and the task
     logged.mockRestore();
   });
 });
