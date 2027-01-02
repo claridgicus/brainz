@@ -10,6 +10,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { FsObjectStore, blobSha } from "./fs-objects.js";
 import { acquireLock, FsRefStore } from "./fs-refs.js";
+import { readVaultBytes } from "../vault-fs.js";
 import { parseIndex, serializeIndex, statFields, type GitIndex, type IndexEntry } from "./index-file.js";
 
 export interface GitDirs {
@@ -315,7 +316,7 @@ export class GitRepo {
         }
         // The tree's mode (an executable stays 100755), else the entry's own.
         const mode = c.mode && sha === c.sha ? Number.parseInt(c.mode, 8) : (prev?.stat[6] ?? 0o100644);
-        const stat = cleanStat(path.join(this.root, c.path), sha, mode);
+        const stat = cleanStat(this.root, path.join(this.root, c.path), sha, mode);
         if (stat === null && sha === current) continue;
         const extended = (prev?.extended ?? 0) & ~INTENT_TO_ADD;
         byPath.set(c.path, {
@@ -364,10 +365,10 @@ export function stagedSha(entry: IndexEntry | undefined): string | null {
 }
 
 /** The file's stat fields when it holds exactly `sha`, else null. Stat first: a later write then never looks clean. */
-function cleanStat(file: string, sha: string, mode: number): number[] | null {
+function cleanStat(root: string, file: string, sha: string, mode: number): number[] | null {
   try {
     const stat = statFields(file, mode);
-    return blobSha(fs.readFileSync(file)) === sha ? stat : null;
+    return blobSha(readVaultBytes(root, file)) === sha ? stat : null;
   } catch {
     return null;
   }

@@ -16,6 +16,7 @@ export type {
 
 export { Vault, MergeConflictError, gitStoreRequired, isNodePath } from "./vault.js";
 export type { DecisionNudge, NodeAt, TaskDecisionFields } from "./vault.js";
+export { VaultPathError, writeVaultFile } from "./vault-fs.js";
 export { migrateVault } from "./migrate.js";
 export type { MigrateOptions, MigrateResult } from "./migrate.js";
 export { GitRepo, enclosingRepo, findGitDirs, initRepo, inspectGitDir } from "./git/repo.js";

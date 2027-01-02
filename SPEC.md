@@ -34,6 +34,15 @@ my-vault/
   .brainz/                # derived data, gitignored: index.db (SQLite)
 ```
 
+### No symlinks inside a vault
+
+A vault may come from someone else, and a symlink in it can point at any file the user can write, so brainz **never follows a symlink below the vault root**, wherever it points (the root itself may be reached through one). This holds for folder vaults and git-backed vaults:
+
+- A symlinked note, or a note under a symlinked folder, is not in the vault: it is not read, indexed or searched, and the watcher ignores it.
+- Every write (upsert, link, delete, the task tools, settings, dreams and their revert, `brainz init`, `brainz migrate`) is refused before anything changes when its file, or a folder on the way to it, is a symlink: *"can't use <path>: it is a symlink, and brainz follows none inside a vault; put the real file or folder there"*. A create whose file name is taken by a symlink is refused like one taken by any other file (`create_task` answers `exists`, or moves on to the next `-N`). No message says where a link points or what is there.
+- A vault whose `brainz.config.json`, `.brainz/` or a database in it is a symlink does not open. A folder vault whose `history/` or `history/task-events.jsonl` is one refuses writes.
+- In a git-backed vault, a note whose working-tree file (or folder) was replaced by a symlink keeps its committed content: the replacement is not committed as a delete, and the working-tree sync neither writes through the link nor removes it (it says so on stderr). Once the link is gone, the next `reindex` treats the path like any other hand edit, and a note that had no file there yet is written out. A symlink tracked in git is never a note and is left alone.
+
 ### Note format
 
 ```markdown

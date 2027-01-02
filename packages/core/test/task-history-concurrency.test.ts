@@ -9,6 +9,7 @@
  * an append it never saw.
  */
 import matter from "gray-matter";
+import { appendFileSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -18,14 +19,14 @@ import { Vault } from "../src/index.js";
 /** While set, runs after every read of the history log (between a writer's read and its write). */
 const hook = vi.hoisted(() => ({ afterRead: null as null | (() => void) }));
 
-vi.mock("node:fs", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs")>();
-  const readFileSync = ((...args: Parameters<typeof actual.readFileSync>) => {
-    const out = actual.readFileSync(...args);
-    if (hook.afterRead && String(args[0]).endsWith("task-events.jsonl")) hook.afterRead();
+vi.mock("../src/vault-fs.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/vault-fs.js")>();
+  const readVaultText: typeof actual.readVaultText = (root, file) => {
+    const out = actual.readVaultText(root, file);
+    if (hook.afterRead && file.endsWith("task-events.jsonl")) hook.afterRead();
     return out;
-  }) as typeof actual.readFileSync;
-  return { ...actual, readFileSync };
+  };
+  return { ...actual, readVaultText };
 });
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -59,7 +60,6 @@ describe("task history log under concurrent writers", () => {
     await vault.upsertConcept({ id: "b", title: "B", body: "", type: "task", taskStatus: "open", relations: { related_to: ["a"] } });
 
     const logPath = path.join(dir, "history", "task-events.jsonl");
-    const { appendFileSync } = await vi.importActual<typeof import("node:fs")>("node:fs");
     const theirs: { at: string; task: string; kind: string; by: string }[] = [];
     hook.afterRead = () => {
       const e = { at: new Date().toISOString(), task: "b", kind: "taken", by: `cli-${theirs.length}` };

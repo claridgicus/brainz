@@ -30,6 +30,8 @@ import {
   Vault,
   gitStoreRequired,
   migrateVault,
+  VaultPathError,
+  writeVaultFile,
 } from "@brainz/core";
 import { Command, CommanderError, InvalidArgumentError, Option } from "commander";
 import * as fs from "node:fs";
@@ -466,14 +468,17 @@ export function buildProgram(ctx: Ctx): Command {
     const created: string[] = [];
     const skipped: string[] = [];
 
-    await fsp.mkdir(path.join(dir, "concepts"), { recursive: true });
+    await fsp.mkdir(dir, { recursive: true });
     const writeIfMissing = async (relPath: string, content: string): Promise<void> => {
-      const full = path.join(dir, relPath);
-      if (fs.existsSync(full)) {
+      try {
+        // Never through a symlink: one in the file's place counts as there.
+        writeVaultFile(dir, path.join(dir, relPath), content, "create");
+      } catch (err) {
+        if (err instanceof VaultPathError) throw new CliError(err.message);
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
         skipped.push(relPath);
         return;
       }
-      await fsp.writeFile(full, content);
       created.push(relPath);
     };
 
