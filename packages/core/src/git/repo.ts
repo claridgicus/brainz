@@ -10,7 +10,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { FsObjectStore, blobSha } from "./fs-objects.js";
 import { acquireLock, FsRefStore } from "./fs-refs.js";
-import { readVaultBytes } from "../vault-fs.js";
+import { assertVaultPath, makeVaultDir, readVaultBytes, writeVaultFile } from "../vault-fs.js";
 import { parseIndex, serializeIndex, statFields, type GitIndex, type IndexEntry } from "./index-file.js";
 
 export interface GitDirs {
@@ -184,15 +184,19 @@ export function ignoredPaths(root: string, dirs: GitDirs, rels: readonly string[
   return new Set(res.stdout.toString("utf8").split("\0").filter(Boolean));
 }
 
-/** Create an empty repository at `root/.git` (like `git init -b <branch>`). */
+/** Create an empty repository at `root/.git` (like `git init -b <branch>`), or complete a stray one; through no symlink. */
 export function initRepo(root: string, branch = "main"): GitDirs {
   const gitDir = path.join(root, ".git");
-  for (const d of ["objects/info", "objects/pack", "refs/heads", "refs/tags", "info"]) {
-    fs.mkdirSync(path.join(gitDir, d), { recursive: true });
-  }
+  const folders = ["objects/info", "objects/pack", "refs/heads", "refs/tags", "info"];
+  // All of it checked before the first is created.
+  for (const rel of [...folders, "HEAD", "config", "description", "info/exclude"]) assertVaultPath(root, path.join(gitDir, rel));
+  for (const d of folders) makeVaultDir(root, path.join(gitDir, d));
   const write = (rel: string, text: string) => {
-    const file = path.join(gitDir, rel);
-    if (!fs.existsSync(file)) fs.writeFileSync(file, text);
+    try {
+      writeVaultFile(root, path.join(gitDir, rel), text, "create");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err; // else kept as it is
+    }
   };
   write("HEAD", `ref: refs/heads/${branch}\n`);
   write(

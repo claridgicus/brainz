@@ -7,6 +7,7 @@
  * reached through one: that is the caller's own choice of directory.
  */
 
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -153,21 +154,34 @@ export function readVaultText(root: string, file: string): string {
   return readVaultBytes(root, file).toString("utf8");
 }
 
-/** Create a directory of the vault (and its parents), through no symlink. */
+/** Create a directory of the vault (and its parents, one by one), through no symlink. */
 export function makeVaultDir(root: string, dir: string): void {
-  if (dir === root) return;
-  fs.mkdirSync(assertVaultPath(root, dir), { recursive: true });
+  if (path.resolve(dir) === path.resolve(root)) return;
+  assertVaultPath(root, dir);
+  let cur = path.resolve(root);
+  for (const part of segments(root, dir)) {
+    cur = path.join(cur, part);
+    inVaultDir(root, cur, (at) => {
+      try {
+        fs.mkdirSync(at);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      }
+    });
+  }
 }
 
 /**
  * Write a vault file, creating its directories. `create` refuses (EEXIST)
- * when anything is there already, a symlink included; `append` adds to the end.
+ * when anything is there already, a symlink included; `append` adds to the
+ * end. `perm` sets the file's permissions.
  */
 export function writeVaultFile(
   root: string,
   file: string,
   data: string | Uint8Array,
   mode: "replace" | "create" | "append" = "replace",
+  perm?: number,
 ): void {
   makeVaultDir(root, path.dirname(path.resolve(file)));
   const { O_WRONLY, O_CREAT, O_EXCL, O_APPEND } = fs.constants;
@@ -176,6 +190,7 @@ export function writeVaultFile(
     // Emptied only now that it is known to be the vault's own file.
     if (mode === "replace") fs.ftruncateSync(fd);
     fs.writeFileSync(fd, data);
+    if (perm !== undefined) fs.fchmodSync(fd, perm);
   });
 }
 
@@ -183,10 +198,40 @@ export function writeVaultFile(
 export function removeVaultFile(root: string, file: string): void {
   try {
     inVaultDir(root, file, (at) => {
-      if (fs.lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink()) throw symlinkError(root, file, slashed(root, file));
-      fs.unlinkSync(at);
+      const named = fs.lstatSync(at, { bigint: true });
+      if (named.isSymbolicLink()) throw symlinkError(root, file, slashed(root, file));
+      if (FD_PATHS) fs.unlinkSync(at);
+      else removeMoved(root, file, at, named);
     });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
   }
+}
+
+/**
+ * Delete where a path can't be bound to the folder that was checked: take the
+ * file out of it by a rename, and delete only what proves to be the file that
+ * was checked. Anything else came through a folder swapped for a symlink
+ * meanwhile, and is put back.
+ */
+function removeMoved(root: string, file: string, at: string, named: fs.BigIntStats): void {
+  assertVaultPath(root, file);
+  const aside = path.join(path.resolve(root), `.brainz-removing-${randomUUID()}`);
+  fs.renameSync(at, aside);
+  if (sameFile(named, fs.lstatSync(aside, { bigint: true }))) {
+    fs.unlinkSync(aside);
+    return;
+  }
+  try {
+    fs.linkSync(aside, at); // never over a file that took its place
+    fs.unlinkSync(aside);
+  } catch {
+    throw new VaultPathError(`${slashed(root, file)} was replaced while it was being deleted; what was there is kept in ${aside}`);
+  }
+  throw new VaultPathError(`can't delete ${slashed(root, file)}: it was replaced meanwhile; retry`);
+}
+
+/** Throw when a SQLite database of the vault, or a file SQLite keeps beside it, is a symlink: SQLite would follow it. */
+export function assertVaultDb(root: string, file: string): void {
+  for (const suffix of ["", "-wal", "-shm", "-journal"]) assertVaultPath(root, file + suffix);
 }

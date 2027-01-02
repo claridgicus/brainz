@@ -196,7 +196,11 @@ export class FsRefStore implements RefStore {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       const msg = log.message.replace(/\s+/g, " ").trim();
       const secs = Math.floor(Date.now() / 1000);
-      fs.appendFileSync(file, `${old ?? ZERO_SHA} ${next} ${log.name} <${log.email}> ${secs} +0000\t${msg}\n`);
+      const { O_WRONLY, O_CREAT, O_APPEND, O_NOFOLLOW = 0 } = fs.constants;
+      if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) return;
+      fs.appendFileSync(file, `${old ?? ZERO_SHA} ${next} ${log.name} <${log.email}> ${secs} +0000\t${msg}\n`, {
+        flag: (O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW) as unknown as string, // a number, as fs.open takes
+      });
     } catch {
       /* the reflog is a convenience: a failed append never fails the write */
     }

@@ -155,8 +155,11 @@ describe.each(["folder", "git"] as const)("a %s vault", (kind) => {
     const r = await vault.createTask({ title: "Billing", body: "new\n" }, { allowOrphan: true });
     expect(r).toMatchObject({ ok: false, conflict: { conflict: "exists" } });
     expect(JSON.stringify(r)).not.toMatch(/secret/i);
+    const next = await vault.createTask({ title: "Billing", body: "new\n", force: true }, { allowOrphan: true });
+    expect(next).toMatchObject({ ok: true, task: { id: "billing-2" } });
     await vault.reindex();
     expect(readFileSync(outside, "utf8")).toBe(SECRET);
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
   });
 
   it("refuses every write to a note replaced by a symlink", async () => {
@@ -241,13 +244,20 @@ describe.each(["folder", "git"] as const)("a %s vault", (kind) => {
     writeFileSync(config, text);
 
     const index = path.join(dir, ".brainz", "index.db");
+    for (const suffix of ["-wal", "-shm", "-journal"]) {
+      rmSync(index + suffix, { force: true });
+      symlinkSync(outside, index + suffix);
+      expect(await refusal(Vault.open(dir))).toMatch(/index\.db-[a-z]+: it is a symlink/);
+      expect(readFileSync(outside, "utf8")).toBe(SECRET);
+      rmSync(index + suffix);
+    }
     rmSync(index);
     symlinkSync(path.join(tmp(), "other.db"), index);
     expect(await refusal(Vault.open(dir))).toMatch(/index\.db: it is a symlink/);
     rmSync(path.join(dir, ".brainz"), { recursive: true });
     const away = tmp();
     symlinkSync(away, path.join(dir, ".brainz"));
-    expect(await refusal(Vault.open(dir))).toMatch(/\.brainz: it is a symlink/);
+    expect(await refusal(Vault.open(dir))).toMatch(/\.brainz is a symlink/);
     expect(readdirSync(away)).toEqual([]);
   });
 
@@ -270,6 +280,12 @@ describe.each(["folder", "git"] as const)("a %s vault", (kind) => {
     symlinkSync(away, path.join(dir, ".dreams"));
     expect(await refusal(vault.dream())).toMatch(/\.dreams: it is a symlink/);
     expect(readdirSync(away)).toEqual([]);
+    rmSync(path.join(dir, ".dreams"));
+    // Nor when its baseline could not be saved after.
+    rmSync(path.join(dir, "brainz.config.json"));
+    symlinkSync(outsideFile(), path.join(dir, "brainz.config.json"));
+    expect(await refusal(vault.dream())).toMatch(/brainz\.config\.json: it is a symlink/);
+    expect(existsSync(path.join(dir, ".dreams"))).toBe(false);
   });
 
   it("a dangling symlink at the dream's diary name is passed over, so the dream stays revertible", async () => {
@@ -340,6 +356,21 @@ describe("a folder vault's own files", () => {
     await vi.waitFor(() => expect(calls).toBeGreaterThan(0), 5_000); // it was watching
   });
 
+  it.each(["file", "folder"])("the watcher drops a note whose %s was replaced by a symlink", async (what) => {
+    const { dir, vault } = await make("folder");
+    mkdirSync(path.join(dir, "concepts", "sub"));
+    const note = path.join(dir, "concepts", "sub", "a.md");
+    writeFileSync(note, "---\nid: a\ntitle: A\n---\n\nx\n");
+    await vault.reindex();
+    expect(vault.getConcept("a")).not.toBeNull();
+    cleanups.push(vault.watch());
+    await new Promise((r) => setTimeout(r, 400));
+    const gone = what === "file" ? note : path.dirname(note);
+    rmSync(gone, { recursive: true });
+    symlinkSync(path.join(tmp(), "absent"), gone);
+    await vi.waitFor(() => expect(vault.getConcept("a")).toBeNull(), 5_000);
+  });
+
   it("the watcher does not index a symlink that appears", async () => {
     const { dir, vault } = await make("folder");
     let seen!: () => void;
@@ -389,6 +420,33 @@ describe("brainz migrate and .git", () => {
     expect(readdirSync(away)).toEqual([]);
   });
 
+  it("refuses a .git linked to another repository, or to a private folder, and says nothing of it", async () => {
+    const { dir: other } = await make("git");
+    const secrets = tmp();
+    writeFileSync(path.join(secrets, "secret.txt"), "x");
+    const ref = path.join(other, ".git", "refs", "heads", "main");
+    const before = readFileSync(ref, "utf8");
+    for (const target of [path.join(other, ".git"), secrets]) {
+      const dir = folder();
+      symlinkSync(target, path.join(dir, ".git"));
+      expect(await refusal(migrateVault(dir))).toMatch(/\.git: it is a symlink/);
+      writeFileSync(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "t", store: "git", embedding: { provider: "none" } }));
+      expect(await refusal(Vault.open(dir))).toMatch(/\.git: it is a symlink/);
+    }
+    expect(readFileSync(ref, "utf8")).toBe(before);
+    expect(readdirSync(secrets)).toEqual(["secret.txt"]);
+  });
+
+  it.each(["description", "info"])("completes no stray .git through a symlinked %s", async (rel) => {
+    const dir = folder();
+    const away = tmp();
+    mkdirSync(path.join(dir, ".git"));
+    symlinkSync(rel === "info" ? away : path.join(away, "new"), path.join(dir, ".git", rel));
+    expect(await refusal(migrateVault(dir))).toMatch(/is a symlink/);
+    expect(readdirSync(away)).toEqual([]);
+    expect(readdirSync(path.join(dir, ".git"))).toEqual([rel]);
+  });
+
   it("still answers `already` with an unused symlink where the folder vault's history was", async () => {
     const { dir } = await make("git");
     mkdirSync(path.join(dir, "history"));
@@ -413,6 +471,20 @@ describe("a git vault's working tree", () => {
     execFileSync("git", ["clone", "-q", dir, other]);
     return { dir, vault, other, remote: await open(other) };
   }
+
+  it("a symlink tracked in git is no note, wherever it points", async () => {
+    const { dir, vault } = await make("git");
+    await vault.upsertConcept(concept("seed"));
+    symlinkSync("../../etc/passwd", path.join(dir, "concept", "link.md"));
+    const as = { ...process.env, GIT_AUTHOR_NAME: "h", GIT_AUTHOR_EMAIL: "h@h", GIT_COMMITTER_NAME: "h", GIT_COMMITTER_EMAIL: "h@h" };
+    execFileSync("git", ["add", "concept/link.md"], { cwd: dir });
+    execFileSync("git", ["commit", "-q", "-m", "link"], { cwd: dir, env: as });
+    await vault.reindex();
+    expect(vault.getConcept("link")).toBeNull();
+    expect(await vault.search({ query: "passwd" })).toEqual([]);
+    expect(await refusal(vault.upsertConcept(concept("link", "see [[seed]]\n")))).toMatch(/is a symlink/);
+    expect(vault.getConcept("seed")).not.toBeNull();
+  });
 
   it("a note that arrives where a symlink is never goes through it, and lands once the link is gone", async () => {
     const { dir, vault, other, remote } = await pair();

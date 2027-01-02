@@ -137,6 +137,8 @@ describe("brainz init", () => {
 
     const other = await makeDir();
     symlinkSync(path.join(away, "config.json"), path.join(other, "brainz.config.json"));
+    expect((await run(["init", other, "--git"])).err).toContain("is a symlink");
+    expect(readdirSync(other)).toEqual(["brainz.config.json"]);
     const linked = await run(["init", other, "--json"]);
     expect(JSON.parse(linked.out).skipped).toContain("brainz.config.json");
     expect(readdirSync(away)).toEqual([]);

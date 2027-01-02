@@ -41,7 +41,7 @@ import { blobSha } from "./git/fs-objects.js";
 import { parseIndex, statFields } from "./git/index-file.js";
 import { GitRepo, damagedGitError, enclosingRepo, ignoredPaths, initRepo, inspectGitDir } from "./git/repo.js";
 import { openMetaDb, stateSet } from "./meta-db.js";
-import { assertVaultPath, readVaultBytes, readVaultText, removeVaultFile, writeVaultFile } from "./vault-fs.js";
+import { assertVaultDb, assertVaultPath, readVaultBytes, readVaultText, removeVaultFile, writeVaultFile } from "./vault-fs.js";
 import { Vault, fileBirth, isNodePath } from "./vault.js";
 
 export interface MigrateOptions {
@@ -162,6 +162,8 @@ export async function migrateVault(dir: string, opts: MigrateOptions = {}): Prom
   const abs = fs.realpathSync(path.resolve(dir));
   const configPath = path.join(abs, "brainz.config.json");
   assertVaultPath(abs, configPath);
+  // Looked at before it is followed: it may lead to another repository.
+  assertVaultPath(abs, path.join(abs, ".git"));
   let config: Record<string, unknown> = {};
   if (fs.existsSync(configPath)) config = JSON.parse(readVaultText(abs, configPath)) as Record<string, unknown>;
   // A damaged .git (repository data without a valid HEAD) is refused before
@@ -189,10 +191,8 @@ export async function migrateVault(dir: string, opts: MigrateOptions = {}): Prom
   }
   // What the migration reads and rewrites besides the notes: refused before
   // anything changes when a symlink leads to it, so nothing is half migrated.
-  // (An existing repository's .git may be one, as git allows.)
-  for (const rel of [".gitignore", ".brainz", HISTORY_FILE, UNMIGRATED_FILE, ...(ownDirs ? [] : [".git"])]) {
-    assertVaultPath(abs, path.join(abs, rel));
-  }
+  for (const rel of [".gitignore", ".brainz", HISTORY_FILE, UNMIGRATED_FILE]) assertVaultPath(abs, path.join(abs, rel));
+  for (const db of ["index.db", "meta.db"]) assertVaultDb(abs, path.join(abs, ".brainz", db));
   if (opts.embedded) {
     throw new Error(
       "embedded vaults (committing into the enclosing repository) are not supported yet; use --standalone to give the vault its own repository",

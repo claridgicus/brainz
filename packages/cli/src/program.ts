@@ -471,7 +471,10 @@ export function buildProgram(ctx: Ctx): Command {
 
     await fsp.mkdir(dir, { recursive: true });
     try {
-      assertVaultPath(dir, path.join(dir, "concepts")); // before the first file is written
+      // Before the first file is written; with --git, also what migrate would refuse after.
+      for (const rel of ["concepts", ...(opts.git ? ["brainz.config.json", ".gitignore", ".git", ".brainz", "history"] : [])]) {
+        assertVaultPath(dir, path.join(dir, rel));
+      }
     } catch (err) {
       throw new CliError((err as Error).message);
     }

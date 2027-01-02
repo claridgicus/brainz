@@ -200,6 +200,7 @@ import { blobSha } from "./git/fs-objects.js";
 import { acquireLock } from "./git/fs-refs.js";
 import {
   VaultPathError,
+  assertVaultDb,
   assertVaultPath,
   makeVaultDir,
   readVaultBytes,
@@ -307,7 +308,7 @@ const COMMIT_ATTEMPTS = 24;
  * same commits would derive different events: an index built under another
  * value is rebuilt from history, so every clone agrees.
  */
-const HISTORY_RULES = "3"; // 3: notes with unreadable frontmatter are not nodes
+const HISTORY_RULES = "4"; // 3: notes with unreadable frontmatter are not nodes; 4: nor are tracked symlinks
 /**
  * Where a commit's event numbers start once the history holds a note whose
  * frontmatter can't be read. Rules 2 could count such notes, so a cursor it gave out
@@ -484,15 +485,16 @@ export class Vault {
   static async open(dir: string): Promise<Vault> {
     let abs = path.resolve(dir);
     // A symlinked concepts/ is left as it is: its notes are not the vault's,
-    // and writes into it are refused. The config and the index must be real.
+    // and writes into it are refused. The rest must be real, checked before
+    // anything is created.
     const concepts = path.join(abs, "concepts");
     await fsp.mkdir(abs, { recursive: true });
+    const configPath = path.join(abs, CONFIG_FILE);
+    assertVaultPath(abs, configPath);
+    for (const db of ["index.db", "meta.db"]) assertVaultDb(abs, path.join(abs, ".brainz", db));
     if (symlinkOnPath(abs, concepts) === null) makeVaultDir(abs, concepts);
     makeVaultDir(abs, path.join(abs, ".brainz"));
-    for (const db of ["index.db", "meta.db"]) assertVaultPath(abs, path.join(abs, ".brainz", db));
 
-    const configPath = path.join(abs, "brainz.config.json");
-    assertVaultPath(abs, configPath);
     let config: VaultConfig;
     if (fs.existsSync(configPath)) {
       const raw = JSON.parse(readVaultText(abs, configPath)) as Partial<VaultConfig>;
@@ -514,6 +516,7 @@ export class Vault {
       await vault.reindex();
       return vault;
     }
+    assertVaultPath(abs, path.join(abs, ".git"));
     const own = inspectGitDir(abs);
     if (own.state === "damaged") throw damagedGitError(own);
     if (own.state !== "repo") {
@@ -676,6 +679,14 @@ export class Vault {
         pending.push({ id: concept.id, text: `${concept.title}\n\n${concept.body}`, hash });
       }
     }
+  }
+
+  /** The indexed files at `at`, or below it when it was a folder. */
+  #indexedUnder(at: string): string[] {
+    const rows = this.#db
+      .prepare("SELECT file_path FROM concepts WHERE file_path = ? OR substr(file_path, 1, ?) = ?")
+      .all(at, at.length + 1, at + path.sep) as { file_path: string }[];
+    return rows.map((r) => r.file_path);
   }
 
   #removeConcept(id: string): void {
@@ -1657,13 +1668,6 @@ export class Vault {
   // ------------------------------------------------------------------ watch
 
   watch(onChange?: () => void): () => void {
-    const watcher = chokidarWatch(this.dir, {
-      // A symlink is not followed (the root may be one: `followSymlinks: false` would not watch it).
-      ignored: (p: string) =>
-        p.split(path.sep).some((seg) => seg === ".brainz" || seg === "node_modules" || seg === ".git") ||
-        (path.resolve(p).startsWith(this.dir + path.sep) && symlinkOnPath(this.dir, p) !== null),
-      ignoreInitial: true,
-    });
     const pendingPaths = new Set<string>();
     let timer: NodeJS.Timeout | null = null;
     const configPath = path.join(this.dir, CONFIG_FILE);
@@ -1699,6 +1703,19 @@ export class Vault {
         })();
       }, 200);
     };
+    const watcher = chokidarWatch(this.dir, {
+      ignored: (p: string) => {
+        if (p.split(path.sep).some((seg) => seg === ".brainz" || seg === "node_modules" || seg === ".git")) return true;
+        // A symlink is not followed. (The root may be one: `followSymlinks: false` would not watch it.)
+        if (!path.resolve(p).startsWith(this.dir + path.sep)) return false;
+        const link = symlinkOnPath(this.dir, p);
+        if (link === null) return false;
+        // Ignoring it also drops the event that the notes it replaced are gone.
+        if (!this.#git && !this.#closed) for (const file of this.#indexedUnder(this.#abs(link))) schedule(file);
+        return true;
+      },
+      ignoreInitial: true,
+    });
     watcher.on("add", schedule);
     watcher.on("change", schedule);
     watcher.on("unlink", schedule);
@@ -2420,6 +2437,15 @@ export class Vault {
     writeVaultFile(this.dir, configPath, `${JSON.stringify(this.#config, null, 2)}\n`);
   }
 
+  /**
+   * Refuse a dream before it applies anything when what it saves after could
+   * not be written: its record (which is what undoes it) and `lastDreamAt`.
+   */
+  #assertDreamWritable(id?: string): void {
+    assertVaultPath(this.dir, id === undefined ? this.#dreamsDir() : path.join(this.#dreamsDir(), `${id}.json`));
+    assertVaultPath(this.dir, path.join(this.dir, CONFIG_FILE));
+  }
+
   #dreamsDir(): string {
     return path.join(this.dir, ".dreams");
   }
@@ -2531,8 +2557,7 @@ export class Vault {
     opts: { llm?: DreamLlm | null; trigger?: DreamTrigger; options?: Partial<DreamOptions> } = {},
   ): Promise<{ status: "done" | "idle"; id: string | null; entry?: DreamDiaryEntry }> {
     const now = new Date().toISOString();
-    // Its record is what undoes a dream: refuse before anything is applied.
-    assertVaultPath(this.dir, this.#dreamsDir());
+    this.#assertDreamWritable();
     const { snapshot } = await this.#dreamSnapshot();
     let id = dreamId(now);
     // lstat: a dangling symlink has taken the name too.
@@ -2570,7 +2595,7 @@ export class Vault {
         : null;
     const proposing = settings.mode === "propose" && plan?.status === "apply";
 
-    assertVaultPath(this.dir, path.join(this.#dreamsDir(), `${id}.json`));
+    this.#assertDreamWritable(id);
     const result = plan?.status === "apply" && !proposing ? await this.#applyDreamPlan(plan, live.files) : null;
     const ops = result?.ops ?? [];
     // An aborted apply (a file changed since the plan) wrote nothing: the
@@ -2874,7 +2899,7 @@ export class Vault {
   async #readTextAt(tree: string | null, rel: string): Promise<string | null> {
     if (!tree) return null;
     const entry = await readPath(this.#git!.repo.objects, tree, rel);
-    if (!entry || entry.mode === "40000" || entry.mode === "040000") return null;
+    if (!entry || !isRegularFile(entry.mode)) return null; // a tracked symlink holds a path, not a note
     return this.#blobText(entry.sha);
   }
 
@@ -2911,7 +2936,7 @@ export class Vault {
       if (node) return node;
     }
     for (const f of await listFiles(objects, tree)) {
-      if (!isNodePath(f.path)) continue;
+      if (!isNodePath(f.path) || !isRegularFile(f.mode)) continue;
       const node = nodeIn(f.path, this.#blobText(f.sha), path.posix.basename(f.path).replace(/\.md$/i, ""));
       if (node) return node;
     }
@@ -3044,7 +3069,7 @@ export class Vault {
         const changes = await diffTrees(objects, await this.#treeOf(parent), commit.tree);
         const files = changes
           .filter((c) => isNodePath(c.path))
-          .map((c) => ({ ...c, text: c.newSha !== null ? this.#blobText(c.newSha) : null }));
+          .map((c) => ({ ...c, text: c.newSha !== null && isRegularFile(c.newMode) ? this.#blobText(c.newSha) : null }));
         const pending: PendingEmbedding[] = [];
         const applied = this.#db
           .transaction(() => {
@@ -3514,8 +3539,7 @@ export class Vault {
             removeVaultFile(this.dir, file);
             this.#pruneEmptyDirs(path.dirname(file));
           } else {
-            writeVaultFile(this.dir, file, g.repo.objects.getSync(c.newSha)!.data);
-            if (c.newMode === "100755") fs.chmodSync(file, 0o755);
+            writeVaultFile(this.dir, file, g.repo.objects.getSync(c.newSha)!.data, "replace", c.newMode === "100755" ? 0o755 : undefined);
           }
         }
         stage(c.path, c.newSha, c.newMode, c.oldSha, between);
@@ -4704,6 +4728,6 @@ function openBranchIndex(root: string, branch: string): DatabaseType.Database {
   shared.close();
   const slug = slugify(branch).slice(0, 40);
   const own = path.join(brainzDir, `index-${slug}-${sha256(branch).slice(0, 12)}.db`);
-  assertVaultPath(root, own);
+  assertVaultDb(root, own);
   return openDb(own);
 }
