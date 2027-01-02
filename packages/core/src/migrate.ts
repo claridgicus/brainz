@@ -161,11 +161,7 @@ export async function migrateVault(dir: string, opts: MigrateOptions = {}): Prom
   // The real path, as Vault.open uses: paths are computed relative to it.
   const abs = fs.realpathSync(path.resolve(dir));
   const configPath = path.join(abs, "brainz.config.json");
-  // What the migration reads and rewrites besides the notes: refused up front
-  // when a symlink leads to it, so nothing is half migrated.
-  for (const rel of ["brainz.config.json", ".gitignore", ".brainz", HISTORY_FILE, UNMIGRATED_FILE]) {
-    assertVaultPath(abs, path.join(abs, rel));
-  }
+  assertVaultPath(abs, configPath);
   let config: Record<string, unknown> = {};
   if (fs.existsSync(configPath)) config = JSON.parse(readVaultText(abs, configPath)) as Record<string, unknown>;
   // A damaged .git (repository data without a valid HEAD) is refused before
@@ -190,6 +186,12 @@ export async function migrateVault(dir: string, opts: MigrateOptions = {}): Prom
     } finally {
       vault.close();
     }
+  }
+  // What the migration reads and rewrites besides the notes: refused before
+  // anything changes when a symlink leads to it, so nothing is half migrated.
+  // (An existing repository's .git may be one, as git allows.)
+  for (const rel of [".gitignore", ".brainz", HISTORY_FILE, UNMIGRATED_FILE, ...(ownDirs ? [] : [".git"])]) {
+    assertVaultPath(abs, path.join(abs, rel));
   }
   if (opts.embedded) {
     throw new Error(

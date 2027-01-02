@@ -31,6 +31,7 @@ import {
   gitStoreRequired,
   migrateVault,
   VaultPathError,
+  assertVaultPath,
   writeVaultFile,
 } from "@brainz/core";
 import { Command, CommanderError, InvalidArgumentError, Option } from "commander";
@@ -469,6 +470,11 @@ export function buildProgram(ctx: Ctx): Command {
     const skipped: string[] = [];
 
     await fsp.mkdir(dir, { recursive: true });
+    try {
+      assertVaultPath(dir, path.join(dir, "concepts")); // before the first file is written
+    } catch (err) {
+      throw new CliError((err as Error).message);
+    }
     const writeIfMissing = async (relPath: string, content: string): Promise<void> => {
       try {
         // Never through a symlink: one in the file's place counts as there.

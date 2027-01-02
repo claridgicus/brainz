@@ -128,11 +128,17 @@ describe("brainz init", () => {
   it("writes nothing through a symlink in the directory", async () => {
     const dir = await makeDir();
     const away = await makeDir();
-    symlinkSync(path.join(away, "config.json"), path.join(dir, "brainz.config.json"));
     symlinkSync(away, path.join(dir, "concepts"));
     const res = await run(["init", dir]);
     expect(res.code).not.toBe(0);
     expect(res.err).toContain("is a symlink");
+    expect(readdirSync(away)).toEqual([]);
+    expect(readdirSync(dir)).toEqual(["concepts"]); // nothing half scaffolded
+
+    const other = await makeDir();
+    symlinkSync(path.join(away, "config.json"), path.join(other, "brainz.config.json"));
+    const linked = await run(["init", other, "--json"]);
+    expect(JSON.parse(linked.out).skipped).toContain("brainz.config.json");
     expect(readdirSync(away)).toEqual([]);
   });
 

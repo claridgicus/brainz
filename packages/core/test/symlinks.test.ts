@@ -9,8 +9,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { nodePath } from "@brainz/engine";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { dreamId, nodePath } from "@brainz/engine";
 import { Vault, migrateVault } from "../src/index.js";
 import { assertVaultPath, readVaultText, removeVaultFile, symlinkOnPath, writeVaultFile } from "../src/vault-fs.js";
 
@@ -76,6 +76,26 @@ describe("vault-fs", () => {
     expect(symlinkOnPath(root, path.join(root, "l", "f"))).toBe("l");
     expect(() => assertVaultPath(root, path.join(root, "..", "x"))).toThrow(/escapes the vault/);
     expect(() => assertVaultPath(root, root)).toThrow(/escapes the vault/);
+  });
+
+  it("uses the path it checked: `..` after a symlinked directory leads nowhere else", () => {
+    const root = tmp();
+    const away = tmp();
+    mkdirSync(path.join(away, "sub"));
+    writeFileSync(path.join(away, "f.md"), SECRET);
+    symlinkSync(path.join(away, "sub"), path.join(root, "l"));
+    const sneaky = `${root}/l/../f.md`; // <away>/f.md to the file system
+    expect(readFileSync(sneaky, "utf8")).toBe(SECRET);
+    expect(() => readVaultText(root, sneaky)).toThrow(/ENOENT/);
+    removeVaultFile(root, sneaky);
+    writeVaultFile(root, sneaky, "mine");
+    expect(readFileSync(path.join(away, "f.md"), "utf8")).toBe(SECRET);
+    expect(readFileSync(path.join(root, "f.md"), "utf8")).toBe("mine");
+  });
+
+  it("errors name the file, not a descriptor", () => {
+    const root = tmp();
+    expect(() => readVaultText(root, path.join(root, "nope.md"))).toThrow(path.join(root, "nope.md"));
   });
 
   it("reads, writes, appends, creates and removes only through real paths", () => {
@@ -252,6 +272,22 @@ describe.each(["folder", "git"] as const)("a %s vault", (kind) => {
     expect(readdirSync(away)).toEqual([]);
   });
 
+  it("a dangling symlink at the dream's diary name is passed over, so the dream stays revertible", async () => {
+    const { dir, vault } = await make(kind);
+    await vault.upsertConcept(concept("seed"));
+    const absent = path.join(tmp(), "absent.json");
+    const now = new Date();
+    vi.useFakeTimers({ now, toFake: ["Date"] });
+    cleanups.push(() => void vi.useRealTimers());
+    mkdirSync(path.join(dir, ".dreams"));
+    symlinkSync(absent, path.join(dir, ".dreams", `${dreamId(now.toISOString())}.json`));
+    const r = await vault.dream();
+    expect(r.status).toBe("done");
+    expect(r.id).toMatch(/-2$/);
+    expect((await vault.dreamDiary()).map((e) => e.id)).toEqual([r.id]);
+    expect(existsSync(absent)).toBe(false);
+  });
+
   it("still opens when the vault root itself is reached through a symlink", async () => {
     const { dir, vault } = await make(kind);
     vault.close();
@@ -274,6 +310,34 @@ describe("a folder vault's own files", () => {
     expect(readdirSync(path.join(dir, "concepts"))).toEqual([]);
     if (rel === "history") expect(readdirSync(away)).toEqual([]);
     else expect(readFileSync(away, "utf8")).toBe("");
+  });
+
+  it("a delete refused for a symlink leaves the notes it would re-parent unchanged", async () => {
+    const { vault } = await make("folder");
+    for (const c of [concept("hub"), concept("stays", "see [[hub]]\n"), concept("old", "see [[hub]]\n"), concept("child", "see [[old]]\n")]) await vault.upsertConcept(c);
+    const old = vault.getConcept("old")!.filePath;
+    const child = vault.getConcept("child")!.filePath;
+    const before = readFileSync(child, "utf8");
+    const outside = outsideFile();
+    rmSync(old);
+    symlinkSync(outside, old);
+    expect(await refusal(vault.deleteConcept("old", { reparentTo: "hub" }))).toMatch(/is a symlink/);
+    expect(readFileSync(child, "utf8")).toBe(before);
+    expect(readFileSync(outside, "utf8")).toBe(SECRET);
+  });
+
+  it("the watcher does not watch behind a symlinked directory", async () => {
+    const { dir, vault } = await make("folder");
+    const away = tmp();
+    symlinkSync(away, path.join(dir, "linked"));
+    let calls = 0;
+    cleanups.push(vault.watch(() => void calls++));
+    await new Promise((r) => setTimeout(r, 400));
+    writeFileSync(path.join(away, "a.md"), SECRET);
+    await new Promise((r) => setTimeout(r, 800));
+    expect(calls).toBe(0);
+    writeFileSync(path.join(dir, "concepts", "real.md"), "---\nid: real\ntitle: Real\n---\n\nx\n");
+    await vi.waitFor(() => expect(calls).toBeGreaterThan(0), 5_000); // it was watching
   });
 
   it("the watcher does not index a symlink that appears", async () => {
@@ -313,6 +377,23 @@ describe("brainz migrate", () => {
     expect(await refusal(migrateVault(dir))).toMatch(/is a symlink/);
     expect(readFileSync(outside, "utf8")).toBe(SECRET);
     expect(existsSync(path.join(dir, ".git"))).toBe(false);
+  });
+});
+
+describe("brainz migrate and .git", () => {
+  it("does not initialise a repository through a symlinked .git", async () => {
+    const dir = folder();
+    const away = tmp();
+    symlinkSync(away, path.join(dir, ".git"));
+    expect(await refusal(migrateVault(dir))).toMatch(/\.git: it is a symlink/);
+    expect(readdirSync(away)).toEqual([]);
+  });
+
+  it("still answers `already` with an unused symlink where the folder vault's history was", async () => {
+    const { dir } = await make("git");
+    mkdirSync(path.join(dir, "history"));
+    symlinkSync(outsideFile(), path.join(dir, "history", "task-events.jsonl"));
+    expect((await migrateVault(dir)).status).toBe("already");
   });
 });
 

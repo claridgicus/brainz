@@ -1476,9 +1476,12 @@ export class Vault {
       ...(opts.reparentTo !== undefined ? { reparentTo: opts.reparentTo } : {}),
     });
     if (!verdict.ok) throw new Error(orphanConflictMessage(verdict));
+    // Every file this touches, checked before the first link is written.
+    this.#assertHistoryWritable();
+    assertVaultPath(this.dir, existing.filePath);
+    for (const n of verdict.reparent ?? []) assertVaultPath(this.dir, this.getConcept(n)!.filePath);
     for (const n of verdict.reparent ?? []) await this.#linkLocked(n, opts.reparentTo!, "related_to");
     const before = this.#taskState(id);
-    this.#assertHistoryWritable();
     removeVaultFile(this.dir, existing.filePath);
     // File is gone → #reindexFile drops the concept's rows (and its edges/FTS/
     // embedding via #removeConcept).
@@ -1655,8 +1658,10 @@ export class Vault {
 
   watch(onChange?: () => void): () => void {
     const watcher = chokidarWatch(this.dir, {
+      // A symlink is not followed (the root may be one: `followSymlinks: false` would not watch it).
       ignored: (p: string) =>
-        p.split(path.sep).some((seg) => seg === ".brainz" || seg === "node_modules" || seg === ".git"),
+        p.split(path.sep).some((seg) => seg === ".brainz" || seg === "node_modules" || seg === ".git") ||
+        (path.resolve(p).startsWith(this.dir + path.sep) && symlinkOnPath(this.dir, p) !== null),
       ignoreInitial: true,
     });
     const pendingPaths = new Set<string>();
@@ -2530,7 +2535,8 @@ export class Vault {
     assertVaultPath(this.dir, this.#dreamsDir());
     const { snapshot } = await this.#dreamSnapshot();
     let id = dreamId(now);
-    for (let n = 2; fs.existsSync(path.join(this.#dreamsDir(), `${id}.json`)); n++) {
+    // lstat: a dangling symlink has taken the name too.
+    for (let n = 2; fs.lstatSync(path.join(this.#dreamsDir(), `${id}.json`), { throwIfNoEntry: false }); n++) {
       id = `${dreamId(now)}-${n}`;
     }
     const settings = this.dreamSettings();
@@ -2564,6 +2570,7 @@ export class Vault {
         : null;
     const proposing = settings.mode === "propose" && plan?.status === "apply";
 
+    assertVaultPath(this.dir, path.join(this.#dreamsDir(), `${id}.json`));
     const result = plan?.status === "apply" && !proposing ? await this.#applyDreamPlan(plan, live.files) : null;
     const ops = result?.ops ?? [];
     // An aborted apply (a file changed since the plan) wrote nothing: the
@@ -2683,6 +2690,7 @@ export class Vault {
       const state = { ...pending, rem: { ...pending.rem, proposals: selectProposals(pending.rem.proposals, selected) } };
       plan = planDeep(state, snapshot, { now, options: dreamOptionsFromSettings(this.dreamSettings()) });
       if (plan.status === "apply") {
+        assertVaultPath(this.dir, path.join(this.#dreamsDir(), `${id}.json`));
         const result = await this.#applyDreamPlan(plan, files);
         // The vault changed under the approved proposals: nothing was written,
         // and the proposals stay pending (decide again on the current vault).

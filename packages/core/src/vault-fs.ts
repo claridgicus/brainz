@@ -27,7 +27,7 @@ const symlinkError = (root: string, file: string, link: string): VaultPathError 
   );
 };
 
-/** The names from `root` down to `file`; throws when `file` is not below `root`. */
+/** The names from `root` down to `file` (`.` and `..` resolved); throws when `file` is not below `root`. */
 function segments(root: string, file: string): string[] {
   const rel = path.relative(root, file);
   const parts = rel.split(path.sep);
@@ -59,54 +59,88 @@ export function symlinkOnPath(root: string, file: string): string | null {
   return null;
 }
 
-/** Throw unless `file` is below `root` with no symlink on the way or in its place. */
-export function assertVaultPath(root: string, file: string): void {
+/**
+ * Throw unless `file` is below `root` with no symlink on the way or in its
+ * place. Returns the path that was checked: `file` with `..` resolved by
+ * name, where the file system would step up from wherever a link leads. Use
+ * that one, never `file` itself.
+ */
+export function assertVaultPath(root: string, file: string): string {
   const link = symlinkOnPath(root, file);
   if (link !== null) throw symlinkError(root, file, link);
+  return path.resolve(file);
 }
 
-// Windows has no O_NOFOLLOW; the checks around the open still apply there.
+// Windows has neither flag; the checks around each step still apply there.
 const NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
+const DIRECTORY = fs.constants.O_DIRECTORY ?? 0;
+/** Linux names an open directory's entries as /proc/self/fd/<fd>/<name>, whatever its path leads to by then. */
+const FD_PATHS = process.platform === "linux" && fs.existsSync("/proc/self/fd");
+
+const sameFile = (a: fs.BigIntStats, b: fs.BigIntStats | undefined): boolean => a.ino === b?.ino && a.dev === b.dev;
 
 /**
- * Open a regular file of the vault and run `fn` on it. The path is checked
- * again once the file is open, and must still name that very file: a
- * directory swapped for a symlink in between is caught before `fn` runs.
+ * Run `fn` on a path for `file` bound to the directory that was checked: one
+ * swapped for a symlink after the check is not followed. Where the platform
+ * has no such path (not Linux) `fn` gets the checked path itself.
  */
-function withFile<R>(root: string, file: string, flags: number, fn: (fd: number) => R): R {
-  // O_EXCL never follows a link in the file's place: that is EEXIST, like any file there.
-  const exclusive = (flags & fs.constants.O_EXCL) !== 0;
-  if (exclusive) assertVaultParent(root, file);
-  else assertVaultPath(root, file);
-  const before = exclusive ? undefined : fs.lstatSync(file, { throwIfNoEntry: false });
-  // Checked before the open, which would block on a FIFO.
-  if (before && !before.isFile()) throw new VaultPathError(`can't use ${slashed(root, file)}: it is not a regular file`);
-  let fd: number;
+function inVaultDir<R>(root: string, file: string, fn: (at: string) => R): R {
+  segments(root, file);
+  const real = path.resolve(file);
+  const dir = path.dirname(real);
+  const isRoot = dir === path.resolve(root);
+  const check = (): void => {
+    const link = isRoot ? null : symlinkOnPath(root, dir);
+    if (link !== null) throw symlinkError(root, real, link);
+  };
+  check();
+  if (!FD_PATHS) return fn(real);
+  const fd = fs.openSync(dir, fs.constants.O_RDONLY | DIRECTORY);
   try {
-    fd = fs.openSync(file, flags | NOFOLLOW, 0o666);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ELOOP") throw symlinkError(root, file, slashed(root, file));
-    throw err;
-  }
-  try {
-    assertVaultPath(root, file);
     const opened = fs.fstatSync(fd, { bigint: true });
-    const named = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
-    if (!named || named.ino !== opened.ino || named.dev !== opened.dev) {
-      throw new VaultPathError(`can't use ${slashed(root, file)}: it was replaced while it was being opened; retry`);
+    check();
+    if (!sameFile(opened, fs.statSync(dir, { bigint: true, throwIfNoEntry: false }))) {
+      throw new VaultPathError(`can't use ${slashed(root, real)}: its folder was replaced meanwhile; retry`);
     }
-    return fn(fd);
+    const at = `/proc/self/fd/${fd}`;
+    try {
+      return fn(`${at}/${path.basename(real)}`);
+    } catch (err) {
+      // Errors name the file, not the descriptor.
+      if (err instanceof Error && err.message.includes(at)) err.message = err.message.replaceAll(at, dir);
+      throw err;
+    }
   } finally {
     fs.closeSync(fd);
   }
 }
 
-function assertVaultParent(root: string, file: string): void {
-  const dir = path.dirname(file);
-  segments(root, file);
-  if (dir === root) return;
-  const link = symlinkOnPath(root, dir);
-  if (link !== null) throw symlinkError(root, file, link);
+/** Open a regular file of the vault, through no symlink, and run `fn` on it. */
+function withFile<R>(root: string, file: string, flags: number, fn: (fd: number) => R): R {
+  return inVaultDir(root, file, (at) => {
+    // O_EXCL never follows a link in the file's place: that is EEXIST, like any file there.
+    const before = flags & fs.constants.O_EXCL ? undefined : fs.lstatSync(at, { throwIfNoEntry: false });
+    if (before?.isSymbolicLink()) throw symlinkError(root, file, slashed(root, file));
+    // Checked before the open, which would block on a FIFO.
+    if (before && !before.isFile()) throw new VaultPathError(`can't use ${slashed(root, file)}: it is not a regular file`);
+    let fd: number;
+    try {
+      fd = fs.openSync(at, flags | NOFOLLOW, 0o666);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ELOOP") throw symlinkError(root, file, slashed(root, file));
+      throw err;
+    }
+    try {
+      // Where the open could not be bound to the folder: still the file the checked path names.
+      const named = fs.lstatSync(assertVaultPath(root, file), { bigint: true, throwIfNoEntry: false });
+      if (!sameFile(fs.fstatSync(fd, { bigint: true }), named)) {
+        throw new VaultPathError(`can't use ${slashed(root, file)}: it was replaced while it was being opened; retry`);
+      }
+      return fn(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+  });
 }
 
 /** The bytes of a vault file. Throws like readFileSync when there is none, and VaultPathError for a symlink. */
@@ -122,8 +156,7 @@ export function readVaultText(root: string, file: string): string {
 /** Create a directory of the vault (and its parents), through no symlink. */
 export function makeVaultDir(root: string, dir: string): void {
   if (dir === root) return;
-  assertVaultPath(root, dir);
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(assertVaultPath(root, dir), { recursive: true });
 }
 
 /**
@@ -136,7 +169,7 @@ export function writeVaultFile(
   data: string | Uint8Array,
   mode: "replace" | "create" | "append" = "replace",
 ): void {
-  makeVaultDir(root, path.dirname(file));
+  makeVaultDir(root, path.dirname(path.resolve(file)));
   const { O_WRONLY, O_CREAT, O_EXCL, O_APPEND } = fs.constants;
   const flags = O_WRONLY | O_CREAT | (mode === "create" ? O_EXCL : mode === "append" ? O_APPEND : 0);
   withFile(root, file, flags, (fd) => {
@@ -146,8 +179,14 @@ export function writeVaultFile(
   });
 }
 
-/** Remove a vault file, if there is one; never one reached through a symlinked directory. */
+/** Remove a vault file, if there is one; never a symlink, nor a file reached through one. */
 export function removeVaultFile(root: string, file: string): void {
-  assertVaultPath(root, file);
-  fs.rmSync(file, { force: true });
+  try {
+    inVaultDir(root, file, (at) => {
+      if (fs.lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink()) throw symlinkError(root, file, slashed(root, file));
+      fs.unlinkSync(at);
+    });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
 }
