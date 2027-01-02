@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
 import matter from "gray-matter";
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -347,6 +348,30 @@ describe("cloudflare embeddings", () => {
     expect(vault.embeddingStatus).toBe("ready");
     expect(sent).toHaveLength(2); // the other two notes
     expect(sent.join()).not.toContain(oldBody);
+  });
+
+  it("backfill never sends the frontmatter of a broken note an older version indexed whole", async () => {
+    const dir = await makeCloudflareDir();
+    const file = path.join(dir, "concepts", "old.md");
+    const raw = "---\ntitle: [broken\nowner: private-owner\n---\nOld body.\n";
+    await writeFile(file, raw);
+    (await Vault.open(dir)).close(); // no credentials: nothing embedded
+    const db = new Database(path.join(dir, ".brainz", "index.db"));
+    db.prepare(
+      "INSERT INTO concepts (id, title, type, status, file_path, body, hash) VALUES ('old', 'old', 'concept', 'active', ?, ?, ?)",
+    ).run(file, raw, createHash("sha256").update(raw).digest("hex"));
+    db.close();
+    stubCreds();
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string | URL, init?: RequestInit) => {
+      const { text } = JSON.parse(String(init?.body)) as { text: string[] };
+      sent.push(...text);
+      return okResponse(text);
+    }));
+    const vault = await Vault.open(dir);
+    cleanups.push(async () => vault.close());
+    expect(sent).toHaveLength(3); // a, b and c
+    expect(sent.join()).not.toContain("private-owner");
   });
 
   it("reindex on an open vault retries a provider that failed earlier", async () => {

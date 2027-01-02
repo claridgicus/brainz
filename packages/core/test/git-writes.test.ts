@@ -8,6 +8,7 @@
  * moves under it (one process here; two in git-multiprocess.test.ts).
  */
 import { execFileSync } from "node:child_process";
+import Database from "better-sqlite3";
 import matter from "gray-matter";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -353,6 +354,32 @@ describe("the near-duplicate check on a git vault", () => {
     expect(vault.embeddingStatus).toBe("ready");
     expect(sent).toHaveLength(Object.keys(DREAM_FILES).length - 1);
     expect(sent.join()).not.toContain("Authentication domain.");
+  });
+
+  it.skipIf(!hasGit)("backfill never sends the frontmatter of a broken note an older version indexed whole", async () => {
+    const { dir, vault } = await gitVault(DREAM_FILES, "cloudflare"); // no credentials: nothing embedded
+    const raw = "---\ntitle: [broken\nowner: private-owner\n---\nOld body.\n";
+    const file = path.join(path.dirname(vault.getConcept("auth")!.filePath), "old.md");
+    writeFileSync(file, raw);
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "a broken note");
+    await vault.reindex();
+    const db = new Database(path.join(dir, ".brainz", "index.db"));
+    db.prepare(
+      "INSERT INTO concepts (id, title, type, status, file_path, body, hash) VALUES ('old', 'old', 'concept', 'active', ?, ?, ?)",
+    ).run(file, raw, git(dir, "rev-parse", `HEAD:${path.relative(dir, file)}`));
+    db.close();
+    vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "acct");
+    vi.stubEnv("CLOUDFLARE_API_TOKEN", "tok");
+    const sent: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      const { text } = JSON.parse(String(init?.body)) as { text: string[] };
+      sent.push(...text);
+      return new Response(JSON.stringify({ success: true, result: { data: text.map(() => [1, 0]) } }));
+    });
+    await vault.reindex();
+    expect(sent).toHaveLength(Object.keys(DREAM_FILES).length);
+    expect(sent.join()).not.toContain("private-owner");
   });
 
   it("re-runs against the new head when another writer commits a near-duplicate under it", async () => {

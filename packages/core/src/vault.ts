@@ -406,6 +406,9 @@ interface PendingEmbedding {
   hash: string;
 }
 
+/** An indexed concept with no current vector. */
+type MissingEmbedding = Pick<ConceptRow, "id" | "file_path" | "hash">;
+
 function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
@@ -567,44 +570,49 @@ export class Vault {
     let after = "";
     while (this.#embeddingStatus === "ready") {
       const missing = this.#missingEmbeddings(after);
-      await this.#embedPending(await this.#stillCurrent(missing));
+      await this.#embedPending(await this.#embeddable(missing));
       if (missing.length < EMBED_MISSING_BATCH) return;
       after = missing[missing.length - 1].id;
     }
   }
 
   /**
-   * Those whose stored note is still the indexed content. A note that no longer
-   * parses keeps its old row, and text since removed from it must not be sent out.
+   * What to embed for `missing`: title and body parsed from the stored note,
+   * never the index row's text. A note that no longer parses keeps its old row,
+   * and an older version could index a broken one whole, frontmatter included.
    */
-  async #stillCurrent(pending: PendingEmbedding[]): Promise<PendingEmbedding[]> {
+  async #embeddable(missing: MissingEmbedding[]): Promise<PendingEmbedding[]> {
     const tree = this.#git ? await this.#treeOf(this.#gitStateGet("indexed_commit")) : null;
-    const pathOf = this.#db.prepare("SELECT file_path FROM concepts WHERE id = ?");
-    const current: PendingEmbedding[] = [];
-    for (const p of pending) {
-      const row = pathOf.get(p.id) as { file_path: string } | undefined;
-      if (!row) continue;
+    const pending: PendingEmbedding[] = [];
+    for (const { id, file_path, hash } of missing) {
       try {
-        const hash = this.#git
-          ? tree && (await readPath(this.#git.repo.objects, tree, this.#rel(row.file_path)))?.sha
-          : sha256(await fsp.readFile(row.file_path, "utf8"));
-        if (hash === p.hash) current.push(p);
+        let raw: string;
+        if (this.#git) {
+          const entry = tree ? await readPath(this.#git.repo.objects, tree, this.#rel(file_path)) : undefined;
+          if (entry?.sha !== hash) continue;
+          raw = this.#blobText(hash);
+        } else {
+          raw = await fsp.readFile(file_path, "utf8");
+          if (sha256(raw) !== hash) continue;
+        }
+        const { meta, body } = parseNote(raw, { fallbackId: id });
+        pending.push({ id, text: `${meta.title}\n\n${body}`, hash });
       } catch {
-        /* unreadable or gone: nothing to embed */
+        /* unreadable, gone or unparsable: nothing to embed */
       }
     }
-    return current;
+    return pending;
   }
 
   /** The next concepts after id `after` whose stored vector is absent or from older content. */
-  #missingEmbeddings(after: string): PendingEmbedding[] {
+  #missingEmbeddings(after: string): MissingEmbedding[] {
     return this.#db
       .prepare(
-        `SELECT c.id AS id, c.title || char(10, 10) || c.body AS text, c.hash AS hash
+        `SELECT c.id AS id, c.file_path AS file_path, c.hash AS hash
          FROM concepts c LEFT JOIN embeddings e ON e.id = c.id
          WHERE e.hash IS NOT c.hash AND c.id > ? ORDER BY c.id LIMIT ?`,
       )
-      .all(after, EMBED_MISSING_BATCH) as PendingEmbedding[];
+      .all(after, EMBED_MISSING_BATCH) as MissingEmbedding[];
   }
 
   /** Reindex a single file (or remove its rows if the file is gone). */
