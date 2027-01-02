@@ -13,6 +13,7 @@ import { BURNDOWN_METRIC_NAMES, burndownInputSchema, dreamSettingsPatchSchema, l
 import type { BurndownResult, Concept, ConceptType, SessionHookClient } from "@brainz/core";
 import {
   claudeCodeSessionHook,
+  LEGACY_SESSION_HOOK_COMMAND,
   createTaskResultFields,
   isSyncStale,
   onboardingPlaybook,
@@ -269,14 +270,24 @@ async function installClaudeCodeHook(
   if (!Array.isArray(existing)) {
     throw new CliError(`${settingsPath}: "hooks.SessionStart" must be an array`);
   }
-  const present = existing.some((group: { hooks?: { command?: string }[] } | null) =>
-    Array.isArray(group?.hooks) && group.hooks.some((h) => h?.command === command),
-  );
+  type HookGroup = { hooks?: { command?: string }[] } | null;
+  const runs = (groups: HookGroup[], cmd: string) =>
+    groups.some((g) => Array.isArray(g?.hooks) && g.hooks.some((h) => h?.command === cmd));
+  const present = runs(existing, command);
+  // An earlier install ran a relative path: point it at the project instead of adding a second hook.
+  const upgrade = !present && runs(existing, LEGACY_SESSION_HOOK_COMMAND);
+  const sessionStart = upgrade
+    ? existing.map((g: HookGroup) =>
+        Array.isArray(g?.hooks)
+          ? { ...g, hooks: g.hooks.map((h) => (h?.command === LEGACY_SESSION_HOOK_COMMAND ? { ...h, command } : h)) }
+          : g,
+      )
+    : [...existing, entry];
   // Settings validated — only now touch the repo, so a refusal leaves no half-install.
   await fsp.mkdir(path.dirname(primerPath), { recursive: true });
   await fsp.writeFile(primerPath, `${sessionInstructions({ serverName })}\n`, "utf8");
   if (!present) {
-    settings.hooks = { ...hooks, SessionStart: [...existing, entry] };
+    settings.hooks = { ...hooks, SessionStart: sessionStart };
     await fsp.writeFile(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
   }
   return { primerPath, settingsPath, settingsChanged: !present };
@@ -500,16 +511,15 @@ export function buildProgram(ctx: Ctx): Command {
     for (const f of skipped) ctx.out(`  ${pc.dim("skipped")}  ${f} (already exists)\n`);
     if (git) ctx.out(`  ${pc.green("git")}      branch ${git.branch}, commit ${git.commit?.slice(0, 12)}\n`);
     const inPlace = dir === process.cwd();
-    const vaultFlag = inPlace ? "" : ` --vault ${dirArg ?? dir}`;
     ctx.out(
       [
         "",
         "Next steps:",
         ...(inPlace ? [] : [`  cd ${dirArg ?? dir}`]),
-        `  brainz add "My First Concept" --body "..."${vaultFlag}`,
-        `  brainz search welcome${vaultFlag}`,
-        `  brainz context --query welcome${vaultFlag}`,
-        `  brainz mcp${vaultFlag}    # expose the vault to agents over MCP`,
+        '  brainz add "My First Concept" --body "..." --part-of welcome',
+        "  brainz search welcome",
+        "  brainz context --query welcome",
+        "  brainz mcp    # expose the vault to agents over MCP",
         "",
         "Semantic search uses Cloudflare Workers AI by default — set CLOUDFLARE_ACCOUNT_ID",
         "and CLOUDFLARE_API_TOKEN to enable it (without them, search is keyword-only).",
@@ -557,7 +567,8 @@ export function buildProgram(ctx: Ctx): Command {
       ) => {
         const g = getGlobals(cmd);
         await withVault(g.vaultDir, async (vault) => {
-          const body = opts.stdin ? await ctx.readStdin() : (opts.body ?? "");
+          // Undefined: an update keeps the note's own body (`--body ""` clears it).
+          const body = opts.stdin ? await ctx.readStdin() : opts.body;
           const existed = vault.getConcept(slugify(title)) !== null;
           const { autoLinked, rev: _rev, ...saved } = await vault.upsertConcept({
             title,

@@ -15,12 +15,13 @@ import {
 	LOD_MAX_SCALE,
 	LOD_MIN_SCALE,
 	lodThresholdForRank,
-	MAX_SIGNAL_RANK,
+	BUILTIN_VIEW,
 	mergeFocusRender,
 	nodesInViewport,
 	parseFilterMode,
 	planEdges,
 	radiusForTypeDegree,
+	legendTypes,
 	registryView,
 	roundAnchors,
 	serializeAnchors,
@@ -57,6 +58,14 @@ const identity: ViewTransform = { x: 0, y: 0, k: 1 };
 
 const node = (id: string, x: number, y: number, r = 5): PositionedNode => ({ id, x, y, r });
 
+describe("legendTypes", () => {
+	it("lists what renders, and pending once even when a custom type is named pending", () => {
+		const entry = (key: string, order: number, hidden = false): ConceptTypeEntry => ({ key, label: key, color: "#111111", weight: 50, order, hidden, builtin: false });
+		expect(legendTypes([entry("risk", 0), entry("secret", 1, true), entry("pending", 2)])).toEqual(["risk", "pending"]);
+		expect(legendTypes([])).toContain("domain");
+	});
+});
+
 describe("defaultVisibleTypes", () => {
 	it("is the ~5 high-signal structural types, all valid palette types", () => {
 		const def = defaultVisibleTypes();
@@ -77,14 +86,14 @@ describe("signalRank / lodThresholdForRank", () => {
 		expect(signalRank("domain")).toBe(0);
 		expect(signalRank("feature")).toBeLessThan(signalRank("story"));
 		expect(signalRank("story")).toBeLessThan(signalRank("task"));
-		expect(signalRank("pending")).toBe(MAX_SIGNAL_RANK);
+		expect(signalRank("pending")).toBe(BUILTIN_VIEW.maxRank);
 	});
 	it("treats unknown types as the lowest rank (revealed last, never never)", () => {
-		expect(signalRank("totally-made-up")).toBe(MAX_SIGNAL_RANK);
+		expect(signalRank("totally-made-up")).toBe(BUILTIN_VIEW.maxRank);
 	});
 	it("maps rank 0 to min scale and max rank to max scale, monotonic between", () => {
 		expect(lodThresholdForRank(0)).toBeCloseTo(LOD_MIN_SCALE);
-		expect(lodThresholdForRank(MAX_SIGNAL_RANK)).toBeCloseTo(LOD_MAX_SCALE);
+		expect(lodThresholdForRank(BUILTIN_VIEW.maxRank)).toBeCloseTo(LOD_MAX_SCALE);
 		expect(lodThresholdForRank(1)).toBeGreaterThan(lodThresholdForRank(0));
 		expect(lodThresholdForRank(2)).toBeGreaterThan(lodThresholdForRank(1));
 	});
@@ -248,26 +257,24 @@ describe("planEdges / stubEdgesFor", () => {
 });
 
 describe("typeSizeScale / radiusForTypeDegree", () => {
-	it("ranks concept largest, domain next, then structural, then leaf/pending", () => {
-		expect(typeSizeScale("concept")).toBeGreaterThan(typeSizeScale("domain"));
+	it("ranks domain largest, then structural, then leaf/pending", () => {
 		expect(typeSizeScale("domain")).toBeGreaterThan(typeSizeScale("feature"));
 		expect(typeSizeScale("feature")).toBeGreaterThan(typeSizeScale("glossary"));
 		expect(typeSizeScale("glossary")).toBeGreaterThan(typeSizeScale("pending"));
 	});
-	it("falls back to 1.0 for an unranked type", () => {
-		expect(typeSizeScale("totally-made-up")).toBe(1);
+	it("sizes an unknown type like a pending stub", () => {
+		expect(typeSizeScale("totally-made-up")).toBe(typeSizeScale("pending"));
 	});
-	it("scales the degree curve by the type rank (concept dwarfs glossary at equal degree)", () => {
+	it("scales the degree curve by the type's size (domain dwarfs pending at equal degree)", () => {
 		const base = 6 + Math.sqrt(9) * 2.4; // degree 9
-		expect(radiusForTypeDegree("concept", 9)).toBeCloseTo(base * 1.9);
-		expect(radiusForTypeDegree("glossary", 9)).toBeCloseTo(base * 0.9);
-		expect(radiusForTypeDegree("concept", 9)).toBeGreaterThan(radiusForTypeDegree("glossary", 9));
+		expect(radiusForTypeDegree("domain", 9)).toBeCloseTo(base * 1.9);
+		expect(radiusForTypeDegree("pending", 9)).toBeCloseTo(base * 0.8);
 	});
 	it("still grows with degree within a type", () => {
 		expect(radiusForTypeDegree("feature", 16)).toBeGreaterThan(radiusForTypeDegree("feature", 1));
 	});
 	it("treats negative degree as 0 (no NaN)", () => {
-		expect(radiusForTypeDegree("concept", -3)).toBeCloseTo(6 * 1.9);
+		expect(radiusForTypeDegree("domain", -3)).toBeCloseTo(6 * 1.9);
 	});
 });
 
@@ -516,13 +523,17 @@ describe("registryView (weight → LOD rank + size)", () => {
 });
 
 describe("signalRank / typesVisibleAtZoom with a registry", () => {
-	it("the SEED registry reproduces the hardcoded LOD set at every scale (identical behavior)", () => {
-		const view = registryView(seedRegistry());
-		for (const scale of [0.05, LOD_MIN_SCALE, 0.6, 1, 1.4, LOD_MAX_SCALE, LOD_MAX_SCALE * 1.2, 8]) {
-			const hardcoded = [...typesVisibleAtZoom(scale)].sort();
-			const fromReg = [...typesVisibleAtZoom(scale, { view })].sort();
-			expect(fromReg).toEqual(hardcoded);
-		}
+	it("a hidden type never shows, at any zoom", () => {
+		const reg = seedRegistry();
+		reg.find((t) => t.key === "glossary")!.hidden = true;
+		const shown = typesVisibleAtZoom(8, { view: registryView(reg) });
+		expect(shown.has("glossary")).toBe(false);
+		expect(shown.has("concept")).toBe(true);
+	});
+
+	it("no registry (or an empty one) reads as the seeded built-ins", () => {
+		expect(registryView([])).toEqual(registryView(seedRegistry()));
+		expect(typesVisibleAtZoom(1)).toEqual(typesVisibleAtZoom(1, { view: registryView(seedRegistry()) }));
 	});
 
 	it("re-weighting a type moves its zoom-LOD tier (glossary up to domain's weight → rank 0)", () => {
@@ -556,11 +567,6 @@ describe("radiusForTypeDegree / typeSizeScale with a registry", () => {
 		expect(after).toBeGreaterThan(before);
 	});
 
-	it("without a registry, sizing falls back to the built-in TYPE_SIZE_SCALE (unchanged)", () => {
-		// concept is the broadest built-in → largest hardcoded scale.
-		expect(typeSizeScale("concept")).toBeGreaterThan(typeSizeScale("glossary"));
-		expect(radiusForTypeDegree("concept", 0)).toBeGreaterThan(radiusForTypeDegree("glossary", 0));
-	});
 });
 
 describe("sizeScaleForWeight", () => {

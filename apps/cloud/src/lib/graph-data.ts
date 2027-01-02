@@ -57,9 +57,6 @@ export function colorForType(type: string, colors: Record<string, string>): stri
   return Object.hasOwn(colors, "pending") ? colors["pending"]! : "var(--node-pending)";
 }
 
-/** A built-in type's paint colour (theme token); unknown keys get the pending grey. */
-export const paintForType = (type: string): string => colorForType(type, TYPE_PAINT);
-
 /**
  * Edge strand colours by relation — muted so bundles read as subtly striped
  * cables, not a rainbow. Inverse pairs share a colour (realizes/realized_by,
@@ -152,6 +149,12 @@ export interface FilterOptions {
   types?: Set<string>;
   /** If set, only nodes in this set survive (focus mode). */
   focus?: Set<string> | null;
+}
+
+/** The graph without the types its vault hides. Unresolved links (`pending` nodes) have no vault type, so they stay. */
+export function withoutHiddenTypes(graph: GraphPayload, registry: readonly ConceptTypeEntry[]): GraphPayload {
+  const hidden = new Set(registry.filter((t) => t.hidden).map((t) => t.key));
+  return hidden.size === 0 ? graph : { ...graph, nodes: graph.nodes.filter((n) => n.pending || !hidden.has(n.type)) };
 }
 
 /** Apply type + focus filters; edges survive only if both endpoints do. */

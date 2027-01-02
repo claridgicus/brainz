@@ -661,8 +661,12 @@ function setupSearch(): void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let activeIdx = -1;
   let hits: SearchHitPayload[] = [];
+  /** Bumped by every new input and by close(): a response for an older value is dropped. */
+  let seq = 0;
 
   const close = (): void => {
+    seq++;
+    if (timer) clearTimeout(timer);
     searchResults.hidden = true;
     searchResults.innerHTML = "";
     activeIdx = -1;
@@ -715,15 +719,19 @@ function setupSearch(): void {
       close();
       return;
     }
+    const mine = ++seq;
     timer = setTimeout(() => {
       fetch(`/api/search?q=${encodeURIComponent(q)}&limit=8`)
         .then((r) => r.json())
         .then((body: { hits?: SearchHitPayload[] }) => {
+          if (mine !== seq) return;
           hits = body.hits ?? [];
           activeIdx = hits.length > 0 ? 0 : -1;
           renderHits();
         })
-        .catch(close);
+        .catch(() => {
+          if (mine === seq) close();
+        });
     }, 140);
   });
 

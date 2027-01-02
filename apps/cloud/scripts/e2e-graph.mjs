@@ -716,6 +716,11 @@ async function radialLayout() {
 	);
 	step("clicking a counted wedge mounts ≥1 of its members", fanOpen !== null && fanOpen >= 1, `${fanWedge.id}: ${fanOpen ?? 0} tasks mounted`);
 
+	await open("n=360&shape=fan&mode=auto&layout=radial&hide=task");
+	s = await stats();
+	const hiddenLeft = await page.evaluate(`document.querySelectorAll('g.cluster').length + [...document.querySelectorAll('g.node')].filter((g) => g.dataset.id.startsWith('task-')).length`);
+	step("a type the vault hides has no wedge to open and no nodes", Number(s.rendered) >= 1 && hiddenLeft === 0, `rendered=${s.rendered} wedges+tasks=${hiddenLeft}`);
+
 	console.log("radial: a 1000-deep path to the vault stays inside the budget");
 	await open("n=1000&shape=chain&mode=all&layout=radial");
 	await page.evaluate(`window.__bench.select("chain-999")`);

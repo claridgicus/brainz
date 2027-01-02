@@ -13,7 +13,7 @@ export default function MagicLinkEmail({ url }: MagicLinkEmailProps) {
       preview="Your one-time sign-in link for Brainz."
       heading="Sign in to Brainz"
       button={{ label: "Sign in to Brainz", url }}
-      footnote="This link works once. Requesting a new one invalidates older links."
+      footnote="This link works once."
     >
       Click the button below to sign in. This link is single-use and expires in about 15 minutes. If you didn't
       request it, you can safely ignore this email.

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { GraphPayload } from "@brainz/contracts";
+	import type { ConceptTypeEntry, GraphPayload } from "@brainz/contracts";
 	import EgoView from "#lib/components/EgoView.svelte";
 	import Graph from "#lib/components/Graph.svelte";
 	import { egoIndex, nextTrail, type Hops } from "#lib/ego.ts";
@@ -20,6 +20,7 @@
 		ego: initialEgo = null,
 		hops: initialHops = 1,
 		vaultIcon = null,
+		registry,
 	}: {
 		graph: GraphPayload;
 		mode: "auto" | "all";
@@ -37,6 +38,8 @@
 		hops?: Hops;
 		/** The radial centre's project favicon (null: the vault name). */
 		vaultIcon?: string | null;
+		/** The vault's type registry (none: the built-in types). */
+		registry?: readonly ConceptTypeEntry[];
 	} = $props();
 	// ?proxied=1: hand the Graph its graph as the workspace does (`$state.raw(data.graph)`);
 	// ?proxied=deep: as deeply reactive state (a proxy postMessage refuses), the fallback path.
@@ -126,6 +129,7 @@
 		{layout}
 		vaultName="Bench vault"
 		{vaultIcon}
+		{registry}
 		nodeBudget={budget}
 		flatMaxNodes={flatMax}
 		onselect={(id) => (selectedId = id)}

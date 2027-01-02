@@ -1,6 +1,6 @@
 // Sanitization contract for concept bodies — mirrors packages/web's rules.
 import { describe, expect, it } from "vitest";
-import { expandWikiLinks, renderMarkdown } from "./markdown";
+import { renderMarkdown } from "./markdown";
 
 describe("renderMarkdown", () => {
   it("escapes raw HTML instead of executing it", () => {
@@ -29,11 +29,23 @@ describe("renderMarkdown", () => {
     expect(html).toContain('href="#concept:auth-system"');
     expect(html).toContain(">the auth note</a>");
   });
-});
 
-describe("expandWikiLinks", () => {
-  it("supports labeled and unlabeled forms", () => {
-    expect(expandWikiLinks("[[a-b]]")).toBe("[a-b](#concept:a-b)");
-    expect(expandWikiLinks("[[a-b|Label]]")).toBe("[Label](#concept:a-b)");
+  it("neutralizes entity-encoded schemes, which the browser would decode", () => {
+    for (const url of ["javascript&#58;x", "javascript&#x3a;x", "javascript&#58x", "javascript&colon;x", "java&#9;script:x", "java&Tab;script:x", "&#1;javascript:x", "&#106;avascript:x"]) {
+      expect(renderMarkdown(`[click](${url})`), url).toContain('href="#"');
+    }
+  });
+
+  it("keeps links with character references in them", () => {
+    expect(renderMarkdown("[doc](/docs/a&#32;b)")).toContain('href="/docs/a&#32;b"');
+    expect(renderMarkdown("[s](research&colonial/archive)")).toContain('href="research&colonial/archive"');
+    expect(renderMarkdown("[q](https://a.b/?x=1&amp;y=2)")).toContain('href="https://a.b/?x=1&amp;y=2"');
+  });
+
+  it("leaves wiki-links inside code alone", () => {
+    const html = renderMarkdown("`[[a-b]]`\n\n```\n[[c-d]]\n```");
+    expect(html).toContain("<code>[[a-b]]</code>");
+    expect(html).toContain("[[c-d]]");
+    expect(html).not.toContain("#concept:");
   });
 });

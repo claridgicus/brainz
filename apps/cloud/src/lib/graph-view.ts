@@ -4,7 +4,7 @@
 // DOM* for the current viewport; the force simulation stays elsewhere.
 
 import type { ConceptTypeEntry, Edge } from "@brainz/contracts";
-import { PENDING_TYPE_WEIGHT } from "@brainz/contracts";
+import { BUILTIN_CONCEPT_TYPES, PENDING_TYPE_WEIGHT } from "@brainz/contracts";
 import { ALL_TYPES } from "./graph-data.js";
 
 // -------------------------------------------------- per-vault type registry
@@ -14,10 +14,8 @@ import { ALL_TYPES } from "./graph-data.js";
 // single knob (higher weight = higher signal = revealed earlier + larger).
 //
 // A `TypeRegistryView` pre-derives everything the pure helpers below need from
-// a registry so they don't re-scan it per call. Passing no registry keeps the
-// hardcoded built-in behavior (backward-compatible for existing tests + the
-// static viewer): the seed registry reproduces it EXACTLY because its distinct
-// weights (100/80/60/40, plus pending 20) map 1:1 onto the old signal ranks.
+// a registry so they don't re-scan it per call. Without a registry they use
+// `BUILTIN_VIEW`, the view of the seeded built-in types.
 
 /** Pre-derived, registry-driven view used by the LOD/order/color helpers. */
 export interface TypeRegistryView {
@@ -57,14 +55,24 @@ export function sizeScaleForWeight(
 	return lo + t * (hi - lo);
 }
 
+/** The built-in types as a new vault's registry is seeded with them. */
+const BUILTIN_REGISTRY: readonly ConceptTypeEntry[] = BUILTIN_CONCEPT_TYPES.map((t, order) => ({
+	...t,
+	order,
+	hidden: false,
+	builtin: true,
+}));
+
 /**
  * Derive a {@link TypeRegistryView} from a vault's registry entries. Signal rank
  * comes from the DISTINCT weights sorted descending (highest weight → rank 0),
  * so re-weighting a type moves it between LOD tiers. The synthetic `pending`
  * pseudo-type is folded in at its fixed low weight so its rank stays below every
  * real type (matching today's behavior).
+ * An empty registry reads as the built-in types.
  */
-export function registryView(registry: readonly ConceptTypeEntry[]): TypeRegistryView {
+export function registryView(entries: readonly ConceptTypeEntry[]): TypeRegistryView {
+	const registry = entries.length > 0 ? entries : BUILTIN_REGISTRY;
 	const weight = new Map<string, number>();
 	for (const t of registry) weight.set(t.key, t.weight);
 	// Fold in the pending pseudo-type so it always occupies the lowest tier.
@@ -89,6 +97,14 @@ export function registryView(registry: readonly ConceptTypeEntry[]): TypeRegistr
 	for (const t of registry) size.set(t.key, sizeScaleForWeight(t.weight, wLo, wHi));
 	return { rank, maxRank, order, visible, weight, size };
 }
+
+/** The types a legend lists: those that render, then `pending` (once, if the vault has a type by that name). */
+export function legendTypes(entries: readonly ConceptTypeEntry[]): string[] {
+	return [...new Set([...registryView(entries).visible, "pending"])];
+}
+
+/** The view used when a caller has no registry. */
+export const BUILTIN_VIEW: TypeRegistryView = registryView([]);
 
 /**
  * Default-on concept types on first load, ranked by usefulness / signal.
@@ -148,37 +164,13 @@ export function defaultVisibleTypes(registry?: readonly ConceptTypeEntry[] | nul
 // the scale drops clearly below its threshold — a tiny wiggle at the boundary
 // never toggles it.
 
-/** Rank of each concept type; lower = higher signal, revealed earlier. */
-export const TYPE_SIGNAL_RANK: Record<string, number> = {
-	domain: 0,
-	feature: 1,
-	spec: 1,
-	constraint: 1,
-	milestone: 1,
-	epic: 1,
-	story: 2,
-	workflow: 2,
-	pattern: 2,
-	decision: 2,
-	iteration: 2,
-	glossary: 3,
-	concept: 3,
-	task: 3,
-	pending: 4,
-};
-
-/** The lowest-signal rank (unknown types fall back to this — shown only fully in). */
-export const MAX_SIGNAL_RANK = 4;
-
 /**
- * Signal rank for a type (lower = higher signal, revealed earlier). With a
- * registry `view` the rank comes from the vault's weights (so re-weighting moves
- * a type's LOD tier); without one it falls back to the built-in TYPE_SIGNAL_RANK.
- * Unknown types → the lowest rank so they reveal last, never "never".
+ * Signal rank for a type (lower = higher signal, revealed earlier), from the
+ * registry's weights, so re-weighting moves a type's LOD tier. Unknown types →
+ * the lowest rank so they reveal last, never "never".
  */
-export function signalRank(type: string, view?: TypeRegistryView | null): number {
-	if (view) return view.rank.get(type) ?? view.maxRank;
-	return TYPE_SIGNAL_RANK[type] ?? MAX_SIGNAL_RANK;
+export function signalRank(type: string, view: TypeRegistryView = BUILTIN_VIEW): number {
+	return view.rank.get(type) ?? view.maxRank;
 }
 
 /** d3 zoom scale at/below which only rank-0 (domains) show. */
@@ -189,14 +181,14 @@ export const LOD_MAX_SCALE = 2.2;
 export const LOD_HYSTERESIS = 0.1;
 
 /** The scale threshold at which a given rank first becomes eligible. */
-export function lodThresholdForRank(rank: number, maxRank = MAX_SIGNAL_RANK): number {
+export function lodThresholdForRank(rank: number, maxRank = BUILTIN_VIEW.maxRank): number {
 	if (maxRank <= 0) return LOD_MIN_SCALE;
 	const clamped = Math.max(0, Math.min(maxRank, rank));
 	return LOD_MIN_SCALE + (clamped / maxRank) * (LOD_MAX_SCALE - LOD_MIN_SCALE);
 }
 
 export interface TypesVisibleAtZoomOpts {
-	/** Types to consider (defaults to the full palette). */
+	/** Types to consider (defaults to the view's non-hidden types and `pending`). */
 	types?: readonly string[];
 	/**
 	 * The set that was visible at the previous scale. Enables hysteresis: a rank
@@ -205,11 +197,10 @@ export interface TypesVisibleAtZoomOpts {
 	 */
 	prev?: Set<string> | null;
 	/**
-	 * The vault's registry view. When present, ranks come from registry WEIGHTS
-	 * (re-weighting a type moves its LOD tier) and the tier curve spans the
-	 * registry's rank count; absent → the hardcoded built-in ranking.
+	 * The vault's registry view: ranks come from its WEIGHTS (re-weighting a type
+	 * moves its LOD tier) and the tier curve spans its rank count.
 	 */
-	view?: TypeRegistryView | null;
+	view?: TypeRegistryView;
 }
 
 /**
@@ -220,10 +211,10 @@ export interface TypesVisibleAtZoomOpts {
  * scale wiggle around a threshold doesn't toggle a type on/off.
  */
 export function typesVisibleAtZoom(scale: number, opts: TypesVisibleAtZoomOpts = {}): Set<string> {
-	const view = opts.view ?? null;
-	const types = opts.types ?? (view ? [...view.order, "pending"] : ALL_TYPES);
+	const view = opts.view ?? BUILTIN_VIEW;
+	const types = opts.types ?? [...view.visible, "pending"];
 	const prev = opts.prev ?? null;
-	const maxRank = view ? view.maxRank : MAX_SIGNAL_RANK;
+	const maxRank = view.maxRank;
 	const out = new Set<string>();
 	for (const type of types) {
 		const rank = signalRank(type, view);
@@ -256,50 +247,22 @@ export type FilterMode = "auto" | "manual";
 // so they can be unit-tested and mirrored to the static viewer.
 
 /**
- * Per-type size rank — a multiplier on the degree-driven base radius. Larger =
- * more general/structural scope. `concept` (the broadest, catch-all knowledge
- * node) is biggest; `domain` next; then the feature/story/spec/workflow layer;
- * then leaf detail types (task/decision/constraint/pattern/glossary); `pending`
- * stubs are smallest. Unknown types fall back to 1.0.
+ * Size multiplier for a concept type, from its registry weight (higher weight =
+ * larger, so re-weighting a type resizes it). Unknown types size like `pending`.
  */
-export const TYPE_SIZE_SCALE: Record<string, number> = {
-	concept: 1.9,
-	domain: 1.6,
-	feature: 1.3,
-	story: 1.2,
-	spec: 1.2,
-	workflow: 1.1,
-	task: 1.0,
-	decision: 1.0,
-	constraint: 0.95,
-	pattern: 0.95,
-	glossary: 0.9,
-	milestone: 1.2,
-	epic: 1.4,
-	iteration: 1.0,
-	pending: 0.8,
-};
-
-/**
- * Size multiplier for a concept type. With a registry `view` the multiplier is
- * weight-derived (higher weight = larger, so re-weighting a type resizes it);
- * without one it falls back to the built-in TYPE_SIZE_SCALE (1.0 for unranked).
- */
-export function typeSizeScale(type: string, view?: TypeRegistryView | null): number {
-	if (view) return view.size.get(type) ?? (view.size.get("pending") ?? 1);
-	return TYPE_SIZE_SCALE[type] ?? 1;
+export function typeSizeScale(type: string, view: TypeRegistryView = BUILTIN_VIEW): number {
+	return view.size.get(type) ?? view.size.get("pending") ?? 1;
 }
 
 /**
  * Node radius from BOTH its type (base scope) and its degree (connectedness).
  * Keeps the existing degree curve (`6 + sqrt(degree)*2.4`) but scales it by the
  * type rank, so a highly-connected `domain` dwarfs a lone `glossary` entry.
- * With a registry `view`, the type scale is weight-derived.
  */
 export function radiusForTypeDegree(
 	type: string,
 	degree: number,
-	view?: TypeRegistryView | null,
+	view: TypeRegistryView = BUILTIN_VIEW,
 ): number {
 	return (6 + Math.sqrt(Math.max(0, degree)) * 2.4) * typeSizeScale(type, view);
 }

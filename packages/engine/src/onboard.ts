@@ -128,6 +128,17 @@ export interface Coverage {
 }
 
 /**
+ * Coverage gate for onboard/sync `complete`: refuse when more than this
+ * fraction of the caller's reported source areas have zero concepts.
+ */
+export const THIN_COVERAGE_UNCOVERED_FRACTION = 0.4;
+
+/** Whether the graph is too thin to seal. Counts unique areas, so repeats in `areaList` can't dilute it. */
+export function isThinCoverage({ covered, uncovered }: Coverage): boolean {
+  return uncovered.length > (covered.length + uncovered.length) * THIN_COVERAGE_UNCOVERED_FRACTION;
+}
+
+/**
  * Normalize a path-ish string for prefix comparison: drop a leading `./`,
  * strip glob tails (`/**`, `/*`, trailing `*`), and trim a trailing slash.
  * Backslashes are normalized to `/` so Windows-style code_areas still match.

@@ -18,6 +18,7 @@
 // best-connected concept; hops=2 for the second ring). Gource: bursts=k squeezes the
 // history into k bursts with quiet days between; icon=<url> is the project favicon
 // at the centre (none: the vault name). Radial: icon=<url> too.
+// hide=<type>: a vault whose registry hides that type.
 // snapshot=<url> (with view=gource) plays a real vault instead: a JSON file with
 // the vault's `graph` (GET /graph?includeDone=true), `events` (its task feed) and
 // `vault.name`, as the demos film's read-only `snapshot` writes it (demos/src/film).
@@ -28,6 +29,7 @@ import "../../src/app.css";
 import Bench from "./Bench.svelte";
 import BenchBurndown from "./BenchBurndown.svelte";
 import BenchGource from "./BenchGource.svelte";
+import { BUILTIN_CONCEPT_TYPES } from "@brainz/contracts";
 import type { BurndownResultWire, GraphPayload, TaskFeedResultWire } from "@brainz/contracts";
 import { parseShare } from "../../src/lib/gource/share.js";
 import { chainGraph, fanGraph, flatGraph, pairsGraph, productGraph, singleDomainGraph, syntheticGraph, withHistory, withIsolated } from "./synthetic.js";
@@ -60,6 +62,8 @@ const flatMax = params.has("flatmax") ? Number(params.get("flatmax")) : undefine
 const focus = params.get("focus");
 const panel = params.get("panel") === "1";
 const layout = params.get("layout") === "radial" ? "radial" : "force";
+const hide = params.get("hide");
+const registry = hide ? BUILTIN_CONCEPT_TYPES.map((t, order) => ({ ...t, order, builtin: true, hidden: t.key === hide })) : undefined;
 const target = document.getElementById("app")!;
 const snapshotUrl = params.get("snapshot");
 if (params.get("view") === "burndown" && snapshotUrl) {
@@ -87,5 +91,5 @@ if (params.get("view") === "burndown" && snapshotUrl) {
 	const egoParam = params.get("ego");
 	const ego = egoParam === "hub" ? [...graph.nodes].sort((a, b) => b.degree - a.degree)[0]?.id ?? null : egoParam;
 	const hops = params.get("hops") === "2" ? 2 : 1;
-	mount(Bench, { target, props: { graph, mode, bundling, budget, flatMax, focus, panel, layout, ego, hops, vaultIcon: params.get("icon") } });
+	mount(Bench, { target, props: { graph, mode, bundling, budget, flatMax, focus, panel, layout, ego, hops, vaultIcon: params.get("icon"), registry } });
 }

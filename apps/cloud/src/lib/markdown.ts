@@ -7,7 +7,7 @@
 // [[id|label]] become internal anchors (href "#concept:<id>") that the
 // concept panel intercepts for in-app navigation.
 
-import { Marked, type Tokens } from "marked";
+import { Marked, type TokenizerAndRendererExtension, type Tokens } from "marked";
 
 const ESCAPES: Record<string, string> = {
   "&": "&amp;",
@@ -23,15 +23,47 @@ export function escapeHtml(text: string): string {
 
 const SAFE_SCHEMES = new Set(["http", "https", "mailto"]);
 
+const NAMED_REFS: Record<string, string> = { amp: "&", colon: ":", Tab: "\t", NewLine: "\n" };
+
+/**
+ * The URL a browser sees in an href: marked leaves character references in, and
+ * the browser decodes them. Only the named ones that can spell a scheme matter here.
+ */
+function decodeRefs(href: string): string {
+  return href.replace(/&(?:#x([0-9a-f]+);?|#([0-9]+);?|(amp|colon|Tab|NewLine);)/gi, (ref, hex?: string, dec?: string, name?: string) => {
+    if (name) return NAMED_REFS[name] ?? ref;
+    const code = hex ? parseInt(hex, 16) : Number(dec);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : "\ufffd";
+  });
+}
+
 function isSafeUrl(href: string): boolean {
-  const m = /^\s*([a-z][a-z0-9+.-]*):/i.exec(href);
+  // Browsers also drop tabs and newlines anywhere, and leading control characters.
+  const url = decodeRefs(href).replace(/[\t\r\n]/g, "").replace(/^[\0-\x20]+/, "");
+  const m = /^([a-z][a-z0-9+.-]*):/i.exec(url);
   return m === null || SAFE_SCHEMES.has((m[1] as string).toLowerCase());
 }
+
+/** [[id]] / [[id|label]] as an inline token, so links inside code stay literal. */
+const wikiLink: TokenizerAndRendererExtension = {
+  name: "wikiLink",
+  level: "inline",
+  start: (src) => src.indexOf("[["),
+  tokenizer(src) {
+    const m = /^\[\[([^\]|]+?)(?:\|([^\]]+?))?\]\]/.exec(src);
+    if (!m) return undefined;
+    const id = (m[1] as string).trim();
+    return { type: "wikiLink", raw: m[0], id, label: (m[2] ?? id).trim() };
+  },
+  renderer: (t) =>
+    `<a href="#concept:${escapeHtml(t["id"] as string)}">${escapeHtml(t["label"] as string)}</a>`,
+};
 
 const md = new Marked({
   gfm: true,
   breaks: false,
   useNewRenderer: true,
+  extensions: [wikiLink],
   renderer: {
     // Never emit raw HTML from note bodies.
     html(token: Tokens.HTML | Tokens.Tag): string {
@@ -46,17 +78,7 @@ const md = new Marked({
   },
 });
 
-const WIKI_LINK = /\[\[([^\]|]+?)(?:\|([^\]]+?))?\]\]/g;
-
-/** Convert [[id]] / [[id|label]] into markdown links to "#concept:<id>". */
-export function expandWikiLinks(source: string): string {
-  return source.replace(WIKI_LINK, (_m, id: string, label?: string) => {
-    const target = id.trim();
-    return `[${(label ?? target).trim()}](#concept:${target})`;
-  });
-}
-
 /** Render note markdown to HTML with raw HTML escaped and URLs sanitized. */
 export function renderMarkdown(source: string): string {
-  return md.parse(expandWikiLinks(source), { async: false }) as string;
+  return md.parse(source, { async: false }) as string;
 }

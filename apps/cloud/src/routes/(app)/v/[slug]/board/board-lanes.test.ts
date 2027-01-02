@@ -8,7 +8,6 @@ import {
 	computeLanes,
 	conceptOf,
 	epicRollup,
-	hasLaneMiss,
 	hasTaskMiss,
 	isLiveClaim,
 	laneBadgeOf,
@@ -151,28 +150,6 @@ describe("conceptOf", () => {
 			],
 		};
 		expect(conceptOf(g, task({ id: "task-a", title: "Ship it" }))).toBe("board");
-	});
-});
-
-describe("hasLaneMiss", () => {
-	it("is false when every linked concept is present in the graph", () => {
-		const tasks = [task({ id: "task-a", title: "Ship it" })];
-		expect(hasLaneMiss(tasks, graph)).toBe(false);
-	});
-
-	it("is true when a task links to a concept absent from the graph (stale graph)", () => {
-		// task-a now part_of "new-concept" which the graph doesn't have yet.
-		const staleGraph: GraphPayload = {
-			nodes: graph.nodes,
-			edges: [{ from: "task-a", to: "new-concept", relation: "part_of" }],
-		};
-		const tasks = [task({ id: "task-a", title: "Ship it" })];
-		expect(hasLaneMiss(tasks, staleGraph)).toBe(true);
-	});
-
-	it("is false for unlinked tasks (no concept referenced)", () => {
-		const tasks = [task({ id: "task-b", title: "Fix it" })];
-		expect(hasLaneMiss(tasks, graph)).toBe(false);
 	});
 });
 

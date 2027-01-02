@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
 import matter from "gray-matter";
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -172,6 +173,20 @@ describe("search", () => {
     expect(limited.length).toBe(1);
   });
 
+  it("filters before the candidate cutoff, so better-ranked notes can't crowd matches out", async () => {
+    const files: Record<string, string> = {};
+    for (let i = 0; i < 60; i++) {
+      files[`a${i}.md`] = note({ id: `a${i}`, title: `Invoice ${i}`, type: "task", task_status: "done", product: "a" }, "invoice invoice invoice");
+    }
+    files["b.md"] = note({ id: "b", title: "Other", product: "b", tags: ["rare"] }, `One invoice mention in ${"much longer text ".repeat(40)}`);
+    const vault = await makeVault(files);
+    vault.recordAccess(Array.from({ length: 60 }, (_, i) => `a${i}`), "reader");
+    for (const filter of [{ product: "b" }, { tags: ["rare"] }, { hideDone: true }, { notAccessedSince: "1d" }]) {
+      const hits = await vault.search({ query: "invoice", limit: 5, ...filter });
+      expect(hits.map((h) => h.concept.id), JSON.stringify(filter)).toEqual(["b"]);
+    }
+  });
+
   it("hybrid and semantic silently fall back to keyword when embeddings unavailable", async () => {
     const vault = await makeVault(GRAPH);
     expect(vault.embeddingStatus).toBe("unavailable"); // provider "none"
@@ -295,6 +310,88 @@ describe("cloudflare embeddings", () => {
     const hits = await vault.search({ query: "postgres" });
     expect(hits[0]?.concept.id).toBe("b"); // keyword fallback still works
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("notes indexed while embeddings were down are embedded once they work", async () => {
+    const dir = await makeCloudflareDir();
+    (await Vault.open(dir)).close(); // no credentials: indexed, no vectors
+    stubCreds();
+    const fetchSpy = vi.fn(async (_url: string | URL, init?: RequestInit) =>
+      okResponse((JSON.parse(String(init?.body)) as { text: string[] }).text),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+    const vault = await Vault.open(dir);
+    cleanups.push(async () => vault.close());
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect((await vault.search({ query: "storage", mode: "semantic" }))[0]?.concept.id).toBe("b");
+    fetchSpy.mockClear();
+    await vault.reindex(); // every vector is current: nothing to embed
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("backfill never sends the old text of a note that no longer parses", async () => {
+    const dir = await makeCloudflareDir();
+    const before = await Vault.open(dir); // no credentials: indexed, not embedded
+    const file = before.getConcept("b")!.filePath;
+    const oldBody = before.getConcept("b")!.body.trim();
+    before.close();
+    await writeFile(file, "---\nid: b\ntitle: [broken\n---\nRewritten.\n");
+    stubCreds();
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string | URL, init?: RequestInit) => {
+      const { text } = JSON.parse(String(init?.body)) as { text: string[] };
+      sent.push(...text);
+      return okResponse(text);
+    }));
+    const vault = await Vault.open(dir);
+    cleanups.push(async () => vault.close());
+    expect(vault.embeddingStatus).toBe("ready");
+    expect(sent).toHaveLength(2); // the other two notes
+    expect(sent.join()).not.toContain(oldBody);
+  });
+
+  it("backfill never sends the frontmatter of a broken note an older version indexed whole", async () => {
+    const dir = await makeCloudflareDir();
+    const file = path.join(dir, "concepts", "old.md");
+    const raw = "---\ntitle: [broken\nowner: private-owner\n---\nOld body.\n";
+    await writeFile(file, raw);
+    (await Vault.open(dir)).close(); // no credentials: nothing embedded
+    const db = new Database(path.join(dir, ".brainz", "index.db"));
+    db.prepare(
+      "INSERT INTO concepts (id, title, type, status, file_path, body, hash) VALUES ('old', 'old', 'concept', 'active', ?, ?, ?)",
+    ).run(file, raw, createHash("sha256").update(raw).digest("hex"));
+    db.close();
+    stubCreds();
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string | URL, init?: RequestInit) => {
+      const { text } = JSON.parse(String(init?.body)) as { text: string[] };
+      sent.push(...text);
+      return okResponse(text);
+    }));
+    const vault = await Vault.open(dir);
+    cleanups.push(async () => vault.close());
+    expect(sent).toHaveLength(3); // a, b and c
+    expect(sent.join()).not.toContain("private-owner");
+  });
+
+  it("reindex on an open vault retries a provider that failed earlier", async () => {
+    stubCreds();
+    const fetchSpy = vi.fn(async (_url: string | URL, init?: RequestInit) =>
+      okResponse((JSON.parse(String(init?.body)) as { text: string[] }).text),
+    );
+    fetchSpy.mockRejectedValueOnce(new Error("offline"));
+    vi.stubGlobal("fetch", fetchSpy);
+    const vault = await Vault.open(await makeCloudflareDir());
+    cleanups.push(async () => vault.close());
+    expect(vault.embeddingStatus).toBe("unavailable");
+    await vault.reindex();
+    expect(vault.embeddingStatus).toBe("ready");
+    expect((await vault.search({ query: "storage", mode: "semantic" }))[0]?.concept.id).toBe("b");
+    fetchSpy.mockRejectedValueOnce(new Error("offline"));
+    await vault.search({ query: "storage" }); // every vector is current, the query fails
+    expect(vault.embeddingStatus).toBe("unavailable");
+    await vault.reindex();
+    expect(vault.embeddingStatus).toBe("ready");
   });
 
   it("API error (non-2xx) → reindex still succeeds and degrades to keyword-only", async () => {
@@ -483,6 +580,45 @@ describe("upsertConcept", () => {
       to: "api",
       relation: "constrains",
     });
+  });
+
+  it("refuses a new id that isn't a slug, so no write leaves concepts/", async () => {
+    const vault = await makeVault(GRAPH);
+    for (const id of ["../escaped", "../../README", "a/b", "Upper"]) {
+      await expect(vault.upsertConcept({ id, title: "X", body: "[[a]]" })).rejects.toThrow("invalid concept id");
+    }
+    expect(existsSync(path.join(vault.dir, "escaped.md"))).toBe(false);
+  });
+
+  it("refuses to overwrite a file that holds another concept", async () => {
+    const held = note({ id: "bar", title: "Bar" }, "Bar links [[a]].");
+    const vault = await makeVault({ ...GRAPH, "foo.md": held });
+    await expect(vault.upsertConcept({ id: "foo", title: "Foo", body: "[[a]]" })).rejects.toThrow("already holds another concept");
+    expect(await readFile(path.join(vault.dir, "concepts", "foo.md"), "utf8")).toBe(held);
+  });
+
+  it("an upsert without a body keeps the one in the file, even if the index is behind", async () => {
+    const vault = await makeVault(GRAPH);
+    const file = vault.getConcept("b")!.filePath;
+    await writeFile(file, note({ id: "b", title: "B", relations: { depends_on: ["c"] } }, "Edited by someone else, see [[a]]."));
+    const saved = await vault.upsertConcept({ id: "b", title: "B", tags: ["core"] });
+    expect(saved.tags).toEqual(["core"]);
+    expect(saved.body.trim()).toBe("Edited by someone else, see [[a]].");
+  });
+
+  it("an upsert without a body keeps leading blank lines", async () => {
+    const vault = await makeVault(GRAPH);
+    const file = vault.getConcept("a")!.filePath;
+    await writeFile(file, "---\nid: a\ntitle: Alpha\n---\n\n\nAlpha links [[b]].\n");
+    for (const tags of [["one"], ["two"]]) await vault.upsertConcept({ id: "a", title: "Alpha", tags });
+    expect(await readFile(file, "utf8")).toMatch(/\n---\n\n\nAlpha links \[\[b\]\]\.\n$/);
+  });
+
+  it("of two take_task calls at once on a folder vault, one wins", async () => {
+    const vault = await makeVault({ "t.md": note({ id: "t", title: "T", type: "task", relations: { part_of: ["a"] } }, "Do it."), ...GRAPH });
+    const results = await Promise.allSettled([vault.takeTask({ id: "t", takenBy: "one" }), vault.takeTask({ id: "t", takenBy: "two" })]);
+    expect(results.map((r) => r.status)).toEqual(["fulfilled", "rejected"]);
+    expect(vault.getConcept("t")?.takenBy).toBe("one");
   });
 
   it("round-trips: written file parses back identically", async () => {

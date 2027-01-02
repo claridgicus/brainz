@@ -34,7 +34,6 @@
 	import { usePrefs } from "#lib/prefs.ts";
 	import { untrack } from "svelte";
 	import {
-		ALL_TYPES,
 		adjacency,
 		RELATION_COLORS,
 		colorForRelation,
@@ -42,6 +41,7 @@
 		filterGraph,
 		neighborhood,
 		typeColorsFromRegistry,
+		withoutHiddenTypes,
 	} from "#lib/graph-data.ts";
 	import {
 		anchorStorageKey,
@@ -190,12 +190,8 @@
 	// Registry-derived views: `regView` feeds weight-based LOD ranks + node sizing;
 	// `colors` maps type key → hex (custom types included). Recomputed only when the
 	// registry prop changes. Empty registry → built-in defaults (backward compatible).
-	const regView = $derived<TypeRegistryView | null>(
-		registry.length > 0 ? registryView(registry as ConceptTypeEntry[]) : null,
-	);
+	const regView = $derived<TypeRegistryView>(registryView(registry as ConceptTypeEntry[]));
 	const colors = $derived(typeColorsFromRegistry(registry as ConceptTypeEntry[]));
-	/** Type keys the LOD/order logic should iterate (registry order, else palette). */
-	const orderedTypes = $derived<readonly string[]>(regView ? [...regView.order, "pending"] : ALL_TYPES);
 
 	const SVG_NS = "http://www.w3.org/2000/svg";
 	/** Labels drawn in full for at most this many nodes (nearest the centre). */
@@ -575,7 +571,6 @@
 		const next = typesVisibleAtZoom(lodScale, {
 			prev: lodTypes,
 			view: regView,
-			types: orderedTypes,
 		});
 		const changed = next.size !== lodTypes.size || [...next].some((t) => !lodTypes.has(t));
 		if (!changed) return false;
@@ -1039,7 +1034,9 @@
 		const focus = focusId ? neighborhood(graph.edges, focusId, 2) : null;
 		// LOD (auto) or the chips (manual) decide the ELIGIBLE type set; the LOD pass
 		// then picks which of those eligible nodes are actually in the DOM.
-		const filtered = filterGraph(graph, { types: effectiveTypeSet(), focus });
+		// Auto zoom never shows (or counts in a cluster) the types the vault hides.
+		const shown = filterMode === "auto" ? withoutHiddenTypes(graph, registry) : graph;
+		const filtered = filterGraph(shown, { types: effectiveTypeSet(), focus });
 		eligible = new Set(filtered.nodes.map((n) => n.id));
 		// Sticky click-focus reveals the focused node's 1-hop neighbors even if
 		// their type is toggled off — union those revealed nodes back in.
@@ -1062,7 +1059,7 @@
 		}
 		eligibleEdges = extra ? graph.edges.filter((e) => eligible.has(e.from) && eligible.has(e.to)) : filtered.edges;
 		if (filterMode === "auto") {
-			const all = filterGraph(graph, { focus });
+			const all = filterGraph(shown, { focus });
 			clusterable = new Set(all.nodes.map((n) => n.id));
 			for (const id of eligible) clusterable.add(id);
 			clusterableEdges = graph.edges.filter((e) => clusterable.has(e.from) && clusterable.has(e.to));

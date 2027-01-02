@@ -8,6 +8,7 @@
  * moves under it (one process here; two in git-multiprocess.test.ts).
  */
 import { execFileSync } from "node:child_process";
+import Database from "better-sqlite3";
 import matter from "gray-matter";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -90,11 +91,11 @@ const llm: DreamLlm = {
   },
 };
 
-/** A folder vault with `files` in concepts/ and embeddings off, migrated to git and opened. */
-async function gitVault(files: Record<string, string> = {}): Promise<{ dir: string; vault: Vault }> {
+/** A folder vault with `files` in concepts/ (embeddings off by default), migrated to git and opened. */
+async function gitVault(files: Record<string, string> = {}, provider = "none"): Promise<{ dir: string; vault: Vault }> {
   const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "brainz-gitwrites-")));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-  writeFileSync(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "t", embedding: { provider: "none" } }));
+  writeFileSync(path.join(dir, "brainz.config.json"), JSON.stringify({ name: "t", embedding: { provider } }));
   mkdirSync(path.join(dir, "concepts"));
   for (const [name, content] of Object.entries(files)) writeFileSync(path.join(dir, "concepts", name), content);
   await migrateVault(dir);
@@ -327,6 +328,60 @@ describe("create_task duplicate merges on a git vault", () => {
 });
 
 describe("the near-duplicate check on a git vault", () => {
+  it("an upsert without a body keeps the body another writer just committed", async () => {
+    const { dir, vault } = await gitVault(DREAM_FILES);
+    const other = await Vault.open(dir);
+    cleanups.push(() => other.close());
+    await other.upsertConcept({ id: "auth", title: "Auth", body: "Body B.\n" });
+    const saved = await vault.upsertConcept({ id: "auth", title: "Auth", tags: ["core"] });
+    expect(saved.tags).toEqual(["core"]);
+    expect(saved.body.trim()).toBe("Body B.");
+  });
+
+  it.skipIf(!hasGit)("backfill embeds current notes, never the old text of one that no longer parses", async () => {
+    const { dir, vault } = await gitVault(DREAM_FILES, "cloudflare"); // no credentials: indexed, not embedded
+    writeFileSync(vault.getConcept("auth")!.filePath, "---\nid: auth\ntitle: [broken\n---\nRewritten.\n");
+    git(dir, "commit", "-q", "-am", "break a note");
+    vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "acct");
+    vi.stubEnv("CLOUDFLARE_API_TOKEN", "tok");
+    const sent: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      const { text } = JSON.parse(String(init?.body)) as { text: string[] };
+      sent.push(...text);
+      return new Response(JSON.stringify({ success: true, result: { data: text.map(() => [1, 0]) } }));
+    });
+    await vault.reindex();
+    expect(vault.embeddingStatus).toBe("ready");
+    expect(sent).toHaveLength(Object.keys(DREAM_FILES).length - 1);
+    expect(sent.join()).not.toContain("Authentication domain.");
+  });
+
+  it.skipIf(!hasGit)("backfill never sends the frontmatter of a broken note an older version indexed whole", async () => {
+    const { dir, vault } = await gitVault(DREAM_FILES, "cloudflare"); // no credentials: nothing embedded
+    const raw = "---\ntitle: [broken\nowner: private-owner\n---\nOld body.\n";
+    const file = path.join(path.dirname(vault.getConcept("auth")!.filePath), "old.md");
+    writeFileSync(file, raw);
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "a broken note");
+    await vault.reindex();
+    const db = new Database(path.join(dir, ".brainz", "index.db"));
+    db.prepare(
+      "INSERT INTO concepts (id, title, type, status, file_path, body, hash) VALUES ('old', 'old', 'concept', 'active', ?, ?, ?)",
+    ).run(file, raw, git(dir, "rev-parse", `HEAD:${path.relative(dir, file)}`));
+    db.close();
+    vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "acct");
+    vi.stubEnv("CLOUDFLARE_API_TOKEN", "tok");
+    const sent: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      const { text } = JSON.parse(String(init?.body)) as { text: string[] };
+      sent.push(...text);
+      return new Response(JSON.stringify({ success: true, result: { data: text.map(() => [1, 0]) } }));
+    });
+    await vault.reindex();
+    expect(sent).toHaveLength(Object.keys(DREAM_FILES).length);
+    expect(sent.join()).not.toContain("private-owner");
+  });
+
   it("re-runs against the new head when another writer commits a near-duplicate under it", async () => {
     const { dir, vault } = await gitVault();
     await vault.upsertConcept({ id: "ops", title: "Ops", type: "domain", body: "Operations." });

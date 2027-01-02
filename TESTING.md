@@ -98,26 +98,24 @@ the unit rows date from the passwordless-auth gate.
 
 | Suite | Count |
 |-------|------:|
-| packages/engine (vitest) | 62 |
+| packages/engine (vitest) | 53 |
 | packages/contracts (vitest) | 45 |
 | packages/core (vitest) | 48 |
 | packages/mcp-server (vitest) | 30 |
 | packages/cli (vitest) | 29 |
 | packages/web (vitest) | 21 |
 | apps/cloud unit (vitest) | 95 |
-| **unit total** | **330** |
+| **unit total** | **321** |
 | cloud backend E2E steps | 413 |
-| cloud UI E2E steps (with the browser sections) | 156 |
-| cloud graph E2E steps | 127 |
+| cloud UI E2E steps (with the browser sections) | 171 |
+| cloud graph E2E steps | 128 |
 | marketing check-build | 1 script |
 
 What the new tests add:
 
 - **engine** — `assembleContext` edge cases (depth clamping, exact-budget
   boundary, the `Code areas:` line counting toward truncation, product
-  filtering of product-less nodes, pending-node traversal dedupe);
-  `validateGraph` mixed errors+warnings, per-edge warnings, target-only
-  checking.
+  filtering of product-less nodes, pending-node traversal dedupe).
 - **core** — `createEmbedder` unit tests with mocked `fetch`: provider
   selection (`none`/unknown/missing-creds/`local`-not-installed → `null`),
   the Workers-AI HTTP contract (URL/auth/body), batch chunking with order
@@ -153,9 +151,8 @@ are no failing requirement-documenting tenancy tests to report.
 
 None. (The concept-list-query filter bug — `GET /api/vaults/:id/concepts?type=…`
 previously inlined the original 6 concept types and rejected the v3 ontology
-types — **is now fixed**: `concept-list-query.ts` uses `conceptTypeSchema` from
-`@brainz/contracts`, and `concept-list-query.test.ts` asserts every
-`CONCEPT_TYPES` entry is a valid filter as a plain passing test.)
+types — **is now fixed**: `concept-list-query.ts` takes any string, so custom types
+filter too, and `concept-list-query.test.ts` checks it.)
 
 ## Known gaps (not closed, and why)
 

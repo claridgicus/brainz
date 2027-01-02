@@ -42,7 +42,8 @@ async function main(): Promise<void> {
     console.log("[brainz-web] vault changed — index updated (refresh the page)");
   });
 
-  server.listen(port, () => {
+  // Loopback only: the viewer has no auth and serves the whole vault.
+  server.listen(port, "127.0.0.1", () => {
     const addr = server.address();
     const actualPort = typeof addr === "object" && addr !== null ? addr.port : port;
     console.log(`brainz-web serving vault ${dir}`);

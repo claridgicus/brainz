@@ -46,9 +46,9 @@ export function fakeState() {
 }
 
 /** A new VaultDO on its own database. */
-export async function freshVault() {
+export async function freshVault(env: Record<string, unknown> = {}) {
   const fake = fakeState();
-  const vault = new VaultDO(fake.state as never, {});
+  const vault = new VaultDO(fake.state as never, env as never);
   await fake.ready();
   return { vault, fake };
 }

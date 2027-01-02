@@ -347,7 +347,7 @@ describe("tool registry integrity (MCP_TOOLS + PUBLIC_MCP_TOOLS + CLOUD_MCP_TOOL
       upsert_concept: { title: "x", body: 42 },
       delete_concept: { id: 42 },
       link_concepts: { from: "a" },
-      list_concepts: { type: "banana" },
+      list_concepts: { type: 42 },
       onboard: { action: "restart" },
       sync: { action: "restart" },
       session_hook: { client: "emacs" },

@@ -6,10 +6,11 @@
 	// from the /api/public/<token>/* endpoints (no session, no bearer).
 	import type { ApiConcept, GraphNode, GraphPayload } from "@brainz/contracts";
 	import { ApiError, createPublicApi, type VaultStats } from "#lib/api.ts";
-	import { ALL_TYPES, colorForType, typeColorsFromRegistry } from "#lib/graph-data.ts";
+	import { colorForType, typeColorsFromRegistry } from "#lib/graph-data.ts";
 	import {
 		defaultVisibleTypes,
 		type FilterMode,
+		legendTypes,
 	} from "#lib/graph-view.ts";
 	import ConceptPanel from "#lib/components/ConceptPanel.svelte";
 	import Graph from "#lib/components/Graph.svelte";
@@ -41,8 +42,12 @@
 	// Public view uses semantic-zoom LOD like the workspace, but without the
 	// manual chip UI — it stays in auto mode from the default type set.
 	const filterMode: FilterMode = "auto";
-	let enabledTypes = $state<string[]>(defaultVisibleTypes());
-	let lodVisibleTypes = $state<string[]>(defaultVisibleTypes());
+	/** The vault's types the graph can show (custom ones included), then pending. */
+	const legend = $derived(legendTypes(graph.types ?? []));
+	// svelte-ignore state_referenced_locally
+	let enabledTypes = $state<string[]>(defaultVisibleTypes(graph.types));
+	// svelte-ignore state_referenced_locally
+	let lodVisibleTypes = $state<string[]>(defaultVisibleTypes(graph.types));
 	const isTypeShown = (t: string): boolean => lodVisibleTypes.includes(t);
 
 	// ------------------------------------------------------------ selection
@@ -117,7 +122,7 @@
 			<SearchBox search={(q) => api.search(q)} onpick={navigate} colors={typeColors} />
 
 			<div class="legend" role="group" aria-label="Node types">
-				{#each ALL_TYPES as t (t)}
+				{#each legend as t (t)}
 					<span class="chip" class:off={!isTypeShown(t)} title={t}>
 						<span class="dot" style="background:{colorForType(t, typeColors)}; color:{colorForType(t, typeColors)}"></span>{t}
 					</span>

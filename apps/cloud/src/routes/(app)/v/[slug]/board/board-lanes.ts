@@ -141,23 +141,6 @@ export function computeLanes(
 	return [...map.values()].sort((a, b) => a.label.localeCompare(b.label));
 }
 
-/**
- * "Lane miss" detector: true when the current task set references a concept id
- * (a task's part_of/realizes target) that has no matching node in the current
- * graph payload. That means the graph is stale relative to the tasks — a new or
- * renamed concept — so the board should refresh the graph now rather than wait
- * for the low-cadence tick. Tasks are themselves graph nodes, so this only
- * fires for genuinely-missing linked concepts.
- */
-export function hasLaneMiss(tasks: TaskMeta[], graph: GraphPayload): boolean {
-	const nodeIds = new Set(graph.nodes.map((n) => n.id));
-	for (const t of tasks) {
-		const domain = conceptOf(graph, t);
-		if (domain && !nodeIds.has(domain)) return true;
-	}
-	return false;
-}
-
 // ------------------------------------------------------------------ epics
 // "Epic" grouping (SPEC-CLOUD.md "Epics"): one swimlane per `epic` concept,
 // each keeping the open/taken/done columns. A task belongs to its NEAREST
@@ -311,8 +294,9 @@ export function withEpicReparent(
 
 /**
  * True when a task in the pile is not yet a node in the graph payload: its
- * edges (and so its epic) are unknown, so the epic board refreshes the graph
- * at once instead of parking the task under "No epic" for a whole cadence.
+ * edges (and so its concept and epic) are unknown, so the board refreshes the
+ * graph at once instead of parking the task under "unlinked" or "No epic" for
+ * a whole cadence.
  */
 export function hasTaskMiss(tasks: readonly TaskMeta[], graph: GraphPayload): boolean {
 	const nodeIds = new Set(graph.nodes.map((n) => n.id));

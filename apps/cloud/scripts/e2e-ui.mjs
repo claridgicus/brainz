@@ -27,13 +27,12 @@
  * Run: node scripts/e2e-ui.mjs   (set E2E_UI_SKIP_BUILD=1 to reuse a build;
  * the port is E2E_UI_PORT or 8791, or the next free one above it)
  */
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
-import { readFileSync, rmSync } from "node:fs";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
 import { requireNode } from "../../../scripts/require-node.mjs";
 import { pickPort, requireAgentBrowser } from "../../../scripts/e2e-preflight.mjs";
+import { appDir, createHarness } from "./e2e-lib.mjs";
 
 requireNode("The cloud UI E2E (wrangler dev)");
 // Checked once, before anything boots: a missing agent-browser (or a Chrome it
@@ -42,24 +41,22 @@ requireNode("The cloud UI E2E (wrangler dev)");
 const AGENT_BROWSER = requireAgentBrowser("The cloud UI E2E");
 const BROWSER = AGENT_BROWSER !== null;
 
-const appDir = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const PORT = await pickPort(Number(process.env.E2E_UI_PORT ?? 8791), { label: "UI E2E wrangler dev" });
 // Its own inspector port: the backend E2E starts a wrangler dev at the same time.
 const INSPECTOR_PORT = await pickPort(9429, { label: "UI E2E inspector", quiet: true });
-const BASE = `http://127.0.0.1:${PORT}`;
-const STATE_DIR = path.join(appDir, ".wrangler", "e2e-ui-state");
 
-let passed = 0;
-let failed = 0;
-
-function step(name, ok, detail = "") {
-  console.log(`  [${ok ? "PASS" : "FAIL"}] ${name}${detail ? ` — ${detail}` : ""}`);
-  if (ok) passed++;
-  else {
-    failed++;
-    process.exitCode = 1;
-  }
-}
+const {
+  BASE, counts, step,
+  jar, cookieHeader, api, page, postForm,
+  run, resetState, startDev, stopDev, waitForReady, devLog, signInViaMagicLink,
+} = createHarness({
+  port: PORT,
+  inspectorPort: INSPECTOR_PORT,
+  stateDir: path.join(appDir, ".wrangler", "e2e-ui-state"),
+  // The consent journey creates ~10 vaults for one user within minutes; lift
+  // the hourly creation limit (default 10) so it never trips here.
+  vars: ["VAULT_CREATE_RATE_LIMIT:100"],
+});
 
 async function burndownJourney(vaultId, task) {
   const today = new Date().toISOString().slice(0, 10);
@@ -814,75 +811,6 @@ async function featuresEmptyStartSteps() {
   }
 }
 
-// --------------------------------------------------------------- http utils
-
-const jar = new Map();
-
-function storeCookies(res, target = jar) {
-  for (const raw of res.headers.getSetCookie?.() ?? []) {
-    const [pair] = raw.split(";");
-    const eq = pair.indexOf("=");
-    if (eq > 0) target.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
-  }
-}
-
-const cookieHeader = () => [...jar.entries()].map(([k, v]) => `${k}=${v}`).join("; ");
-
-/** GET a page (no redirect following) and return { status, location, html }. */
-async function page(pathname, { cookie = true } = {}) {
-  const headers = {};
-  if (cookie && jar.size > 0) headers.cookie = cookieHeader();
-  const res = await fetch(`${BASE}${pathname}`, { headers, redirect: "manual" });
-  storeCookies(res);
-  return { status: res.status, location: res.headers.get("location"), html: await res.text() };
-}
-
-async function api(method, pathname, { body, cookie = true } = {}) {
-  // Real browser-like Origin — Better Auth rejects undici's `Origin: null`.
-  const headers = { origin: BASE };
-  if (body !== undefined) headers["content-type"] = "application/json";
-  if (cookie && jar.size > 0) headers.cookie = cookieHeader();
-  const res = await fetch(`${BASE}${pathname}`, {
-    method,
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
-  storeCookies(res);
-  const text = await res.text();
-  let json = null;
-  try {
-    json = text ? JSON.parse(text) : null;
-  } catch {
-    /* non-JSON */
-  }
-  return { status: res.status, json, text };
-}
-
-// ------------------------------------------------------------------ wrangler
-
-function run(cmd, args) {
-  const res = spawnSync(cmd, args, { cwd: appDir, encoding: "utf8" });
-  if (res.status !== 0) {
-    console.error(res.stdout, res.stderr);
-    throw new Error(`${cmd} ${args.join(" ")} failed (${res.status})`);
-  }
-}
-
-async function waitForReady(proc) {
-  const deadline = Date.now() + 60_000;
-  while (Date.now() < deadline) {
-    if (proc.exitCode !== null) throw new Error(`wrangler dev exited early (${proc.exitCode})`);
-    try {
-      const res = await fetch(`${BASE}/`, { redirect: "manual" });
-      if (res.status < 500) return;
-    } catch {
-      /* not up yet */
-    }
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  throw new Error("wrangler dev did not become ready within 60s");
-}
-
 // ----------------------------------------------------------------- dreaming
 
 /** The settings page's per-vault Dreaming card + its REST surface (SPEC-CLOUD "Per-vault settings"). */
@@ -1094,12 +1022,7 @@ async function consentJourney() {
     const approve = (state, ids) => {
       const form = authorizeQs(state);
       for (const id of ids) form.append("vault_id", id);
-      return fetch(`${BASE}/oauth/authorize?/approve`, {
-        method: "POST",
-        redirect: "manual",
-        headers: { "content-type": "application/x-www-form-urlencoded", accept: "text/html", origin: BASE, cookie: cookieHeader() },
-        body: form.toString(),
-      });
+      return postForm("/oauth/authorize?/approve", { form, jar });
     };
     const [a, b] = await Promise.all([approve("ui-http", [byslug["consent-1"]]), approve("ui-http", [byslug["consent-1"], byslug["consent-2"]])]);
     const codeOf = (r) => new URL(r.headers.get("location") ?? "http://x.invalid/").searchParams.get("code");
@@ -1243,82 +1166,8 @@ async function main() {
     run("npm", ["run", "build"]);
   }
 
-  rmSync(STATE_DIR, { recursive: true, force: true });
-  console.log("-- applying D1 migrations to scratch state…");
-  run("npx", ["wrangler", "d1", "migrations", "apply", "brainz", "--local", "--persist-to", STATE_DIR]);
-
-  console.log(`-- starting wrangler dev on :${PORT}…`);
-  // The consent journey creates ~10 vaults for one user within minutes; lift
-  // the hourly creation limit (default 10) so it never trips here.
-  const dev = spawn(
-    "npx",
-    [
-      "wrangler", "dev", "--local", "--port", String(PORT), "--inspector-port", String(INSPECTOR_PORT), "--persist-to", STATE_DIR, "--show-interactive-dev-session=false",
-      "--var", "VAULT_CREATE_RATE_LIMIT:100",
-    ],
-    { cwd: appDir, stdio: ["ignore", "pipe", "pipe"] },
-  );
-  let devLog = "";
-  dev.stdout.on("data", (d) => (devLog += d));
-  dev.stderr.on("data", (d) => (devLog += d));
-
-  // Sign `email` in the passwordless way: request a magic link, capture it from
-  // the mailer output (DevMailer stderr line or MailChannels/miniflare .eml
-  // file), follow it, and store the session cookie into `targetJar`. Returns
-  // the captured link (or null). This is the only account-creation path now
-  // that email+password sign-up is gone — used for the primary user and for
-  // "user B" in the tenancy probe.
-  async function signInViaMagicLink(email, targetJar) {
-    const marker = devLog.length;
-    const linkRes = await fetch(`${BASE}/api/auth/sign-in/magic-link`, {
-      method: "POST",
-      headers: { "content-type": "application/json", origin: BASE },
-      body: JSON.stringify({ email, callbackURL: "/dashboard" }),
-    });
-    if (linkRes.status !== 200) return { status: linkRes.status, magicUrl: null };
-    const escEmail = email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const devRe = new RegExp(`\\[DevMailer\\] magic link for ${escEmail}: (\\S+)`);
-    const magicRe = /\/api\/auth\/magic-link\/verify\?[^\s"'<>)]+/;
-    let magicUrl = null;
-    const deadline = Date.now() + 8000;
-    while (Date.now() < deadline && !magicUrl) {
-      const slice = devLog.slice(marker);
-      const dev = slice.match(devRe);
-      if (dev) {
-        magicUrl = dev[1];
-        break;
-      }
-      // miniflare stubs send_email: the mailer sends a raw-MIME EmailMessage and
-      // miniflare logs the block header then the .eml path (full MIME) on a
-      // following line. Read every .eml since the marker, match `To:` to this
-      // recipient, and pull the verify URL out of the MIME body.
-      for (const block of slice.split("send_email binding called")) {
-        const fileMatch = block.match(/(\S+\.eml)/);
-        if (!fileMatch) continue;
-        try {
-          const contents = readFileSync(fileMatch[1], "utf8");
-          if (!contents.includes(email)) continue;
-          const um = contents.match(magicRe);
-          if (um) {
-            magicUrl = um[0].startsWith("http") ? um[0] : `${BASE}${um[0]}`;
-            break;
-          }
-        } catch {
-          /* file not flushed yet */
-        }
-      }
-      if (!magicUrl) await new Promise((r) => setTimeout(r, 100));
-    }
-    if (!magicUrl) return { status: linkRes.status, magicUrl: null };
-    const mu = new URL(magicUrl);
-    const verified = await fetch(`${BASE}${mu.pathname}${mu.search}`, {
-      method: "GET",
-      redirect: "manual",
-      headers: { origin: BASE },
-    });
-    storeCookies(verified, targetJar);
-    return { status: linkRes.status, magicUrl };
-  }
+  resetState();
+  const dev = startDev();
 
   try {
     await waitForReady(dev);
@@ -1357,7 +1206,7 @@ async function main() {
     const email = `e2e-ui-${Date.now()}@example.com`;
     const signIn = await signInViaMagicLink(email, jar);
     step("magic-link request returns 200", signIn.status === 200, `status ${signIn.status}`);
-    step("captured the sign-in link from the mailer", Boolean(signIn.magicUrl), (signIn.magicUrl ?? "").slice(0, 50));
+    step("captured the sign-in link from the mailer", Boolean(signIn.url), (signIn.url ?? "").slice(0, 50));
     step("following the link signs in (session cookie)", jar.size > 0, `${jar.size} cookie(s)`);
 
     // 3. signed-in redirects + empty dashboard
@@ -1522,10 +1371,10 @@ async function main() {
     const signInB = await signInViaMagicLink(`e2e-ui-b-${Date.now()}@example.com`, jarB);
     step(
       "second user signs in via magic link → own session cookie",
-      Boolean(signInB.magicUrl) && jarB.size > 0,
+      signInB.ok,
       `status ${signInB.status}, ${jarB.size} cookie(s)`,
     );
-    const cookieB = [...jarB.entries()].map(([k, v]) => `${k}=${v}`).join("; ");
+    const cookieB = cookieHeader(jarB);
     const crossWorkspace = await fetch(`${BASE}/v/ui-vault`, { headers: { cookie: cookieB }, redirect: "manual" });
     step("user B's session on A's /v/ui-vault → 404", crossWorkspace.status === 404, `status ${crossWorkspace.status}`);
     const crossSettings = await fetch(`${BASE}/v/ui-vault/settings`, { headers: { cookie: cookieB }, redirect: "manual" });
@@ -1543,13 +1392,13 @@ async function main() {
     await consentJourney();
   } catch (err) {
     step("journey completed without exceptions", false, err instanceof Error ? err.message : String(err));
-    if (devLog) console.error("\n---- wrangler dev log (tail) ----\n" + devLog.slice(-4000));
+    if (devLog()) console.error("\n---- wrangler dev log (tail) ----\n" + devLog().slice(-4000));
   } finally {
-    dev.kill("SIGTERM");
+    await stopDev(dev);
   }
 
-  console.log(`\n== UI E2E: ${passed} passed, ${failed} failed ==`);
-  process.exit(failed > 0 ? 1 : 0);
+  console.log(`\n== UI E2E: ${counts.passed} passed, ${counts.failed} failed ==`);
+  process.exit(counts.failed > 0 ? 1 : 0);
 }
 
 main().catch((err) => {

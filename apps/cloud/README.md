@@ -208,7 +208,8 @@ wiki-links + typed relations → search → related → context (token budget
 respected) → graph (pending nodes) → API key (plaintext once) → MCP over HTTP
 with the bearer key (initialize, tools/list = 8 tools, get_context two-block
 convention, upsert_concept) → REST verification → revoked key gets 401.
-Every response is validated against the `@brainz/contracts` schemas.
+Every response is validated against the `@brainz/contracts` schemas. Both E2E
+scripts run on the shared harness in `scripts/e2e-lib.mjs`.
 
 ## Deploy runbook (first deploy)
 

@@ -14,6 +14,7 @@ import {
   ONBOARDING_NUDGE,
   SYNC_STALENESS_NUDGE,
   computeCoverage,
+  isThinCoverage,
   isSyncStale,
   onboardingPlaybook,
   sessionHookPlaybook,
@@ -50,13 +51,6 @@ export function localFeedUnsupported(what: string): string {
 
 export const SERVER_NAME = "brainz";
 export const SERVER_VERSION = "0.1.0";
-
-/**
- * Coverage gate for `onboard {action:"complete"}`: reject completion when more
- * than this fraction of the caller's reported source areas have zero concepts
- * (mirrors apps/cloud's onboard tool).
- */
-export const THIN_COVERAGE_UNCOVERED_FRACTION = 0.4;
 
 /**
  * Resolve the vault directory from CLI args / environment:
@@ -487,8 +481,7 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
           let coverageNote: string | undefined;
           if (areaList && areaList.length > 0) {
             coverage = computeCoverage(concepts, areaList);
-            const uncoveredFraction = coverage.uncovered.length / (areaList.length || 1);
-            if (uncoveredFraction > THIN_COVERAGE_UNCOVERED_FRACTION) {
+            if (isThinCoverage(coverage)) {
               return fail(
                 "onboarding looks incomplete — these areas have no concepts yet: " +
                   `${coverage.uncovered.join(", ")} (${coverage.coveragePct}% covered). ` +
@@ -578,8 +571,7 @@ export function createServer(vault: Vault, options: CreateServerOptions = {}): M
           let coverageNote: string | undefined;
           if (areaList && areaList.length > 0) {
             coverage = computeCoverage(concepts, areaList);
-            const uncoveredFraction = coverage.uncovered.length / (areaList.length || 1);
-            if (uncoveredFraction > THIN_COVERAGE_UNCOVERED_FRACTION) {
+            if (isThinCoverage(coverage)) {
               return fail(
                 "sync looks incomplete — these areas have no concepts yet: " +
                   `${coverage.uncovered.join(", ")} (${coverage.coveragePct}% covered). ` +

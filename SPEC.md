@@ -163,8 +163,8 @@ export function migrateVault(dir: string, opts?: { standalone?: boolean; embedde
 ### Index & search internals
 
 - SQLite via `better-sqlite3`; tables `concepts`, `edges`, FTS5 table `concepts_fts(title, body, tags)`, `embeddings(id, vector BLOB /* float32 */)`. Content hash per file to skip unchanged notes on reindex.
-- **Keyword**: FTS5 bm25. **Semantic**: cosine over embeddings, computed in JS (fine ≤ ~10k nodes). **Hybrid**: reciprocal-rank-fusion of the two lists.
-- Embeddings pluggable: `cloudflare` (default; Workers AI REST API `POST /accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/baai/bge-base-en-v1.5`, auth `Bearer CLOUDFLARE_API_TOKEN`, 768-dim — the SAME model Brainz Cloud uses, so vectors are portable between local vaults and brainz.brownmatter.ai; batch texts per request where the API allows) | `local` (`@xenova/transformers`, `Xenova/all-MiniLM-L6-v2`, lazy-loaded, fully offline) | `none`. If the configured provider fails (offline, missing `CLOUDFLARE_ACCOUNT_ID`/`CLOUDFLARE_API_TOKEN`, absent optional package), **degrade gracefully to keyword-only** — never crash. `embeddingStatus` reflects it. (History: an `openai` provider shipped in v1 and was removed in favor of `cloudflare` — a vault config still saying `openai` should be treated as `cloudflare`-with-warning or `none`, not a crash.)
+- **Keyword**: FTS5 bm25. **Semantic**: cosine over embeddings, computed in JS (fine ≤ ~10k nodes). **Hybrid**: reciprocal-rank-fusion of the two lists. Filters (`type`, `product`, `tags`, hidden done tasks) apply inside each list's query, before its cutoff, so a match is never lost behind unrelated better-ranked notes.
+- Embeddings pluggable: `cloudflare` (default; Workers AI REST API `POST /accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/baai/bge-base-en-v1.5`, auth `Bearer CLOUDFLARE_API_TOKEN`, 768-dim — the SAME model Brainz Cloud uses, so vectors are portable between local vaults and brainz.brownmatter.ai; batch texts per request where the API allows) | `local` (`@xenova/transformers`, `Xenova/all-MiniLM-L6-v2`, lazy-loaded, fully offline) | `none`. If the configured provider fails (offline, missing `CLOUDFLARE_ACCOUNT_ID`/`CLOUDFLARE_API_TOKEN`, absent optional package), **degrade gracefully to keyword-only** — never crash. `embeddingStatus` reflects it. Notes indexed while the provider was down are embedded by the next reindex (opening a vault runs one) once it works. (History: an `openai` provider shipped in v1 and was removed in favor of `cloudflare` — a vault config still saying `openai` should be treated as `cloudflare`-with-warning or `none`, not a crash.)
 - `assembleContext`: seed nodes (search hits or ids) → expand graph to `depth` → rank (seed score, then distance) → concatenate as `## <title> (<id>)` sections until `tokenBudget`; set `truncated` if cut.
 
 ## `@brainz/mcp-server` — MCP tools (stdio, `@modelcontextprotocol/sdk`)
@@ -222,7 +222,7 @@ Every tool in every registry (`MCP_TOOLS`, `PUBLIC_MCP_TOOLS`, `CLOUD_MCP_TOOLS`
 
 ```
 brainz init [dir] [--git [--standalone]]  # scaffold vault + config + sample note; --git also puts it on git (--standalone inside another repository, like migrate)
-brainz add <title> [--type --product --tags --body|--stdin]
+brainz add <title> [--type --product --tags --body|--stdin]  # on an existing note, no body given keeps the note's body
 brainz search <query> [--mode --product --limit]
 brainz show <id>
 brainz related <id> [--depth]
@@ -251,7 +251,7 @@ Global `--vault <dir>` (default cwd). Human-readable output; `--json` flag for m
 
 ## `@brainz/web` — graph view
 
-- Small HTTP server (node http or express) on `--port` (default 4680): serves static frontend + JSON API: `GET /api/graph` (nodes+edges), `GET /api/concept/:id` (incl. body), `GET /api/search?q=`, `GET /api/stats`.
+- Small HTTP server (node http or express) on `--port` (default 4680), bound to `127.0.0.1` only (it has no login): serves static frontend + JSON API: `GET /api/graph` (nodes+edges), `GET /api/concept/:id` (incl. body), `GET /api/search?q=`, `GET /api/stats`.
 - Frontend: single page, **no framework needed** (or lightweight): force-directed graph via `d3-force` rendered to SVG/canvas. Color by `type`, size by degree. Click node → side panel with rendered markdown (use `marked`), list of edges, button to focus neighborhood. Search box filters/highlights. Dark theme.
 - Bundle with esbuild to `dist/public`; no CDN dependencies at runtime.
 
@@ -732,7 +732,7 @@ James, 2026-12-13: every concept carries `lastAccessedAt` (ISO) and `lastAccesse
 - **Throttle.** One concept bumps at most once per 10 minutes (`ACCESS_THROTTLE_MS`) while the same accessor keeps reading it: the host's in-memory `AccessThrottle` remembers each concept's last recorded bump and skips a read only when that bump was by the same accessor inside the window (a different accessor always records, so the stored last reader is the real one), and the SQL only replaces an existing row when the accessor differs or the stored bump is at least 10 minutes old, so a second process (or a lost in-memory map) still can't storm writes.
 - **Accessor label.** `take_task` records its `takenBy` (default `"an agent"`). `get_concept` and `get_context` take an optional `accessedBy`; without it the stdio server records the MCP client's name from `initialize`, else `"local"`. Labels are trimmed, whitespace-collapsed and cut to 120 characters. Cloud identities: SPEC-CLOUD.md "Last accessed (cloud)".
 - **Surfaces.** The two fields are optional on every concept shape (contracts `conceptMetaSchema` and `toolConceptMetaSchema`, so `get_concept`, `list_concepts`, `list_tasks`, task tool results and REST concept/task shapes); absent means never accessed. Graph nodes carry `lastAccessedAt`.
-- **`notAccessedSince`** on `list_concepts` and `search_concepts` (and REST `GET …/concepts` / `…/search`): keep only concepts not accessed since that point, never-accessed ones included. The value is an ISO day (`2026-11-01`, UTC midnight), an ISO 8601 date-time (`2026-11-01T08:30`, optional seconds, fraction, `Z` or `±hh:mm`), or a day count `<n>d` (`30d`); anything else is an error (`isError` / 400). Search applies it after ranking, to its usual over-fetched candidate set.
+- **`notAccessedSince`** on `list_concepts` and `search_concepts` (and REST `GET …/concepts` / `…/search`): keep only concepts not accessed since that point, never-accessed ones included. The value is an ISO day (`2026-11-01`, UTC midnight), an ISO 8601 date-time (`2026-11-01T08:30`, optional seconds, fraction, `Z` or `±hh:mm`), or a day count `<n>d` (`30d`); anything else is an error (`isError` / 400). Search applies it inside its queries, like the other filters.
 - **Lifecycle.** Deleting a concept deletes its access row. Locally the table lives in the derived `.brainz/` index, so deleting `.brainz/` forgets access history (it is not in the notes by design).
 - **Dreaming** does not use it yet. It is a candidate signal (e.g. favour long-unread concepts for consolidation); any use must stay read-only on the access table.
 - `CONTRACTS_VERSION` 32.
