@@ -755,7 +755,8 @@ export const userPrefsRate = sqliteTable("user_prefs_rate", {
 
 /**
  * Which decision requests are pending, per vault (SPEC-CLOUD.md "Decision
- * inbox"): ids and times only, the question stays in the vault. Derived: each
+ * inbox"): ids (which have words from the request's title)
+ * and times only, the rest stays in the vault. Derived: each
  * VaultDO replaces its own rows whenever its pending set changes, so the inbox
  * and badge don't have to ask every vault.
  */

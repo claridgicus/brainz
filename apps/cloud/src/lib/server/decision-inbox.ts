@@ -2,7 +2,8 @@
  * The cross-vault decision inbox (SPEC-CLOUD.md "Decision inbox"). D1
  * `pending_decision` says which vaults have pending requests (each VaultDO
  * keeps its own rows, see publishPending); the requests themselves are read
- * from those vaults, so a question is never copied out of its vault.
+ * from those vaults, so only ids (which have words from the request's title)
+ * and times are kept outside them.
  */
 import type { DurableObjectNamespace } from "@cloudflare/workers-types";
 import type { DecisionRequestView } from "@brainz/engine";

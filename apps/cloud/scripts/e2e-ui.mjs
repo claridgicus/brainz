@@ -1419,18 +1419,26 @@ async function decisionsJourney() {
     step("decisions: the asker reads the text", (await one.read(third.id))?.answer?.text === "Yes, after the migration.");
     shot("empty");
 
-    // Someone else answers while this page can't refetch, so it still shows the request.
+    // Someone else answers while this page can't refetch, so it still shows the request, below others.
+    const above = [];
+    for (const q of ["Above one?", "Above two?", "Above three?"]) above.push((await one.ask(q)).id);
     const fifth = await two.ask("Keep the old route for a month?");
-    await shows([fifth.id]);
+    await shows([...above, fifth.id]);
     agentBrowser(["network", "route", "**/api/decisions*", "--abort"]);
     const beaten = await api("POST", `/api/vaults/${two.vault.id}/decisions/${fifth.id}/answer`, { body: { option: "keep" } });
     agentBrowser(["click", `${card(fifth.id)} [data-option="split"]`]);
     await browserUntil(`!!document.querySelector('${card(fifth.id)} .error-text')`);
     agentBrowser(["network", "unroute"]);
-    agentBrowser(["click", "main > .error-text button"]);
-    await shows([]);
+    // A refetch that leaves the page scrolled where it is.
+    await browserUntil(`document.dispatchEvent(new Event("visibilitychange"))`);
+    await shows(above);
     const told = await browserUntil(`document.querySelector('[data-testid="lost"]')?.textContent.includes("Keep the old route for a month?")`);
     step("decisions: an answer someone else beat is still reported once its card has gone", beaten.status === 200 && told !== null, browserDiagnostics());
+    const inView = await browserUntil(
+      `(() => { const m = document.querySelector('[data-testid="lost"]'); const r = m.getBoundingClientRect(); return document.querySelector(".content").scrollTop > 300 && m.contains(document.elementFromPoint(r.left + r.width / 2, r.top + 8)); })()`,
+    );
+    step("decisions: and where the user had scrolled to", inView !== null, browserDiagnostics());
+    shot("beaten");
   } finally {
     spawnSync(AGENT_BROWSER, ["--session", "brainz-e2e-ui", "close"]);
     for (const a of agents) await api("DELETE", `/api/vaults/${a.vault.id}`);

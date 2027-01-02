@@ -74,7 +74,7 @@
 		<ul>
 			{#each push.devices as d (d.id)}
 				<li>
-					<span class="name">{d.label}{#if d.id === here}<span class="muted"> (this device)</span>{/if}</span>
+					<span class="name">{d.label}{#if d.id === here}{" "}<span class="muted">(this device)</span>{/if}</span>
 					<span class="muted">on since {new Date(d.createdAt).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}</span>
 					<button type="button" class="btn btn-danger btn-sm" disabled={working} aria-label="Turn off {d.label}" onclick={() => void turnOff(d.id)}>
 						Turn off

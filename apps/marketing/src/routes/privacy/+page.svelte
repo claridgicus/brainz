@@ -3,7 +3,7 @@
 	import LegalPage from "#lib/components/LegalPage.svelte";
 	import { APP_URL, SUPPORT_EMAIL } from "#lib/links.ts";
 
-	// Approved by James 2026-10-28; "Last access" approved 2026-12-14; Connected apps approved 2026-12-17; Service keys approved 2026-12-17; First-party page counts approved 2026-12-18; Page-change counts approved 2026-12-22; Changes log entries approved 2026-12-22; Service-key retention approved 2026-12-22. Signed-in devices approved 2027-01-01; Vault-delete app retention approved 2027-01-01; Decision notifications approved 2027-01-01. Every statement here is drawn from what
+	// Approved by James 2026-10-28; "Last access" approved 2026-12-14; Connected apps approved 2026-12-17; Service keys approved 2026-12-17; First-party page counts approved 2026-12-18; Page-change counts approved 2026-12-22; Changes log entries approved 2026-12-22; Service-key retention approved 2026-12-22. Signed-in devices approved 2027-01-01; Vault-delete app retention approved 2027-01-01; Decision notifications approved 2027-01-01 (how long choices are kept, the device limit and the waiting list were added 2027-01-02 from the code, not separately approved). Every statement here is drawn from what
 	// apps/cloud actually stores and sends — change the code, change this page.
 	const title = "Privacy Policy — Brainz";
 	const description =
@@ -105,6 +105,11 @@
 			request, we store that choice and, for "Ask me later", until when.
 		</li>
 		<li>
+			<strong>Waiting decision requests:</strong> outside the vault we also keep a list of the
+			requests still waiting for an answer, so your inbox can find them: the vault, the time each was
+			asked and its ID, which contains words from the request's title or question.
+		</li>
+		<li>
 			<strong>Abuse prevention:</strong> the email address and IP address of each sign-in link
 			request, and the IP address of each agent signup and each public-vault read, used for rate
 			limits. When an app registers for OAuth we record the IP address (for IPv6, its /48 network)
@@ -203,8 +208,15 @@
 		</li>
 		<li>
 			Notification devices: until you turn the device off or sign out on it, its push service tells us
-			it is gone, or your account is deleted.
+			it is gone, or your account is deleted. An account keeps its 10 newest devices; turning on
+			another deletes the oldest.
 		</li>
+		<li>
+			"Ask me later" and "Hold" choices: until the request is answered or deleted, you bring it back to
+			your list, or the vault or your account is deleted. An "Ask me later" choice whose time has
+			passed no longer hides anything, and is also deleted when you next use either one.
+		</li>
+		<li>The list of waiting decision requests: each until it is answered or deleted, or its vault is.</li>
 		<li>Page-view counts: three months, then deleted automatically.</li>
 		<li>
 			Service-key activity records: 90 days. Once a day we delete older ones; all of them are
@@ -269,7 +281,8 @@
 	<ul>
 		<li>
 			<strong>2 January 2027:</strong> added what we store when you turn on decision notifications
-			on a device, and the push services that deliver them.
+			on a device, the push services that deliver them, your "Ask me later" and "Hold" choices, and the
+			list of waiting decision requests.
 		</li>
 		<li>
 			<strong>1 January 2027:</strong> added what we store when you sign a device in with

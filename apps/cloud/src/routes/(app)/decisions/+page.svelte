@@ -239,12 +239,16 @@
 			Couldn't read {inbox.unavailable.map((id) => vaults.get(id)?.name ?? "a vault").join(", ")}. Its requests are missing below.
 		</p>
 	{/if}
-	{#each lost as [key, e] (key)}
-		<p class="error-text" role="alert" data-testid="lost">
-			“{e.question}” is no longer in this list. {e.message}
-			<button type="button" class="btn btn-sm" onclick={() => errors.delete(key)}>Dismiss</button>
-		</p>
-	{/each}
+	{#if lost.length > 0}
+		<div class="lost">
+			{#each lost as [key, e] (key)}
+				<p class="error-text" role="alert" data-testid="lost">
+					“{e.question}” is no longer in this list. {e.message}
+					<button type="button" class="btn btn-sm" onclick={() => errors.delete(key)}>Dismiss</button>
+				</p>
+			{/each}
+		</div>
+	{/if}
 	{#if openedMissing && inbox}
 		<p class="muted" role="status">
 			{inbox.more > 0
@@ -360,6 +364,18 @@
 	.bar .btn {
 		width: 100%;
 		min-height: 48px;
+	}
+	/* The card was wherever the user had scrolled to: stay in view there, without moving the page. */
+	.lost {
+		position: sticky;
+		top: 0;
+		z-index: 1;
+		max-height: 40vh;
+		margin-bottom: 14px;
+		padding-top: 12px;
+		overflow-y: auto;
+		background: var(--bg);
+		border-bottom: 1px solid var(--border);
 	}
 	.visually-hidden {
 		position: absolute;
