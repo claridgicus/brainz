@@ -534,7 +534,8 @@ export class Vault {
 
   /** Index a folder vault's notes and drop the gone ones; with `changedOnly`, read only files whose stat moved. */
   async #indexFolder(changedOnly = false): Promise<void> {
-    const files = this.#scanMarkdownFiles();
+    const unreadable: string[] = [];
+    const files = this.#scanMarkdownFiles(unreadable);
     const pending: PendingEmbedding[] = [];
     const seen = new Set<string>();
     for (const file of files) {
@@ -542,21 +543,23 @@ export class Vault {
       try {
         // Stat before the read: a save in between is a new stamp next time.
         const st = fs.statSync(file);
-        const stamp = `${st.mtimeMs}:${st.ctimeMs}:${st.size}`;
+        const stamp = `${st.ino}:${st.mtimeMs}:${st.ctimeMs}:${st.size}`;
         if (changedOnly && this.#fileStamps.get(file) === stamp) continue;
-        const raw = fs.readFileSync(file, "utf8");
-        // Only once read: a failed read is tried again next time.
-        this.#fileStamps.set(file, stamp);
-        this.#indexNote(file, raw, sha256(raw), pending);
+        this.#indexFile(file, pending);
+        // Only once indexed (a failure is tried again next time), and not for a
+        // file just written: a second save in the same clock tick has the same stamp.
+        if (Date.now() - Math.max(st.mtimeMs, st.ctimeMs) > 100) this.#fileStamps.set(file, stamp);
       } catch {
         // Unreadable/unparsable file: skip rather than crash the whole reindex.
       }
     }
-    // Drop rows for files that no longer exist.
+    // Drop rows for files that no longer exist (a folder that can't be read says nothing about its files).
     const rows = this.#db
       .prepare("SELECT id, file_path FROM concepts")
       .all() as Pick<ConceptRow, "id" | "file_path">[];
-    const gone = rows.filter((row) => !seen.has(row.file_path));
+    const gone = rows.filter(
+      (row) => !seen.has(row.file_path) && !unreadable.some((dir) => row.file_path.startsWith(dir + path.sep)),
+    );
     for (const row of gone) this.#removeConcept(row.id);
     await this.#embedPending(pending);
     if (changedOnly && gone.length > 0) await this.#indexFolder(true);
@@ -564,7 +567,7 @@ export class Vault {
 
   /** Reindex a single file (or remove its rows if the file is gone). */
   async #reindexFile(filePath: string): Promise<void> {
-    if (!fs.existsSync(filePath)) {
+    if (isMissing(filePath)) {
       const row = this.#db
         .prepare("SELECT id FROM concepts WHERE file_path = ?")
         .get(filePath) as { id: string } | undefined;
@@ -698,13 +701,15 @@ export class Vault {
     }
   }
 
-  #scanMarkdownFiles(): string[] {
+  /** The vault's note files; folders that couldn't be listed are added to `unreadable`. */
+  #scanMarkdownFiles(unreadable: string[] = []): string[] {
     const out: string[] = [];
     const walk = (dir: string): void => {
       let entries: fs.Dirent[];
       try {
         entries = fs.readdirSync(dir, { withFileTypes: true });
       } catch {
+        if (dir === this.dir || !isMissing(dir)) unreadable.push(dir);
         return;
       }
       for (const entry of entries) {
@@ -1559,8 +1564,8 @@ export class Vault {
   /** Tasks by creation, then id: the order list_tasks shows and take_task claims in. */
   oldestFirst(tasks: ConceptMeta[]): ConceptMeta[] {
     return tasks
-      .map((m) => ({ m, at: this.#datedMeta(m).createdAt ?? "" }))
-      .sort((a, b) => a.at.localeCompare(b.at) || a.m.id.localeCompare(b.m.id))
+      .map((m) => ({ m, at: Date.parse(this.#datedMeta(m).createdAt ?? "") || 0 }))
+      .sort((a, b) => a.at - b.at || a.m.id.localeCompare(b.m.id))
       .map(({ m }) => m);
   }
 
@@ -4469,6 +4474,17 @@ export class MergeConflictError extends Error {
 /** A task body ready for an appended section: trailing blank lines collapsed to one newline. */
 function outcomeBase(body: string): string {
   return body.endsWith("\n") ? body.replace(/\n+$/, "\n") : `${body}\n`;
+}
+
+/** Nothing is at `p`. False when that can't be told (a folder on the way can't be read). */
+function isMissing(p: string): boolean {
+  try {
+    fs.statSync(p);
+    return false;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR";
+  }
 }
 
 /** When a file was created on this disk (its mtime where the filesystem doesn't say), ISO. */

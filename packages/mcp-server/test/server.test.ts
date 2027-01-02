@@ -1,6 +1,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { writeFileSync } from "node:fs";
+import nodeFs, { writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { cp, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -723,6 +724,56 @@ describe("task tools", () => {
     await writeFile(note, raw);
   });
 
+  it("a broken hand edit is refused by later writes, never overwritten", async () => {
+    const made = await callJson("create_task", { title: "Rotate keys", body: "Quarterly.", domain: "auth-system", force: true });
+    const good = await readFile(made.filePath, "utf8");
+    const broken = good.replace("---\n", "---\nowner: [sam\n");
+    await writeFile(made.filePath, broken);
+    // Nor when the server never saw the good version.
+    const unseen = path.join(tmpVault, "concepts", "never-indexed.md");
+    await writeFile(unseen, broken);
+    for (let i = 0; i < 2; i++) {
+      for (const [name, args] of [
+        ["upsert_concept", { id: made.id, title: "Rotate keys", body: "New. [[auth-system]]" }],
+        ["take_task", { id: made.id }],
+        ["link_concepts", { from: made.id, to: "rate-limiting" }],
+        ["upsert_concept", { id: "never-indexed", title: "Never", body: "New. [[auth-system]]" }],
+      ] as const) {
+        expect((await callTool(name, args)).isError, name).toBe(true);
+      }
+    }
+    expect(await readFile(made.filePath, "utf8")).toBe(broken);
+    expect(await readFile(unseen, "utf8")).toBe(broken);
+    // A note filed under another note's name isn't replaced either.
+    await writeFile(unseen, "---\nid: some-other-note\n---\nSee [[auth-system]].\n");
+    expect((await callTool("upsert_concept", { id: "never-indexed", title: "Never", body: "New. [[auth-system]]" })).isError).toBe(true);
+    expect(await readFile(unseen, "utf8")).toContain("some-other-note");
+    await rm(unseen);
+    await writeFile(made.filePath, good);
+    expect((await callJson("take_task", { id: made.id })).task.taskStatus).toBe("taken");
+  });
+
+  it("keeps its notes and what it knows of them while their folder can't be read", async () => {
+    await callJson("get_concept", { id: "rate-limiting", accessedBy: "reader-1" });
+    // Not chmod: root, which some test machines run as, reads the folder anyway.
+    const readdirSync = nodeFs.readdirSync;
+    let refused = 0;
+    nodeFs.readdirSync = ((dir: string, ...rest: []) => {
+      if (path.basename(dir) !== "concepts") return readdirSync(dir, ...rest);
+      refused++;
+      throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+    }) as typeof readdirSync;
+    syncBuiltinESMExports();
+    try {
+      await callJson("vault_stats");
+    } finally {
+      nodeFs.readdirSync = readdirSync;
+      syncBuiltinESMExports();
+    }
+    expect(refused).toBeGreaterThan(0);
+    expect((await callJson("get_concept", { id: "rate-limiting" })).lastAccessedBy).toBe("reader-1");
+  });
+
   it("lists tasks without createdAt by their file's age", async () => {
     const files = ["zz-undated", "aa-undated"].map((id) => path.join(tmpVault, "concepts", `${id}.md`));
     for (const file of files) {
@@ -732,6 +783,15 @@ describe("task tools", () => {
     const ids = (await callJson("list_tasks")).tasks.map((t: { id: string }) => t.id);
     expect(ids.filter((id: string) => id.endsWith("-undated"))).toEqual(["zz-undated", "aa-undated"]);
     for (const file of files) await rm(file);
+  });
+
+  it("orders tasks by the moment they were created, whatever offset it is written in", async () => {
+    const dates = { "aa-offset": "2026-01-02T01:00:00+10:00", "zz-offset": "2026-01-01T12:00:00Z" };
+    const files = Object.entries(dates).map(([id, at]) => [path.join(tmpVault, "concepts", `${id}.md`), at] as const);
+    for (const [file, at] of files) await writeFile(file, `---\ntype: task\ncreatedAt: "${at}"\n---\nSee [[auth-system]].\n`);
+    const ids = (await callJson("list_tasks")).tasks.map((t: { id: string }) => t.id);
+    expect(ids.filter((id: string) => id.endsWith("-offset"))).toEqual(["zz-offset", "aa-offset"]);
+    for (const [file] of files) await rm(file);
   });
 
   it("take_task and complete_task keep a task that fails a newly added schema moving (no re-validation)", async () => {
